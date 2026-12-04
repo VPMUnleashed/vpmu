@@ -1,0 +1,107 @@
+{
+  "_notes": [
+    "Game-state addresses for spike2_memmap.py, by set: plain variables of the game program that no table names.",
+    "Measured by spike2_gamestate.py (ten harness runs that differ in one thing, the program's data and bss at",
+    "~150 points; see its notes) and then read live through pinmame64.dll (spike2_lptest --memmap: coins, START,",
+    "scoring hits). Rush 1.19 was measured by hand first, against the LCD; the tool gives the same (its player count",
+    "is another copy that moves with the first).",
+    "credits       a byte: credits (byte 4 of the credit block, as Spike 1's cd_default_credit_block_ram)",
+    "player_count  a u32: the players in the game (it stays after game over, until the next START)",
+    "current_player, current_ball  a byte each, from 1, side by side (they stay after game over)",
+    "game_over     a flags byte holding bit game_over_mask alone in attract, clear at every second of a game",
+    "              (Deadpool: 0x10 in attract, 0 in a game, 0x98 as it ends - as Spike 1's sys_gs_flags)",
+    "scores        the first of four u64 scores, 8 bytes apart",
+    "Not measured yet: aero_115h (older tables), jb60_111h and beatles_129h (the harness's balls do not get them",
+    "past ball 1: Bond re-fires its trough with a ball in the shooter lane)."
+  ],
+  "dnd_101h": {
+    "credits": "0x0077D38C",
+    "player_count": "0x0078FF10",
+    "current_player": "0x00720138",
+    "current_ball": "0x00720139",
+    "game_over": "0x00863CEA",
+    "game_over_mask": "0x10",
+    "scores": "0x007F96F8"
+  },
+  "dpool_116h": {
+    "credits": "0x0069F334",
+    "player_count": "0x006AFEB8",
+    "current_player": "0x00641BD4",
+    "current_ball": "0x00641BD5",
+    "game_over": "0x0073A6FE",
+    "game_over_mask": "0x10",
+    "scores": "0x0072C180"
+  },
+  "gotg_115h": {
+    "credits": "0x005ECBD4",
+    "player_count": "0x006006B8",
+    "current_player": "0x005A5448",
+    "current_ball": "0x005A5449",
+    "game_over": "0x006223D6",
+    "game_over_mask": "0x10",
+    "scores": "0x006639E8"
+  },
+  "iron_118h": {
+    "credits": "0x0061CE1C",
+    "player_count": "0x0062478C",
+    "current_player": "0x005DEE54",
+    "current_ball": "0x005DEE55",
+    "game_over": "0x0065D67A",
+    "game_over_mask": "0x10",
+    "scores": "0x006342A0"
+  },
+  "jpark_116h": {
+    "credits": "0x0072AA84",
+    "player_count": "0x00736C00",
+    "current_player": "0x006D7A24",
+    "current_ball": "0x006D7A25",
+    "game_over": "0x0073C4CA",
+    "game_over_mask": "0x10",
+    "scores": "0x00771370"
+  },
+  "kkong_097h": {
+    "credits": "0x00894A1C",
+    "player_count": "0x008A18D8",
+    "current_player": "0x00819088",
+    "current_ball": "0x00819089",
+    "game_over": "0x008B87FE",
+    "game_over_mask": "0x10",
+    "scores": "0x008EC3A0"
+  },
+  "rush_119h": {
+    "credits": "0x0B643B9C",
+    "player_count": "0x0B650F18",
+    "current_player": "0x0B5F7EF8",
+    "current_ball": "0x0B5F7EF9",
+    "game_over": "0x0B67C846",
+    "game_over_mask": "0x10",
+    "scores": "0x0B687920"
+  },
+  "stle_113h": {
+    "credits": "0x00812CC4",
+    "player_count": "0x00849E68",
+    "current_player": "0x007C0180",
+    "current_ball": "0x007C0181",
+    "game_over": "0x0084E60E",
+    "game_over_mask": "0x10",
+    "scores": "0x0088F768"
+  },
+  "swars_131h": {
+    "credits": "0x0066A424",
+    "player_count": "0x00674234",
+    "current_player": "0x006129C0",
+    "current_ball": "0x006129C1",
+    "game_over": "0x006BB7FA",
+    "game_over_mask": "0x10",
+    "scores": "0x006BF1B0"
+  },
+  "tmnt_159h": {
+    "credits": "0x00639A8C",
+    "player_count": "0x00648F40",
+    "current_player": "0x005FB0E8",
+    "current_ball": "0x005FB0E9",
+    "game_over": "0x006A5D46",
+    "game_over_mask": "0x10",
+    "scores": "0x006A3040"
+  }
+}

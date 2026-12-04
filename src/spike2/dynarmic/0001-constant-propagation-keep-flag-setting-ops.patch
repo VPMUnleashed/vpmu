@@ -1,0 +1,26 @@
+diff --git a/src/dynarmic/ir/opt/constant_propagation_pass.cpp b/src/dynarmic/ir/opt/constant_propagation_pass.cpp
+index 83ed849..afb8cef 100644
+--- a/src/dynarmic/ir/opt/constant_propagation_pass.cpp
++++ b/src/dynarmic/ir/opt/constant_propagation_pass.cpp
+@@ -38,6 +38,12 @@ IR::Value Value(bool is_32_bit, u64 value) {
+ 
+ template<typename ImmFn>
+ bool FoldCommutative(IR::Inst& inst, bool is_32_bit, ImmFn imm_fn) {
++    // A flag-setting AND/EOR/OR (ANDS, TST, BICS...) keeps its op: replacing it would hand its
++    // GetNZCVFromOp an op it cannot take flags from (assert in Inst::Use). FoldAdd/FoldSub do the same.
++    if (inst.HasAssociatedPseudoOperation()) {
++        return false;
++    }
++
+     const auto lhs = inst.GetArg(0);
+     const auto rhs = inst.GetArg(1);
+ 
+@@ -275,7 +281,7 @@ void FoldMultiply(IR::Inst& inst, bool is_32_bit) {
+ void FoldNOT(IR::Inst& inst, bool is_32_bit) {
+     const auto operand = inst.GetArg(0);
+ 
+-    if (!operand.IsImmediate()) {
++    if (!operand.IsImmediate() || inst.HasAssociatedPseudoOperation()) {
+         return;
+     }
+ 

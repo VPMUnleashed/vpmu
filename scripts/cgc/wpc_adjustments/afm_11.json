@@ -1,0 +1,1490 @@
+{
+  "A.1 Standard Adjustments": {
+    "01": {
+      "label": "Balls Per Game",
+      "start": 7033,
+      "length": 2,
+      "encoding": "int",
+      "min": 1,
+      "max": 10,
+      "default": 3
+    },
+    "02": {
+      "label": "Tilt Warnings",
+      "start": 7035,
+      "length": 2,
+      "encoding": "int",
+      "min": 1,
+      "max": 10,
+      "default": 3
+    },
+    "03": {
+      "label": "Max. E.B. Count",
+      "start": 7037,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 10,
+      "default": 4,
+      "special_values": {
+        "0": "NO EX. BALL"
+      }
+    },
+    "04": {
+      "label": "Max E.B. Per B.I.P.",
+      "start": 7039,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 10,
+      "default": 0,
+      "special_values": {
+        "0": "OFF"
+      }
+    },
+    "05": {
+      "label": "Replay System",
+      "start": 7042,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Auto %",
+        "Fixed"
+      ]
+    },
+    "06": {
+      "label": "Replay Percent",
+      "start": 7043,
+      "length": 2,
+      "encoding": "int",
+      "min": 5,
+      "max": 50,
+      "default": 10,
+      "suffix": "%"
+    },
+    "07": {
+      "label": "Replay Start",
+      "start": 7045,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 5,
+      "max": 200,
+      "default": 40,
+      "scale": 100000000
+    },
+    "08": {
+      "label": "Replay Levels",
+      "start": 7047,
+      "length": 2,
+      "encoding": "int",
+      "min": 1,
+      "max": 4,
+      "default": 1
+    },
+    "09": {
+      "label": "Replay Level 1",
+      "start": 7049,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 200,
+      "default": 40,
+      "scale": 100000000,
+      "special_values": {
+        "0": "OFF"
+      }
+    },
+    "10": {
+      "label": "Replay Level 2",
+      "start": 7051,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 200,
+      "default": 0,
+      "scale": 100000000,
+      "special_values": {
+        "0": "OFF"
+      }
+    },
+    "11": {
+      "label": "Replay Level 3",
+      "start": 7053,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 200,
+      "default": 0,
+      "scale": 100000000,
+      "special_values": {
+        "0": "OFF"
+      }
+    },
+    "12": {
+      "label": "Replay Level 4",
+      "start": 7055,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 200,
+      "default": 0,
+      "scale": 100000000,
+      "special_values": {
+        "0": "OFF"
+      }
+    },
+    "13": {
+      "_notes": "AUTO at the step value as upstream saw on mm_10 and cc_13; this system build has another display routine for it, not checked on screen.",
+      "label": "Replay Boost",
+      "start": 7057,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 25,
+      "default": 1,
+      "multiple_of": 1,
+      "scale": 100000000,
+      "special_values": {
+        "0": "OFF",
+        "1": "AUTO"
+      }
+    },
+    "14": {
+      "label": "Replay Award",
+      "start": 7060,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Credit",
+        "Ticket",
+        "Extra Ball",
+        "Audit"
+      ]
+    },
+    "15": {
+      "label": "Special Award",
+      "start": 7062,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Credit",
+        "Ticket",
+        "Extra Ball",
+        "Points"
+      ]
+    },
+    "16": {
+      "label": "Match Award",
+      "start": 7064,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Credit",
+        "Ticket"
+      ]
+    },
+    "17": {
+      "label": "Ex. Ball Ticket",
+      "start": 7066,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "18": {
+      "label": "Max. Tick./Player",
+      "start": 7067,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 100,
+      "default": 25
+    },
+    "19": {
+      "label": "Match Feature",
+      "start": 7069,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 50,
+      "default": 7,
+      "suffix": "%",
+      "special_values": {
+        "0": "OFF"
+      }
+    },
+    "20": {
+      "label": "Custom Message",
+      "start": 7072,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "Off",
+        "On"
+      ]
+    },
+    "21": {
+      "label": "Language",
+      "start": 7074,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "English",
+        "Deutsch",
+        "Francais",
+        "Espanol"
+      ]
+    },
+    "22": {
+      "label": "Clock Style",
+      "start": 7076,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "AM / PM",
+        "24 Hour"
+      ]
+    },
+    "23": {
+      "label": "Date Style",
+      "start": 7078,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Mmm. DD, YY",
+        "DD Mmm. YY"
+      ]
+    },
+    "24": {
+      "label": "Show Time + Date",
+      "start": 7080,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "25": {
+      "label": "Allow Dim Illum.",
+      "start": 7082,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "26": {
+      "label": "Tournament Play",
+      "start": 7084,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "27": {
+      "label": "Euro. Scr. Format",
+      "start": 7086,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "28": {
+      "label": "Min. Vol. Override",
+      "start": 7088,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "29": {
+      "label": "GI Power Saver",
+      "start": 7089,
+      "length": 2,
+      "encoding": "int",
+      "min": 1,
+      "max": 60,
+      "default": 15,
+      "suffix": " MINUTES",
+      "special_values": {
+        "1": "OFF"
+      }
+    },
+    "30": {
+      "label": "Power Save Level",
+      "start": 7091,
+      "length": 2,
+      "encoding": "int",
+      "min": 4,
+      "max": 7,
+      "default": 5
+    },
+    "31": {
+      "label": "Ticket Exp. Board",
+      "start": 7094,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "32": {
+      "label": "No Bonus Flips",
+      "start": 7096,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "33": {
+      "label": "Game Re-Start",
+      "start": 7098,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "Never",
+        "Slow",
+        "Instantly"
+      ]
+    }
+  },
+  "A.2 Feature Adjustments": {
+    "01": {
+      "_notes": "On mm_10 the same item is not shown in the game menu (upstream walk).",
+      "label": "Buy Extra Ball",
+      "start": 7210,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Off",
+        "1/2 Cred.",
+        "1 Credit"
+      ]
+    },
+    "02": {
+      "_notes": "On mm_10 the same item is not shown in the game menu (upstream walk).",
+      "label": "Buy In Count",
+      "start": 7211,
+      "length": 2,
+      "encoding": "int",
+      "min": 1,
+      "max": 4,
+      "default": 1,
+      "special_values": {
+        "4": "Unlimited"
+      }
+    },
+    "03": {
+      "label": "Ball Saves",
+      "start": 7213,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 5,
+      "default": 1,
+      "special_values": {
+        "0": "Off"
+      }
+    },
+    "04": {
+      "label": "Ball Save Time",
+      "start": 7215,
+      "length": 2,
+      "encoding": "int",
+      "min": 3,
+      "max": 15,
+      "default": 4
+    },
+    "05": {
+      "label": "Ex. Ball Percnt.",
+      "start": 7217,
+      "length": 2,
+      "encoding": "int",
+      "min": 14,
+      "max": 40,
+      "default": 25,
+      "special_values": {
+        "14": "Fixed"
+      }
+    },
+    "06": {
+      "label": "Attack Wave E.B.",
+      "start": 7219,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 5,
+      "default": 2,
+      "special_values": {
+        "0": "Off"
+      }
+    },
+    "07": {
+      "label": "Bottom Lane E.B.",
+      "start": 7221,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 20,
+      "default": 10,
+      "special_values": {
+        "0": "Off"
+      }
+    },
+    "08": {
+      "label": "Strobe M.B. E.B.",
+      "start": 7223,
+      "length": 2,
+      "encoding": "int",
+      "min": 7,
+      "max": 12,
+      "default": 10,
+      "special_values": {
+        "7": "Off"
+      }
+    },
+    "09": {
+      "label": "Starting Wave",
+      "start": 7226,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Random",
+        "France",
+        "Germany",
+        "Italy",
+        "England",
+        "U.S.A."
+      ]
+    },
+    "10": {
+      "label": "A.Wave Start Diff.",
+      "start": 7228,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Easy",
+        "Hard"
+      ]
+    },
+    "11": {
+      "label": "Attack Wave Diff.",
+      "start": 7230,
+      "encoding": "enum",
+      "default": 2,
+      "values": [
+        "Ex. Easy",
+        "Easy",
+        "Medium",
+        "Hard",
+        "Ex. Hard"
+      ]
+    },
+    "12": {
+      "label": "1st Hard Lock",
+      "start": 7231,
+      "length": 2,
+      "encoding": "int",
+      "min": 1,
+      "max": 3,
+      "default": 2
+    },
+    "13": {
+      "label": "Super J.P. Timer",
+      "start": 7233,
+      "length": 2,
+      "encoding": "int",
+      "min": 5,
+      "max": 20,
+      "default": 10
+    },
+    "14": {
+      "label": "Martian Memory",
+      "start": 7236,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "15": {
+      "label": "M. Atk. Start Diff.",
+      "start": 7238,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Easy",
+        "Hard"
+      ]
+    },
+    "16": {
+      "label": "Martian Timer",
+      "start": 7239,
+      "length": 2,
+      "encoding": "int",
+      "min": 10,
+      "max": 60,
+      "default": 30
+    },
+    "17": {
+      "label": "Plyr. Tourn. Mode",
+      "start": 7242,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "18": {
+      "label": "Family Mode",
+      "start": 7244,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "19": {
+      "label": "Attract Music",
+      "start": 7246,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "20": {
+      "label": "Attract Sounds",
+      "start": 7248,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "21": {
+      "label": "Attract Lights",
+      "start": 7250,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "22": {
+      "label": "Random Seed",
+      "start": 7251,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 65535,
+      "default": 32767
+    },
+    "23": {
+      "label": "Novice Mode",
+      "start": 7254,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Off",
+        "1 Min.",
+        "1.5 Mins.",
+        "2 Mins.",
+        "2.5 Mins.",
+        "3 Mins."
+      ]
+    },
+    "24": {
+      "label": "Timed Plunger",
+      "start": 7255,
+      "length": 2,
+      "encoding": "int",
+      "min": 29,
+      "max": 90,
+      "default": 29,
+      "special_values": {
+        "29": "Off"
+      }
+    },
+    "25": {
+      "label": "Flipper Plunger",
+      "start": 7258,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "26": {
+      "label": "Disable Diverter",
+      "start": 7260,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "27": {
+      "label": "Disable L. Gate",
+      "start": 7262,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "28": {
+      "label": "Disable R. Gate",
+      "start": 7264,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "29": {
+      "label": "Disable Mtr. Bank",
+      "start": 7266,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "30": {
+      "label": "Disable Drop Tgt.",
+      "start": 7268,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "31": {
+      "label": "Disable Aliens",
+      "start": 7270,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "32": {
+      "label": "Disable Saucer",
+      "start": 7272,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "33": {
+      "label": "Disable Strobe",
+      "start": 7274,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    }
+  },
+  "A.3 Pricing Adjustments": {
+    "01": {
+      "_notes": "Values: the ROM pricing list in value order (74 presets); the menu text per value was not checked on screen.",
+      "label": "Game Pricing",
+      "start": 7128,
+      "encoding": "enum",
+      "default": 6,
+      "values": [
+        "Custom",
+        "U.S.A. 4/$1.00",
+        "U.S.A. 2/$1.00",
+        "50-75-1.00",
+        "U.S.A. 3/$1.00",
+        "U.S.A. 6/$2.00",
+        "U.S.A. 5/$2.00",
+        "6/$2 4/1.50",
+        "U.S.A. 1/$0.75",
+        "1/.75 4/2.00",
+        "1/.75 3/2.00",
+        "1/$1  6/$5",
+        "U.S.A. 1/$1.00",
+        "Austria",
+        "Austral. 1",
+        "Austral. 2",
+        "U. Kingdom",
+        "Swiss.",
+        "Swiss. 2",
+        "Swiss. 3",
+        "Swiss. 4",
+        "Swiss. 5",
+        "Belgium",
+        "Belgium 2",
+        "Ger. 6/5 DM",
+        "Ger. 1/1 DM",
+        "Ger. 1/2 DM",
+        "Ger. 4/5 DM",
+        "Netherlnd",
+        "Neth.Lnd 2",
+        "Holland",
+        "Sweden 1",
+        "Sweden 2",
+        "Tarif 1",
+        "Tarif 2",
+        "Tarif 3",
+        "Tarif 4",
+        "Tarif 5",
+        "Tarif 6",
+        "Tarif 1",
+        "Tarif 2",
+        "Tarif 3",
+        "Tarif 4",
+        "Tarif 5",
+        "Tarif 6",
+        "Italy 1",
+        "Italy 2",
+        "Italy 3",
+        "Spain 1",
+        "Spain 2",
+        "Japan",
+        "Antilles",
+        "Chile",
+        "Denmark 1",
+        "Denmark 2",
+        "Finland 1",
+        "Finland 2",
+        "N.Z.1 $1-$2",
+        "N.Z.2 $2-$1",
+        "Norway",
+        "Argentina",
+        "Greece",
+        "Hungary",
+        "Hungary 2",
+        "Can.50-75-1",
+        "Can. 2/$1.00",
+        "Can. 3/$1.00",
+        "3/1.00 Coin",
+        "Can. 6/$2.00",
+        "Can. 5/$2.00",
+        "6/$2 4/1.50",
+        "1/.75 4/2.00",
+        "1/.75 3/2.00",
+        "Can. 1/$0.75"
+      ]
+    },
+    "02": {
+      "label": "Left Units",
+      "start": 7129,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 99,
+      "default": 1
+    },
+    "03": {
+      "label": "Center Units",
+      "start": 7131,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 99,
+      "default": 1
+    },
+    "04": {
+      "label": "Right Units",
+      "start": 7133,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 99,
+      "default": 1
+    },
+    "05": {
+      "label": "4th Slot Units",
+      "start": 7135,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 99,
+      "default": 1
+    },
+    "06": {
+      "label": "Units / Credit",
+      "start": 7137,
+      "length": 2,
+      "encoding": "int",
+      "min": 1,
+      "max": 99,
+      "default": 1
+    },
+    "07": {
+      "label": "Units / Bonus",
+      "start": 7139,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 99,
+      "default": 0
+    },
+    "08": {
+      "label": "Bonus Credits",
+      "start": 7141,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 99,
+      "default": 0
+    },
+    "09": {
+      "label": "Minimum Units",
+      "start": 7143,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 99,
+      "default": 0
+    },
+    "10": {
+      "label": "Coin Door Type",
+      "start": 7146,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "Custom",
+        "25-$1.00-25",
+        "25-25-25",
+        "0.20 Token",
+        "0.33 Token",
+        "1-2-5 DM",
+        "1-5-10 F",
+        "5-10-10 F",
+        "1-5-10-20F",
+        "5-10 Sch.",
+        "Australia",
+        "L1.00-50-20",
+        "1-2-5 F",
+        "1-1-1 F",
+        "Belgium",
+        "Belg. Bonus",
+        "1-2.5 HFL.",
+        "Neth. Bonus",
+        "1 Guilder",
+        "1-5-10 KR.",
+        "5-5-5 KR.",
+        "10-5-1 KR.",
+        "500 Lire",
+        "100-500 P.",
+        "25-500 P.",
+        "100 Yen",
+        "Antilles",
+        "Chile",
+        "1-5-10-20K.",
+        "1-5 MKA.",
+        "N.Z. $1-$2",
+        "N.Z. $2-$1",
+        "5-10 KR.",
+        "10c-10c",
+        "10-20-50 D",
+        "10-20 Fl.",
+        "20-50 Fl.",
+        "0.25-$1.00",
+        "Can.$ Bonus",
+        "Generic"
+      ]
+    },
+    "11": {
+      "_notes": "The value is a system message number: the currency name the menus show.",
+      "label": "Collection Text",
+      "start": 7147,
+      "length": 2,
+      "encoding": "int",
+      "min": 32979,
+      "max": 32994,
+      "default": 32979,
+      "special_values": {
+        "32979": "$ %Iy.%zr2a",
+        "32980": "%Iy DM",
+        "32981": "%Iy F",
+        "32982": "%Iy Sch.",
+        "32983": "L %Iy.%zr2a",
+        "32984": "%Iy.%zl1a HFL.",
+        "32985": "%Iy.%zr2a G",
+        "32986": "%Iy KR.",
+        "32987": "%Iy L",
+        "32988": "%Iy P",
+        "32989": "%Iy Y",
+        "32990": "%Iy Tok.",
+        "32991": "%Iy MKA.",
+        "32992": "%Iy D",
+        "32993": "%Iy Fl.",
+        "32994": "%Iy"
+      }
+    },
+    "12": {
+      "label": "Left Slot Value",
+      "start": 7149,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 65535,
+      "default": 25
+    },
+    "13": {
+      "label": "Centr Slot Value",
+      "start": 7151,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 65535,
+      "default": 100
+    },
+    "14": {
+      "label": "Right Slot Value",
+      "start": 7153,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 65535,
+      "default": 25
+    },
+    "15": {
+      "label": "4th Slot Value",
+      "start": 7155,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 65535,
+      "default": 100
+    },
+    "16": {
+      "label": "Maximum Credits",
+      "start": 7157,
+      "length": 2,
+      "encoding": "int",
+      "min": 5,
+      "max": 99,
+      "default": 10
+    },
+    "17": {
+      "label": "Free Play",
+      "start": 7160,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "18": {
+      "label": "Hide Coin Audits",
+      "start": 7162,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes",
+        "Hide Names"
+      ]
+    },
+    "19": {
+      "label": "1-Coin Buy-In",
+      "start": 7164,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "20": {
+      "_notes": "Money, in hundredths of the currency unit (25 = 0.25); the menu shows it as currency.",
+      "label": "Base Coin Size",
+      "start": 7165,
+      "length": 2,
+      "encoding": "int",
+      "min": 1,
+      "max": 65535,
+      "default": 25
+    },
+    "21": {
+      "_notes": "The menu shows it as a currency amount (display routine format %IY).",
+      "label": "Coin Meter Units",
+      "start": 7167,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 65535,
+      "default": 0,
+      "special_values": {
+        "0": "Off"
+      }
+    },
+    "22": {
+      "label": "Dollar Bill Slot",
+      "start": 7170,
+      "encoding": "enum",
+      "default": 2,
+      "values": [
+        "None",
+        "Left",
+        "Center",
+        "Right",
+        "Fourth"
+      ]
+    },
+    "23": {
+      "label": "Min. Coin Msec.",
+      "start": 7171,
+      "length": 2,
+      "encoding": "int",
+      "min": 10,
+      "max": 60,
+      "default": 20,
+      "multiple_of": 2
+    },
+    "24": {
+      "label": "Slamtilt Penalty",
+      "start": 7174,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "25": {
+      "label": "Allow Hundredths",
+      "start": 7176,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "26": {
+      "label": "Credit Fraction",
+      "start": 7177,
+      "length": 2,
+      "encoding": "int",
+      "min": 2,
+      "max": 14,
+      "default": 2,
+      "multiple_of": 2,
+      "special_values": {
+        "2": "1/2",
+        "4": "1/4",
+        "6": "1/6",
+        "8": "1/8",
+        "10": "1/10",
+        "12": "1/12",
+        "14": "1/14"
+      }
+    },
+    "27": {
+      "_notes": "An action (ENTER opens the pricing editor), not a setting: the ROM range is 0 to 0.",
+      "label": "Pricing Editor",
+      "start": 7180,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Push Enter"
+      ]
+    },
+    "28": {
+      "_notes": "Money, in hundredths of the currency unit (25 = 0.25); the menu shows it as currency.",
+      "label": "L. Slot Cred. Val.",
+      "start": 7181,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 65535,
+      "default": 25
+    },
+    "29": {
+      "_notes": "Money, in hundredths of the currency unit (25 = 0.25); the menu shows it as currency.",
+      "label": "C. Slot Cred. Val.",
+      "start": 7183,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 65535,
+      "default": 100
+    },
+    "30": {
+      "_notes": "Money, in hundredths of the currency unit (25 = 0.25); the menu shows it as currency.",
+      "label": "R. Slot Cred. Val.",
+      "start": 7185,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 65535,
+      "default": 25
+    },
+    "31": {
+      "_notes": "Money, in hundredths of the currency unit (25 = 0.25); the menu shows it as currency.",
+      "label": "4th Slot Crd. Val.",
+      "start": 7187,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 65535,
+      "default": 100
+    }
+  },
+  "A.4 H.S.T.D. Adjustments": {
+    "01": {
+      "label": "Highest Scores",
+      "start": 7100,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "Off",
+        "On"
+      ]
+    },
+    "02": {
+      "label": "H.S.T.D. Award",
+      "start": 7102,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Credit",
+        "Ticket"
+      ]
+    },
+    "03": {
+      "label": "Champion H.S.T.D",
+      "start": 7104,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "Off",
+        "On"
+      ]
+    },
+    "04": {
+      "label": "Champion Credits",
+      "start": 7105,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 10,
+      "default": 2
+    },
+    "05": {
+      "label": "H.S.T.D. 1 Credits",
+      "start": 7107,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 10,
+      "default": 1
+    },
+    "06": {
+      "label": "H.S.T.D. 2 Credits",
+      "start": 7109,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 10,
+      "default": 1
+    },
+    "07": {
+      "label": "H.S.T.D. 3 Credits",
+      "start": 7111,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 10,
+      "default": 1
+    },
+    "08": {
+      "label": "H.S.T.D. 4 Credits",
+      "start": 7113,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 10,
+      "default": 1
+    },
+    "09": {
+      "label": "H.S. Reset Every",
+      "start": 7115,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 20000,
+      "default": 3000,
+      "multiple_of": 250,
+      "special_values": {
+        "0": "Off"
+      }
+    },
+    "10": {
+      "label": "Backup Champion",
+      "start": 7117,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 95,
+      "default": 75,
+      "scale": 100000000
+    },
+    "11": {
+      "label": "Backup HSTD 1",
+      "start": 7119,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 95,
+      "default": 70,
+      "scale": 100000000
+    },
+    "12": {
+      "label": "Backup HSTD 2",
+      "start": 7121,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 95,
+      "default": 65,
+      "scale": 100000000
+    },
+    "13": {
+      "label": "Backup HSTD 3",
+      "start": 7123,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 95,
+      "default": 60,
+      "scale": 100000000
+    },
+    "14": {
+      "label": "Backup HSTD 4",
+      "start": 7125,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 95,
+      "default": 55,
+      "scale": 100000000
+    },
+    "15": {
+      "_notes": "Game table row 34 (A.2 row numbering); the menu lists the game's champion items after the system's H.S.T.D. items. Number not seen on screen.",
+      "label": "Backup Buy-In 1",
+      "start": 7275,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 95,
+      "default": 50,
+      "scale": 100000000
+    },
+    "16": {
+      "_notes": "Game table row 35 (A.2 row numbering); the menu lists the game's champion items after the system's H.S.T.D. items. Number not seen on screen.",
+      "label": "Backup Buy-In 2",
+      "start": 7277,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 95,
+      "default": 45,
+      "scale": 100000000
+    },
+    "17": {
+      "_notes": "Game table row 36 (A.2 row numbering); the menu lists the game's champion items after the system's H.S.T.D. items. Number not seen on screen.",
+      "label": "Backup Buy-In 3",
+      "start": 7279,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 95,
+      "default": 40,
+      "scale": 100000000
+    },
+    "18": {
+      "_notes": "Game table row 37 (A.2 row numbering); the menu lists the game's champion items after the system's H.S.T.D. items. Number not seen on screen.",
+      "label": "Backup Buy-In 4",
+      "start": 7281,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 0,
+      "max": 95,
+      "default": 35,
+      "scale": 100000000
+    },
+    "19": {
+      "_notes": "Game table row 38 (A.2 row numbering); the menu lists the game's champion items after the system's H.S.T.D. items. Number not seen on screen.",
+      "label": "Alien Champion",
+      "start": 7283,
+      "length": 2,
+      "encoding": "bcd",
+      "min": 5,
+      "max": 50,
+      "default": 20
+    },
+    "20": {
+      "_notes": "Game table row 39 (A.2 row numbering); the menu lists the game's champion items after the system's H.S.T.D. items. Number not seen on screen.",
+      "label": "Alien Credits",
+      "start": 7285,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 3,
+      "default": 0
+    },
+    "21": {
+      "_notes": [
+        "Game table row 40 (A.2 row numbering); the menu lists the game's champion items after the system's H.S.T.D. items. Number not seen on screen.",
+        "The ROM range is 0 to 0: a placeholder the game does not let the operator change."
+      ],
+      "label": "Backup R. Univ.",
+      "start": 7287,
+      "length": 2,
+      "encoding": "int",
+      "min": 0,
+      "max": 0,
+      "default": 0
+    }
+  },
+  "A.5 Printer Adjustments": {
+    "01": {
+      "label": "Column Width",
+      "start": 7189,
+      "length": 2,
+      "encoding": "int",
+      "min": 21,
+      "max": 80,
+      "default": 80
+    },
+    "02": {
+      "label": "Lines Per Page",
+      "start": 7191,
+      "length": 2,
+      "encoding": "int",
+      "min": 15,
+      "max": 120,
+      "default": 66,
+      "special_values": {
+        "15": "Off"
+      }
+    },
+    "03": {
+      "label": "Pause Every Page",
+      "start": 7194,
+      "encoding": "enum",
+      "default": 1,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "04": {
+      "label": "Printer Type",
+      "start": 7196,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Parallel",
+        "Serial",
+        "ADP",
+        "Mini Druck.",
+        "NSM",
+        "Mas 3000"
+      ]
+    },
+    "05": {
+      "label": "Serial Baud Rate",
+      "start": 7198,
+      "encoding": "enum",
+      "default": 5,
+      "values": [
+        "300",
+        "600",
+        "1200",
+        "2400",
+        "4800",
+        "9600"
+      ]
+    },
+    "06": {
+      "label": "Serial DTR",
+      "start": 7200,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Ignore",
+        "Normal",
+        "Inverted"
+      ]
+    },
+    "07": {
+      "label": "NSM Stub Only",
+      "start": 7202,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "No",
+        "Yes"
+      ]
+    },
+    "08": {
+      "label": "Auto Printout",
+      "start": 7204,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Off",
+        "Main Auds.",
+        "Earnings",
+        "Std. Audits",
+        "Features",
+        "Histograms",
+        "Timestamps",
+        "Nova Auds.",
+        "All Data"
+      ]
+    },
+    "09": {
+      "label": "Auto Line Fill",
+      "start": 7206,
+      "encoding": "enum",
+      "default": 0,
+      "values": [
+        "Off",
+        "Fill Lines",
+        "Fill, No CR."
+      ]
+    }
+  }
+}

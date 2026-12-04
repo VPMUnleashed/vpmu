@@ -1,0 +1,153 @@
+# Chicago Gaming subsystem
+
+Runs ARM Linux pinball programs in PinMAME as they are: dynarmic recompiles the ARM code, and
+Linux is emulated at the system-call level. Each game uses its own libraries from the ROM set.
+
+- Chicago Gaming's Pulp Fiction (2020): Play Mechanix's `pin`, an ARMv7 program (glibc 2.15) on a
+  BeagleBone Black. Driver `src/wpc/cgcpf.c`.
+- Chicago Gaming's Cactus Canyon remake (2021): `pin`, CGC's own engine (Z5), an ARMv7 program
+  (glibc 2.13) on a BeagleBone Black. Driver `src/wpc/cgccc.c`.
+- Chicago Gaming's WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): `emumm`, a WPC-95
+  emulator that runs the stock Williams ROM, an ARMv7 program on the same BeagleBone. Driver
+  `src/wpc/cgcwpc.c`.
+- Pedretti's FunHouse 2.0 / Rudy's Nightmare (2022), a kit for Williams' FunHouse: `pinterface`, an
+  ARMv8-A AArch32 position-independent program (glibc 2.35) on a Raspberry Pi 4, with a FAST
+  board and a PinSound XL. Driver `src/wpc/cgcfh2.c`, in the Williams FunHouse's numbers.
+
+| File | What it is |
+| --- | --- |
+| `cgc_memory` | the guest's 4 GB address space, with large read-only files mapped lazily |
+| `cgc_cpu` | the CPU on dynarmic, ARMv7-A or ARMv8-A AArch32; the GPIO pages are memory-mapped I/O |
+| `cgc_linux` | the process, its threads, signals, futexes, files and mmap, at the system-call level |
+| `cgc_vfs` | the filesystem the game sees: the set's files, with a written layer above them |
+| `cgc_set` | the ROM set, a folder or a stored zip, read on demand |
+| `cgc_devices` | the BeagleBone's devices: the PRU and its mailbox to the controller board, the FRAM, GPIO, `/dev/dsp`, DRM, the RTC; a title's own devices plug in (`cgc_title_devices`) |
+| `cgc_cc` | Cactus Canyon's cape as its program drives it through `/dev/mem`: McSPI0 to the controller board's PIC and the FRAM, the cabinet's GPIO bus |
+| `cgc_fh2` | FunHouse 2.0's devices: the FAST board on `/dev/ttyACM0`, the emulation and expansion lines, the PinSound daemon on 127.0.0.1:2222 |
+| `cgc_hle` | functions the host provides: a small ARM library built at start whose stubs trap to host code (the pattern of Spike 2's HLE) |
+| `cgc_fh2_video` | FunHouse 2.0's two LCD panels: its SDL2 renderer calls, through `cgc_hle`, composited on the host |
+| `cgc_fh2_sound`, `cgc_fh2_ogg` | FunHouse 2.0's PinSound XL board: the cues the game names, from the set's sound pack (Ogg Vorbis through the tree's stb_vorbis), with the pack's gains and ducking |
+| `cgc_pinmame`, `cgc_public.h` | the C contract with the drivers, PinMAME's half (`src/wpc/cgc.c` is the CPU interface they share) |
+| `cgc_lptest` | a test tool: runs a set through libpinmame without VPX |
+| `cgc_fh2_test` | a test of FunHouse 2.0's FAST board model on the game's own driver lines (builds on its own, see its header) |
+| `PF_LAMPS.md` | Pulp Fiction's lamps: PinMAME's numbers against the manual's lamp IDs, and how fades reach a table |
+| `PF_DISPLAYS.md` | Pulp Fiction's displays: what the game sends, its effects, and what PinMAME shows |
+| `CC_Z5.md` | Cactus Canyon: the Z5 engine's start-up, the cape's protocols, the switch map, the Saloon |
+
+`src/wpc/cgcpf.c` is Pulp Fiction's driver: switches, solenoids, lamps, the displays, sound and the
+FRAM as NVRAM. Its header comment lists PinMAME's numbering of switches, solenoids, lamps and the
+briefcase mech. `src/wpc/cgccc.c` is Cactus Canyon's (`ccr_115`): switches, coils, flashers,
+motors and lamps in the Williams game's numbers (its header comment lists them), the GI from its
+RGB zones, its other outputs as extra lamps and mechs, the colour DMD, sound and the FRAM.
+`src/wpc/cgcfh2.c` is FunHouse 2.0's: switches, solenoids, lamps and GI, the two LCD panels as
+video displays, the PinSound board's sound, and the EEPROM files as NVRAM; its header comment
+lists PinMAME's numbering. `src/wpc/cgc.c` is the CPU interface they share.
+
+## Building
+
+The subsystem is off by default. It needs dynarmic, with its bundled externals, and Boost's
+headers, and it needs a 64-bit build:
+
+    -DPINMAME_CGC=ON -DCGC_DYNARMIC_DIR=<dynarmic> -DBoost_INCLUDE_DIR=<boost>
+
+`cmake/cgc.cmake` does the rest, for both libpinmame and PinMAME.exe.
+
+## The ROM set
+
+`scripts/cgc/make_pf_romset.py` builds the set from an extracted copy of the machine's root
+filesystem:
+
+    make_pf_romset.py <rootfs> <roms folder> [--set pulpf_102] [--block <file>] [--zip]
+
+The set is the folder `pulpf_102/`, or `pulpf_102.zip` with `--zip`. The zip must be stored, not
+compressed, and PinMAME uses the folder if both are there. Each file sits under `root/` at its
+path on the BeagleBone. The small files (the program, its PRU firmware, the libraries) load as
+PinMAME ROMs. The sound banks are mapped from the set when the game reads them.
+
+Cactus Canyon's set is built the same way by `scripts/cgc/make_cc_romset.py` (the folder `ccr_115/`
+or `ccr_115.zip`); `CC_Z5.md` has the details and a test run.
+
+FunHouse 2.0's set, `fh2_11`, comes straight from Pedretti's public downloads, with nothing else:
+`scripts/cgc/make_fh2_romset.py` reads the factory SD card image (its ext4 root filesystem) and
+the 1.0 and 1.1 game packages:
+
+    make_fh2_romset.py sdcard10.zip pinball-fh2-10.code pinball-fh2-1010_1.code <roms folder> [--zip]
+
+The set (about 440 MB) holds the libraries the game loads, the game at `/opt` as the machine
+installs it, and the sound pack at `/mnt`. The program and its dynamic linker are the ROMs; the
+builder checks them against the driver's.
+
+## Visual Pinball
+
+A table loads `scripts/cgc/cgc.vbs`, from VPX's scripts folder, as its system script:
+
+    Const cGameName = "pulpf_102"
+    LoadVPMALT "", "cgc.vbs", 3.61
+
+Cactus Canyon's `ccr_115` keeps the Williams game's numbers and `WPC.VBS`
+(`LoadVPMALT "", "WPC.VBS", 3.60`); `CC_Z5.md` has what a `cc_13` table needs.
+
+The script's header lists the switches, solenoids, lamps and the briefcase mech; `PF_LAMPS.md` has
+each lamp's manual ID, and `PF_DISPLAYS.md` what the game sends to the displays and what they show. Without `UseVPMModSol = 2` or `Controller.SolMask(2) = 2` the lamps' fades are
+lost. VPX's PinMAME plugin loads `plugins/pinmame/pinmame64.dll`, which has to be a build with
+`-DPINMAME_CGC=ON`. The set goes in the `roms` folder of the plugin's PinMAME path.
+
+## The test tool
+
+    cgc_lptest <pinmame64.dll> <vpm path> pulpf_102 --seconds 70 --coins 0
+        --press 45:72:80 --press 45.6:72:80 --start 65 --start-at 50 --alpha
+
+It is Windows-only and builds on its own:
+`g++ -std=c++20 -O2 -static -I src/libpinmame src/cgc/cgc_lptest.cpp -o cgc_lptest.exe`. The run
+above drops two coins and presses START. It prints the displays as they change and reports the
+coils, lamps and sound. `--lamps` prints each lamp change, `--gi` each GI string's, `--wav <file>`
+writes the sound as a 16-bit WAV file, and `CGC_LOG=1` sends the subsystem's whole log to stderr.
+
+`CC_GAMELOG=<level>` does the same for Cactus Canyon's `/tmp/z5.log` (`z5: ` lines).
+
+`PF_GAMELOG=<level>` puts the game's own logs on stderr as it writes them: `z4: ` lines from
+`/tmp/z4.log`, `score: ` lines from `/tmp/score.log`. The level goes to the program as its first
+argument, which the machine never passes; `PF_GAMELOG=default` leaves it out. At the machine's
+level the log has a power-up audit dump, every audit by name with its count. Level 5 adds each
+routine the program defines and starts, its playfield logic (ball serves, drop target resets, mode
+changes) and every FRAM write, about 650 lines in the first minute. The score log has every score
+with its type and mode.
+
+To play a ball, close the trough's switches and let the trough's coil serve it:
+
+    --press 0.5:2:9999999 --press 0.5:3:9999999 --press 0.5:4:9999999 --press 0.5:5:9999999
+    --on 12:-5:150 --on 12:33:400 --on 12:-33:2500
+
+`--on <coil>:<switch>:<ms>` sets a switch each time a coil turns on, ms later: closed, or opened if
+the switch is negative. Here the trough's kick (coil 12) empties trough switch 5, fills the shooter
+lane (33) and plunges after 2.5 s. `--press <s>:5:9999999` drains the ball, and `--on 12:5:20000`
+drains each ball 20 s after it is served, which plays a whole game.
+
+## The memory map
+
+`scripts/cgc/pf_memmap.py` writes Pulp Fiction's memory map and its platform file, in the format of
+pinmame-nvram-maps, which VPX's PinMAME plugin loads from its `memmaps` folder:
+
+    pf_memmap.py -o pulpf_102.map.json --platform chicago-gaming-pulp-fiction.json
+
+The map has the game state (the program's own state: starting, attract, game, service menu, ball
+search; game over, players, player up, ball, credits, the four scores), the high scores and mode
+champions with their initials, every setting of the System, Game, HSTD and Coil Strength menus, and
+the earnings, standard and feature audits. The settings come from the program's own adjustment
+table (0x9DFA4: default, range, step, scale, display type and value list of each), so list-type
+settings carry their value texts, scores their scale and times their units.
+
+The game program runs in the subsystem's memory, not as PinMAME's CPU 0, so libpinmame reads it
+through the driver (`core_readMemoryHook`, `pf_pinmame_read_memory`), from any thread. The program
+has no symbol table: the addresses are those of `pin` 1.02, found by reading its memory while it
+played. The ball, the player up and that player's score are in a block the program allocates for
+each game, not at a fixed address, so the driver answers those at 0x1000-0x101f
+(`src/cgc/cgc_pinmame.cpp` has the layout). Everything else is at the program's own addresses.
+
+To check a map, the test tool is the plugin host:
+
+    cgc_lptest <pinmame64.dll> <vpm path> pulpf_102 --seconds 270 --coins 0 ...
+        --memmap chicago-gaming-pulp-fiction.json pulpf_102.map.json
+
+It prints each state as it changes. `--read-memory <address>:<bytes>` prints bytes of the game's
+memory as they change, and `--dump-memory <s>:<address>:<bytes>:<file>` writes a range to a file.

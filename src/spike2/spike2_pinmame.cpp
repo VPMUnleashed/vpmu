@@ -1,0 +1,493 @@
+// license:BSD-3-Clause
+
+// PinMAME Spike 2 subsystem - the PinMAME-facing side of the machine
+//
+// src/wpc/spike2.c is compiled as part of PinMAME and knows nothing about the subsystem's C++
+// types; the functions below (spike2_public.h) are the whole contract between them. The machine's
+// small files arrive as PinMAME ROM regions, which spike2.c passes in; the rest it maps from the
+// ROM set itself (spike2_set), whose path spike2.c finds on PinMAME's ROM path.
+
+#include "spike2_public.h"
+#include "spike2_cpu.h"
+#include "spike2_linux.h"
+#include "spike2_memory.h"
+#include "spike2_set.h"
+
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <dlfcn.h>
+#endif
+
+namespace {
+
+struct machine
+{
+	spike2_set set; // first: its mappings outlive the machine that reads them
+	spike2_memory memory;
+	spike2_cpu cpu{ memory };
+	spike2_linux os{ cpu, memory };
+	std::vector<uint8_t> lcd = std::vector<uint8_t>(size_t(SPIKE2_LCD_WIDTH) * SPIKE2_LCD_HEIGHT * 4, 0);
+	unsigned lcd_frames = 0;
+	std::vector<uint8_t> mini = std::vector<uint8_t>(size_t(SPIKE2_MINI_WIDTH) * SPIKE2_MINI_HEIGHT * 4, 0);
+	unsigned mini_frames = 0;
+};
+
+std::unique_ptr<machine> g_machine;
+std::mutex g_machine_lock; // the machine coming and going (start, stop) against spike2_pinmame_read_memory() on another thread
+bool g_log_all = false;
+
+void copy_text(const std::string &s, char *dst, unsigned size)
+{
+	if (!dst || !size) return;
+	std::snprintf(dst, size, "%s", s.c_str());
+}
+
+// Where ANGLE's libEGL and libGLESv2 are: SPIKE2_ANGLE, else beside this library
+std::string angle_directory()
+{
+	if (const char *dir = std::getenv("SPIKE2_ANGLE")) if (*dir) return dir;
+#ifdef _WIN32
+	HMODULE self = nullptr;
+	wchar_t path[MAX_PATH];
+	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		reinterpret_cast<LPCWSTR>(&angle_directory), &self) && GetModuleFileNameW(self, path, MAX_PATH)) {
+		std::wstring w(path);
+		const size_t cut = w.find_last_of(L"\\/");
+		if (cut != std::wstring::npos) w.resize(cut);
+		char narrow[MAX_PATH * 3];
+		if (WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, narrow, sizeof(narrow), nullptr, nullptr) > 0) return narrow;
+	}
+#else
+	Dl_info info;
+	if (dladdr(reinterpret_cast<void *>(&angle_directory), &info) && info.dli_fname) {
+		std::string path(info.dli_fname);
+		const size_t cut = path.find_last_of('/');
+		if (cut != std::string::npos) return path.substr(0, cut);
+	}
+#endif
+	return std::string();
+}
+
+spike2_devices *devices() { return g_machine ? &g_machine->os.devices() : nullptr; }
+uint64_t now_ns() { return g_machine ? g_machine->os.now_ns() : 0; }
+
+} // anonymous namespace
+
+extern "C" {
+
+static void (*g_log_sink)(const char *line);
+static unsigned g_lcd_width = SPIKE2_LCD_WIDTH, g_lcd_height = SPIKE2_LCD_HEIGHT;
+static unsigned g_mini_width = SPIKE2_MINI_WIDTH, g_mini_height = SPIKE2_MINI_HEIGHT;
+static std::string g_model; // the cabinet record's model when the NVRAM has none
+static std::vector<std::pair<std::string, uint16_t>> g_coil_numbers; // for a program with no table of them
+
+void spike2_pinmame_set_model(const char *code)
+{
+	g_model = code ? code : "";
+}
+
+void spike2_pinmame_set_coil_numbers(const spike2_coil_number *numbers, unsigned count)
+{
+	g_coil_numbers.clear();
+	for (unsigned i = 0; numbers && i < count; i++)
+		if (numbers[i].name && numbers[i].number > 0 && numbers[i].number < 0x10000) g_coil_numbers.emplace_back(numbers[i].name, uint16_t(numbers[i].number));
+}
+
+void spike2_pinmame_set_lcd(unsigned width, unsigned height)
+{
+	if (width && height && width <= SPIKE2_LCD_WIDTH && height <= SPIKE2_LCD_HEIGHT) {
+		g_lcd_width = width;
+		g_lcd_height = height;
+	}
+}
+
+void spike2_pinmame_set_mini(unsigned width, unsigned height)
+{
+	const bool fits = width && height && width <= SPIKE2_PROJECTOR_WIDTH && height <= SPIKE2_PROJECTOR_HEIGHT;
+	g_mini_width = fits ? width : SPIKE2_MINI_WIDTH;
+	g_mini_height = fits ? height : SPIKE2_MINI_HEIGHT;
+}
+
+void spike2_pinmame_set_log(void (*sink)(const char *line))
+{
+	g_log_sink = sink;
+}
+
+int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *files, unsigned count, const char *set,
+                         const unsigned char *nvram, unsigned nvram_size, char *error, unsigned error_size)
+{
+	{
+		const std::lock_guard<std::mutex> lock(g_machine_lock);
+		g_machine.reset();
+	}
+	g_log_all = std::getenv("SPIKE2_LOG") != nullptr; // SPIKE2_LOG=1: the subsystem's whole log on stderr
+	auto m = std::make_unique<machine>();
+	if (!m->memory.ok()) { copy_text("the host would not reserve the guest's 4 GB address space", error, error_size); return 0; }
+
+	spike2_linux::config cfg;
+	const std::string folder = game ? game : "", dir = "/games/" + folder;
+	std::set<std::string> loaded; // the ROMs' guest paths: the set does not give them again
+	for (unsigned i = 0; i < count; i++)
+		if (files[i].name && files[i].data) {
+			cfg.files.push_back({ files[i].path && *files[i].path ? std::string(files[i].path) : dir + "/" + files[i].name,
+				files[i].data, size_t(files[i].size) });
+			loaded.insert(cfg.files.back().path);
+		}
+	// the rest from the set, mapped: read when the game reads it
+	if (set && *set) {
+		std::string reason;
+		if (!m->set.open(set, reason)) { copy_text(reason, error, error_size); return 0; }
+		for (const spike2_set::entry &e : m->set.entries()) {
+			const std::string path = spike2_set::guest_path(e.name, folder);
+			if (!loaded.count(path)) cfg.files.push_back({ path, e.data, e.size, e.resolve });
+		}
+	}
+	cfg.executable = dir + "/game";
+	cfg.environment = { "HOME=/home/root", "PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin", "TERM=linux", "SHELL=/bin/sh", "USER=root" };
+	cfg.clock_hz = SPIKE2_CPU_HZ;
+	cfg.fitted_boards = boards;
+	cfg.cabinet_model = g_model;
+	cfg.coil_numbers = g_coil_numbers;
+	// SPIKE2_HOOKS=1d0ca4,1d0d20 (hex): each call of those functions of the game in the log (with
+	// SPIKE2_LOG=1), r0-r3 and its likely callers - spike2boot's --hook, for bring-up
+	if (const char *v = std::getenv("SPIKE2_HOOKS"))
+		for (const char *p = v; *p;) {
+			char *end = nullptr;
+			const unsigned long at = std::strtoul(p, &end, 16);
+			if (end == p) break;
+			cfg.hooks.push_back(uint32_t(at));
+			p = *end ? end + 1 : end;
+		}
+	// SPIKE2_DATE=YYYY-MM-DD[THH:MM[:SS]] (UTC): the guest's clock starts there, not at the host's -
+	// spike2boot's --date, for tests (lptest) only
+	if (const char *v = std::getenv("SPIKE2_DATE"))
+		if (*v && !spike2_linux::parse_utc(v, cfg.wall_start_ns)) std::fprintf(stderr, "[spike2] SPIKE2_DATE wants YYYY-MM-DD[THH:MM[:SS]], not '%s': the host's clock\n", v);
+	if (nvram && nvram_size) cfg.nvram.assign(nvram, nvram + nvram_size);
+	cfg.log = [](const std::string &line) {
+		// a stop is worth seeing in any build, and so is the video decoder (or why there is none); the rest only when asked for
+		const bool video = line.rfind("video:", 0) == 0;
+		const bool stop = line.rfind("stop:", 0) == 0 || line.rfind("nvram:", 0) == 0 || line.rfind("gl:", 0) == 0 || video;
+		if (g_log_all || stop) std::fprintf(stderr, "[spike2] %s\n", line.c_str());
+		// PinMAME's log also gets how the machine came up
+		const bool start = line.rfind("start:", 0) == 0 || line.rfind("devices: tables", 0) == 0 || line.rfind("node bus: boards", 0) == 0 || video;
+		if (g_log_sink && (g_log_all || stop || start)) g_log_sink(line.c_str());
+	};
+	// the LCD: every frame the game shows, kept for the driver
+	machine *raw = m.get();
+	raw->lcd.assign(size_t(g_lcd_width) * g_lcd_height * 4, 0);
+	cfg.display.width = g_lcd_width;
+	cfg.display.height = g_lcd_height;
+	cfg.display.gl_dir = angle_directory();
+	cfg.display.want_frame = [](uint64_t, uint64_t) { return true; };
+	cfg.display.on_frame = [raw](const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t, uint64_t) {
+		if (w != g_lcd_width || h != g_lcd_height) return;
+		std::memcpy(raw->lcd.data(), rgba, raw->lcd.size());
+		if (!raw->lcd_frames++ && g_log_sink) g_log_sink("lcd: the game's first picture");
+	};
+	raw->mini.assign(size_t(g_mini_width) * g_mini_height * 4, 0);
+	cfg.display.second_width = g_mini_width;
+	cfg.display.second_height = g_mini_height;
+	cfg.display.on_second_frame = [raw](const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t, uint64_t) {
+		if (w != g_mini_width || h != g_mini_height) return;
+		std::memcpy(raw->mini.data(), rgba, raw->mini.size());
+		if (!raw->mini_frames++ && g_log_sink) g_log_sink("lcd: the game's first picture on its other display");
+	};
+	{
+		const std::lock_guard<std::mutex> lock(g_machine_lock);
+		g_machine = std::move(m);
+	}
+	std::string reason;
+	if (!g_machine->os.start(cfg, reason)) {
+		if (g_log_sink) g_log_sink(("the game program does not start: " + reason).c_str());
+		copy_text(reason, error, error_size);
+		const std::lock_guard<std::mutex> lock(g_machine_lock);
+		g_machine.reset();
+		return 0;
+	}
+	return 1;
+}
+
+void spike2_pinmame_stop(void)
+{
+	const std::lock_guard<std::mutex> lock(g_machine_lock);
+	g_machine.reset();
+}
+
+int spike2_pinmame_running(char *reason, unsigned reason_size)
+{
+	if (!g_machine) { copy_text("not started", reason, reason_size); return 0; }
+	if (g_machine->os.state() == spike2_linux::status::running) return 1;
+	copy_text(g_machine->os.stop_reason(), reason, reason_size);
+	return 0;
+}
+
+int spike2_pinmame_run(int cycles)
+{
+	if (g_machine && cycles > 0 && g_machine->os.state() == spike2_linux::status::running)
+		g_machine->os.run(cycles);
+	return cycles;
+}
+
+unsigned spike2_pinmame_read_memory(unsigned address, unsigned char *buffer, unsigned size)
+{
+	const std::lock_guard<std::mutex> lock(g_machine_lock);
+	return buffer && size && g_machine && g_machine->memory.read_shared(address, buffer, size) ? size : 0;
+}
+
+unsigned spike2_pinmame_nvram(unsigned char *dst, unsigned capacity)
+{
+	if (!g_machine) return 0;
+	const std::vector<uint8_t> block = g_machine->os.nvram();
+	if (dst && block.size() <= capacity) std::memcpy(dst, block.data(), block.size());
+	return unsigned(block.size());
+}
+
+int spike2_pinmame_power_down(unsigned max_ms)
+{
+	if (!g_machine || g_machine->os.state() != spike2_linux::status::running) return 0;
+	return g_machine->os.power_down(uint64_t(max_ms) * 1000000ull, SPIKE2_CPU_HZ / 1000) ? 1 : 0;
+}
+
+int spike2_pinmame_switch(unsigned index, int *number, int *closed_at_rest, const char **name)
+{
+	const spike2_devices *d = devices();
+	if (!d || index >= d->switches().size()) return 0;
+	const auto &s = d->switches()[index];
+	if (number) *number = s.number;
+	if (closed_at_rest) *closed_at_rest = d->switch_closed(s.node, s.position);
+	if (name) *name = s.name.c_str();
+	return 1;
+}
+
+int spike2_pinmame_find_switch(const char *name)
+{
+	const spike2_devices *d = devices();
+	const spike2_devices::switch_info *s = d && name ? d->find_switch(name) : nullptr;
+	return s ? s->number : -1;
+}
+
+void spike2_pinmame_set_switch(int number, int closed)
+{
+	spike2_devices *d = devices();
+	if (!d) return;
+	for (const auto &s : d->switches())
+		if (s.number == number && d->switch_closed(s.node, s.position) != (closed != 0))
+			d->set_switch(s.node, s.position, closed != 0, now_ns());
+}
+
+int spike2_pinmame_coil(unsigned index, int *number, const char **name)
+{
+	const spike2_devices *d = devices();
+	if (!d || index >= d->coils().size()) return 0;
+	if (number) *number = d->coils()[index].number;
+	if (name) *name = d->coils()[index].name.c_str();
+	return 1;
+}
+
+unsigned spike2_pinmame_coil_level(int number)
+{
+	const spike2_devices *d = devices();
+	if (!d) return 0;
+	for (const auto &c : d->coils())
+		if (c.number == number) return d->coil_level(c.node, c.position, now_ns());
+	return 0;
+}
+
+int spike2_pinmame_coil_reflex_armed(int number)
+{
+	const spike2_devices *d = devices();
+	if (!d) return 0;
+	for (const auto &c : d->coils())
+		if (c.number == number) return d->coil_reflex_armed(c.node, c.position) ? 1 : 0;
+	return 0;
+}
+
+unsigned spike2_pinmame_led_count(void)
+{
+	const spike2_devices *d = devices();
+	return d ? unsigned(d->leds().size()) : 0;
+}
+
+int spike2_pinmame_led(unsigned index, int *number, int *kind, const char **name)
+{
+	const spike2_devices *d = devices();
+	if (!d || index >= d->leds().size()) return 0;
+	const auto &led = d->leds()[index];
+	if (number) *number = led.number;
+	if (kind) *kind = led.kind;
+	if (name) *name = led.name.c_str();
+	return 1;
+}
+
+int spike2_pinmame_led_fitted(unsigned index)
+{
+	const spike2_devices *d = devices();
+	if (!d || index >= d->leds().size()) return 0;
+	return d->board_answers(d->leds()[index].node) ? 1 : 0;
+}
+
+unsigned spike2_pinmame_led_level(unsigned index)
+{
+	const spike2_devices *d = devices();
+	if (!d || index >= d->leds().size()) return 0;
+	return d->led_level(d->leds()[index].node, d->leds()[index].position, now_ns());
+}
+
+int spike2_pinmame_motor(unsigned index, int *position, int *moving)
+{
+	const spike2_devices *d = devices();
+	int16_t p = 0;
+	bool m = false;
+	if (!d || !d->motor_at(index, p, m, now_ns())) return 0;
+	if (position) *position = p;
+	if (moving) *moving = m;
+	return 1;
+}
+
+void spike2_pinmame_counters(char *dst, unsigned size)
+{
+	if (!dst || !size) return;
+	std::string s;
+#ifdef _WIN32
+	PROCESS_MEMORY_COUNTERS_EX pmc{};
+	if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&pmc), sizeof(pmc)))
+		s = "process memory " + std::to_string(pmc.PrivateUsage >> 20) + " MB; ";
+#endif
+	if (g_machine)
+		s += "guest threads " + std::to_string(g_machine->os.thread_count()) + " of " + std::to_string(g_machine->os.thread_total()) + "; "
+			+ spike2_hle_gst_counters();
+	copy_text(s, dst, size);
+}
+
+void spike2_pinmame_switch_tally(char *dst, unsigned size)
+{
+	if (dst && size) copy_text(g_machine ? g_machine->os.devices().switch_tally() : std::string(), dst, size);
+}
+
+void spike2_pinmame_memory(unsigned *held_mb, unsigned *from_files_mb)
+{
+	if (held_mb) *held_mb = g_machine ? unsigned(g_machine->memory.committed_bytes() >> 20) : 0;
+	if (from_files_mb) *from_files_mb = g_machine ? unsigned(g_machine->memory.lazy_bytes_read() >> 20) : 0;
+}
+
+unsigned spike2_pinmame_lcd(unsigned char *rgba)
+{
+	if (!g_machine) return 0;
+	if (rgba && g_machine->lcd_frames) std::memcpy(rgba, g_machine->lcd.data(), g_machine->lcd.size());
+	return g_machine->lcd_frames;
+}
+
+unsigned spike2_pinmame_mini_lcd(unsigned char *rgba)
+{
+	if (!g_machine) return 0;
+	if (rgba && g_machine->mini_frames) std::memcpy(rgba, g_machine->mini.data(), g_machine->mini.size());
+	return g_machine->mini_frames;
+}
+
+int spike2_pinmame_tv(unsigned *still, unsigned *level)
+{
+	const spike2_devices *d = devices();
+	uint32_t s = 0;
+	uint8_t l = 0;
+	if (!d || !d->tv_at(now_ns(), s, l)) return 0;
+	if (still) *still = s;
+	if (level) *level = l;
+	return 1;
+}
+
+// Villain Vision's pictures: the stills the board holds are not on the card, so they come from a folder
+// beside the set, <number>.ppm each (binary PPM, P6, maxval 255, any size: scaled to the display), read
+// once and kept. A still the folder lacks shows black, and the log names it once
+static std::string g_tv_folder;
+static unsigned g_tv_width = 0, g_tv_height = 0;
+static std::map<uint32_t, std::vector<uint8_t>> g_tv_stills; // number -> RGB at the display's size, empty: none
+
+void spike2_pinmame_set_tv(const char *folder, unsigned width, unsigned height)
+{
+	g_tv_folder = folder ? folder : "";
+	g_tv_width = width;
+	g_tv_height = height;
+	g_tv_stills.clear();
+}
+
+static std::vector<uint8_t> tv_load(uint32_t still)
+{
+	std::vector<uint8_t> out;
+	const std::string path = g_tv_folder + "/" + std::to_string(still) + ".ppm";
+	std::FILE *f = std::fopen(path.c_str(), "rb");
+	if (!f) return out;
+	std::vector<uint8_t> file;
+	uint8_t buf[65536];
+	for (size_t n; (n = std::fread(buf, 1, sizeof(buf), f)) > 0;) file.insert(file.end(), buf, buf + n);
+	std::fclose(f);
+	// the header: P6, width, height, maxval, each after white space and # comments, then one white space
+	size_t at = 2;
+	unsigned v[3] = {};
+	for (int k = 0; k < 3; k++) {
+		for (;;) {
+			while (at < file.size() && std::isspace(file[at])) at++;
+			if (at < file.size() && file[at] == '#') { while (at < file.size() && file[at] != '\n') at++; continue; }
+			break;
+		}
+		while (at < file.size() && std::isdigit(file[at])) v[k] = v[k] * 10 + unsigned(file[at++] - '0');
+	}
+	at++;
+	const unsigned w = v[0], h = v[1];
+	if (file.size() < 2 || file[0] != 'P' || file[1] != '6' || !w || !h || v[2] != 255 || file.size() < at + size_t(w) * h * 3) {
+		if (g_log_sink) g_log_sink(("villain vision: " + path + " is not a binary PPM (P6, maxval 255)").c_str());
+		return out;
+	}
+	out.resize(size_t(g_tv_width) * g_tv_height * 3);
+	for (unsigned y = 0; y < g_tv_height; y++)
+		for (unsigned x = 0; x < g_tv_width; x++) {
+			const uint8_t *p = file.data() + at + (size_t(y * h / g_tv_height) * w + x * w / g_tv_width) * 3;
+			std::memcpy(out.data() + (size_t(y) * g_tv_width + x) * 3, p, 3);
+		}
+	return out;
+}
+
+unsigned spike2_pinmame_tv_picture(unsigned char *rgba)
+{
+	unsigned still = 0, level = 0;
+	if (!rgba || !g_tv_width || !g_tv_height || !spike2_pinmame_tv(&still, &level) || !level) return 0;
+	auto it = g_tv_stills.find(still);
+	if (it == g_tv_stills.end()) {
+		it = g_tv_stills.emplace(still, tv_load(still)).first;
+		if (it->second.empty() && g_log_sink) g_log_sink(("villain vision: no picture for still " + std::to_string(still) + " in " + g_tv_folder).c_str());
+	}
+	if (it->second.empty()) return 0;
+	const uint8_t *src = it->second.data();
+	for (size_t i = 0, n = size_t(g_tv_width) * g_tv_height; i < n; i++, src += 3, rgba += 4) {
+		rgba[0] = uint8_t(src[0] * level / 255);
+		rgba[1] = uint8_t(src[1] * level / 255);
+		rgba[2] = uint8_t(src[2] * level / 255);
+		rgba[3] = 255;
+	}
+	return 1;
+}
+
+unsigned spike2_pinmame_audio_rate(void)
+{
+	return g_machine ? g_machine->os.hle().audio_rate() : 48000;
+}
+
+unsigned spike2_pinmame_audio(short *dst, unsigned frames)
+{
+	return g_machine && dst ? unsigned(g_machine->os.hle().audio_take(dst, frames)) : 0;
+}
+
+} // extern "C"
