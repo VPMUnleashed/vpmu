@@ -37,7 +37,8 @@ The plugin folder is three files. ANGLE is not included (see "Installing in Visu
 | the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` |
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` |
 
-Tested in VPX 10.8.1 on Windows and in VPX 10.9 (standalone) on Linux.
+It needs Visual Pinball X 10.8.1 or 10.9 (10.9 is 10.8.1's new name): VPX 10.8 and older have no plugins. Tested
+on Windows and on Linux (VPX standalone).
 
 ## Supported machines
 
@@ -163,11 +164,11 @@ share a set: it is the makers' software.
 
 VPMU goes in your own VPX folder, not in VPX's program folder (VPX loads plugins and scripts from both). That way no
 administrator rights are needed, VPX's own PinMAME stays as VPX ships it, and a VPX update or reinstall leaves VPMU
-alone. There is one such folder per VPX version (`10.8` for VPX 10.8.x, `10.9` for 10.9.x):
+alone. The folder is named after the VPX version: `10.9` for VPX 10.9, `10.8` for a build called 10.8.1.
 
 | | Windows | Linux (VPX standalone) |
 |---|---|---|
-| your VPX folder | `%APPDATA%\VPinballX\10.8` | `~/.local/share/VPinballX/10.8` |
+| your VPX folder | `%APPDATA%\VPinballX\10.9` | `~/.local/share/VPinballX/10.9` |
 | its `plugins\vpmu` folder | `plugin.cfg`, `plugin-vpmu64.dll`, `vpmu64.dll`, ANGLE | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` |
 | its `scripts` folder | `spike2.vbs`, `cgc.vbs` | `spike2.vbs`, `cgc.vbs` |
 
@@ -212,8 +213,9 @@ What a table's script needs to run these machines on VPMU. The system scripts' h
 - **Lamps and coils as levels**: `Const UseVPMModSol = 2`, or `Controller.SolMask(2) = 2` after `.Run`. Without it
   the lamps' fades are lost.
 - **`ChangedLamps` can be Empty** when nothing changed: a table that reads it checks it with `IsArray` first.
-- **Displays link to the plugin**: a flasher's `LINK` or a ScoreView `.scv` names `ctrl://VPMU/display?id=0`
-  (`id=1` for a second display). A `.scv` needs LF line endings: with CRLF no window opens.
+- **Displays link to the plugin**: a flasher's `LINK`, or the table's display layout, names
+  `ctrl://VPMU/display?id=0` (`id=1` for a second display). VPX reads a layout only from `<table>.nix` (a ScoreView
+  `.scv`'s body under a top-level `- ScoreView` section, one tab deeper), never from a `.scv`.
 - DOF and the backglass get their data as with VPX's own PinMAME.
 
 ### SPIKE 2
