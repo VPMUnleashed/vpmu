@@ -1,13 +1,35 @@
 # VPMU
 
-**VPMU runs Stern SPIKE 2, Chicago Gaming's machines and Pedretti Gaming's FunHouse 2.0 in Visual Pinball X,
-as a plugin of its own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s
-core (the emulator framework and libpinmame) with only these machines: no other PinMAME game, CPU or sound
-chip. VPX's own PinMAME keeps running every other machine. VPMU is part of VPMUnleashed, an unofficial derivative
-of PinMAME; it is not affiliated with the PinMAME team, and not made, approved or supported by them, nor by
-any pinball manufacturer.
+**VPMU runs Stern SPIKE 2, Chicago Gaming's machines and Pedretti Gaming's FunHouse 2.0 in Visual Pinball X, as a
+plugin of its own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
+emulator framework and libpinmame) with only these machines: no other PinMAME game, CPU or sound chip. VPX's own
+PinMAME keeps running every other machine.
 
-It builds for 64-bit Windows and for Linux x64. A build gives three files, a VPX plugin folder:
+VPMU is part of VPMUnleashed, an unofficial derivative of PinMAME. It is not affiliated with the PinMAME team, and not
+made, approved or supported by them, nor by any pinball manufacturer.
+
+- [Download](#download)
+- [Supported machines](#supported-machines)
+- [Making a ROM set](#making-a-rom-set)
+- [Installing in Visual Pinball X](#installing-in-visual-pinball-x)
+- [Making a table](#making-a-table)
+- [Building](#building)
+
+## Download
+
+Each [release](https://github.com/VPMUnleashed/vpmu/releases) has a Windows x64 `.zip` and a Linux x64 `.tar.gz`,
+built by this repository's workflow (`.github/workflows/vpmu.yml`) from the release's own source, and
+`SHA256SUMS.txt`. A package holds:
+
+| | |
+|---|---|
+| `plugins/vpmu` | the VPX plugin folder (below) |
+| `scripts` | the system scripts, `spike2.vbs` and `cgc.vbs` |
+| `rom-builder` | the ROM Builder (see "Making a ROM set") |
+| `source/vpx-plugin` | the plugin's source (GPLv3+) |
+| `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` | this file and the licences |
+
+The plugin folder is three files. ANGLE is not included (see "Installing in Visual Pinball X").
 
 | | Windows | Linux x64 |
 |---|---|---|
@@ -17,22 +39,17 @@ It builds for 64-bit Windows and for Linux x64. A build gives three files, a VPX
 
 Tested in VPX 10.8.1 on Windows and in VPX 10.9 (standalone) on Linux.
 
-Ready-made builds: each [release](https://github.com/VPMUnleashed/vpmu/releases) has a Windows x64 `.zip` and a
-Linux x64 `.tar.gz`, built by this repository's workflow (`.github/workflows/vpmu.yml`) from the release's own
-source, with `SHA256SUMS.txt`. Each holds the plugin folder (`plugins/vpmu`), the scripts (`scripts`), the ROM
-Builder, the plugin's source (`source/vpx-plugin`), this README, `LICENSE` and `THIRD_PARTY_NOTICES.md`; ANGLE is
-not included (see "Visual Pinball X" below). Install them as that section says.
+## Supported machines
 
-## Stern SPIKE 2
+**No ROMs are included, and none will be.** You make a set yourself from the game's software for your machine (see
+"Making a ROM set"). A set is one code version of one model, exactly as the maker released it: another version
+needs its own entry.
 
-The game runs as Stern's own ARMv7 Linux program; VPMU emulates Linux at the system-call level and the
-boards around it: the node boards of the playfield, the LCD, the video clips (H.264), sound, EEPROM and
-NVRAM. How it works, title by title: [src/spike2/README.md](src/spike2/README.md).
+### Stern SPIKE 2
 
-**No ROMs are included, and none will be.** You make a set yourself from the game's software for your
-machine (see "Making a ROM set" below).
-
-### Supported SPIKE 2 titles
+The game runs as Stern's own ARMv7 Linux program. VPMU emulates Linux at the system-call level and the boards
+around it: the playfield's node boards, the LCD, the video clips (H.264), sound, EEPROM and NVRAM. How it works,
+title by title: [src/spike2/README.md](src/spike2/README.md).
 
 | Machine | Set |
 |---|---|
@@ -106,18 +123,12 @@ machine (see "Making a ROM set" below).
 | Venom (Limited Edition 1.07.0) | `venom_107h` |
 | Venom (Pro 1.07.0) | `venom_107` |
 
-A set is one code version of one model, exactly as Stern released it: another version needs its own
-entry (the ROM Builder names the set it recognises).
+### Chicago Gaming
 
-## Chicago Gaming
-
-Chicago Gaming's machines run an ARMv7 Linux program on a BeagleBone Black, and VPMU runs it the way it
-runs SPIKE 2's: the program as it is, Linux at the system-call level, the boards around it emulated. Pulp
-Fiction runs Play Mechanix's program; the Cactus Canyon remake runs Chicago Gaming's own engine; the Medieval
-Madness, Attack From Mars and Monster Bash remakes run Chicago Gaming's WPC-95 emulator with the original
-Williams ROM. How it works: [src/cgc/README.md](src/cgc/README.md).
-
-### Supported Chicago Gaming titles
+Chicago Gaming's machines run an ARMv7 Linux program on a BeagleBone Black, and VPMU runs it the same way: the
+program as it is, the boards around it emulated. Pulp Fiction runs Play Mechanix's program; the Cactus Canyon remake
+runs Chicago Gaming's own engine; the Medieval Madness, Attack From Mars and Monster Bash remakes run Chicago
+Gaming's WPC-95 emulator with the original Williams ROM. How it works: [src/cgc/README.md](src/cgc/README.md).
 
 | Machine | Set |
 |---|---|
@@ -127,15 +138,12 @@ Williams ROM. How it works: [src/cgc/README.md](src/cgc/README.md).
 | Monster Bash (Chicago Gaming remake, 1.0.3 B6) | `mbr_103` |
 | Pulp Fiction (1.02) | `pulpf_102` |
 
-## FunHouse 2.0
+### FunHouse 2.0
 
-Pedretti Gaming's FunHouse 2.0 / Rudy's Nightmare, a kit for Williams' FunHouse, runs on the same
-subsystem: its program (ARMv8-A AArch32, on the kit's Raspberry Pi 4) as it is, the kit's FAST board,
-its two LCD panels, its PinSound sound board and, for the kit's classic mode, the original FunHouse L-9 on
-the kit's WPC board. A table keeps the Williams FunHouse's numbers. How it works:
+Pedretti Gaming's FunHouse 2.0 / Rudy's Nightmare is a kit for Williams' FunHouse. VPMU runs its program (ARMv8-A
+AArch32, on the kit's Raspberry Pi 4) as it is, with the kit's FAST board, its two LCD panels, its PinSound sound
+board and, for the kit's classic mode, the original FunHouse L-9 on the kit's WPC board. How it works:
 [src/cgc/README.md](src/cgc/README.md).
-
-### Supported FunHouse 2.0 titles
 
 | Machine | Set |
 |---|---|
@@ -144,21 +152,137 @@ the kit's WPC board. A table keeps the Williams FunHouse's numbers. How it works
 ## Making a ROM set
 
 You need the game's software for your machine, which you obtain yourself. On Windows, drop it on
-`rom-builder/Build ROM set.cmd`: the ROM Builder recognises the machine and code version, writes `<set>.zip`
-and checks every ROM against the set's CRCs ([rom-builder/README.md](rom-builder/README.md) has the details).
-Put the zip in PinMAME's `roms` folder ("Visual Pinball X" below says where VPMU looks for it).
+`rom-builder/Build ROM set.cmd`. The ROM Builder recognises the machine and code version, writes `<set>.zip` and
+checks every ROM against the set's CRCs ([rom-builder/README.md](rom-builder/README.md) has the details). Put the zip
+in PinMAME's `roms` folder (step 5 below says where).
 
-A code version VPMU has no set for still gives a zip, named after the game's folder, but VPMU will not run
-it. Never share a set: it is the makers' software.
+A code version VPMU has no set for still gives a zip, named after the game's folder, but VPMU will not run it. Never
+share a set: it is the makers' software.
+
+## Installing in Visual Pinball X
+
+VPMU goes in your own VPX folder, not in VPX's program folder (VPX loads plugins and scripts from both). That way no
+administrator rights are needed, VPX's own PinMAME stays as VPX ships it, and a VPX update or reinstall leaves VPMU
+alone. There is one such folder per VPX version (`10.8` for VPX 10.8.x, `10.9` for 10.9.x):
+
+| | Windows | Linux (VPX standalone) |
+|---|---|---|
+| your VPX folder | `%APPDATA%\VPinballX\10.8` | `~/.local/share/VPinballX/10.8` |
+| its `plugins\vpmu` folder | `plugin.cfg`, `plugin-vpmu64.dll`, `vpmu64.dll`, ANGLE | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` |
+| its `scripts` folder | `spike2.vbs`, `cgc.vbs` | `spike2.vbs`, `cgc.vbs` |
+
+1. Make the `plugins\vpmu` and `scripts` folders if they are not there, and copy the files in.
+2. Windows: put ANGLE in `plugins\vpmu` too: `libEGL.dll`, `libGLESv2.dll` and `d3dcompiler_47.dll`, from VPX's
+   `plugins\pinmame` folder. Linux needs no ANGLE: the SPIKE 2 games draw with the system's EGL and OpenGL ES
+   (`libEGL.so.1`, `libGLESv2.so.2`: Mesa's, packages `libegl1` and `libgles2` on Debian or Ubuntu).
+3. Enable the plugin VPMU in VPX's plugin settings (`[Plugin.VPMU]` `Enable = 1` in `VPinballX.ini`).
+4. VPMU has settings of its own. If VPX's PinMAME has a PinMAME folder set (`[Plugin.PinMAME]` `PinMAMEPath`), set
+   the same folder as `[Plugin.VPMU]` `PinMAMEPath`.
+5. Put ROM sets in PinMAME's `roms` folder: on Windows Visual PinMAME's (`VPinMAME\roms`), on Linux
+   `~/.pinmame/roms`. A `pinmame/roms` folder beside the table is used first.
+
+Good to know:
+
+- Keep one copy of each file. VPX looks in its program folder first: a `plugins\vpmu` there is loaded and yours is
+  skipped, and a `spike2.vbs` or `cgc.vbs` beside the table or in VPX's own `Scripts` folder is used before yours.
+  (VPX's program folder works too, if you prefer it.)
+- A `memmaps` folder in `plugins\vpmu` works as the one in `plugins\pinmame` does.
+- The SPIKE 2 games' video clips play through the system's own H.264 decoder; none is included. Windows has one
+  (Media Foundation's; only an "N" edition lacks it: install Microsoft's Media Feature Pack). On Linux it is FFmpeg's
+  libavcodec (`libavcodec.so.58` or newer): VPX standalone's own copy, so there is nothing to install; otherwise the
+  system's. Debian, SteamOS and Batocera have it; Ubuntu 24.04: `sudo apt install libavcodec60`; Arch:
+  `sudo pacman -S ffmpeg`; Fedora and openSUSE need the full FFmpeg (RPM Fusion's, Packman's).
+- The games have no network here: their online features are not emulated.
+
+## Making a table
+
+What a table's script needs to run these machines on VPMU. The system scripts' headers
+(`scripts/spike2/spike2.vbs`, `scripts/cgc/cgc.vbs`) list each machine's switches, coils, lamps and mechs, and
+[src/spike2/README.md](src/spike2/README.md) and [src/cgc/README.md](src/cgc/README.md) have each title's details.
+
+### Every table
+
+- **`LoadVPMALT`, not `LoadVPM`**, with `B2ScGameName` naming the backglass. With `LoadVPM`, B2S.Server is the
+  controller, and it starts VPX's own PinMAME, which cannot run these machines.
+- **`cGameName`** is the set's name, as the ROM Builder gives it.
+- **A timer named `PinMAMETimer`**: core.vbs runs the emulation from it. Without it a SPIKE 2 game stops 10 ms in,
+  with no picture.
+- **A timer named `PulseTimer`**: vpmTimer runs from it. Without it every `vpmTimer.PulseSw` is lost, so targets,
+  slingshots, pop bumpers and spinners never reach the game. `spike2.vbs` and `cgc.vbs` warn when it is missing.
+- **Lamps and coils as levels**: `Const UseVPMModSol = 2`, or `Controller.SolMask(2) = 2` after `.Run`. Without it
+  the lamps' fades are lost.
+- **`ChangedLamps` can be Empty** when nothing changed: a table that reads it checks it with `IsArray` first.
+- **Displays link to the plugin**: a flasher's `LINK` or a ScoreView `.scv` names `ctrl://VPMU/display?id=0`
+  (`id=1` for a second display). A `.scv` needs LF line endings: with CRLF no window opens.
+- DOF and the backglass get their data as with VPX's own PinMAME.
+
+### SPIKE 2
+
+- Load `spike2.vbs`: `LoadVPMALT "", "spike2.vbs", 3.61`. It makes the controller itself: VPX's own PinMAME's when
+  that has the set, VPMU's when it has not. `Const Spike2UseVPMU = True` always uses VPMU (`False`: never).
+- Do not declare the cabinet switches (`swCoin1`, `swStartButton` and the rest): the titles number them differently,
+  and `spike2.vbs` sets them from `cGameName`.
+- Numbers are the factory manual's. Switches by Switch Reference; the CPU board's own inputs are 101-132 (the DIP
+  switches, then the coin door's service buttons, which work only with the coin door open). Coils by Driver
+  Reference, 1-32; a coil numbered otherwise is 51 and up. Lamps by Light Reference: an RGB LED is three lamps, and
+  the GI strings and flashers are lamps too, so they come from `ChangedLamps`.
+- The node boards fire the flippers, slingshots and pop bumpers themselves. A table closes the switches and moves
+  its flippers from the flipper coils (the lower ones: `sLLFlipper` 48, `sLRFlipper` 46). GameOn is coil 33: a table
+  that kicks its own slings and pops switches them with `SolCallback(GameOnSolenoid) = "vpmNudge.SolGameOn"`.
+- The flippers' end-of-stroke switches follow the flippers' angles. Motors and steppers are mechs
+  (`Controller.GetMech`), title by title in [src/spike2/README.md](src/spike2/README.md).
+- Set the switches the balls rest on (the trough) again once the machine runs.
+- A cabinet with staged flipper buttons: `Spike2StagedFlippers = True`.
+- From a blank NVRAM the game opens Stern's Guided Setup, as a new machine does.
+
+### Chicago Gaming and FunHouse 2.0
+
+- Pulp Fiction loads `cgc.vbs` (`LoadVPMALT "", "cgc.vbs", 3.61`). Cactus Canyon, the WPC remakes and FunHouse 2.0
+  keep the Williams game's numbers and load `WPC.VBS`.
+- These scripts leave the controller to controller.vbs, which makes VPX's own PinMAME's: the table makes VPMU's
+  instead (below).
+- Pulp Fiction's briefcase is mech 0. FunHouse 2.0 shows the kit's LCD panels as displays 0 (1280x390) and 1
+  (480x800); a new machine starts at the kit's select screen (Rudy's Nightmare or the classic game).
+
+### The start of the script
+
+A SPIKE 2 table:
+
+```vbscript
+Const cGameName = "jpark_116h"      ' the set
+Const B2ScGameName = "jpark_116h"   ' the backglass's (and DOF's) name for the game
+Const UseVPMModSol = 2              ' lamps and coils as levels
+
+On Error Resume Next
+ExecuteGlobal GetTextFile("controller.vbs")
+If Err Then MsgBox "You need the controller.vbs in order to run this table, available in the vp10 package"
+On Error Goto 0
+
+LoadVPMALT "", "spike2.vbs", 3.61
+```
+
+A Chicago Gaming or FunHouse 2.0 table puts these lines after loading `controller.vbs`, before `LoadVPMALT`. VPX
+turns a `CreateObject("...")` written in the script into its plugin's object, but not one inside an `ExecuteGlobal`
+string: so a function makes the controller, and controller.vbs's `LoadVPinMAME` is replaced by one that uses it.
+
+```vbscript
+Function VPMUController() : Set VPMUController = CreateObject("VPMU.Controller") : End Function
+ExecuteGlobal "Sub LoadVPinMAME(VPMver, VBSfile, VBSver)" & vbNewLine & _
+    "Err.Clear : Set Controller = VPMUController()" & vbNewLine & _
+    "If Err Then MsgBox ""Can't load VPMU: is the VPMU plugin installed and enabled?"" & vbNewLine & Err.Description" & vbNewLine & _
+    "End Sub"
+
+LoadVPMALT "", "WPC.VBS", 3.60      ' Pulp Fiction: LoadVPMALT "", "cgc.vbs", 3.61
+```
 
 ## Building
 
 Prerequisites (none of them are in this repository):
 
-- [dynarmic](https://github.com/azahar-emu/dynarmic) at `a46601580d`, a git clone with its submodules (its bundled
-  externals). Configuring the build applies the two patches in `src/spike2/dynarmic` to it (one already there is
-  left alone; another dynarmic version stops the configure),
-- [Boost](https://www.boost.org) headers (1.86.0),
+- [dynarmic](https://github.com/VPMUnleashed/dynarmic), VPMUnleashed's fork of azahar-emu's, at `ac92f9a04b` (its
+  branch `vpmunleashed`), cloned with its submodules: `git clone --recursive https://github.com/VPMUnleashed/dynarmic`.
+  It needs no Boost and already has the two fixes in `src/spike2/dynarmic` (configuring the build checks for them,
+  and stops on another dynarmic version).
 - CMake 3.25+ and git. VPMU is a 64-bit build: Windows x64 or Linux x64.
 
 ### Windows
@@ -167,104 +291,50 @@ Visual Studio (tested with Visual Studio 2026):
 
 ```
 cmake -S . -B build -G "Visual Studio 18 2026" -A x64 ^
-      -DSPIKE2_DYNARMIC_DIR=<dynarmic> -DCGC_DYNARMIC_DIR=<dynarmic> -DBoost_INCLUDE_DIR=<boost>
+      -DSPIKE2_DYNARMIC_DIR=<dynarmic> -DCGC_DYNARMIC_DIR=<dynarmic>
 cmake --build build --config Release --target vpmu_plugin
 ```
 
-The three files land in `build\Release`, and nothing else does (the build's intermediate libraries go to
-`build\lib`). At run time the library loads ANGLE (`libEGL.dll`, `libGLESv2.dll`; not part of this repository)
-from beside itself. ANGLE can be built from its sources, https://chromium.googlesource.com/angle/angle.
-
-No H.264 decoder is compiled in: the SPIKE 2 games' video clips play through Windows' own (Media Foundation's),
-so there is nothing to install. Only an "N" edition of Windows lacks it: install Microsoft's Media Feature Pack.
+The three files land in `build\Release`, and nothing else does (the intermediate libraries go to `build\lib`). At
+run time the library loads ANGLE (`libEGL.dll`, `libGLESv2.dll`; not part of this repository) from beside itself.
+ANGLE can be built from its sources, https://chromium.googlesource.com/angle/angle.
 
 ### Linux x64
 
-GCC 13 or newer (tested with GCC 14.2 on Debian 13), CMake and Ninja; on Debian or Ubuntu:
-`sudo apt install build-essential cmake ninja-build git`. No graphics development package is needed to build.
+GCC 13 or newer (tested with GCC 14.2 on Debian 13), CMake and Ninja. On Debian or Ubuntu:
+`sudo apt install build-essential cmake ninja-build git`. No graphics development package is needed.
 
 ```
 cmake -S . -B build -G Ninja -DPLATFORM=linux -DARCH=x64 -DCMAKE_BUILD_TYPE=Release \
-      -DSPIKE2_DYNARMIC_DIR=<dynarmic> -DCGC_DYNARMIC_DIR=<dynarmic> -DBoost_INCLUDE_DIR=<boost>
+      -DSPIKE2_DYNARMIC_DIR=<dynarmic> -DCGC_DYNARMIC_DIR=<dynarmic>
 cmake --build build --target vpmu_plugin
 ```
 
-The three files land in `build/Release`, and nothing else does: `libvpmu.so` is one file (no versioned name
-behind links), and `plugin-vpmu.so` finds it beside itself. Built this way, they need glibc 2.38 or newer and
-the libstdc++ of GCC 13 or newer (Debian 13, Ubuntu 24.04 and later); on an older system, build them there.
-At run time the SPIKE 2 games draw their LCD with the system's EGL and OpenGL ES (`libEGL.so.1`,
-`libGLESv2.so.2`: Mesa's, packages `libegl1` and `libgles2` on Debian or Ubuntu); no ANGLE is needed. Chicago
-Gaming's machines and FunHouse 2.0 need no graphics library.
-
-No H.264 decoder is compiled in: the SPIKE 2 games' video clips play through FFmpeg's libavcodec, opened at run
-time (`libavcodec.so.58` or newer). In VPX standalone that is VPX's own copy, so there is nothing to install;
-otherwise the system's: Debian, SteamOS and Batocera have it; Ubuntu 24.04 `sudo apt install libavcodec60`;
-Arch `sudo pacman -S ffmpeg`; Fedora and openSUSE need the full FFmpeg (RPM Fusion's, Packman's).
-
-## Visual Pinball X
-
-VPMU installs in your own VPX folder, not in VPX's program folder: VPX loads plugins and table scripts from
-both. That way no administrator rights are needed, VPX's own folder (and its PinMAME) stays as VPX ships it,
-and a VPX update or reinstall leaves VPMU alone. Your VPX folder, one per VPX version (`10.8` for VPX 10.8.x,
-`10.9` for 10.9.x):
-
-| | Windows | Linux (VPX standalone) |
-|---|---|---|
-| your VPX folder | `%APPDATA%\VPinballX\10.8` | `~/.local/share/VPinballX/10.8` |
-| the plugin, in `plugins\vpmu` there | `plugin.cfg`, `plugin-vpmu64.dll`, `vpmu64.dll`, ANGLE | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` |
-| the scripts, in `scripts` there | `spike2.vbs`, `cgc.vbs` | `spike2.vbs`, `cgc.vbs` |
-
-- Make the `plugins` and `scripts` folders if they are not there. The scripts are `scripts/spike2/spike2.vbs`
-  and `scripts/cgc/cgc.vbs` of this repository.
-- Windows: ANGLE is `libEGL.dll`, `libGLESv2.dll` and `d3dcompiler_47.dll`, from VPX's `plugins\pinmame` folder.
-  Linux: Mesa's EGL/GLES instead (see "Linux x64" above).
-- Enable the plugin VPMU in VPX's plugin settings (`[Plugin.VPMU]` `Enable = 1` in `VPinballX.ini`).
-- Keep one copy of each: VPX looks in its program folder first. A `plugins\vpmu` there is loaded and the one in
-  your folder skipped; a `spike2.vbs` or `cgc.vbs` beside the table or in VPX's own `Scripts` folder is used
-  before yours. (VPX's program folder works too, if you prefer it.)
-- A `memmaps` folder in `plugins\vpmu` works as the one in `plugins\pinmame` does.
-- ROM sets go in PinMAME's `roms` folder: on Windows Visual PinMAME's (`VPinMAME\roms`), on Linux
-  `~/.pinmame/roms`; a `pinmame/roms` folder beside the table is used first. VPMU has settings of its own: a
-  PinMAME folder set for VPX's PinMAME (`[Plugin.PinMAME]` `PinMAMEPath`) is not VPMU's, so set the same folder
-  as `[Plugin.VPMU]` `PinMAMEPath`.
-- A table loads B2S beside the controller (`LoadVPMALT`, with `B2ScGameName` naming the backglass): with `LoadVPM`,
-  B2S.Server would start VPX's own PinMAME. A SPIKE 2 table needs no other script edit: `spike2.vbs` makes the
-  controller, VPX's own PinMAME's when it has the set and VPMU's when it has not (a table chooses with
-  `Const Spike2UseVPMU = True` or `False`). Other tables create it with `CreateObject("VPMU.Controller")` instead of
-  `VPinMAME.Controller` (`controller.vbs`'s `LoadVPinMAME` creates the latter: replace it in the table script after
-  `controller.vbs` is loaded; VPX makes the plugin's object of a `CreateObject("...")` written in the script, not of
-  one inside an `ExecuteGlobal` string). Display links name the plugin: `ctrl://VPMU/display?id=0`. DOF and the
-  backglass get their data as with VPX's own PinMAME.
-- A SPIKE 2 table needs what "What a table needs" in [src/spike2/README.md](src/spike2/README.md) lists. From a
-  blank NVRAM a SPIKE 2 title starts with Stern's Guided Setup, as a new machine does.
-- Chicago Gaming: a table loads `scripts/cgc/cgc.vbs`; Cactus Canyon and the WPC remakes keep the Williams
-  game's numbers and `WPC.VBS` ([src/cgc/README.md](src/cgc/README.md) has the details).
-- FunHouse 2.0: a table keeps the Williams FunHouse's numbers and `WPC.VBS`, and shows the kit's LCD panels as
-  the displays 0 (1280x390) and 1 (480x800). A new machine starts at the kit's select screen (Rudy's Nightmare
-  or the classic game).
-- The games have no network here: their online features are not emulated.
+The three files land in `build/Release`, and nothing else does. `libvpmu.so` is one file (no versioned name behind
+links), and `plugin-vpmu.so` finds it beside itself. Built this way they need glibc 2.38 or newer and the libstdc++
+of GCC 13 or newer (Debian 13, Ubuntu 24.04 and later); on an older system, build them there.
 
 ## Credits
 
 - The PinMAME development team and contributors, whose core this is built on (see `LICENSE`).
 - The Visual Pinball X team, whose PinMAME plugin VPMU's plugin is (`src/vpx-plugin`).
 - Everyone who tested it and contributed titles, fixes and the Linux build.
-- [dynarmic](https://github.com/azahar-emu/dynarmic) runs the games' CPU.
+- [dynarmic](https://github.com/azahar-emu/dynarmic) runs the games' CPU ([our fork](https://github.com/VPMUnleashed/dynarmic)).
 - Findings credited in the sources: [Pinball Asset Decryptor](https://github.com/davidvanderburgh/pinball-asset-decryptor)
   (David Vanderburgh) and the Spike-Pi project (no longer developed).
 
 ## Licence
 
-- The SPIKE 2 sources (`src/spike2`, `src/wpc/spike2.*`, `scripts/spike2`, `cmake/spike2.cmake`) and the
-  Chicago Gaming sources, FunHouse 2.0's included (`src/cgc`, `src/wpc/cgc*`, `scripts/cgc`, `cmake/cgc.cmake`),
-  are BSD-3-Clause, under the BSD licence at the end of [LICENSE](LICENSE).
-- PinMAME's core is under [LICENSE](LICENSE): files marked `license:BSD-3-Clause` are BSD; the others stay under
-  the older MAME-style terms there (non-commercial, source freely available, and a derivative must use a name
-  of its own).
+- The SPIKE 2 sources (`src/spike2`, `src/wpc/spike2.*`, `scripts/spike2`, `cmake/spike2.cmake`) and the Chicago
+  Gaming sources, FunHouse 2.0's included (`src/cgc`, `src/wpc/cgc*`, `scripts/cgc`, `cmake/cgc.cmake`), are
+  BSD-3-Clause, under the BSD licence at the end of [LICENSE](LICENSE).
+- PinMAME's core is under [LICENSE](LICENSE): files marked `license:BSD-3-Clause` are BSD; the others stay under the
+  older MAME-style terms there (non-commercial, source freely available, and a derivative must use a name of its
+  own).
 - `src/vpx-plugin` (VPMU's VPX plugin) is GPLv3+: it is Visual Pinball X's PinMAME plugin under an id of its own.
 - Third-party components compiled in, and what is used from the system at run time:
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Stern, SPIKE, Chicago Gaming, Pedretti Gaming, PinSound and the game titles are trademarks of their owners,
-used here only to name the machines this software runs. This project is not affiliated with or endorsed by
-Stern Pinball, Inc., Chicago Gaming Company or Pedretti Gaming.
+Stern, SPIKE, Chicago Gaming, Pedretti Gaming, PinSound and the game titles are trademarks of their owners, used
+here only to name the machines this software runs. This project is not affiliated with or endorsed by Stern
+Pinball, Inc., Chicago Gaming Company or Pedretti Gaming.

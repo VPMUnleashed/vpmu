@@ -45,10 +45,10 @@ lists PinMAME's numbering. `src/wpc/cgc.c` is the CPU interface they share.
 
 ## Building
 
-The subsystem is off by default. It needs dynarmic, with its bundled externals, and Boost's
-headers, and it needs a 64-bit build:
+The subsystem is off by default. It needs dynarmic, with its bundled externals (the top-level README.md says
+which), and a 64-bit build:
 
-    -DPINMAME_CGC=ON -DCGC_DYNARMIC_DIR=<dynarmic> -DBoost_INCLUDE_DIR=<boost>
+    -DPINMAME_CGC=ON -DCGC_DYNARMIC_DIR=<dynarmic>
 
 `cmake/cgc.cmake` does the rest, for both libpinmame and PinMAME.exe.
 

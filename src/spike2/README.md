@@ -422,13 +422,13 @@ emulated at the system-call level.
 
 ## Building and running the harness
 
-dynarmic and Boost's headers are not vendored yet; ANGLE is not built here - any
+dynarmic is not vendored (the top-level README.md says which); ANGLE is not built here - any
 build's `libEGL.dll`/`libGLESv2.dll` will do (Electron and Chromium-based apps ship one). No H.264
 decoder is needed to build: the system's is used at run time (`spike2_h264.h`):
 
 ```sh
 cmake -S cmake/spike2boot -B build/spike2boot -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DSPIKE2_DYNARMIC_DIR=<dynarmic with externals> -DBoost_INCLUDE_DIR=<boost_1_86_0>
+      -DSPIKE2_DYNARMIC_DIR=<dynarmic with externals>
 cmake --build build/spike2boot
 MSYS_NO_PATHCONV=1 build/spike2boot/spike2boot --root <extracted root> --game /games/aerosmith_le/game --seconds 30 \
       [--gl <ANGLE directory> [--frames <dir>] [--frame-ms <ms>]] [--nvram <file>] [--trace] [--trace-hle]
@@ -482,7 +482,7 @@ library hooked into `cmake/libpinmame` and `cmake/pinmame` (off by default):
 
 ```sh
 cmake -S . -B build/libpinmame-x64 -G "Visual Studio 18 2026" -A x64 -DPINMAME_SPIKE2=ON \
-      -DSPIKE2_DYNARMIC_DIR=<dynarmic> -DBoost_INCLUDE_DIR=<boost>
+      -DSPIKE2_DYNARMIC_DIR=<dynarmic>
 cmake --build build/libpinmame-x64 --config Release --target pinmame_shared --parallel
 ```
 

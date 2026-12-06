@@ -2,8 +2,8 @@
 # as README.md's "Building" does. Every push to main and every pull request is a build check, and each run keeps the
 # packages for download. A published release gets them attached.
 #
-# The two prerequisites come from their own homes: dynarmic at the commit the patches in src/spike2/dynarmic are
-# made for, and Boost's headers from boost.org's archive, checked against its published SHA-256.
+# The one prerequisite, dynarmic, is VPMUnleashed's fork (no Boost; the fixes in src/spike2/dynarmic in it), at the
+# commit README.md names.
 
 name: VPMU
 
@@ -23,10 +23,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  DYNARMIC_REPO: https://github.com/azahar-emu/dynarmic.git
-  DYNARMIC_SHA: a46601580d5512d324104f985b5f0209dc980ddc
-  BOOST_URL: https://archives.boost.io/release/1.86.0/source/boost_1_86_0.tar.gz
-  BOOST_SHA256: 2575e74ffc3ef1cd0babac2c1ee8bdb5782a0ee672b1912da40e5b4b591ca01f
+  DYNARMIC_REPO: https://github.com/VPMUnleashed/dynarmic.git
+  DYNARMIC_SHA: ac92f9a04b6b846ec3ed6e6993dc2c2c1acfe7af
 
 jobs:
   build:
@@ -43,7 +41,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Keep files as committed (dynarmic's patches need its line endings)
+      - name: Keep files as committed (the configure step checks dynarmic's fixes with git apply)
         run: git config --global core.autocrlf false
 
       - uses: actions/checkout@v6
@@ -67,22 +65,6 @@ jobs:
           git submodule update --init externals/fmt externals/mcl externals/robin-map externals/xbyak \
                                       externals/zycore externals/zydis
 
-      - name: Boost headers (cached)
-        id: boost
-        uses: actions/cache@v6
-        with:
-          path: _deps/boost_1_86_0
-          key: boost-1.86.0-headers-${{ runner.os }}
-
-      - name: Boost headers
-        if: steps.boost.outputs.cache-hit != 'true'
-        run: |
-          cd _deps
-          curl -fsSL --retry 3 -o boost.tar.gz "$BOOST_URL"
-          echo "$BOOST_SHA256  boost.tar.gz" | sha256sum -c -
-          tar -xzf boost.tar.gz boost_1_86_0/boost
-          rm boost.tar.gz
-
       - name: Configure
         run: |
           # VPMUnleashed's tree builds from cmake/libpinmame's CMakeLists (as PinMAME's own CI does); VPMU's has its own
@@ -90,8 +72,7 @@ jobs:
           deps="$PWD/_deps"
           if [ "$RUNNER_OS" = Windows ]; then deps="$(cygpath -m "$deps")"; fi
           set -- -DBUILD_STATIC=OFF -DPINMAME_VPMU=ON -DPINMAME_SPIKE2=ON -DPINMAME_CGC=ON \
-                 -DSPIKE2_DYNARMIC_DIR="$deps/dynarmic" -DCGC_DYNARMIC_DIR="$deps/dynarmic" \
-                 -DBoost_INCLUDE_DIR="$deps/boost_1_86_0"
+                 -DSPIKE2_DYNARMIC_DIR="$deps/dynarmic" -DCGC_DYNARMIC_DIR="$deps/dynarmic"
           if [ "$RUNNER_OS" = Windows ]; then
             cmake -S . -B build -G "Visual Studio 18 2026" -A x64 "$@"
           else

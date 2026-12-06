@@ -2,9 +2,8 @@
 #  Optional Chicago Gaming subsystem (src/cgc)
 #
 #  OFF by default: it needs dynarmic (the ARMv7 recompiler, with its bundled
-#  externals) and Boost's headers, which dynarmic uses; neither is in the tree
-#  yet. Enable it with
-#      -DPINMAME_CGC=ON -DCGC_DYNARMIC_DIR=<dynarmic> -DBoost_INCLUDE_DIR=<boost>
+#  externals), which is not in the tree. Enable it with
+#      -DPINMAME_CGC=ON -DCGC_DYNARMIC_DIR=<dynarmic>
 #  which registers src/wpc/cgcpf.c's, cgccc.c's and cgcwpc.c's games (Pulp Fiction, Cactus Canyon,
 #  the WPC remakes)
 #  and the Chicago Gaming CPU. The game needs a 64-bit build: the guest's 4 GB address space is

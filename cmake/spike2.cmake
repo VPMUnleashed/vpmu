@@ -2,8 +2,8 @@
 #  Optional Stern Spike 2 subsystem (src/spike2)
 #
 #  OFF by default: it needs dynarmic (the ARMv7 recompiler, with its bundled
-#  externals) and Boost's headers, which are not in the tree yet. Enable it with
-#      -DPINMAME_SPIKE2=ON -DSPIKE2_DYNARMIC_DIR=<dynarmic> -DBoost_INCLUDE_DIR=<boost>
+#  externals), which is not in the tree. Enable it with
+#      -DPINMAME_SPIKE2=ON -DSPIKE2_DYNARMIC_DIR=<dynarmic>
 #  which registers src/wpc/spike2.c's games and the Spike 2 CPU. The games need
 #  a 64-bit build. The LCD is drawn with ANGLE, loaded when a game starts from
 #  beside the PinMAME library (or the directory SPIKE2_ANGLE names); nothing of
