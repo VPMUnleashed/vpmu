@@ -4,14 +4,32 @@
 // the LCD saved as PNG pictures once a second, with the coils, lamps and sound the library hands
 // out reported along the way.
 //
+//    spike2_lptest <set> [--library <dll>] [--vpm <folder>] [--roms <folder>[;<folder>...]] [--nvram <folder>]
 //    spike2_lptest <pinmame64.dll> <vpm path> <set> [--seconds N] [--frames <dir>]
 //                  [--coin <switch>] [--coins N] [--coin-at <s>] [--start <switch>] [--start-at <s>]
 //                  [--press <s>:<switch>[:<ms>]]... [--lamp <n>]...
 //                  [--axis <mech>:<ms>:<half>:<start>:<switch>@<place>[,...]]...
 //                  [--memmap <platform.json> <map.json> [--states <s>]] [--read-memory <address>:<bytes>]...
+//                  [--window [--mute] [--background] [--flippers <L>:<R>[:<UL>:<UR>]] [--launch <sw>] [--door <sw>]
+//                   [--service <Select sw>] [--pulse <ms>]]
 //
-// The vpm path holds roms/<set>/ and nvram/<set>.nv as PinMAME has them. The LCD needs ANGLE beside
-// the library or in the directory SPIKE2_ANGLE names; SPIKE2_LOG passes the subsystem's log on.
+// --window shows the displays live in a window, plays the sound and takes keys for the cabinet's
+// switches (spike2_lpview.cpp; the numbers by title as spike2.vbs has them, --coin/--start/--flippers/
+// --launch/--door/--service to change them); it runs until the window is closed (Esc), and drops no
+// coins and presses no START unless --coins / --start-at ask. Built with -DSPIKE2_LPTEST_VIEW it is
+// vpmu_view, the window on without --window. Ctrl+C stops the machine as quitting does: NVRAM saved.
+//
+// The vpm path (the PinMAME folder) holds roms/<set>.zip and nvram/<set>.nv as PinMAME has them;
+// --roms (several folders, ';' between) and --nvram put those elsewhere (PinmameSetPath), so a set
+// is read where it is. With the set's name alone the library and folders come from <exe>.ini beside
+// the exe (library=, vpm=, roms=, nvram=, and env=NAME=VALUE lines set for the library when the
+// environment has none), else as the VPMU plugin finds them in VPX: VPX's own setting for it
+// ([Plugin.VPMU] PinMAMEPath in the newest %APPDATA%\VPinballX\<version>\VPinballX.ini, else the
+// pinmame folder there), then Visual PinMAME's (its install folder and its folder settings); the
+// library from vpmu64.dll or pinmame64.dll beside the exe if none is named. A viewer also gives each
+// title what its table always does (cabinet_for: switches at rest, motors) before the command line's
+// options. The LCD needs ANGLE (libEGL.dll, libGLESv2.dll) beside the library or in the directory
+// SPIKE2_ANGLE names; SPIKE2_LOG passes the subsystem's log on.
 // --memmap hands the library a memory map (PinmameSetMemMap, the files VPX's PinMAME plugin loads
 // from its memmaps folder) and reads the states it makes of it, the plugin bus group "Game States",
 // every --states seconds (default 1) as a plugin does, printing each one that changed; the tool is
@@ -22,6 +40,7 @@
 #include "../libpinmame/PinMAMEPlugin.h"
 #include "../libpinmame/plugins/MsgPlugin.h"
 #include "../libpinmame/plugins/ControllerPlugin.h"
+#include "spike2_lpview.h"
 
 #include <array>
 #include <atomic>
@@ -29,6 +48,7 @@
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <cstdarg>
@@ -42,6 +62,9 @@
 #include <vector>
 
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX // std::min and std::max, not windows.h's macros (MSVC)
+#endif
 #include <windows.h>
 
 namespace {
@@ -51,6 +74,7 @@ clock_type::time_point g_t0 = clock_type::now();
 double now_s() { return std::chrono::duration<double>(clock_type::now() - g_t0).count(); }
 
 std::string g_frames;
+bool g_window = false; // --window: the displays, sound and keys in a window (spike2_lpview.cpp)
 std::atomic<int> g_state{0};
 std::atomic<unsigned> g_display_updates{0}, g_display_changes{0}, g_saved{0}, g_solenoid_changes{0};
 std::atomic<long long> g_audio_samples{0};
@@ -160,6 +184,7 @@ void PINMAMECALLBACK on_display_updated(int index, void *data, PinmameDisplayLay
 {
 	// the library passes the frame only when it changed: the last one stands for the screen until
 	// then, each display's its own
+	if (g_window) lpview::display_updated(index, data, l);
 	static std::map<int, std::vector<uint8_t>> frames;
 	static std::map<int, int> next_save;
 	std::vector<uint8_t> &last = frames[index];
@@ -215,6 +240,7 @@ int PINMAMECALLBACK on_audio_available(PinmameAudioInfo *a, void *)
 	g_wav_rate = int(a->sampleRate);
 	std::printf("[%7.3f] audio: format %d, %d channels, %.0f Hz, %.2f fps, %d samples a frame, buffer %d\n", now_s(),
 		a->format, a->channels, a->sampleRate, a->framesPerSecond, a->samplesPerFrame, a->bufferSize);
+	if (g_window) lpview::audio_available(a->channels, int(a->sampleRate));
 	return a->samplesPerFrame;
 }
 
@@ -228,6 +254,7 @@ int PINMAMECALLBACK on_audio_updated(void *buffer, int samples, void *)
 		g_peak = std::max(g_peak, peak);
 	}
 	g_audio_samples += samples;
+	if (g_window) lpview::audio_updated(f, samples);
 	if (g_wav) { std::fwrite(f, sizeof(float), size_t(samples) * g_wav_channels, g_wav); g_wav_values += (long long)samples * g_wav_channels; }
 	return samples;
 }
@@ -380,19 +407,231 @@ template <typename T> bool bind(HMODULE dll, T &fn, const char *name)
 	return fn != nullptr;
 }
 
+// Where the library and the game's folders come from when the command line gives only a set
+// (vpmu_view <set>): the command line first, then the settings file beside the exe, then what the
+// VPMU plugin itself uses in VPX on Windows: Visual PinMAME's install folder and its own folder
+// settings. Nothing about anyone's folders is built in.
+struct folders {
+	std::string library, vpm, roms, nvram, samples, cfg, hiscore;
+	std::vector<std::pair<std::string, std::string>> env; // the settings file's env=NAME=VALUE lines
+	std::string ini;                                       // that file, when there is one
+	std::string vpm_from;                                  // where vpm came from, for the log
+};
+
+std::string exe_path()
+{
+	char path[MAX_PATH * 2] = {};
+	const DWORD n = GetModuleFileNameA(nullptr, path, DWORD(sizeof(path)));
+	return n ? std::string(path, n) : std::string();
+}
+
+std::string dir_of(const std::string &path)
+{
+	const size_t slash = path.find_last_of("\\/");
+	return slash == std::string::npos ? std::string(".") : path.substr(0, slash);
+}
+
+bool is_file(const std::string &path)
+{
+	const DWORD a = GetFileAttributesA(path.c_str());
+	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+std::string trim(const std::string &s)
+{
+	const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+	return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+}
+
+// <exe without its extension>.ini: key=value lines (library, vpm, roms, nvram, env=NAME=VALUE), ; or # comments
+void read_settings(folders &f)
+{
+	std::string path = exe_path();
+	const size_t dot = path.find_last_of('.');
+	if (dot == std::string::npos || dot < path.find_last_of("\\/") + 1) return;
+	path = path.substr(0, dot) + ".ini";
+	std::ifstream in(path);
+	if (!in) return;
+	f.ini = path;
+	for (std::string line; std::getline(in, line);) {
+		line = trim(line);
+		if (line.empty() || line[0] == ';' || line[0] == '#' || line[0] == '[') continue;
+		const size_t eq = line.find('=');
+		if (eq == std::string::npos) continue;
+		std::string key = trim(line.substr(0, eq));
+		const std::string value = trim(line.substr(eq + 1));
+		for (char &c : key) c = char(std::tolower(uint8_t(c)));
+		if (key == "library") f.library = value;
+		else if (key == "vpm") f.vpm = value;
+		else if (key == "roms") f.roms = value;
+		else if (key == "nvram") f.nvram = value;
+		else if (key == "env") {
+			const size_t eq2 = value.find('=');
+			if (eq2 != std::string::npos && eq2 > 0) f.env.emplace_back(trim(value.substr(0, eq2)), trim(value.substr(eq2 + 1)));
+		}
+	}
+}
+
+#ifndef RRF_SUBKEY_WOW6464KEY // Windows 7's (older MinGW headers lack them)
+#define RRF_SUBKEY_WOW6464KEY 0x00010000
+#define RRF_SUBKEY_WOW6432KEY 0x00020000
+#endif
+
+std::string registry_string(HKEY root, const char *key, const char *name, DWORD view)
+{
+	char value[2048] = {};
+	DWORD size = DWORD(sizeof(value));
+	if (RegGetValueA(root, key, name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | view, nullptr, value, &size) != ERROR_SUCCESS) return {};
+	return value;
+}
+
+// Visual PinMAME's folders, as the VPMU plugin reads them: its install folder (VPinMAME.dll's), and
+// its own folder settings (each may list several folders, ';' between them)
+void visual_pinmame_folders(folders &f)
+{
+	const char *globals = "Software\\Freeware\\Visual PinMame\\globals";
+	const std::string roms = registry_string(HKEY_CURRENT_USER, globals, "rompath", 0);
+	for (const DWORD view : { DWORD(0), DWORD(RRF_SUBKEY_WOW6464KEY), DWORD(RRF_SUBKEY_WOW6432KEY) }) {
+		const std::string dll = registry_string(HKEY_CLASSES_ROOT, "CLSID\\{F389C8B7-144F-4C63-A2E3-246D168F9D39}\\InprocServer32", nullptr, view);
+		if (!dll.empty() && is_file(dll)) { f.vpm = dir_of(dll); break; }
+	}
+	if (f.vpm.empty() && !roms.empty()) { // not installed (anymore): the folder holding the first ROM folder
+		std::string first = roms.substr(0, roms.find(';'));
+		while (!first.empty() && (first.back() == '\\' || first.back() == '/')) first.pop_back();
+		if (!first.empty()) f.vpm = dir_of(first);
+	}
+	if (f.vpm.empty()) return;
+	f.vpm_from = "Visual PinMAME's settings";
+	if (f.roms.empty()) f.roms = roms;
+	if (f.nvram.empty()) f.nvram = registry_string(HKEY_CURRENT_USER, globals, "nvram_directory", 0);
+	f.samples = registry_string(HKEY_CURRENT_USER, globals, "samplepath", 0);
+	f.cfg = registry_string(HKEY_CURRENT_USER, globals, "cfg_directory", 0);
+	f.hiscore = registry_string(HKEY_CURRENT_USER, globals, "hiscore_directory", 0);
+}
+
+// VPX's own settings, as the VPMU plugin reads them in VPX: [Plugin.VPMU] PinMAMEPath in the newest
+// %APPDATA%\VPinballX\<version>\VPinballX.ini, else the pinmame folder beside it (VPX's preferences)
+void vpx_folders(folders &f)
+{
+	const char *appdata = std::getenv("APPDATA");
+	if (!appdata || !*appdata) return;
+	std::error_code ec;
+	std::vector<std::pair<std::vector<int>, std::filesystem::path>> versions;
+	for (const auto &e : std::filesystem::directory_iterator(std::filesystem::path(appdata) / "VPinballX", ec)) {
+		if (!e.is_directory(ec)) continue;
+		std::vector<int> v; // 10.9 before 10.8, 10.10 before 10.9
+		std::stringstream parts(e.path().filename().string());
+		for (std::string p; std::getline(parts, p, '.');) v.push_back(std::isdigit(uint8_t(p.empty() ? 'x' : p[0])) ? std::atoi(p.c_str()) : -1);
+		versions.emplace_back(v, e.path());
+	}
+	std::sort(versions.begin(), versions.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+	for (const auto &[v, dir] : versions) {
+		const std::filesystem::path ini = dir / "VPinballX.ini";
+		std::ifstream in(ini);
+		if (!in) continue;
+		bool section = false;
+		for (std::string line; std::getline(in, line);) {
+			line = trim(line);
+			if (!line.empty() && line[0] == '[') {
+				std::string name = line;
+				for (char &c : name) c = char(std::tolower(uint8_t(c)));
+				section = name == "[plugin.vpmu]";
+				continue;
+			}
+			const size_t eq = line.find('=');
+			if (!section || eq == std::string::npos) continue;
+			std::string key = trim(line.substr(0, eq));
+			for (char &c : key) c = char(std::tolower(uint8_t(c)));
+			const std::string value = trim(line.substr(eq + 1));
+			if (key == "pinmamepath" && !value.empty()) { f.vpm = value; f.vpm_from = ini.string() + " [Plugin.VPMU]"; return; }
+		}
+		if (std::filesystem::is_directory(dir / "pinmame", ec)) { f.vpm = (dir / "pinmame").string(); f.vpm_from = "VPX's preferences folder"; return; }
+		return; // the newest VPX's settings decide, as in VPX
+	}
+}
+
+// How many values an option takes, so the set's name can be told from them
+int values_of(const std::string &option)
+{
+	if (option == "--window" || option == "--mute" || option == "--background") return 0;
+	if (option == "--memmap") return 2;
+	return 1;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0); // a crash loses nothing logged before it (Windows has no line buffering)
-	if (argc < 4) {
-		std::fprintf(stderr, "usage: spike2_lptest <pinmame64.dll> <vpm path> <set> [--seconds N] [--frames <dir>]\n"
+#ifdef SPIKE2_LPTEST_VIEW
+	g_window = true;
+	const char *self = "vpmu_view";
+#else
+	const char *self = "spike2_lptest";
+#endif
+	// the set's name alone (folders from --library/--vpm/--roms/--nvram, the settings file, Visual
+	// PinMAME's settings), or <library> <vpm path> <set> as before; options anywhere
+	std::vector<std::string> names, options;
+	for (int i = 1; i < argc; i++) {
+		const std::string a = argv[i];
+		if (a.rfind("--", 0) != 0) { names.push_back(a); continue; }
+		options.push_back(a);
+		for (int k = values_of(a); k > 0 && i + 1 < argc; k--) options.push_back(argv[++i]);
+	}
+	folders where;
+	std::string set;
+	if (names.size() == 3) { where.library = names[0]; where.vpm = names[1]; set = names[2]; where.vpm_from = "the command line"; }
+	else if (names.size() == 1) set = names[0];
+	if (set.empty()) {
+		std::fprintf(stderr, "usage: %s <set> [--library <dll>] [--vpm <folder>] [--roms <folder>[;<folder>...]] [--nvram <folder>]\n"
+		                     "       %s <library.dll> <vpm path> <set>\n"
+		                     "       [--seconds N] [--frames <dir>] [--wav <file>]\n"
 		                     "       [--coin <switch>] [--coins N] [--coin-at <s>] [--start <switch>] [--start-at <s>]\n"
-		                     "       [--press <s>:<switch>[:<ms>]]...\n");
+		                     "       [--press <s>:<switch>[:<ms>]]... [--window] [--mute] [--background] [--flippers <L>:<R>[:<UL>:<UR>]]\n"
+		                     "       [--launch <switch>] [--door <switch>] [--service <Select switch>] [--pulse <ms>]\n"
+		                     "Folders not given come from %s.ini beside the exe (library=, vpm=, roms=, nvram=, env=NAME=VALUE),\n"
+		                     "then from VPX's setting for the VPMU plugin ([Plugin.VPMU] PinMAMEPath), then from Visual PinMAME's.\n", self, self, self);
 		return 2;
 	}
-	const std::string dll_path = argv[1], vpm = argv[2], set = argv[3];
+	for (size_t i = 0; i + 1 < options.size(); i++) { // the folder options: taken out here, the rest below
+		const std::string &a = options[i];
+		if (a == "--library") where.library = options[i + 1];
+		else if (a == "--vpm") { where.vpm = options[i + 1]; where.vpm_from = "the command line"; }
+		else if (a == "--roms") where.roms = options[i + 1];
+		else if (a == "--nvram") where.nvram = options[i + 1];
+		else { i += size_t(values_of(a)); continue; }
+		options.erase(options.begin() + std::ptrdiff_t(i), options.begin() + std::ptrdiff_t(i) + 2);
+		i--;
+	}
+	{
+		folders file;
+		read_settings(file);
+		where.ini = file.ini;
+		where.env = file.env;
+		if (where.library.empty()) where.library = file.library;
+		if (where.vpm.empty() && !file.vpm.empty()) { where.vpm = file.vpm; where.vpm_from = file.ini; }
+		if (where.roms.empty()) where.roms = file.roms;
+		if (where.nvram.empty()) where.nvram = file.nvram;
+		const std::string here = dir_of(exe_path());
+		for (const char *name : { "vpmu64.dll", "pinmame64.dll" })
+			if (where.library.empty() && is_file(here + "\\" + name)) where.library = here + "\\" + name;
+		// then VPX's own setting for the plugin, then Visual PinMAME's; its folder settings only with
+		// its own folder: never another PinMAME folder's NVRAM sent to Visual PinMAME's
+		if (where.vpm.empty()) vpx_folders(where);
+		if (where.vpm.empty()) visual_pinmame_folders(where);
+	}
+	if (where.library.empty() || where.vpm.empty()) {
+		std::fprintf(stderr, "%s: no %s: give %s, or put %s in %s.ini beside the exe\n", set.c_str(),
+			where.library.empty() ? "library (vpmu64.dll)" : "PinMAME folder", where.library.empty() ? "--library <dll>" : "--vpm <folder>",
+			where.library.empty() ? "library=<dll>" : "vpm=<folder>", self);
+		return 2;
+	}
+	if (!where.vpm.empty() && where.vpm.back() != '\\' && where.vpm.back() != '/') where.vpm += '\\';
+	const std::string dll_path = where.library, vpm = where.vpm;
 	double seconds = 30.0, coin_at = 8.0, start_at = 12.0; // seconds of a running machine
+	bool seconds_given = false, coins_given = false, coin_given = false, start_given = false, start_at_given = false, mute = false, background = false;
+	lpview::cabinet cab = lpview::cabinet_for(set);
+	int pulse_ms = 200;
 	struct press { double at = 0.0; int sw = 0, ms = 200; bool down = false, done = false; };
 	double report_every = 5.0;
 	std::vector<press> presses;
@@ -404,16 +643,30 @@ int main(int argc, char **argv)
 	std::string memmap_platform, memmap_game;
 	double states_every = 1.0;
 	std::vector<std::pair<uint32_t, int>> memory_reads;
-	for (int i = 4; i < argc; i++) {
-		const std::string a = argv[i];
-		auto next = [&]() -> const char * { return i + 1 < argc ? argv[++i] : ""; };
-		if (a == "--seconds") seconds = std::atof(next());
+	// a viewer gives the machine what the title's table always gives it (cabinet_for: switches at rest,
+	// motors), then the command line's options, which can add to or change it
+	if (std::find(options.begin(), options.end(), std::string("--window")) != options.end()) g_window = true;
+	std::vector<std::string> args;
+	if (g_window) { std::istringstream extra(cab.extra); for (std::string t; extra >> t;) args.push_back(t); }
+	args.insert(args.end(), options.begin(), options.end());
+	for (size_t i = 0; i < args.size(); i++) {
+		const std::string a = args[i];
+		auto next = [&]() -> const char * { return i + 1 < args.size() ? args[++i].c_str() : ""; };
+		if (a == "--seconds") { seconds = std::atof(next()); seconds_given = true; }
 		else if (a == "--frames") g_frames = next();
-		else if (a == "--coin") coin = std::atoi(next());
-		else if (a == "--coins") coins = std::atoi(next());
+		else if (a == "--coin") { coin = cab.coin = std::atoi(next()); coin_given = true; }
+		else if (a == "--coins") { coins = std::atoi(next()); coins_given = true; }
 		else if (a == "--coin-at") coin_at = std::atof(next());
-		else if (a == "--start") start = std::atoi(next());
-		else if (a == "--start-at") start_at = std::atof(next());
+		else if (a == "--start") { start = cab.start = std::atoi(next()); start_given = true; }
+		else if (a == "--start-at") { start_at = std::atof(next()); start_at_given = true; }
+		else if (a == "--window") g_window = true;
+		else if (a == "--mute") mute = true;
+		else if (a == "--background") background = true; // the window opens without taking the keyboard
+		else if (a == "--flippers") std::sscanf(next(), "%d:%d:%d:%d", &cab.ll, &cab.lr, &cab.ul, &cab.ur); // <L>:<R>[:<UL>:<UR>]
+		else if (a == "--launch") cab.launch = std::atoi(next());
+		else if (a == "--door") cab.door = std::atoi(next());
+		else if (a == "--service") cab.service = std::atoi(next()); // Select; Plus, Minus, Back the next three
+		else if (a == "--pulse") pulse_ms = std::atoi(next());
 		else if (a == "--report") report_every = std::atof(next());
 		else if (a == "--wav") { g_wav = std::fopen(next(), "wb"); if (g_wav) wav_header(g_wav, 0); } // the host's audio, 32-bit float
 		else if (a == "--set") { // <s>:<switch>:<level>: set it and leave it
@@ -474,8 +727,52 @@ int main(int argc, char **argv)
 		}
 	}
 
+	if (g_window) {
+		// a viewer runs until it is closed, and drops coins / presses START only when asked to
+		if (!seconds_given) seconds = 1e12;
+		if (!coins_given) coins = 0;
+		if (!start_at_given) start_at = 1e12;
+		if (!coin_given && cab.coin) coin = cab.coin;
+		if (!start_given && cab.start) start = cab.start;
+		std::printf("[view] %s: cabinet %s: coin %d (keys 5 4 3 6 = slots 1-4), START %d, flippers %d/%d (second %d/%d), action %d, tilt %d,"
+			" slam %d, door %d, Select %d%s%s\n", set.c_str(), cab.known ? "as its VPX script has it" : "UNKNOWN (give --coin --start --flippers)",
+			cab.coin, cab.start, cab.ll, cab.lr, cab.ul, cab.ur, cab.launch, cab.tilt, cab.slam, cab.door, cab.service,
+			*cab.extra ? "; always " : "", cab.extra);
+	}
+	// the settings file's environment, for the library to read (a variable already set is kept)
+	for (const auto &[name, value] : where.env) {
+		if (!std::getenv(name.c_str())) { SetEnvironmentVariableA(name.c_str(), value.c_str()); _putenv((name + "=" + value).c_str()); }
+		std::printf("[view] environment (%s): %s=%s\n", where.ini.c_str(), name.c_str(), std::getenv(name.c_str()) ? std::getenv(name.c_str()) : "");
+	}
+	std::printf("[view] library %s; PinMAME folder %s (%s)%s%s%s%s\n", dll_path.c_str(), vpm.c_str(), where.vpm_from.c_str(),
+		where.roms.empty() ? "" : "; sets from ", where.roms.c_str(), where.nvram.empty() ? "" : "; NVRAM in ", where.nvram.c_str());
+	static std::atomic<bool> interrupted{false};
+	SetConsoleCtrlHandler([](DWORD type) -> BOOL { // Ctrl+C: stop the machine as quitting does (NVRAM saved); a second one kills
+		if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT && type != CTRL_CLOSE_EVENT) return FALSE;
+		if (interrupted.exchange(true)) return FALSE;
+		lpview::request_close();
+		if (type == CTRL_CLOSE_EVENT) std::this_thread::sleep_for(std::chrono::seconds(4)); // the console's close box: Windows waits ~5 s
+		return TRUE;
+	}, TRUE);
+
 	HMODULE dll = LoadLibraryExA(dll_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 	if (!dll) { std::fprintf(stderr, "cannot load %s (%lu)\n", dll_path.c_str(), GetLastError()); return 1; }
+	{
+		// ANGLE draws SPIKE 2's LCD (the game's own OpenGL ES): the library takes libEGL and libGLESv2
+		// from SPIKE2_ANGLE's folder, else from its own, plugins\vpmu, where the VPMU package puts them.
+		// ANGLE's shader compiler, d3dcompiler_47.dll, comes with Windows 10 and 11.
+		const char *env = std::getenv("SPIKE2_ANGLE");
+		const std::string angle = env && *env ? std::string(env) : dir_of(dll_path);
+		std::string missing;
+		for (const char *file : { "libEGL.dll", "libGLESv2.dll" })
+			if (!is_file(angle + "\\" + file)) missing += std::string(missing.empty() ? "" : ", ") + file;
+		if (missing.empty())
+			std::printf("[view] ANGLE (draws a SPIKE 2 LCD): libEGL.dll, libGLESv2.dll in %s\n", angle.c_str());
+		else
+			std::printf("[view] WARNING: %s not in %s: a SPIKE 2 game's LCD stays black. ANGLE's files come in the VPMU\n"
+			            "       package's plugins\\vpmu, beside vpmu64.dll: use the library there, or set SPIKE2_ANGLE to\n"
+			            "       a folder that has them\n", missing.c_str(), angle.c_str());
+	}
 	decltype(&PinmameSetConfig) set_config;
 	decltype(&PinmameSetHandleKeyboard) set_keyboard;
 	decltype(&PinmameSetHandleMechanics) set_mechanics;
@@ -503,6 +800,25 @@ int main(int argc, char **argv)
 	};
 	std::snprintf(const_cast<char *>(config.vpmPath), PINMAME_MAX_PATH, "%s", vpm.c_str());
 	set_config(&config);
+	{
+		// the folders that are not below the PinMAME folder (sets read in place, from one or several folders)
+		const std::pair<PINMAME_FILE_TYPE, const std::string *> paths[] = {
+			{ PINMAME_FILE_TYPE_ROMS, &where.roms }, { PINMAME_FILE_TYPE_NVRAM, &where.nvram }, { PINMAME_FILE_TYPE_SAMPLES, &where.samples },
+			{ PINMAME_FILE_TYPE_CONFIG, &where.cfg }, { PINMAME_FILE_TYPE_HIGHSCORE, &where.hiscore },
+		};
+		auto set_path = reinterpret_cast<decltype(&PinmameSetPath)>(reinterpret_cast<void *>(GetProcAddress(dll, "PinmameSetPath")));
+		for (const auto &[type, path] : paths) {
+			if (path->empty()) continue;
+			if (!set_path) { std::fprintf(stderr, "%s cannot take folders of its own (no PinmameSetPath): give --vpm only\n", dll_path.c_str()); return 1; }
+			if (set_path(type, path->c_str()) != PINMAME_STATUS_OK) { std::fprintf(stderr, "PinmameSetPath(%d, %s) failed\n", int(type), path->c_str()); return 1; }
+		}
+		auto available = reinterpret_cast<decltype(&PinmameIsGameRomsetAvailable)>(reinterpret_cast<void *>(GetProcAddress(dll, "PinmameIsGameRomsetAvailable")));
+		if (available && !available(set.c_str())) {
+			std::fprintf(stderr, "%s: no such set in %s (the library does not know it, or %s.zip is not in %s)\n", set.c_str(), dll_path.c_str(),
+				set.c_str(), where.roms.empty() ? (vpm + "roms").c_str() : where.roms.c_str());
+			return 1;
+		}
+	}
 	set_keyboard(0);
 	set_mechanics(mechs > 0 || g_tilt.mech >= 0 || !g_axes.empty() ? 0xFF : 0); // --mechs, --tilt, --axis: PinMAME's own (a VPX table's GetMech), else none
 	set_solenoid_mask(2, 2); // the lamps and coils as levels, as VPX tables for Spike 1 ask
@@ -533,10 +849,22 @@ int main(int argc, char **argv)
 	std::vector<std::vector<uint8_t>> memory_were(memory_reads.size());
 	double next_states = 0.0;
 
+	if (g_window) {
+		lpview::options view;
+		view.set = set;
+		view.cab = cab;
+		view.get_switch = reinterpret_cast<int (*)(int)>(reinterpret_cast<void *>(GetProcAddress(dll, "PinmameGetSwitch"))); // H on a typed number
+		view.set_switch = set_switch;
+		view.sound = !mute;
+		view.background = background;
+		view.pulse_ms = pulse_ms;
+		if (!lpview::open(view)) { std::fprintf(stderr, "cannot open the window\n"); return 1; }
+	}
+
 	g_t0 = clock_type::now();
 	const PINMAME_STATUS status = run(set.c_str());
 	std::printf("[%7.3f] PinmameRun(%s) = %d\n", now_s(), set.c_str(), status);
-	if (status != PINMAME_STATUS_OK) return 1;
+	if (status != PINMAME_STATUS_OK) { if (g_window) lpview::close(); return 1; }
 
 	std::vector<PinmameLampState> lamps(size_t(std::max(1, max_lamps())));
 	unsigned lamp_changes = 0;
@@ -546,6 +874,7 @@ int main(int argc, char **argv)
 	for (;;) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 		host::pump();
+		if (lpview::closing()) break; // the window closed, or Ctrl+C
 		if (run_at < 0.0) {
 			if (g_state != 1) { if (now_s() > 600.0) break; continue; }
 			run_at = now_s();
@@ -720,5 +1049,6 @@ int main(int argc, char **argv)
 	stop();
 	for (int i = 0; i < 500 && is_running(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	std::printf("[%7.3f] stopped (running %d)\n", now_s(), is_running());
+	if (g_window) lpview::close();
 	return 0;
 }

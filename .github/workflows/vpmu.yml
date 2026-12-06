@@ -5,6 +5,10 @@
 #
 # The one prerequisite, dynarmic, is VPMUnleashed's fork (no Boost; the fixes in src/spike2/dynarmic in it), at the
 # commit README.md names.
+#
+# The Windows package also carries ANGLE (libEGL.dll, libGLESv2.dll: OpenGL ES on Direct3D 11, which draws the SPIKE 2
+# games' screens; VPX does not ship it), built from its sources with vcpkg's angle port at the vcpkg commit below and
+# cached by it, with its licences in ANGLE-NOTICES.txt; and vpmu_view.exe, which runs a game without VPX.
 
 name: VPMU
 
@@ -26,6 +30,7 @@ concurrency:
 env:
   DYNARMIC_REPO: https://github.com/VPMUnleashed/dynarmic.git
   DYNARMIC_SHA: 9b0083fe7188e0fc3c25777dd62df8dc40870389
+  VCPKG_SHA: 0e54c56a29db185d784a3afeb864b8ca822c1866  # its angle port: ANGLE chromium/7258
 
 jobs:
   build:
@@ -67,6 +72,54 @@ jobs:
           git submodule update --init externals/fmt externals/mcl externals/robin-map externals/xbyak \
                                       externals/zycore externals/zydis externals/oaknut
 
+      - name: ANGLE from the cache
+        if: runner.os == 'Windows'
+        id: angle
+        uses: actions/cache@v6
+        with:
+          path: _deps/angle
+          key: angle-${{ env.VCPKG_SHA }}-x64-windows-1
+
+      - name: ANGLE (vcpkg's angle port)
+        if: runner.os == 'Windows' && steps.angle.outputs.cache-hit != 'true'
+        run: |
+          git init -q "$RUNNER_TEMP/vcpkg"
+          cd "$RUNNER_TEMP/vcpkg"
+          git remote add origin https://github.com/microsoft/vcpkg.git
+          git fetch -q --depth 1 origin "$VCPKG_SHA"
+          git checkout -q FETCH_HEAD
+          export VCPKG_ROOT="$(cygpath -w "$PWD")"  # this vcpkg, not the runner's own
+          ./bootstrap-vcpkg.bat -disableMetrics
+          # x64, release only, the C runtime shared (as the library's), everything static but ANGLE's two DLLs
+          mkdir -p triplets
+          printf '%s\n' 'set(VCPKG_TARGET_ARCHITECTURE x64)' 'set(VCPKG_CRT_LINKAGE dynamic)' \
+            'set(VCPKG_LIBRARY_LINKAGE static)' 'if(PORT STREQUAL "angle")' '  set(VCPKG_LIBRARY_LINKAGE dynamic)' \
+            'endif()' 'set(VCPKG_BUILD_TYPE release)' > triplets/x64-windows-vpmu.cmake
+          ./vcpkg.exe install angle:x64-windows-vpmu --overlay-triplets=triplets --disable-metrics
+          out="$GITHUB_WORKSPACE/_deps/angle"
+          mkdir -p "$out"
+          cp installed/x64-windows-vpmu/bin/libEGL.dll installed/x64-windows-vpmu/bin/libGLESv2.dll "$out/"
+          # The licences of what the DLLs hold, word for word: ANGLE's, and the third-party code compiled into them
+          gni="$(ls buildtrees/angle/src/*/src/libGLESv2.gni | head -1)"
+          src="${gni%/src/libGLESv2.gni}"  # ANGLE's sources as the port built them
+          notice() {
+            [ -s "$2" ] || { echo "no licence file $2"; exit 1; }
+            printf '%s\n\n' "== $1" >> "$out/ANGLE-NOTICES.txt"
+            tr -d '\r' < "$2" >> "$out/ANGLE-NOTICES.txt"
+            printf '\n\n' >> "$out/ANGLE-NOTICES.txt"
+          }
+          {
+            echo "ANGLE (libEGL.dll, libGLESv2.dll), https://chromium.googlesource.com/angle/angle at"
+            echo "d9fc4a372074 (chromium/7258), built with vcpkg's angle port (vcpkg $VCPKG_SHA)."
+            echo "Their licences follow: ANGLE's own, and those of the code compiled into them."
+            echo
+          } > "$out/ANGLE-NOTICES.txt"
+          notice "ANGLE (BSD-3-Clause)" "$src/LICENSE"
+          notice "xxHash, in ANGLE's src/common/third_party/xxhash (BSD-2-Clause)" "$src/src/common/third_party/xxhash/LICENSE"
+          notice "Chromium's zlib, in ANGLE's third_party/zlib (zlib)" "$src/third_party/zlib/LICENSE"
+          notice "zlib, linked into libGLESv2.dll (zlib)" installed/x64-windows-vpmu/share/zlib/copyright
+          ls -l "$out"
+
       - name: Configure
         run: |
           # VPMUnleashed's tree builds from cmake/libpinmame's CMakeLists (as PinMAME's own CI does); VPMU's has its own
@@ -101,6 +154,20 @@ jobs:
             cmake --build build --target vpmu_plugin
           fi
 
+      - name: Viewer (vpmu_view.exe)
+        if: runner.os == 'Windows'
+        run: |
+          # A program of its own (Windows only: GDI and waveOut), from src/spike2's lptest sources (src/spike2/README.md)
+          mkdir -p _deps/vpmu_view
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.20)' 'project(vpmu_view CXX)' \
+            'add_executable(vpmu_view ${SRC}/spike2_lptest.cpp ${SRC}/spike2_lpview.cpp)' \
+            'target_compile_definitions(vpmu_view PRIVATE SPIKE2_LPTEST_VIEW _CRT_SECURE_NO_WARNINGS)' \
+            'target_compile_features(vpmu_view PRIVATE cxx_std_20)' 'target_compile_options(vpmu_view PRIVATE /utf-8)' \
+            'target_link_libraries(vpmu_view PRIVATE gdi32 winmm user32)' \
+            'set_property(TARGET vpmu_view PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)' > _deps/vpmu_view/CMakeLists.txt
+          cmake -S _deps/vpmu_view -B build-view -G "Visual Studio 18 2026" -A x64 -DSRC="$(cygpath -m "$PWD/src/spike2")"
+          cmake --build build-view --config Release -- -m
+
       - name: Package
         env:
           NAME: ${{ steps.name.outputs.name }}
@@ -109,6 +176,10 @@ jobs:
           mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/rom-builder" "$pkg/source"
           if [ "$RUNNER_OS" = Windows ]; then files="plugin.cfg plugin-vpmu64.dll vpmu64.dll"; else files="plugin.cfg plugin-vpmu.so libvpmu.so"; fi
           for f in $files; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp _deps/angle/libEGL.dll _deps/angle/libGLESv2.dll _deps/angle/ANGLE-NOTICES.txt build-view/Release/vpmu_view.exe \
+               "$pkg/plugins/vpmu/"
+          fi
           cp scripts/spike2/spike2.vbs scripts/cgc/cgc.vbs "$pkg/scripts/"
           cp rom-builder/* "$pkg/rom-builder/"
           cp -r src/vpx-plugin "$pkg/source/vpx-plugin"

@@ -24,8 +24,11 @@ such a binary on must pass on these notices with it.
   "N" edition of Windows needs Microsoft's Media Feature Pack) or, on Linux, FFmpeg's libavcodec, opened at run time
   (VPX standalone's own copy first, else the system's). Neither is part of this repository or of a build.
 - **ANGLE** (`libEGL.dll`, `libGLESv2.dll`; BSD-3-Clause, Google and others): the Spike 2 library loads it at run
-  time to draw the games' OpenGL ES 2.0 screens. It is not part of this repository; whoever ships ANGLE's DLLs
-  with a build ships ANGLE's own licence with them.
+  time on Windows to draw the games' OpenGL ES screens. It is not part of this repository or compiled into the
+  library. The VPMU workflow's Windows package ships its DLLs, built from ANGLE's sources with vcpkg's `angle` port,
+  and beside them `ANGLE-NOTICES.txt`: ANGLE's licence and those of the code compiled into the DLLs (xxHash, zlib).
+  Whoever ships ANGLE's DLLs otherwise ships those licences with them. Its shader compiler, `d3dcompiler_47.dll`,
+  is part of Windows 10 and 11 and is not shipped.
 - **Visual Pinball X's PinMAME plugin** (`src/vpx-plugin`, with its plugin headers in `src/vpx-plugin/third-party`; GPLv3+,
   from https://github.com/vpinball/vpinball): VPMU's VPX plugin is that plugin under an id of its own, so it is GPLv3+.
   It is a separate program that loads the library; nothing of it is linked into the library.

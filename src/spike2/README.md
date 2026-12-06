@@ -422,9 +422,9 @@ emulated at the system-call level.
 
 ## Building and running the harness
 
-dynarmic is not vendored (the top-level README.md says which); ANGLE is not built here - any
-build's `libEGL.dll`/`libGLESv2.dll` will do (Electron and Chromium-based apps ship one). No H.264
-decoder is needed to build: the system's is used at run time (`spike2_h264.h`):
+dynarmic is not vendored (the top-level README.md says which); ANGLE is not built here (the VPMU package's
+Windows build makes it with vcpkg's `angle` port) - any build's `libEGL.dll`/`libGLESv2.dll` will do.
+No H.264 decoder is needed to build: the system's is used at run time (`spike2_h264.h`):
 
 ```sh
 cmake -S cmake/spike2boot -B build/spike2boot -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -1268,6 +1268,52 @@ libpinmame build expects.)
   hands the library a memory map and prints the "Game States" it makes of it as they change (a
   minimal plugin host, as `spike1_lptest` has it); `--read-memory <address>:<bytes>` prints game
   memory through `PinmameReadMainCPUMemory` as it changes.
+- **`vpmu_view`** (lptest `--window`; `src/spike2/spike2_lpview.cpp`) watches a game without VPX: the
+  displays live in a window (display 0, a SPIKE 2 LCD or a DMD drawn large, and beside it display 1
+  where the title has one: Venom's 800x480 topper, Stranger Things' projector, Star Wars LE's mini LCD,
+  Batman 66's Villain Vision), the sound through the speakers (waveOut), and keys for the cabinet's
+  switches. Built from lptest's sources, so every lptest option still works in the window (`--set` for
+  a switch closed at rest, `--press`, `--axis`, `--frames`, `--wav`): `g++ -std=c++20 -O2 -static
+  [-DSPIKE2_LPTEST_VIEW -o vpmu_view.exe] spike2_lptest.cpp spike2_lpview.cpp -lgdi32 -lwinmm` (the
+  define turns the window on without `--window`), or MSVC as the VPMU package builds it (C++20,
+  static runtime, `SPIKE2_LPTEST_VIEW`, gdi32, winmm and user32).
+  - Run: `vpmu_view <set>`, e.g. `vpmu_view venom_107h`. The library and folders come from the command
+    line (`--library <dll>`, `--vpm <PinMAME folder>`, `--roms <folder>[;<folder>...]`, `--nvram
+    <folder>`), else from `vpmu_view.ini` beside the exe (`library=`, `vpm=`, `roms=`, `nvram=`, and
+    `env=NAME=VALUE` lines set for the library when the environment has none), else where the VPMU
+    plugin looks in VPX: VPX's own setting for it (`[Plugin.VPMU] PinMAMEPath` in the newest
+    `%APPDATA%\VPinballX\<version>\VPinballX.ini`, else the `pinmame` folder there), then Visual
+    PinMAME's (its install folder, its ROM and NVRAM folder settings); the library from `vpmu64.dll`
+    (or `pinmame64.dll`) beside the exe when none is named. The VPMU package puts `vpmu_view.exe` in
+    `plugins\vpmu` beside the library, so from there it runs any set the VPX tables do.
+    Sets are read where they are (`--roms` may list several folders, first found wins); NVRAM goes to
+    the PinMAME folder's `nvram` (or `--nvram`), the same one the tables use unless told otherwise. The
+    old `vpmu_view <library> <vpm path> <set>` still works.
+  - ANGLE draws a SPIKE 2 LCD (the game's own OpenGL ES): `libEGL.dll` and `libGLESv2.dll` beside the
+    library (the VPMU package has them in `plugins\vpmu`; VPX itself does not ship ANGLE), or in the
+    folder `SPIKE2_ANGLE` names; its shader compiler `d3dcompiler_47.dll` comes with Windows 10 and 11. The viewer prints the folder it found them in, and a warning when they are missing (the LCD
+    then stays black; DMD games need none).
+  - It runs until the window closes, drops coins and presses START only when `--coins` / `--start-at`
+    ask. Keys (VPX's): 5 4 3 6 coin slots 1-4, 1 START, left/right Shift the flippers (with an upper
+    flipper, or the button's second switch, A and ' alone), Space or Enter the Action/Lockdown Button,
+    T tilt, Home slam, 7 8 9 0 Back Minus Plus Select (Escape Down Up Enter on Williams-numbered games),
+    End opens/shuts the coin door (interlock), S then a number then Enter presses any switch for
+    `--pulse` ms (200; `-` first opens a closed-at-rest one, H holds/lets go; number-pad digits start it
+    too), M mute, F11 full screen, Esc or Q quit: the machine stops and the game commits its NVRAM
+    before the window goes (Ctrl+C in the console does the same).
+  - The numbers come from each title's VPX script (`cabinet_for`): spike2.vbs's `spike2Cabinet` for
+    SPIKE 2 (Select 1009 where the interlock is past 1000, as spike2.c numbers the CPU board, else 109);
+    wpc.vbs's for the Chicago Gaming remakes, Cactus Canyon and FunHouse 2.0 (coins 1-4, START 13,
+    Escape/Down/Up/Enter 5-8, coin door 22); cgc.vbs's for Pulp Fiction. A title also gets what its
+    table always gives its machine (TMNT LE's switches at rest, Batman 66's crane and turntable, the
+    coin door shut). A set it lacks takes `--coin --start --flippers <L>:<R>[:<UL>:<UR>] --launch
+    --door --service`. `--background` opens the window without the keyboard (a test beside other work),
+    `--mute` without sound.
+  - The machine runs a little under its 60 frames (56-59), so its sound comes short of 44.1 kHz: the
+    speaker reads it at the speed it comes in (measured, 85-105%) with 80 ms in hand, as the machine
+    stops 50-150 ms now and then (START, a clip starting); `LPVIEW_DEBUG=1` prints each gap and stop.
+    Shown 2026-12-06 through VPX's installed `plugins\vpmu\vpmu64.dll`: tmnt_159h (START -> GAME ON),
+    venom_107h (both screens), swars_131h, jpark_116h, bm66_114h (with Villain Vision), afmr_100.
 - **Memory maps** (VPX's `plugins\pinmame\memmaps`, libpinmame's `PinmameSetMemMap`) read a game's
   variables at fixed addresses. A Spike 2 game's are in the guest's memory, not CPU 0's, so the driver
   sets `core_readMemoryHook` (core.h, the same hook Spike 1 uses: branch `spike1-memmap`) while the

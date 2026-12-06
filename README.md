@@ -30,13 +30,15 @@ built by this repository's workflow (`.github/workflows/vpmu.yml`) from the rele
 | `source/vpx-plugin` | the plugin's source (GPLv3+) |
 | `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` | this file and the licences |
 
-The plugin folder is three files. ANGLE is not included (see "Installing in Visual Pinball X").
+The plugin folder:
 
 | | Windows | Linux (x64 or ARM64) |
 |---|---|---|
 | the emulator (PinMAME's core and the machines below) | `vpmu64.dll` | `libvpmu.so` |
 | the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` |
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` |
+| ANGLE, which draws the SPIKE 2 games' screens (OpenGL ES on Direct3D 11), and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` | none: the system's EGL and OpenGL ES |
+| the viewer: a game without VPX (see "Watching a game without VPX") | `vpmu_view.exe` | |
 
 It needs Visual Pinball X 10.8.1 or 10.9 (10.9 is 10.8.1's new name): VPX 10.8 and older have no plugins. Tested
 on Windows and on Linux x64 (VPX standalone). The Linux packages need glibc 2.38 or newer (Debian 13, Ubuntu 24.04
@@ -172,14 +174,14 @@ alone. The folder is named after the VPX version: `10.9` for VPX 10.9, `10.8` fo
 | | Windows | Linux (VPX standalone, x64 or ARM64) |
 |---|---|---|
 | your VPX folder | `%APPDATA%\VPinballX\10.9` | `~/.local/share/VPinballX/10.9` |
-| its `plugins\vpmu` folder | `plugin.cfg`, `plugin-vpmu64.dll`, `vpmu64.dll`, ANGLE | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` |
+| its `plugins\vpmu` folder | the package's `plugins\vpmu` folder, all of it | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` |
 | its `scripts` folder | `spike2.vbs`, `cgc.vbs` | `spike2.vbs`, `cgc.vbs` |
 
 1. Make the `plugins\vpmu` and `scripts` folders if they are not there, and copy the files in.
-2. Windows: put ANGLE in `plugins\vpmu` too: `libEGL.dll`, `libGLESv2.dll` and `d3dcompiler_47.dll`, from VPX's
-   `plugins\pinmame` folder. Linux needs no ANGLE: the SPIKE 2 games draw with the system's EGL and OpenGL ES
-   (`libEGL.so.1`, `libGLESv2.so.2`: Mesa's, packages `libegl1` and `libgles2` on Debian, Ubuntu or Raspberry Pi
-   OS).
+2. Windows: ANGLE comes in the package's `plugins\vpmu` (`libEGL.dll`, `libGLESv2.dll`), so it is copied with the
+   rest; its shader compiler, `d3dcompiler_47.dll`, is part of Windows 10 and 11. Linux needs no ANGLE: the SPIKE 2
+   games draw with the system's EGL and OpenGL ES (`libEGL.so.1`, `libGLESv2.so.2`: Mesa's, packages `libegl1` and
+   `libgles2` on Debian, Ubuntu or Raspberry Pi OS).
 3. Enable the plugin VPMU in VPX's plugin settings (`[Plugin.VPMU]` `Enable = 1` in `VPinballX.ini`).
 4. VPMU has settings of its own. If VPX's PinMAME has a PinMAME folder set (`[Plugin.PinMAME]` `PinMAMEPath`), set
    the same folder as `[Plugin.VPMU]` `PinMAMEPath`.
@@ -198,6 +200,25 @@ Good to know:
   system's. Debian, SteamOS and Batocera have it; Ubuntu 24.04: `sudo apt install libavcodec60`; Arch:
   `sudo pacman -S ffmpeg`; Fedora and openSUSE need the full FFmpeg (RPM Fusion's, Packman's).
 - The games have no network here: their online features are not emulated.
+
+## Watching a game without VPX
+
+`vpmu_view.exe` (Windows) runs a game by itself: its displays in a window of their own, its sound, and VPX's keys for
+the cabinet's buttons. In a command prompt in `plugins\vpmu`, give it a set's name:
+
+```
+vpmu_view venom_107h
+```
+
+It uses the `vpmu64.dll` beside it and finds the PinMAME folder as the plugin does in VPX (`[Plugin.VPMU]`
+`PinMAMEPath` in `VPinballX.ini`, else Visual PinMAME's settings), so it runs the sets your tables run and keeps
+their NVRAM in the same place: don't run it while VPX plays the same game. A `vpmu_view.ini` beside it can name other
+folders instead (`library=`, `vpm=` for the PinMAME folder, `roms=` with several folders separated by `;`,
+`nvram=`), and the same options work on the command line (`--library`, `--vpm`, `--roms`, `--nvram`).
+
+Keys: 5 4 3 6 the coin slots, 1 START, left and right Shift the flippers, Space the action button, 7 8 9 0 the
+service buttons, End opens and shuts the coin door, M mutes, F11 full screen. Esc quits, and the game saves its NVRAM.
+[src/spike2/README.md](src/spike2/README.md) has the rest (every option, any switch by number).
 
 ## Making a table
 
@@ -303,7 +324,8 @@ cmake --build build --config Release --target vpmu_plugin
 
 The three files land in `build\Release`, and nothing else does (the intermediate libraries go to `build\lib`). At
 run time the library loads ANGLE (`libEGL.dll`, `libGLESv2.dll`; not part of this repository) from beside itself.
-ANGLE can be built from its sources, https://chromium.googlesource.com/angle/angle.
+The VPMU workflow's Windows package builds ANGLE from its sources (vcpkg's `angle` port, ANGLE chromium/7258; https://chromium.googlesource.com/angle/angle) and ships it with its licences in `ANGLE-NOTICES.txt`. `vpmu_view.exe` is built from `src/spike2/spike2_lptest.cpp` and `spike2_lpview.cpp` with `SPIKE2_LPTEST_VIEW`
+defined, linked with gdi32, winmm and user32 (the workflow's "Viewer" step).
 
 ### Linux x64
 
