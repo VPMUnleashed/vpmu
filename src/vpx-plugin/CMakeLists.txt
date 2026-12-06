@@ -2,7 +2,7 @@
 # loading the library of our own systems only (PINMAME_VPMU), vpmu64.dll. Added by
 # cmake/libpinmame/CMakeLists.txt; it installs as a VPX plugin folder:
 #    plugin.cfg, plugin-vpmu64.dll, vpmu64.dll (+ ANGLE beside it for Spike 2's LCD) on Windows,
-#    plugin.cfg, plugin-vpmu.so, libvpmu.so on Linux x64 (the system's EGL/GLES for Spike 2's LCD)
+#    plugin.cfg, plugin-vpmu.so, libvpmu.so on Linux, x64 or aarch64 (the system's EGL/GLES for Spike 2's LCD)
 
 # the plugin's own settings, as VPX builds it (make/CMakeLists_plugin_PinMAME.txt), not PinMAME's
 # directory-wide definitions and options

@@ -17,7 +17,8 @@ made, approved or supported by them, nor by any pinball manufacturer.
 
 ## Download
 
-Each [release](https://github.com/VPMUnleashed/vpmu/releases) has a Windows x64 `.zip` and a Linux x64 `.tar.gz`,
+Each [release](https://github.com/VPMUnleashed/vpmu/releases) has a Windows x64 `.zip`, a Linux x64 `.tar.gz` and a
+Linux ARM64 `.tar.gz` (`linux-aarch64`: a Raspberry Pi 5, or another board VPX standalone has an ARM64 build for),
 built by this repository's workflow (`.github/workflows/vpmu.yml`) from the release's own source, and
 `SHA256SUMS.txt`. A package holds:
 
@@ -31,14 +32,15 @@ built by this repository's workflow (`.github/workflows/vpmu.yml`) from the rele
 
 The plugin folder is three files. ANGLE is not included (see "Installing in Visual Pinball X").
 
-| | Windows | Linux x64 |
+| | Windows | Linux (x64 or ARM64) |
 |---|---|---|
 | the emulator (PinMAME's core and the machines below) | `vpmu64.dll` | `libvpmu.so` |
 | the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` |
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` |
 
 It needs Visual Pinball X 10.8.1 or 10.9 (10.9 is 10.8.1's new name): VPX 10.8 and older have no plugins. Tested
-on Windows and on Linux (VPX standalone).
+on Windows and on Linux x64 (VPX standalone). The Linux packages need glibc 2.38 or newer (Debian 13, Ubuntu 24.04
+and later; on a Raspberry Pi, Raspberry Pi OS based on Debian 13).
 
 ## Supported machines
 
@@ -167,7 +169,7 @@ VPMU goes in your own VPX folder, not in VPX's program folder (VPX loads plugins
 administrator rights are needed, VPX's own PinMAME stays as VPX ships it, and a VPX update or reinstall leaves VPMU
 alone. The folder is named after the VPX version: `10.9` for VPX 10.9, `10.8` for a build called 10.8.1.
 
-| | Windows | Linux (VPX standalone) |
+| | Windows | Linux (VPX standalone, x64 or ARM64) |
 |---|---|---|
 | your VPX folder | `%APPDATA%\VPinballX\10.9` | `~/.local/share/VPinballX/10.9` |
 | its `plugins\vpmu` folder | `plugin.cfg`, `plugin-vpmu64.dll`, `vpmu64.dll`, ANGLE | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` |
@@ -176,7 +178,8 @@ alone. The folder is named after the VPX version: `10.9` for VPX 10.9, `10.8` fo
 1. Make the `plugins\vpmu` and `scripts` folders if they are not there, and copy the files in.
 2. Windows: put ANGLE in `plugins\vpmu` too: `libEGL.dll`, `libGLESv2.dll` and `d3dcompiler_47.dll`, from VPX's
    `plugins\pinmame` folder. Linux needs no ANGLE: the SPIKE 2 games draw with the system's EGL and OpenGL ES
-   (`libEGL.so.1`, `libGLESv2.so.2`: Mesa's, packages `libegl1` and `libgles2` on Debian or Ubuntu).
+   (`libEGL.so.1`, `libGLESv2.so.2`: Mesa's, packages `libegl1` and `libgles2` on Debian, Ubuntu or Raspberry Pi
+   OS).
 3. Enable the plugin VPMU in VPX's plugin settings (`[Plugin.VPMU]` `Enable = 1` in `VPinballX.ini`).
 4. VPMU has settings of its own. If VPX's PinMAME has a PinMAME folder set (`[Plugin.PinMAME]` `PinMAMEPath`), set
    the same folder as `[Plugin.VPMU]` `PinMAMEPath`.
@@ -282,11 +285,11 @@ LoadVPMALT "", "WPC.VBS", 3.60      ' Pulp Fiction: LoadVPMALT "", "cgc.vbs", 3.
 
 Prerequisites (none of them are in this repository):
 
-- [dynarmic](https://github.com/VPMUnleashed/dynarmic), VPMUnleashed's fork of azahar-emu's, at `ac92f9a04b` (its
+- [dynarmic](https://github.com/VPMUnleashed/dynarmic), VPMUnleashed's fork of azahar-emu's, at `9b0083fe71` (its
   branch `vpmunleashed`), cloned with its submodules: `git clone --recursive https://github.com/VPMUnleashed/dynarmic`.
   It needs no Boost and already has the two fixes in `src/spike2/dynarmic` (configuring the build checks for them,
   and stops on another dynarmic version).
-- CMake 3.25+ and git. VPMU is a 64-bit build: Windows x64 or Linux x64.
+- CMake 3.25+ and git. VPMU is a 64-bit build: Windows x64, Linux x64 or Linux ARM64.
 
 ### Windows
 
@@ -316,6 +319,15 @@ cmake --build build --target vpmu_plugin
 The three files land in `build/Release`, and nothing else does. `libvpmu.so` is one file (no versioned name behind
 links), and `plugin-vpmu.so` finds it beside itself. Built this way they need glibc 2.38 or newer and the libstdc++
 of GCC 13 or newer (Debian 13, Ubuntu 24.04 and later); on an older system, build them there.
+
+### Linux ARM64
+
+On an ARM64 machine (a Raspberry Pi 5 with Raspberry Pi OS based on Debian 13, for one), the same as Linux x64 with
+`-DARCH=aarch64` in place of `-DARCH=x64`. dynarmic's ARM64 backend uses its `externals/oaknut` submodule
+(`--recursive` brings it). The workflow cross-compiles on x64 instead: `sudo apt install g++-14-aarch64-linux-gnu`
+and a CMake toolchain file naming it (`CMAKE_SYSTEM_NAME Linux`, `CMAKE_SYSTEM_PROCESSOR aarch64`,
+`CMAKE_C_COMPILER aarch64-linux-gnu-gcc-14`, `CMAKE_CXX_COMPILER aarch64-linux-gnu-g++-14`), passed as
+`-DCMAKE_TOOLCHAIN_FILE`.
 
 ## Credits
 

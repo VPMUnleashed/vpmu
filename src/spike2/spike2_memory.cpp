@@ -12,10 +12,29 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 namespace {
 constexpr uint64_t RESERVATION = 1ull << 32;
+
+#if !defined(_WIN32)
+// The host's memory page: 4 KiB on x64, 16 KiB on a Raspberry Pi 5's kernel and on Apple silicon, 64 KiB on some ARM64
+// kernels. mprotect and madvise take whole host pages, so a guest page (4 KiB) is made accessible with the rest of its
+// host page, and a host page goes back only once none of the guest pages in it is mapped (decommit)
+size_t host_page()
+{
+	static const size_t size = [] { const long n = sysconf(_SC_PAGESIZE); return n > 4096 ? size_t(n) : size_t(4096); }();
+	return size;
+}
+
+// [p, p + bytes) readable and writable, in whole host pages
+bool host_rw(uint8_t *p, size_t bytes)
+{
+	const uintptr_t mask = host_page() - 1, from = uintptr_t(p) & ~mask, to = (uintptr_t(p) + bytes + mask) & ~mask;
+	return mprotect(reinterpret_cast<void *>(from), to - from, PROT_READ | PROT_WRITE) == 0;
+}
+#endif
 }
 
 spike2_memory::spike2_memory()
@@ -50,7 +69,7 @@ bool spike2_memory::commit(uint32_t first_page, uint32_t count, uint8_t prot)
 #if defined(_WIN32)
 	if (!VirtualAlloc(p, bytes, MEM_COMMIT, PAGE_READWRITE)) return false;
 #else
-	if (mprotect(p, bytes, PROT_READ | PROT_WRITE) != 0) return false;
+	if (!host_rw(p, bytes)) return false;
 #endif
 	for (uint32_t i = 0; i < count; i++) {
 		const uint32_t page = first_page + i;
@@ -67,17 +86,26 @@ void spike2_memory::decommit(uint32_t first_page, uint32_t count)
 	const std::lock_guard<std::recursive_mutex> lock(m_shared_lock);
 	for (uint32_t i = 0; i < count; i++) {
 		const uint32_t page = first_page + i;
-		if (!(m_flags[page] & MAPPED)) continue;
+		const uint8_t was = m_flags[page];
+		if (!(was & MAPPED)) continue;
 		uint8_t *p = m_base + (uint64_t(page) << PAGE_BITS);
-#if defined(_WIN32)
-		VirtualFree(p, PAGE_SIZE, MEM_DECOMMIT);
-#else
-		madvise(p, PAGE_SIZE, MADV_DONTNEED);
-		mprotect(p, PAGE_SIZE, PROT_NONE);
-#endif
 		m_flags[page] = 0;
 		(*m_table)[page] = nullptr;
 		m_mapped_pages--;
+#if defined(_WIN32)
+		VirtualFree(p, PAGE_SIZE, MEM_DECOMMIT);
+#else
+		// its host page goes back (zero, inaccessible) once no guest page in it is mapped: on x64 that is this page
+		// alone. Until then the page is zeroed here, as a page mapped again expects (a lazy page not filled is zero)
+		const uint32_t per = uint32_t(host_page() >> PAGE_BITS), first = page & ~(per - 1);
+		bool in_use = false;
+		for (uint32_t j = first; j < first + per && !in_use; j++) in_use = (m_flags[j] & MAPPED) != 0;
+		if (!in_use) {
+			uint8_t *h = m_base + (uint64_t(first) << PAGE_BITS);
+			madvise(h, host_page(), MADV_DONTNEED);
+			mprotect(h, host_page(), PROT_NONE);
+		} else if (!(was & LAZY)) std::memset(p, 0, PAGE_SIZE);
+#endif
 	}
 }
 
@@ -94,7 +122,7 @@ bool spike2_memory::fill(uint32_t first_page, uint32_t last_page)
 #if defined(_WIN32)
 		if (!VirtualAlloc(dst, size_t(q - p) << PAGE_BITS, MEM_COMMIT, PAGE_READWRITE)) return false;
 #else
-		if (mprotect(dst, size_t(q - p) << PAGE_BITS, PROT_READ | PROT_WRITE) != 0) return false;
+		if (!host_rw(dst, size_t(q - p) << PAGE_BITS)) return false;
 #endif
 		for (uint32_t i = p; i < q; i++) {
 			uint8_t *page = m_base + (uint64_t(i) << PAGE_BITS);

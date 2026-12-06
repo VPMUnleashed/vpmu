@@ -8,13 +8,14 @@ such a binary on must pass on these notices with it.
 
 | Component | In the build | Source | Licence |
 |---|---|---|---|
-| dynarmic | the ARMv7 (A32) dynamic recompiler that runs the games' CPU: VPMUnleashed's fork of azahar-emu's dynarmic (no Boost; the two fixes in `src/spike2/dynarmic` committed); statically linked into the library (SPIKE 2 and Chicago Gaming share it) | https://github.com/VPMUnleashed/dynarmic at ac92f9a04b | 0BSD |
+| dynarmic | the ARMv7 (A32) dynamic recompiler that runs the games' CPU: VPMUnleashed's fork of azahar-emu's dynarmic (no Boost; the two fixes in `src/spike2/dynarmic` committed); statically linked into the library (SPIKE 2 and Chicago Gaming share it) | https://github.com/VPMUnleashed/dynarmic at 9b0083fe71 | 0BSD |
 | {fmt} | formatting library, bundled with dynarmic and linked with it | dynarmic's externals/fmt | MIT |
 | mcl | dynarmic's support library, linked with it | dynarmic's externals/mcl | MIT |
 | robin-map | hash map, header only, compiled into dynarmic | dynarmic's externals/robin-map | MIT |
 | Xbyak | x86-64 code generator, header only, compiled into dynarmic (x86-64 hosts) | dynarmic's externals/xbyak | BSD-3-Clause |
 | Zydis | x86 disassembler, linked with dynarmic (x86-64 hosts) | dynarmic's externals/zydis | MIT |
 | Zycore | Zydis's support library, linked with it | dynarmic's externals/zycore | MIT |
+| oaknut | ARM64 code generator, header only, compiled into dynarmic (ARM64 hosts) | dynarmic's externals/oaknut | MIT |
 
 ## Not compiled in, but needed or used
 
@@ -207,6 +208,32 @@ The MIT License (MIT)
 
 Copyright (c) 2018-2024 Florian Bernd
 Copyright (c) 2018-2024 Joel Höner
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## oaknut (MIT)
+
+```
+MIT License
+
+Copyright (c) 2022 merryhime <https://mary.rs>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

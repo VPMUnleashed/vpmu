@@ -999,8 +999,10 @@ if(BUILD_STATIC)
 endif()
 
 # --- VPMU's VPX plugin (src/vpx-plugin): VPX's PinMAME plugin under an id of its own, loading the library
-# above. Built with the library of our own systems only (PINMAME_VPMU), for 64-bit Windows (MSVC) and Linux
-if(PINMAME_VPMU AND TARGET pinmame_shared AND ARCH STREQUAL "x64" AND (MSVC OR PLATFORM STREQUAL "linux"))
+# above. Built with the library of our own systems only (PINMAME_VPMU), for 64-bit Windows (MSVC, x64) and Linux
+# (x64, and aarch64 as VPX's Raspberry Pi and RK3588 builds name ARM64)
+if(PINMAME_VPMU AND TARGET pinmame_shared AND ((MSVC AND ARCH STREQUAL "x64")
+      OR (PLATFORM STREQUAL "linux" AND (ARCH STREQUAL "x64" OR ARCH STREQUAL "aarch64"))))
    add_subdirectory(src/vpx-plugin)
 endif()
 
