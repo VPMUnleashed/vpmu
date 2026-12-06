@@ -2,11 +2,13 @@
 
 One tool that makes a PinMAME ROM set for VPMUnleashed from the game's software for your machine, which you
 obtain yourself. Nothing in the software is changed. Windows 10 or 11 (it runs on Windows PowerShell,
-part of Windows).
+part of Windows). It is also published on its own as
+[VPMU ROM Builder](https://github.com/VPMUnleashed/vpmu-rom-builder).
 
 ## Use
 
-Drop the game's software on `Build ROM set.cmd`, or double-click it and choose the file. The builder:
+Double-click `Build ROM set.cmd`, then choose the game's software or drop it on the window (or drop
+it on `Build ROM set.cmd` itself). The builder:
 
 1. recognises the machine and the code version, and names the set;
 2. reads what the set needs straight out of the file (no temporary copy of a whole card);
@@ -15,15 +17,28 @@ Drop the game's software on `Build ROM set.cmd`, or double-click it and choose t
 4. checks every ROM in it against the set's CRCs.
 
 Put the zip in PinMAME's `roms` folder (for Visual Pinball X: `VPinMAME\roms`). By default the
-builder writes there itself when it finds VPX's PinMAME plugin; you can choose another folder.
+builder writes there itself when it finds VPX's PinMAME plugin; you can choose another folder, or
+drop one on "Save the set in".
 
-From a command line:
+### A folder of software
+
+Choose a folder ("Folder...", or drop it on the window) to make a set from each game's software in
+it and its subfolders, one at a time. A set already in the output folder is kept, a code version
+with no set yet is passed over, and the end lists what each file gave.
+
+Pause holds a build where it is until Resume; Stop ends it. A folder's build that was stopped, or
+whose window was closed or whose machine went off, goes on where it left off: build the same folder
+into the same output folder again and answer Yes. Until the build ends, the builder keeps a small
+record of the files it has finished in `%LOCALAPPDATA%\PinMAME ROM set builder\runs`.
+
+### From a command line
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File "Build-RomSet.ps1" -Image <file> -OutDir <folder>
+powershell -NoProfile -ExecutionPolicy Bypass -File "Build-RomSet.ps1" -Image <file or folder> -OutDir <folder> [-Continue]
 ```
 
-A `.7z` file needs [7-Zip](https://www.7-zip.org) installed.
+`-Continue` goes on with a folder's build that did not finish. A `.7z` file needs
+[7-Zip](https://www.7-zip.org) installed.
 
 ## What it makes
 
@@ -34,8 +49,8 @@ A `.7z` file needs [7-Zip](https://www.7-zip.org) installed.
 | FunHouse 2.0 / Rudy's Nightmare (`fh2_11`) | the kit's SD card image (`sdcard10.zip`) and its two game packages (`pinball-fh2-10.code`, `pinball-fh2-1010_1.code`): any one, the others are found beside it |
 | Stern SPIKE 1: the sets PinMAME supports | the SD card image (`.iso.zip`, `.iso`), a card dump (`.bin`, `.img`, `.7z`), or the update package (`.spk`) |
 
-A SPIKE 2 card of a code version VPMUnleashed has no set for still gives a zip, named after its game folder,
-but VPMUnleashed will not run it.
+A single SPIKE 2 card of a code version VPMUnleashed has no set for still gives a zip, named after its game
+folder, but VPMUnleashed will not run it.
 
 `Make-Spike1RomDef.ps1` is for developers: it writes a SPIKE 1 set's PinMAME definition from a built set.
 

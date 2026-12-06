@@ -81,7 +81,18 @@
 
   Without -Image it opens a window. Start it with "Build ROM set.cmd", or drop the game's software
   (the .iso.zip, card dump, .spk, .sdcard.raw.zip, .7z or card image - or FunHouse 2.0's files)
-  onto that file.
+  onto that file or onto the window. The window can pause a build (Pause, Resume) and stop it.
+
+  Given a folder instead, it builds a set from each game's software in the folder and its
+  subfolders, one at a time: the .iso.zip, .sdcard.raw.zip and .spk files; the .iso, .img, .bin
+  and .raw files that are whole card or eMMC images (they start with a partition table, which a
+  partition image or a game's own image.bin does not); each .7z whose largest file is such an
+  image; and FunHouse 2.0's files, once for a folder. A set already in the output folder is kept,
+  so the same game found twice is built once and a stopped run can be started again; a code
+  version PinMAME has no set for yet is passed over. The end lists what each file gave. Until it
+  ends, it keeps a record of the files it has finished (in %LOCALAPPDATA%\PinMAME ROM set
+  builder\runs), so that a stopped build can go on where it left off: -Continue, or Yes when the
+  window asks.
 
 .PARAMETER Image
   Stern's .iso.zip, the .iso inside it, a raw dump of a card (.bin or .img, as Spider-Man's, or a
@@ -89,15 +100,23 @@
   or the .sdcard.raw inside it. For FunHouse 2.0, any of its three files, or all of them
   separated by ';'. For Pulp Fiction, Cactus Canyon and the WPC remakes, the game's software for
   the machine (a .7z, which needs 7-Zip), the card image in it, or a dump of the machine's eMMC.
+  Or a folder: the sets of all the game's software in it and its subfolders (see above).
 
 .PARAMETER OutDir
   Where <set>.zip goes. Default: the roms folder of VPX's PinMAME plugin (PinMAMEPath in
-  VPinballX.ini), else the folder of the image.
+  VPinballX.ini), else the folder of the image (or the folder given).
+
+.PARAMETER Continue
+  With a folder: go on where the earlier build of the same folder into the same output folder left
+  off, if it did not finish (Ctrl+C, the window's Stop, the machine off); the files it finished are
+  not read again. Without it, a folder's build starts over (a set already in the output folder is
+  still kept).
 #>
 param(
   [string]$Image,
   [string]$OutDir,
-  [switch]$Gui
+  [switch]$Gui,
+  [switch]$Continue
 )
 
 $ErrorActionPreference = 'Stop'
@@ -117,6 +136,7 @@ if ($PSVersionTable.PSEdition -eq 'Core') {
   if ($Image) { $relay += @('-Image', $Image) }
   if ($OutDir) { $relay += @('-OutDir', $OutDir) }
   if ($Gui) { $relay += '-Gui' }
+  if ($Continue) { $relay += '-Continue' }
   & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" @relay
   exit $LASTEXITCODE
 }
@@ -3147,11 +3167,121 @@ namespace PinmameRomSet
 		}
 	}
 
+	// A set not built, by design: it is in the output folder already, or PinMAME has no set for the
+	// code version (a folder's build asks for both)
+	public class SetSkipped : Exception { public SetSkipped(string message) : base(message) { } }
+
+	// What a folder's build has finished, file by file, so that a build stopped (Stop, the window
+	// closed, Ctrl+C, the machine off) can go on where it left off: one small text file for each
+	// folder and output folder, in %LOCALAPPDATA%\PinMAME ROM set builder\runs, deleted when the
+	// build ends. A line: what the file gave (built, skipped, failed), its path under the folder, its
+	// size and last write time (a file changed since is read again), and the zip's name or why there
+	// is none
+	public class RunRecord
+	{
+		public class Entry { public string Kind, Text; }
+		readonly string m_path, m_folder, m_out;
+		readonly Dictionary<string, Entry> m_done = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+
+		public RunRecord(string folder, string outDir)
+		{
+			m_folder = Path.GetFullPath(folder); m_out = Path.GetFullPath(outDir);
+			string key = m_folder.TrimEnd('\\').ToLowerInvariant() + "|" + m_out.TrimEnd('\\').ToLowerInvariant();
+			byte[] h;
+			using (var sha = System.Security.Cryptography.SHA1.Create()) h = sha.ComputeHash(Encoding.UTF8.GetBytes(key));
+			var name = new StringBuilder();
+			for (int i = 0; i < 8; i++) name.Append(h[i].ToString("x2"));
+			m_path = Path.Combine(Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PinMAME ROM set builder"), "runs"), name + ".txt");
+		}
+
+		public bool Exists { get { return File.Exists(m_path); } }
+
+		static string Stamp(string path)
+		{
+			var info = new FileInfo(path);
+			return info.Length + "\t" + info.LastWriteTimeUtc.Ticks;
+		}
+
+		static string Flat(string text) { return (text ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '); }
+
+		public void Load()
+		{
+			m_done.Clear();
+			if (!File.Exists(m_path)) return;
+			foreach (var line in File.ReadAllLines(m_path, Encoding.UTF8))
+			{
+				if (line.StartsWith("#")) continue;
+				var part = line.Split('\t');
+				if (part.Length < 5) continue;
+				m_done[part[1] + "\t" + part[2] + "\t" + part[3]] = new Entry { Kind = part[0], Text = part[4] };
+			}
+		}
+
+		// What the file gave in the earlier build, if it was finished then and is unchanged since
+		public Entry Finished(string shown, string path)
+		{
+			Entry was;
+			try { return m_done.TryGetValue(shown + "\t" + Stamp(path), out was) ? was : null; }
+			catch (IOException) { return null; }
+		}
+
+		// A file finished; false when the record cannot be written (the build goes on without it)
+		public bool Add(string kind, string shown, string path, string text)
+		{
+			try
+			{
+				Directory.CreateDirectory(Path.GetDirectoryName(m_path));
+				string line = kind + "\t" + Flat(shown) + "\t" + Stamp(path) + "\t" + Flat(text) + "\r\n";
+				if (!File.Exists(m_path)) line = "# PinMAME ROM set builder: the build of " + m_folder + " into " + m_out + "\r\n" + line;
+				File.AppendAllText(m_path, line, new UTF8Encoding(false));
+				return true;
+			}
+			catch (Exception) { return false; }
+		}
+
+		public void Delete() { try { File.Delete(m_path); } catch (Exception) { } }
+
+		// The earlier build of this folder into this output folder that did not finish, in a few
+		// words; null when there is none
+		public static string Earlier(string folder, string outDir)
+		{
+			try
+			{
+				var r = new RunRecord(folder, outDir);
+				if (!r.Exists) return null;
+				int n = 0;
+				foreach (var line in File.ReadAllLines(r.m_path, Encoding.UTF8)) if (line.Length > 0 && !line.StartsWith("#")) n++;
+				if (n == 0) return null;
+				return n + (n == 1 ? " file was" : " files were") + " finished, the last at " + File.GetLastWriteTime(r.m_path).ToString("yyyy-MM-dd HH:mm");
+			}
+			catch (Exception) { return null; }
+		}
+	}
+
 	public class Builder
 	{
 		public Action<string> Log = delegate { };
 		public Action<string, double> Progress = delegate { };
-		public volatile bool Cancel;
+		// Stops the build; a folder's build stops the file's build under it too
+		public bool Cancel { get { return m_cancel || (m_parent != null && m_parent.Cancel); } set { m_cancel = value; } }
+		volatile bool m_cancel;
+		// Holds the build where it next looks at Cancel, until cleared (the window's Pause); a
+		// folder's build holds the file's build under it too
+		public bool Pause { get { return m_pause || (m_parent != null && m_parent.Pause); } set { m_pause = value; } }
+		volatile bool m_pause;
+		Builder m_parent;
+
+		// Where a build may stop or wait: waits while paused, throws when cancelled
+		void Check()
+		{
+			while (Pause && !Cancel) Thread.Sleep(100);
+			if (Cancel) throw new OperationCanceledException();
+		}
+		// A folder's build sets these on each file's build: keep a set the output folder holds, and
+		// build no zip for a code version PinMAME has no set for (SetSkipped)
+		public bool KeepExisting, KnownSetsOnly;
+		// The zip WriteZip is writing, until it is finished: a folder's build stopped deletes it
+		string m_partial;
 
 		class Request { public long Offset; public int Length; public Action<byte[]> Done; }
 		class Partition { public long Start; public int BlockSize; public uint FirstDataBlock, InodesPerGroup, BlocksPerGroup, Groups; public int InodeSize, DescSize = 32; public bool FileType, GroupCsum; public byte[] Gdt; public Nest Nest; }
@@ -3239,7 +3369,7 @@ namespace PinmameRomSet
 				{
 					while (true)
 					{
-						if (Cancel) throw new OperationCanceledException();
+						Check();
 						for (bool served = true; served; )
 						{
 							served = false;
@@ -3283,7 +3413,7 @@ namespace PinmameRomSet
 		{
 			while (r.Position < offset)
 			{
-				if (Cancel) throw new OperationCanceledException();
+				Check();
 				r.SkipTo(Math.Min(offset, r.Position + (64 << 20)));
 				Progress(stage, Math.Min(1.0, (double)r.Position / Math.Max(1, end)));
 			}
@@ -3745,7 +3875,9 @@ namespace PinmameRomSet
 		{
 			Directory.CreateDirectory(outDir);
 			string target = Path.Combine(outDir, setName + ".zip");
+			if (KeepExisting && File.Exists(target)) throw new SetSkipped(setName + ".zip is in the output folder already.");
 			string partial = target + ".partial";
+			m_partial = partial;
 			long pos = 0, sizes = 0;
 			foreach (var f in files)
 			{
@@ -3794,7 +3926,7 @@ namespace PinmameRomSet
 					using (var reader = m_inputs[(int)input]())
 						while (active.Count > 0 || (at < runs.Count && runs[at][0] == input))
 						{
-							if (Cancel) throw new OperationCanceledException();
+							Check();
 							if (active.Count == 0) reader.SkipTo(runs[at][1]);
 							long from = reader.Position;
 							while (at < runs.Count && runs[at][0] == input && runs[at][1] <= from) active.Add(runs[at++]);
@@ -3825,7 +3957,7 @@ namespace PinmameRomSet
 					uint crc = 0;
 					for (long left = f.Size; left > 0; )
 					{
-						if (Cancel) throw new OperationCanceledException();
+						Check();
 						int n = output.Read(buf, 0, (int)Math.Min(buf.Length, left));
 						if (n <= 0) throw new EndOfStreamException();
 						crc = Crc(crc, buf, 0, n);
@@ -3874,17 +4006,207 @@ namespace PinmameRomSet
 			}
 			if (File.Exists(target)) File.Delete(target);
 			File.Move(partial, target);
+			m_partial = null;
 			return target;
 		}
 
+		// ---------------------------------------------------------------- a folder
+		// A folder's build: how many sets it built, kept or passed over, and how many files gave none;
+		// Summary is its last line
+		public int Built, Skipped, Failed;
+		public string Summary;
+		// A folder's build: go on where the earlier build of the same folder into the same output
+		// folder left off, if it did not finish (RunRecord), instead of starting over
+		public bool ContinueRun;
+
+		// Each game's software in a folder and its subfolders (FindSoftware), one at a time, each by a
+		// builder of its own. A set the output folder holds is kept (the same game found twice, or a
+		// stopped run started again), a code version PinMAME has no set for is passed over, and a file
+		// that gives no set is noted and the next one read. What each file gave goes in the build's
+		// record (RunRecord) until the build ends; with ContinueRun, the files an earlier build that
+		// did not finish got through are not read again. Returns the output folder
+		string BuildFolder(string folder, string outDir)
+		{
+			folder = Path.GetFullPath(folder);
+			string prefix = folder.EndsWith("\\") ? folder : folder + "\\";
+			Log("Folder: " + folder);
+			Progress("Looking for the game's software", -1);
+			var found = FindSoftware(folder);
+			if (found.Count == 0) throw new Exception("No game's software in " + folder + " or its subfolders.");
+			Log(found.Count + (found.Count == 1 ? " file" : " files") + " to read, one at a time. The sets go to " + outDir + "; a set there already is kept.");
+			var shownAs = new List<string>();
+			foreach (var path in found) shownAs.Add(path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? path.Substring(prefix.Length) : path);
+			var record = new RunRecord(folder, outDir);
+			if (ContinueRun) record.Load();
+			else if (record.Exists) { record.Delete(); Log("An earlier build of this folder into this output folder did not finish; this one starts over."); }
+			var earlier = new List<RunRecord.Entry>();
+			int before = 0;
+			for (int i = 0; i < found.Count; i++) { var was = record.Finished(shownAs[i], found[i]); earlier.Add(was); if (was != null) before++; }
+			if (before > 0) Log("Going on where the earlier build of this folder left off: " + before + " of the " + found.Count + " files were finished then and are not read again.");
+			else if (ContinueRun) Log("No earlier build of this folder to go on from: every file is read.");
+			var built = new List<string>();
+			var skipped = new List<string>();
+			var failed = new List<string>();
+			int finished = 0;
+			bool unrecorded = false;
+			try
+			{
+				for (int i = 0; i < found.Count; i++)
+				{
+					Check();
+					string shown = shownAs[i];
+					if (earlier[i] != null)
+					{
+						var was = earlier[i];
+						(was.Kind == "built" ? built : was.Kind == "skipped" ? skipped : failed).Add(shown + ": " + was.Text + " (earlier build)");
+						finished++;
+						continue;
+					}
+					string count = "(" + (i + 1) + " of " + found.Count + ") ";
+					Log("");
+					Log("--- " + count + shown);
+					var one = new Builder { m_parent = this, KeepExisting = true, KnownSetsOnly = true, Log = this.Log };
+					one.Progress = delegate(string stage, double f) { Progress(count + stage, f); };
+					string kind, text;
+					try { text = Path.GetFileName(one.Build(found[i], outDir)); kind = "built"; built.Add(shown + ": " + text); }
+					catch (SetSkipped x) { Log("Skipped: " + x.Message); kind = "skipped"; text = x.Message; skipped.Add(shown + ": " + text); }
+					catch (OperationCanceledException)
+					{
+						if (one.m_partial != null) try { File.Delete(one.m_partial); } catch (Exception) { }
+						throw;
+					}
+					catch (Exception x) { Log("Not built: " + x.Message); kind = "failed"; text = x.Message; failed.Add(shown + ": " + text); }
+					finished++;
+					if (!record.Add(kind, shown, found[i], text) && !unrecorded)
+					{
+						unrecorded = true;
+						Log("(The build's record could not be written: stopped, this folder's build would start over.)");
+					}
+				}
+			}
+			catch (OperationCanceledException)
+			{
+				Summary = "Stopped. " + finished + " of the " + found.Count + " files are finished; build this folder again to go on from there.";
+				throw;
+			}
+			finally
+			{
+				Built = built.Count; Skipped = skipped.Count; Failed = failed.Count;
+				Log("");
+				Log(Tally());
+				if (built.Count > 0) { Log("Built:"); foreach (var line in built) Log("  " + line); }
+				if (skipped.Count > 0) { Log("Skipped:"); foreach (var line in skipped) Log("  " + line); }
+				if (failed.Count > 0) { Log("Not built:"); foreach (var line in failed) Log("  " + line); }
+			}
+			record.Delete();
+			Summary = "Done. " + Tally();
+			Progress("Done", 1);
+			return outDir;
+		}
+
+		string Tally()
+		{
+			return Built + (Built == 1 ? " set" : " sets") + " built, " + Skipped + " skipped, " + Failed + (Failed == 1 ? " file" : " files") + " not built.";
+		}
+
+		// The game's software in a folder and its subfolders, a folder's own files before its
+		// subfolders', each in name order: .iso.zip, .sdcard.raw.zip and .spk files; .iso, .img, .bin
+		// and .raw files that start with a partition table (a whole card or eMMC image, not a
+		// partition image or a game's own image.bin); a .7z whose largest file is such an image (or
+		// that 7-Zip cannot list: its build says why); FunHouse 2.0's files once for a folder, the
+		// build finding the others beside the one given. Links to other folders and the system's
+		// hidden folders are not followed
+		public static List<string> FindSoftware(string folder)
+		{
+			var found = new List<string>();
+			FindIn(folder, found);
+			return found;
+		}
+
+		static readonly string[] RawImages = { ".iso", ".img", ".bin", ".raw" };
+
+		static bool EndsWithAny(string name, string[] endings)
+		{
+			foreach (var e in endings) if (name.EndsWith(e, StringComparison.OrdinalIgnoreCase)) return true;
+			return false;
+		}
+
+		static void FindIn(string folder, List<string> found)
+		{
+			string[] files, folders;
+			try { files = Directory.GetFiles(folder); folders = Directory.GetDirectories(folder); }
+			catch (UnauthorizedAccessException) { return; }
+			catch (IOException) { return; }
+			Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+			Array.Sort(folders, StringComparer.OrdinalIgnoreCase);
+			bool funHouse = false;
+			foreach (var path in files)
+			{
+				string name = Path.GetFileName(path);
+				if (Array.Exists(new[] { FunHouse2.Card, FunHouse2.Game, FunHouse2.Update }, delegate(string x) { return string.Equals(x, name, StringComparison.OrdinalIgnoreCase); }))
+				{
+					if (!funHouse) found.Add(path);
+					funHouse = true;
+				}
+				else if (EndsWithAny(name, new[] { ".iso.zip", ".sdcard.raw.zip", ".spk" })) found.Add(path);
+				else if (name.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)) { if (HoldsImage(path)) found.Add(path); }
+				else if (EndsWithAny(name, RawImages)) { if (HasPartitionTable(path)) found.Add(path); }
+			}
+			foreach (var sub in folders)
+			{
+				FileAttributes a;
+				try { a = File.GetAttributes(sub); }
+				catch (Exception) { continue; }
+				if ((a & FileAttributes.ReparsePoint) != 0) continue;
+				if ((a & (FileAttributes.Hidden | FileAttributes.System)) == (FileAttributes.Hidden | FileAttributes.System)) continue;
+				FindIn(sub, found);
+			}
+		}
+
+		// A whole disk image: an MBR (its signature, every entry's status 0 or 0x80) with a partition
+		// that starts inside the file
+		static bool HasPartitionTable(string path)
+		{
+			try
+			{
+				using (var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+				{
+					if (s.Length < 1024) return false;
+					var b = new byte[512];
+					for (int o = 0; o < b.Length; ) { int n = s.Read(b, o, b.Length - o); if (n <= 0) return false; o += n; }
+					if (b[510] != 0x55 || b[511] != 0xAA) return false;
+					long sectors = s.Length / 512;
+					bool inside = false;
+					for (int e = 446; e < 510; e += 16)
+					{
+						if (b[e] != 0 && b[e] != 0x80) return false;
+						uint start = U32(b, e + 8);
+						if (b[e + 4] != 0 && start > 0 && start < sectors) inside = true;
+					}
+					return inside;
+				}
+			}
+			catch (IOException) { return false; }
+			catch (UnauthorizedAccessException) { return false; }
+		}
+
+		// A .7z whose largest file is a disk image, by its name; one 7-Zip cannot list counts, so that
+		// its build says why
+		static bool HoldsImage(string path)
+		{
+			try { return EndsWithAny(new ImageSource(path).EntryName, RawImages); }
+			catch (Exception) { return true; }
+		}
+
 		// ---------------------------------------------------------------- the whole job
-		// The downloads named: one, or several separated by ';' (FunHouse 2.0's set takes three)
+		// The downloads named: one, or several separated by ';' (FunHouse 2.0's set takes three); or
+		// one folder
 		public static List<string> Inputs(string text)
 		{
 			var list = new List<string>();
 			text = (text ?? "").Trim();
 			if (text.Length == 0) return list;
-			if (File.Exists(text.Trim('"'))) { list.Add(text.Trim('"')); return list; }
+			if (File.Exists(text.Trim('"')) || Directory.Exists(text.Trim('"'))) { list.Add(text.Trim('"')); return list; }
 			foreach (var part in text.Split(';'))
 			{
 				string one = part.Trim().Trim('"');
@@ -3896,6 +4218,7 @@ namespace PinmameRomSet
 		public string Build(string image, string outDir)
 		{
 			var inputs = Inputs(image);
+			if (inputs.Count == 1 && Directory.Exists(inputs[0])) return BuildFolder(inputs[0], outDir);
 			if (inputs.Exists(FunHouse2.IsDownload)) return BuildFunHouse2(inputs, outDir);
 			if (inputs.Count != 1) throw new Exception("Choose one file - FunHouse 2.0's set alone takes several.");
 			if (Spike2Set.IsDownload(inputs[0])) return BuildSpike2(inputs[0], outDir);
@@ -3970,6 +4293,7 @@ namespace PinmameRomSet
 				foreach (var kf in k.Files) { var f = m_files.Find(delegate(FoundFile x) { return x.Name == kf.Name; }); if (f == null || f.Size != kf.Size) { all = false; break; } }
 				if (all) { set = k; break; }
 			}
+			if (set == null && KnownSetsOnly) throw new SetSkipped("PinMAME has no set for this code version yet (game folder " + m_folder + ").");
 			string setName = set != null ? set.Set : m_folder;
 			var files = new List<FoundFile>();
 			if (set != null) foreach (var kf in set.Files) files.Add(m_files.Find(delegate(FoundFile x) { return x.Name == kf.Name; }));
@@ -4183,6 +4507,7 @@ namespace PinmameRomSet
 				}
 				if (all) { set = k; break; }
 			}
+			if (set == null && KnownSetsOnly) throw new SetSkipped("PinMAME has no set for this code version yet (game folder " + game.Name + ").");
 			string setName = set != null ? set.Set : game.Name;
 			Log(set != null ? "Set: " + set.Set + " - " + set.Title : "This code version has no PinMAME set yet; the zip is named after its folder.");
 
@@ -4397,7 +4722,7 @@ namespace PinmameRomSet
 					long nextSize = -1;
 					while (true)
 					{
-						if (Cancel) throw new OperationCanceledException();
+						Check();
 						try { r.ReadExactly(h, 0, 512); } catch (EndOfStreamException) { break; }
 						if (Array.TrueForAll(h, delegate(byte x) { return x == 0; })) break;
 						string name = TarText(h, 0, 100);
@@ -4627,16 +4952,20 @@ namespace PinmameRomSet
 	{
 		readonly TextBox m_image = new TextBox(), m_out = new TextBox(), m_log = new TextBox();
 		readonly ProgressBar m_bar = new ProgressBar();
-		readonly Label m_stage = new Label();
-		readonly Button m_build = new Button(), m_close = new Button();
+		readonly Label m_stage = new Label(), m_outLabel = new Label();
+		readonly Button m_build = new Button(), m_pause = new Button(), m_close = new Button(), m_pickOut = new Button();
 		Builder m_builder;
+		Thread m_thread;
+		// The stage the build last gave (shown after "Paused: " while paused); Stop pressed; close once stopped
+		string m_stageText = "";
+		bool m_stopping, m_closeWhenStopped;
 
 		public App(string image, string outDir)
 		{
 			Text = "PinMAME ROM set builder (Stern Spike 1 and 2, FunHouse 2.0, Pulp Fiction, Chicago Gaming's remakes)";
 			Font = new Font("Segoe UI", 9.5f);
-			ClientSize = new Size(640, 400);
-			MinimumSize = new Size(520, 360);
+			ClientSize = new Size(640, 440);
+			MinimumSize = new Size(520, 400);
 			StartPosition = FormStartPosition.CenterScreen;
 
 			var table = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 3, RowCount = 7 };
@@ -4647,7 +4976,7 @@ namespace PinmameRomSet
 			table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 			table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-			var intro = new Label { Text = "Builds the PinMAME ROM set from the game's software for your machine, which you obtain yourself. Stern: the SD-card image (Spike 1: .iso.zip, .iso; Spike 2: .sdcard.raw.zip), a card dump (.bin, .img, or a .7z with 7-Zip installed) or update package (.spk). FunHouse 2.0's set takes three files, " + FunHouse2.Card + ", " + FunHouse2.Game + " and " + FunHouse2.Update + ": choose one, and the others are found beside it. Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's software (a .7z needs 7-Zip), the card image in it, or a dump of the machine's eMMC. Nothing in them is changed.", AutoSize = true, MaximumSize = new Size(600, 0), Margin = new Padding(0, 0, 0, 10) };
+			var intro = new Label { Text = "Builds the PinMAME ROM set from the game's software for your machine, which you obtain yourself. Stern: the SD-card image (Spike 1: .iso.zip, .iso; Spike 2: .sdcard.raw.zip), a card dump (.bin, .img, or a .7z with 7-Zip installed) or update package (.spk). FunHouse 2.0's set takes three files, " + FunHouse2.Card + ", " + FunHouse2.Game + " and " + FunHouse2.Update + ": choose one, and the others are found beside it. Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's software (a .7z needs 7-Zip), the card image in it, or a dump of the machine's eMMC. Nothing in them is changed. Choose the software, or drop it on this window. Or a folder (Folder..., or drop it): a set is built from each game's software in it and its subfolders, one at a time; a set already in the folder you save to is kept, and a stopped build goes on where it left off.", AutoSize = true, MaximumSize = new Size(600, 0), Margin = new Padding(0, 0, 0, 10) };
 			table.Controls.Add(intro, 0, 0); table.SetColumnSpan(intro, 3);
 
 			table.Controls.Add(new Label { Text = "Game software", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
@@ -4658,17 +4987,25 @@ namespace PinmameRomSet
 				using (var d = new OpenFileDialog { Filter = "The game's software, or a card dump (*.iso.zip;*.sdcard.raw.zip;*.iso;*.spk;*.bin;*.img;*.raw;*.7z;*.zip;*.code)|*.iso.zip;*.sdcard.raw.zip;*.iso;*.spk;*.bin;*.img;*.raw;*.7z;*.zip;*.code|All files (*.*)|*.*", Title = "The game's software", Multiselect = true })
 					if (d.ShowDialog(this) == DialogResult.OK) m_image.Text = string.Join("; ", d.FileNames);
 			};
-			table.Controls.Add(pickImage, 2, 1);
+			var pickFolder = new Button { Text = "Folder...", AutoSize = true };
+			pickFolder.Click += delegate {
+				using (var d = new FolderBrowserDialog { Description = "A folder of the game's software: each game in it and its subfolders gets its set", ShowNewFolderButton = false })
+					if (d.ShowDialog(this) == DialogResult.OK) m_image.Text = d.SelectedPath;
+			};
+			var picks = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0) };
+			picks.Controls.Add(pickImage); picks.Controls.Add(pickFolder);
+			table.Controls.Add(picks, 2, 1);
 
-			table.Controls.Add(new Label { Text = "Save the set in", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 2);
+			m_outLabel.Text = "Save the set in"; m_outLabel.AutoSize = true; m_outLabel.Anchor = AnchorStyles.Left;
+			table.Controls.Add(m_outLabel, 0, 2);
 			m_out.Dock = DockStyle.Fill; m_out.Text = outDir ?? "";
 			table.Controls.Add(m_out, 1, 2);
-			var pickOut = new Button { Text = "Browse...", AutoSize = true };
-			pickOut.Click += delegate {
+			m_pickOut.Text = "Browse..."; m_pickOut.AutoSize = true;
+			m_pickOut.Click += delegate {
 				using (var d = new FolderBrowserDialog { Description = "Folder for the ROM set (PinMAME's roms folder)", SelectedPath = m_out.Text })
 					if (d.ShowDialog(this) == DialogResult.OK) m_out.Text = d.SelectedPath;
 			};
-			table.Controls.Add(pickOut, 2, 2);
+			table.Controls.Add(m_pickOut, 2, 2);
 
 			m_stage.AutoSize = true; m_stage.Text = "Ready."; m_stage.Margin = new Padding(0, 10, 0, 2);
 			table.Controls.Add(m_stage, 0, 3); table.SetColumnSpan(m_stage, 3);
@@ -4680,49 +5017,166 @@ namespace PinmameRomSet
 			table.Controls.Add(m_log, 0, 5); table.SetColumnSpan(m_log, 3);
 
 			var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill, AutoSize = true };
-			m_close.Text = "Close"; m_close.AutoSize = true; m_close.Click += delegate { if (m_builder != null) m_builder.Cancel = true; else Close(); };
+			m_close.Text = "Close"; m_close.AutoSize = true; m_close.Click += delegate { if (m_builder != null) Stop(); else Close(); };
+			m_pause.Text = "Pause"; m_pause.AutoSize = true; m_pause.Visible = false; m_pause.Click += delegate { TogglePause(); };
 			m_build.Text = "Build ROM set"; m_build.AutoSize = true; m_build.Click += delegate { Start(); };
-			buttons.Controls.Add(m_close); buttons.Controls.Add(m_build);
+			buttons.Controls.Add(m_close); buttons.Controls.Add(m_pause); buttons.Controls.Add(m_build);
 			table.Controls.Add(buttons, 0, 6); table.SetColumnSpan(buttons, 3);
 			Controls.Add(table);
 			AcceptButton = m_build;
+
+			// Drops need the window's thread to be STA (the .cmd starts it so)
+			if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA) AcceptDrops(this);
+			FormClosing += OnClosing;
 		}
 
-		void Say(string line) { BeginInvoke((Action)delegate { m_log.AppendText(line + Environment.NewLine); }); }
+		// Drops: files or a folder dropped anywhere on the window are the game's software, and one
+		// folder dropped on "Save the set in" is the output folder. Not while a build runs
+		void AcceptDrops(Control c)
+		{
+			c.AllowDrop = true;
+			c.DragEnter += OnDragOver;
+			c.DragOver += OnDragOver;
+			c.DragDrop += OnDragDrop;
+			foreach (Control child in c.Controls) AcceptDrops(child);
+		}
+
+		string[] Dropped(DragEventArgs e)
+		{
+			if (m_builder != null || e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop)) return null;
+			var paths = e.Data.GetData(DataFormats.FileDrop) as string[];
+			return paths != null && paths.Length > 0 ? paths : null;
+		}
+
+		void OnDragOver(object sender, DragEventArgs e) { e.Effect = Dropped(e) != null ? DragDropEffects.Copy : DragDropEffects.None; }
+
+		void OnDragDrop(object sender, DragEventArgs e)
+		{
+			var paths = Dropped(e);
+			if (paths == null) return;
+			bool onOut = sender == m_out || sender == m_outLabel || sender == m_pickOut;
+			if (onOut && paths.Length == 1 && Directory.Exists(paths[0])) m_out.Text = paths[0];
+			else m_image.Text = string.Join("; ", paths);
+			Activate();
+		}
+
+		// Pause holds the build where it is (a file's build, or between a folder's files); Resume goes on
+		void TogglePause()
+		{
+			if (m_builder == null || m_stopping) return;
+			bool pause = !m_builder.Pause;
+			m_builder.Pause = pause;
+			m_pause.Text = pause ? "Resume" : "Pause";
+			m_stage.Text = (pause ? "Paused: " : "") + m_stageText;
+			SetBarState(pause ? 3 : 1);
+			Say(pause ? "Paused." : "Resumed.");
+		}
+
+		// Stop: the build in hand ends and its unfinished zip is deleted; a folder's build goes on
+		// from there when that folder is built again
+		void Stop()
+		{
+			if (m_builder == null || m_stopping) return;
+			m_stopping = true;
+			m_builder.Cancel = true;
+			m_builder.Pause = false;
+			m_close.Enabled = false; m_pause.Visible = false;
+			m_stage.Text = "Stopping...";
+		}
+
+		// Closing while a build runs: asks, then stops the build and closes once it has stopped
+		void OnClosing(object sender, FormClosingEventArgs e)
+		{
+			if (m_builder == null) return;
+			// Windows shutting down, or Task Manager: no question; the build is stopped (a few seconds at
+			// most, so that its unfinished zip goes) and the window closes
+			if (e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.TaskManagerClosing)
+			{
+				m_builder.Cancel = true; m_builder.Pause = false;
+				if (m_thread != null) m_thread.Join(3000);
+				return;
+			}
+			e.Cancel = true;
+			if (m_closeWhenStopped) return;
+			if (MessageBox.Show(this, "A build is running. Stop it and close the window? A folder's build goes on where it left off when that folder is built again.", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+			m_closeWhenStopped = true;
+			Stop();
+		}
+
+		[System.Runtime.InteropServices.DllImport("user32.dll")]
+		static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+		// The bar's state (PBM_SETSTATE): 1 normal, 3 paused (yellow)
+		void SetBarState(int state) { if (m_bar.IsHandleCreated) SendMessage(m_bar.Handle, 0x410, (IntPtr)state, IntPtr.Zero); }
+
+		// From the build's thread to the window's; nothing once the window is gone
+		void Post(Action a)
+		{
+			try { if (!IsDisposed && IsHandleCreated) BeginInvoke(a); }
+			catch (InvalidOperationException) { }
+		}
+
+		void Say(string line) { Post(delegate { m_log.AppendText(line + Environment.NewLine); }); }
 
 		void Start()
 		{
 			string image = m_image.Text.Trim(), outDir = m_out.Text.Trim().Trim('"');
 			var inputs = Builder.Inputs(image);
-			if (inputs.Count == 0 || !inputs.TrueForAll(File.Exists)) { MessageBox.Show(this, "Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .7z) or .spk, one of FunHouse 2.0's files, or a Chicago Gaming game's software or card image.", Text); return; }
+			bool folder = inputs.Count == 1 && Directory.Exists(inputs[0]);
+			if (inputs.Count == 0 || !(folder || inputs.TrueForAll(File.Exists))) { MessageBox.Show(this, "Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .7z) or .spk, one of FunHouse 2.0's files, or a Chicago Gaming game's software or card image; or a folder that holds the software.", Text); return; }
 			if (outDir.Length == 0) { MessageBox.Show(this, "Choose a folder for the ROM set.", Text); return; }
-			m_build.Enabled = false; m_close.Text = "Cancel"; m_log.Clear();
+			// A folder's build that did not finish: go on with it, or start over
+			bool goOn = false;
+			if (folder)
+			{
+				string earlier = RunRecord.Earlier(inputs[0], outDir);
+				if (earlier != null)
+				{
+					var answer = MessageBox.Show(this, "A build of this folder into this output folder did not finish: " + earlier + ".\r\n\r\nYes: go on where it left off. The files it finished are not read again.\r\nNo: start over. The sets already in the output folder are still kept.", Text, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+					if (answer == DialogResult.Cancel) return;
+					goOn = answer == DialogResult.Yes;
+				}
+			}
+			m_build.Enabled = false; m_close.Text = "Stop"; m_pause.Text = "Pause"; m_pause.Visible = true; m_stopping = false; m_log.Clear();
 			m_builder = new Builder();
+			m_builder.ContinueRun = goOn;
 			m_builder.Log = Say;
 			string lastStage = null; int lastValue = -1;
 			m_builder.Progress = delegate(string stage, double f) {
 				int v = f < 0 ? -1 : (int)(f * 1000);
 				if (stage == lastStage && v == lastValue) return;
 				lastStage = stage; lastValue = v;
-				BeginInvoke((Action)delegate {
-					m_stage.Text = stage + (f >= 0 && f < 1 ? string.Format(" ({0:0}%)", f * 100) : "");
+				Post(delegate {
+					if (m_stopping || m_builder == null) return;
+					m_stageText = stage + (f >= 0 && f < 1 ? string.Format(" ({0:0}%)", f * 100) : "");
+					m_stage.Text = (m_builder.Pause ? "Paused: " : "") + m_stageText;
 					m_bar.Style = f < 0 ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
 					if (f >= 0) m_bar.Value = Math.Max(0, Math.Min(1000, v));
+					if (m_builder.Pause) SetBarState(3);
 				});
 			};
 			var builder = m_builder;
 			var t = new Thread(delegate() {
 				string error = null;
+				bool stopped = false;
 				try { builder.Build(image, outDir); }
-				catch (OperationCanceledException) { error = "Cancelled."; }
+				catch (OperationCanceledException) { stopped = true; }
 				catch (Exception e) { error = e.Message; }
-				BeginInvoke((Action)delegate {
-					m_builder = null; m_build.Enabled = true; m_close.Text = "Close";
-					if (error != null) { m_stage.Text = "Stopped."; m_bar.Style = ProgressBarStyle.Continuous; m_bar.Value = 0; m_log.AppendText("ERROR: " + error + Environment.NewLine); }
-					else m_stage.Text = "Done. The ROM set is ready.";
+				Post(delegate {
+					m_builder = null; m_build.Enabled = true; m_close.Text = "Close"; m_close.Enabled = true; m_pause.Visible = false;
+					SetBarState(1);
+					if (stopped || error != null)
+					{
+						m_stage.Text = stopped && builder.Summary != null ? builder.Summary : "Stopped.";
+						m_bar.Style = ProgressBarStyle.Continuous; m_bar.Value = 0;
+						m_log.AppendText((stopped ? "Stopped." : "ERROR: " + error) + Environment.NewLine);
+					}
+					else m_stage.Text = builder.Summary ?? "Done. The ROM set is ready.";
+					if (m_closeWhenStopped) Close();
 				});
 			});
 			t.IsBackground = true;
+			m_thread = t;
 			t.Start();
 		}
 
@@ -4751,7 +5205,10 @@ function Get-DefaultRomsDir([string]$image) {
       }
     }
   }
-  if ($image) { return (Split-Path -Parent $image) }
+  if ($image) {
+    if (Test-Path -LiteralPath $image -PathType Container) { return $image }
+    return (Split-Path -Parent $image)
+  }
   return [Environment]::GetFolderPath('MyDocuments')
 }
 
@@ -4760,6 +5217,7 @@ if (-not $OutDir) { $OutDir = Get-DefaultRomsDir $first }
 
 if ($Image -and -not $Gui) {
   $builder = New-Object PinmameRomSet.Builder
+  $builder.ContinueRun = [bool]$Continue
   $builder.Log = [Action[string]] { param($line) Write-Host $line }
   $last = @{ Stage = ''; Pct = -1 }
   $builder.Progress = [Action[string, double]] {
@@ -4773,6 +5231,7 @@ if ($Image -and -not $Gui) {
   $resolved = foreach ($one in [PinmameRomSet.Builder]::Inputs($Image)) { (Resolve-Path $one).Path }
   $null = $builder.Build(($resolved -join ';'), $OutDir)
   Write-Progress -Activity 'ROM set' -Completed
+  if ($builder.Failed -gt 0) { exit 1 } # a folder's build: a file gave no set
 } else {
   [PinmameRomSet.App]::Show($Image, $OutDir)
 }

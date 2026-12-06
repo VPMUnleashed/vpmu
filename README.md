@@ -155,7 +155,8 @@ board and, for the kit's classic mode, the original FunHouse L-9 on the kit's WP
 You need the game's software for your machine, which you obtain yourself. On Windows, drop it on
 `rom-builder/Build ROM set.cmd`. The ROM Builder recognises the machine and code version, writes `<set>.zip` and
 checks every ROM against the set's CRCs ([rom-builder/README.md](rom-builder/README.md) has the details). Put the zip
-in PinMAME's `roms` folder (step 5 below says where).
+in PinMAME's `roms` folder (step 5 below says where). Given a folder, it makes a set from each game's software in
+it and its subfolders.
 
 A code version VPMU has no set for still gives a zip, named after the game's folder, but VPMU will not run it. Never
 share a set: it is the makers' software.
