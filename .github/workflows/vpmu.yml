@@ -1,0 +1,163 @@
+# VPMU: builds the VPX plugin folder (the emulator library, the plugin, plugin.cfg) for Windows x64 and Linux x64,
+# as README.md's "Building" does. Every push to main and every pull request is a build check, and each run keeps the
+# packages for download. A published release gets them attached.
+#
+# The two prerequisites come from their own homes: dynarmic at the commit the patches in src/spike2/dynarmic are
+# made for, and Boost's headers from boost.org's archive, checked against its published SHA-256.
+
+name: VPMU
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DYNARMIC_REPO: https://github.com/azahar-emu/dynarmic.git
+  DYNARMIC_SHA: a46601580d5512d324104f985b5f0209dc980ddc
+  BOOST_URL: https://archives.boost.io/release/1.86.0/source/boost_1_86_0.tar.gz
+  BOOST_SHA256: 2575e74ffc3ef1cd0babac2c1ee8bdb5782a0ee672b1912da40e5b4b591ca01f
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows x64, os: windows-2025-vs2026, platform: windows-x64 }
+          - { name: Linux x64, os: ubuntu-24.04, platform: linux-x64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep files as committed (dynarmic's patches need its line endings)
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v6
+
+      - name: Package name
+        id: name
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [ -n "$TAG" ]; then v="$TAG"; else v="$(date -u +%Y-%m-%d)-${GITHUB_SHA::8}"; fi
+          v="$(printf '%s' "$v" | tr -c 'A-Za-z0-9._-' '_')"
+          echo "name=VPMU-$v-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
+
+      - name: dynarmic
+        run: |
+          git init -q _deps/dynarmic
+          cd _deps/dynarmic
+          git remote add origin "$DYNARMIC_REPO"
+          git fetch -q --depth 1 origin "$DYNARMIC_SHA"
+          git checkout -q FETCH_HEAD
+          git submodule update --init externals/fmt externals/mcl externals/robin-map externals/xbyak \
+                                      externals/zycore externals/zydis
+
+      - name: Boost headers (cached)
+        id: boost
+        uses: actions/cache@v6
+        with:
+          path: _deps/boost_1_86_0
+          key: boost-1.86.0-headers-${{ runner.os }}
+
+      - name: Boost headers
+        if: steps.boost.outputs.cache-hit != 'true'
+        run: |
+          cd _deps
+          curl -fsSL --retry 3 -o boost.tar.gz "$BOOST_URL"
+          echo "$BOOST_SHA256  boost.tar.gz" | sha256sum -c -
+          tar -xzf boost.tar.gz boost_1_86_0/boost
+          rm boost.tar.gz
+
+      - name: Configure
+        run: |
+          # VPMUnleashed's tree builds from cmake/libpinmame's CMakeLists (as PinMAME's own CI does); VPMU's has its own
+          [ -f CMakeLists.txt ] || cp cmake/libpinmame/CMakeLists.txt .
+          deps="$PWD/_deps"
+          if [ "$RUNNER_OS" = Windows ]; then deps="$(cygpath -m "$deps")"; fi
+          set -- -DBUILD_STATIC=OFF -DPINMAME_VPMU=ON -DPINMAME_SPIKE2=ON -DPINMAME_CGC=ON \
+                 -DSPIKE2_DYNARMIC_DIR="$deps/dynarmic" -DCGC_DYNARMIC_DIR="$deps/dynarmic" \
+                 -DBoost_INCLUDE_DIR="$deps/boost_1_86_0"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmake -S . -B build -G "Visual Studio 18 2026" -A x64 "$@"
+          else
+            command -v ninja >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ninja-build; }
+            CC=gcc-14 CXX=g++-14 cmake -S . -B build -G Ninja -DPLATFORM=linux -DARCH=x64 -DCMAKE_BUILD_TYPE=Release "$@"
+          fi
+
+      - name: Build
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmake --build build --config Release --target vpmu_plugin -- -m
+          else
+            cmake --build build --target vpmu_plugin
+          fi
+
+      - name: Package
+        env:
+          NAME: ${{ steps.name.outputs.name }}
+        run: |
+          pkg="_pkg/$NAME"
+          mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/rom-builder" "$pkg/source"
+          if [ "$RUNNER_OS" = Windows ]; then files="plugin.cfg plugin-vpmu64.dll vpmu64.dll"; else files="plugin.cfg plugin-vpmu.so libvpmu.so"; fi
+          for f in $files; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
+          cp scripts/spike2/spike2.vbs scripts/cgc/cgc.vbs "$pkg/scripts/"
+          cp rom-builder/* "$pkg/rom-builder/"
+          cp -r src/vpx-plugin "$pkg/source/vpx-plugin"
+          cp README.md LICENSE THIRD_PARTY_NOTICES.md "$pkg/"
+          cd _pkg
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip -bso0 "$NAME.zip" "$NAME"
+            echo "archive=_pkg/$NAME.zip" >> "$GITHUB_ENV"
+          else
+            tar -czf "$NAME.tar.gz" "$NAME"
+            echo "archive=_pkg/$NAME.tar.gz" >> "$GITHUB_ENV"
+          fi
+          ls -l "$NAME/plugins/vpmu"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.archive }}
+          archive: false
+          if-no-files-found: error
+
+  release:
+    name: Attach to the release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: VPMU-*
+          path: dl
+          merge-multiple: true
+          skip-decompress: true  # the packages as uploaded: unpacked, the Windows .zip would be a folder
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir dist
+          find dl -type f \( -name 'VPMU-*.zip' -o -name 'VPMU-*.tar.gz' \) -exec mv {} dist/ \;
+          cd dist
+          ls -l
+          [ "$(ls | wc -l)" = 2 ] || { echo "expected the Windows and the Linux package"; exit 1; }
+          sha256sum VPMU-* > SHA256SUMS.txt
+          gh release upload "$TAG" VPMU-* SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"

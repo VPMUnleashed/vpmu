@@ -17,6 +17,12 @@ It builds for 64-bit Windows and for Linux x64. A build gives three files, a VPX
 
 Tested in VPX 10.8.1 on Windows and in VPX 10.9 (standalone) on Linux.
 
+Ready-made builds: each [release](https://github.com/VPMUnleashed/vpmu/releases) has a Windows x64 `.zip` and a
+Linux x64 `.tar.gz`, built by this repository's workflow (`.github/workflows/vpmu.yml`) from the release's own
+source, with `SHA256SUMS.txt`. Each holds the plugin folder (`plugins/vpmu`), the scripts (`scripts`), the ROM
+Builder, the plugin's source (`source/vpx-plugin`), this README, `LICENSE` and `THIRD_PARTY_NOTICES.md`; ANGLE is
+not included (see "Visual Pinball X" below). Install them as that section says.
+
 ## Stern SPIKE 2
 
 The game runs as Stern's own ARMv7 Linux program; VPMU emulates Linux at the system-call level and the
