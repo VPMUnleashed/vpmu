@@ -929,9 +929,9 @@ if(BUILD_SHARED)
          VERSION ${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_REV}
       )
    endif()
-   # VPMU on Linux: one real libvpmu.so (no versioned file behind symlinks) in the output folder, beside the
-   # plugin that loads it, as on Windows
-   if(PINMAME_VPMU AND PLATFORM STREQUAL "linux")
+   # VPMU on Linux and macOS: one real libvpmu.so / libvpmu.dylib (no versioned file behind symlinks) in the output
+   # folder, beside the plugin that loads it, as on Windows
+   if(PINMAME_VPMU AND (PLATFORM STREQUAL "linux" OR PLATFORM STREQUAL "macos"))
       set_property(TARGET pinmame_shared PROPERTY VERSION)
       set_target_properties(pinmame_shared PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>)
    endif()
@@ -999,10 +999,11 @@ if(BUILD_STATIC)
 endif()
 
 # --- VPMU's VPX plugin (src/vpx-plugin): VPX's PinMAME plugin under an id of its own, loading the library
-# above. Built with the library of our own systems only (PINMAME_VPMU), for 64-bit Windows (MSVC, x64) and Linux
-# (x64, and aarch64 as VPX's Raspberry Pi and RK3588 builds name ARM64)
+# above. Built with the library of our own systems only (PINMAME_VPMU), for 64-bit Windows (MSVC, x64), Linux
+# (x64, and aarch64 as VPX's Raspberry Pi and RK3588 builds name ARM64) and macOS (arm64 and x64)
 if(PINMAME_VPMU AND TARGET pinmame_shared AND ((MSVC AND ARCH STREQUAL "x64")
-      OR (PLATFORM STREQUAL "linux" AND (ARCH STREQUAL "x64" OR ARCH STREQUAL "aarch64"))))
+      OR (PLATFORM STREQUAL "linux" AND (ARCH STREQUAL "x64" OR ARCH STREQUAL "aarch64"))
+      OR (PLATFORM STREQUAL "macos" AND (ARCH STREQUAL "arm64" OR ARCH STREQUAL "x64"))))
    add_subdirectory(src/vpx-plugin)
 endif()
 

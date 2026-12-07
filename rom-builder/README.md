@@ -45,7 +45,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "Build-RomSet.ps1" -Image <f
 | Machines | What to give it |
 |---|---|
 | Stern SPIKE 2: the sets in VPMUnleashed's README | the game's SD card image (`.sdcard.raw.zip`, or the `.sdcard.raw` in it) |
-| Chicago Gaming: Pulp Fiction (`pulpf_102`), Cactus Canyon (`ccr_115`), Medieval Madness (`mmr_300`), Attack From Mars (`afmr_100`), Monster Bash (`mbr_103`) | the game's software for the machine (a `.7z`), the card image in it, or a dump of the machine's eMMC |
+| Chicago Gaming: Pulp Fiction (`pulpf_102`), Cactus Canyon (`ccr_115`; 1.1.7 `ccr_117`), Medieval Madness (`mmr_300`), Attack From Mars (`afmr_100`), Monster Bash (`mbr_103`) | the game's software for the machine (a `.7z`; Cactus Canyon 1.1.7's is a `.zip`, read through 7-Zip), the card image in it, or a dump of the machine's eMMC |
 | FunHouse 2.0 / Rudy's Nightmare (`fh2_11`) | the kit's SD card image (`sdcard10.zip`) and its two game packages (`pinball-fh2-10.code`, `pinball-fh2-1010_1.code`): any one, the others are found beside it |
 | Stern SPIKE 1: the sets PinMAME supports | the SD card image (`.iso.zip`, `.iso`), a card dump (`.bin`, `.img`, `.7z`), or the update package (`.spk`) |
 

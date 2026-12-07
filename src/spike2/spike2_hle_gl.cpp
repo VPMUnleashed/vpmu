@@ -265,6 +265,10 @@ bool open_host(host_api &a, const std::string &dir, std::string &error)
 	};
 	a.gles_lib = open("libGLESv2.dll");
 	a.egl_lib = open("libEGL.dll");
+#elif defined(__APPLE__)
+	// macOS has no EGL or GLES of its own: ANGLE's (on Metal), beside the library
+	a.gles_lib = dlopen((dir + "/libGLESv2.dylib").c_str(), RTLD_NOW);
+	a.egl_lib = dlopen((dir + "/libEGL.dylib").c_str(), RTLD_NOW);
 #else
 	a.gles_lib = dlopen((dir + "/libGLESv2.so").c_str(), RTLD_NOW);
 	a.egl_lib = dlopen((dir + "/libEGL.so").c_str(), RTLD_NOW);

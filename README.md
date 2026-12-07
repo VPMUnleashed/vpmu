@@ -17,9 +17,10 @@ made, approved or supported by them, nor by any pinball manufacturer.
 
 ## Download
 
-Each [release](https://github.com/VPMUnleashed/vpmu/releases) has a Windows x64 `.zip`, a Linux x64 `.tar.gz` and a
-Linux ARM64 `.tar.gz` (`linux-aarch64`: a Raspberry Pi 5, or another board VPX standalone has an ARM64 build for),
-built by this repository's workflow (`.github/workflows/vpmu.yml`) from the release's own source, and
+Each [release](https://github.com/VPMUnleashed/vpmu/releases) has a Windows x64 `.zip`, a Linux x64 `.tar.gz`, a
+Linux ARM64 `.tar.gz` (`linux-aarch64`: a Raspberry Pi 5, or another board VPX standalone has an ARM64 build for)
+and macOS `.tar.gz`s (`macos-arm64` for Apple silicon, `macos-x64` for Intel), built by this repository's workflow
+(`.github/workflows/vpmu.yml`) from the release's own source, and
 `SHA256SUMS.txt`. A package holds:
 
 | | |
@@ -32,17 +33,18 @@ built by this repository's workflow (`.github/workflows/vpmu.yml`) from the rele
 
 The plugin folder:
 
-| | Windows | Linux (x64 or ARM64) |
-|---|---|---|
-| the emulator (PinMAME's core and the machines below) | `vpmu64.dll` | `libvpmu.so` |
-| the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` |
-| the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` |
-| ANGLE, which draws the SPIKE 2 games' screens (OpenGL ES on Direct3D 11), and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` | none: the system's EGL and OpenGL ES |
-| the viewer: a game without VPX (see "Watching a game without VPX") | `vpmu_view.exe` | |
+| | Windows | Linux (x64 or ARM64) | macOS (arm64 or x64) |
+|---|---|---|---|
+| the emulator (PinMAME's core and the machines below) | `vpmu64.dll` | `libvpmu.so` | `libvpmu.dylib` |
+| the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` | `plugin-vpmu.dylib` |
+| the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` | `plugin.cfg` |
+| ANGLE, which draws the SPIKE 2 games' screens, and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` (OpenGL ES on Direct3D 11) | none: the system's EGL and OpenGL ES | `libEGL.dylib`, `libGLESv2.dylib`, `ANGLE-NOTICES.txt` (OpenGL ES on Metal) |
+| the viewer: a game without VPX (see "Watching a game without VPX") | `vpmu_view.exe` | | |
 
 It needs Visual Pinball X 10.8.1 or 10.9 (10.9 is 10.8.1's new name): VPX 10.8 and older have no plugins. Tested
 on Windows and on Linux x64 (VPX standalone). The Linux packages need glibc 2.38 or newer (Debian 13, Ubuntu 24.04
-and later; on a Raspberry Pi, Raspberry Pi OS based on Debian 13).
+and later; on a Raspberry Pi, Raspberry Pi OS based on Debian 13). The macOS packages need macOS 14 or newer, as
+VPX does; they are new and not yet tested on a Mac.
 
 ## Supported machines
 
@@ -172,21 +174,24 @@ VPMU goes in your own VPX folder, not in VPX's program folder (VPX loads plugins
 administrator rights are needed, VPX's own PinMAME stays as VPX ships it, and a VPX update or reinstall leaves VPMU
 alone. The folder is named after the VPX version: `10.9` for VPX 10.9, `10.8` for a build called 10.8.1.
 
-| | Windows | Linux (VPX standalone, x64 or ARM64) |
-|---|---|---|
-| your VPX folder | `%APPDATA%\VPinballX\10.9` | `~/.local/share/VPinballX/10.9` |
-| its `plugins\vpmu` folder | the package's `plugins\vpmu` folder, all of it | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` |
-| its `scripts` folder | `spike2.vbs`, `cgc.vbs` | `spike2.vbs`, `cgc.vbs` |
+| | Windows | Linux (VPX standalone, x64 or ARM64) | macOS (arm64 or x64) |
+|---|---|---|---|
+| your VPX folder | `%APPDATA%\VPinballX\10.9` | `~/.local/share/VPinballX/10.9` | `~/Library/Application Support/VPinballX/10.9` |
+| its `plugins\vpmu` folder | the package's `plugins\vpmu` folder, all of it | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` | the package's `plugins/vpmu` folder, all of it |
+| its `scripts` folder | `spike2.vbs`, `cgc.vbs` | `spike2.vbs`, `cgc.vbs` | `spike2.vbs`, `cgc.vbs` |
 
 1. Make the `plugins\vpmu` and `scripts` folders if they are not there, and copy the files in.
 2. Windows: ANGLE comes in the package's `plugins\vpmu` (`libEGL.dll`, `libGLESv2.dll`), so it is copied with the
    rest; its shader compiler, `d3dcompiler_47.dll`, is part of Windows 10 and 11. Linux needs no ANGLE: the SPIKE 2
    games draw with the system's EGL and OpenGL ES (`libEGL.so.1`, `libGLESv2.so.2`: Mesa's, packages `libegl1` and
-   `libgles2` on Debian, Ubuntu or Raspberry Pi OS).
+   `libgles2` on Debian, Ubuntu or Raspberry Pi OS). macOS has no OpenGL ES of its own: ANGLE comes in the package
+   (`libEGL.dylib`, `libGLESv2.dylib`, on Metal). The libraries are signed ad hoc, not by an Apple developer ID, so
+   macOS keeps a downloaded copy from loading: clear the download mark from the unpacked folder before copying,
+   `xattr -dr com.apple.quarantine <folder>`.
 3. Enable the plugin VPMU in VPX's plugin settings (`[Plugin.VPMU]` `Enable = 1` in `VPinballX.ini`).
 4. VPMU has settings of its own. If VPX's PinMAME has a PinMAME folder set (`[Plugin.PinMAME]` `PinMAMEPath`), set
    the same folder as `[Plugin.VPMU]` `PinMAMEPath`.
-5. Put ROM sets in PinMAME's `roms` folder: on Windows Visual PinMAME's (`VPinMAME\roms`), on Linux
+5. Put ROM sets in PinMAME's `roms` folder: on Windows Visual PinMAME's (`VPinMAME\roms`), on Linux and macOS
    `~/.pinmame/roms`. A `pinmame/roms` folder beside the table is used first.
 
 Good to know:
@@ -199,7 +204,8 @@ Good to know:
   (Media Foundation's; only an "N" edition lacks it: install Microsoft's Media Feature Pack). On Linux it is FFmpeg's
   libavcodec (`libavcodec.so.58` or newer): VPX standalone's own copy, so there is nothing to install; otherwise the
   system's. Debian, SteamOS and Batocera have it; Ubuntu 24.04: `sudo apt install libavcodec60`; Arch:
-  `sudo pacman -S ffmpeg`; Fedora and openSUSE need the full FFmpeg (RPM Fusion's, Packman's).
+  `sudo pacman -S ffmpeg`; Fedora and openSUSE need the full FFmpeg (RPM Fusion's, Packman's). On macOS the clips
+  do not play yet.
 - The games have no network here: their online features are not emulated.
 
 ## Watching a game without VPX
@@ -314,7 +320,7 @@ Prerequisites (none of them are in this repository):
   branch `vpmunleashed`), cloned with its submodules: `git clone --recursive https://github.com/VPMUnleashed/dynarmic`.
   It needs no Boost and already has the two fixes in `src/spike2/dynarmic` (configuring the build checks for them,
   and stops on another dynarmic version).
-- CMake 3.25+ and git. VPMU is a 64-bit build: Windows x64, Linux x64 or Linux ARM64.
+- CMake 3.25+ and git. VPMU is a 64-bit build: Windows x64, Linux x64, Linux ARM64, or macOS (arm64 or x64).
 
 ### Windows
 
@@ -354,6 +360,21 @@ On an ARM64 machine (a Raspberry Pi 5 with Raspberry Pi OS based on Debian 13, f
 and a CMake toolchain file naming it (`CMAKE_SYSTEM_NAME Linux`, `CMAKE_SYSTEM_PROCESSOR aarch64`,
 `CMAKE_C_COMPILER aarch64-linux-gnu-gcc-14`, `CMAKE_CXX_COMPILER aarch64-linux-gnu-g++-14`), passed as
 `-DCMAKE_TOOLCHAIN_FILE`.
+
+### macOS
+
+Xcode's command line tools (`xcode-select --install`), CMake and Ninja (`brew install cmake ninja`):
+
+```
+cmake -S . -B build -G Ninja -DPLATFORM=macos -DARCH=arm64 -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DSPIKE2_DYNARMIC_DIR=<dynarmic> -DCGC_DYNARMIC_DIR=<dynarmic>
+cmake --build build --target vpmu_plugin
+```
+
+`-DARCH=x64` builds for Intel Macs (on Apple silicon too, as the workflow does). The three files land in
+`build/Release`: `plugin-vpmu.dylib` finds `libvpmu.dylib` beside itself (`@loader_path`), and the library loads
+ANGLE (`libEGL.dylib`, `libGLESv2.dylib`; not part of this repository) from beside itself. The workflow builds
+ANGLE with vcpkg's angle port and its `metal` feature.
 
 ## Credits
 

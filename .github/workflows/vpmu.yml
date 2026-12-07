@@ -3,6 +3,10 @@
 # every pull request is a build check, and each run keeps the packages for download. A published release gets them
 # attached.
 #
+# macOS (arm64, and x64 cross-compiled on the same runner, as VPX's own CI builds it) is a job of its own that runs on
+# VPMUnleashed/vpmu only; its package carries ANGLE too (libEGL.dylib, libGLESv2.dylib: OpenGL ES on Metal; macOS has
+# none of its own).
+#
 # The one prerequisite, dynarmic, is VPMUnleashed's fork (no Boost; the fixes in src/spike2/dynarmic in it), at the
 # commit README.md names.
 #
@@ -200,10 +204,173 @@ jobs:
           archive: false
           if-no-files-found: error
 
+  build-macos:
+    name: ${{ matrix.name }}
+    if: github.repository == 'VPMUnleashed/vpmu'
+    runs-on: macos-15
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS arm64, platform: macos-arm64, arch: arm64, osx: arm64 }
+          - { name: macOS x64, platform: macos-x64, arch: x64, osx: x86_64 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"  # as VPX's macOS build
+    steps:
+      - name: Keep files as committed (the configure step checks dynarmic's fixes with git apply)
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v6
+
+      - name: Package name
+        id: name
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [ -n "$TAG" ]; then v="$TAG"; else v="$(date -u +%Y-%m-%d)-${GITHUB_SHA::8}"; fi
+          v="$(printf '%s' "$v" | tr -c 'A-Za-z0-9._-' '_')"
+          echo "name=VPMU-$v-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
+
+      - name: dynarmic
+        run: |
+          git init -q _deps/dynarmic
+          cd _deps/dynarmic
+          git remote add origin "$DYNARMIC_REPO"
+          git fetch -q --depth 1 origin "$DYNARMIC_SHA"
+          git checkout -q FETCH_HEAD
+          git submodule update --init externals/fmt externals/mcl externals/robin-map externals/xbyak \
+                                      externals/zycore externals/zydis externals/oaknut
+
+      - name: ANGLE from the cache
+        id: angle
+        uses: actions/cache@v6
+        with:
+          path: _deps/angle
+          key: angle-${{ env.VCPKG_SHA }}-${{ matrix.osx }}-osx-1
+
+      - name: ANGLE (vcpkg's angle port, on Metal)
+        if: steps.angle.outputs.cache-hit != 'true'
+        run: |
+          git init -q "$RUNNER_TEMP/vcpkg"
+          cd "$RUNNER_TEMP/vcpkg"
+          git remote add origin https://github.com/microsoft/vcpkg.git
+          git fetch -q --depth 1 origin "$VCPKG_SHA"
+          git checkout -q FETCH_HEAD
+          export VCPKG_ROOT="$PWD"  # this vcpkg, not the runner's own
+          ./bootstrap-vcpkg.sh -disableMetrics
+          # this architecture, release only, everything static but ANGLE's two dylibs
+          t="${{ matrix.osx }}-osx-vpmu"
+          mkdir -p triplets
+          printf '%s\n' 'set(VCPKG_TARGET_ARCHITECTURE ${{ matrix.osx }})' 'set(VCPKG_CRT_LINKAGE dynamic)' \
+            'set(VCPKG_LIBRARY_LINKAGE static)' 'if(PORT STREQUAL "angle")' '  set(VCPKG_LIBRARY_LINKAGE dynamic)' \
+            'endif()' 'set(VCPKG_CMAKE_SYSTEM_NAME Darwin)' 'set(VCPKG_OSX_ARCHITECTURES ${{ matrix.osx }})' \
+            "set(VCPKG_OSX_DEPLOYMENT_TARGET $MACOSX_DEPLOYMENT_TARGET)" 'set(VCPKG_BUILD_TYPE release)' > "triplets/$t.cmake"
+          ./vcpkg install "angle[metal]:$t" --overlay-triplets=triplets --disable-metrics
+          out="$GITHUB_WORKSPACE/_deps/angle"
+          mkdir -p "$out"
+          cp "installed/$t/lib/libEGL.dylib" "installed/$t/lib/libGLESv2.dylib" "$out/"
+          # beside libvpmu.dylib: each finds the other there (@rpath, @loader_path), never vcpkg's folders; signed again
+          # (ad hoc) after the change, as arm64 needs
+          for f in "$out"/*.dylib; do
+            install_name_tool -id "@rpath/$(basename "$f")" "$f"
+            otool -L "$f" | awk 'NR > 1 { print $1 }' | grep '/installed/' | while read -r dep; do
+              install_name_tool -change "$dep" "@rpath/$(basename "$dep")" "$f"
+            done
+            otool -l "$f" | grep -A2 LC_RPATH | grep -q '@loader_path' || install_name_tool -add_rpath @loader_path "$f"
+            codesign --force -s - "$f"
+            otool -L "$f"
+          done
+          # The licences of what the dylibs hold, word for word: ANGLE's, and the third-party code compiled into them
+          gni="$(ls buildtrees/angle/src/*/src/libGLESv2.gni | head -1)"
+          src="${gni%/src/libGLESv2.gni}"  # ANGLE's sources as the port built them
+          notice() {
+            [ -s "$2" ] || { echo "no licence file $2"; exit 1; }
+            printf '%s\n\n' "== $1" >> "$out/ANGLE-NOTICES.txt"
+            tr -d '\r' < "$2" >> "$out/ANGLE-NOTICES.txt"
+            printf '\n\n' >> "$out/ANGLE-NOTICES.txt"
+          }
+          {
+            echo "ANGLE (libEGL.dylib, libGLESv2.dylib), https://chromium.googlesource.com/angle/angle at"
+            echo "d9fc4a372074 (chromium/7258), built with vcpkg's angle port (vcpkg $VCPKG_SHA), with Metal."
+            echo "Their licences follow: ANGLE's own, and those of the code compiled into them."
+            echo
+          } > "$out/ANGLE-NOTICES.txt"
+          notice "ANGLE (BSD-3-Clause)" "$src/LICENSE"
+          notice "xxHash, in ANGLE's src/common/third_party/xxhash (BSD-2-Clause)" "$src/src/common/third_party/xxhash/LICENSE"
+          notice "Chromium's zlib, in ANGLE's third_party/zlib (zlib)" "$src/third_party/zlib/LICENSE"
+          notice "zlib, linked into libGLESv2.dylib (zlib)" "installed/$t/share/zlib/copyright"
+          ls -l "$out"
+
+      - name: Configure
+        run: |
+          [ -f CMakeLists.txt ] || cp cmake/libpinmame/CMakeLists.txt .
+          command -v ninja >/dev/null || brew install ninja
+          deps="$PWD/_deps"
+          # ARCH picks CMAKE_OSX_ARCHITECTURES (x64 is cross-compiled on this arm64 runner)
+          cmake -S . -B build -G Ninja -DPLATFORM=macos -DARCH=${{ matrix.arch }} -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
+                -DBUILD_STATIC=OFF -DPINMAME_VPMU=ON -DPINMAME_SPIKE2=ON -DPINMAME_CGC=ON \
+                -DSPIKE2_DYNARMIC_DIR="$deps/dynarmic" -DCGC_DYNARMIC_DIR="$deps/dynarmic"
+
+      - name: Build
+        run: cmake --build build --target vpmu_plugin
+
+      - name: Package
+        env:
+          NAME: ${{ steps.name.outputs.name }}
+        run: |
+          pkg="_pkg/$NAME"
+          mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/rom-builder" "$pkg/source"
+          for f in plugin.cfg plugin-vpmu.dylib libvpmu.dylib; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
+          cp _deps/angle/libEGL.dylib _deps/angle/libGLESv2.dylib _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"
+          cp scripts/spike2/spike2.vbs scripts/cgc/cgc.vbs "$pkg/scripts/"
+          cp rom-builder/* "$pkg/rom-builder/"
+          cp -r src/vpx-plugin "$pkg/source/vpx-plugin"
+          cp README.md LICENSE THIRD_PARTY_NOTICES.md "$pkg/"
+          otool -L "$pkg/plugins/vpmu/"*.dylib
+          cd _pkg
+          tar -czf "$NAME.tar.gz" "$NAME"
+          echo "archive=_pkg/$NAME.tar.gz" >> "$GITHUB_ENV"
+          echo "folder=_pkg/$NAME/plugins/vpmu" >> "$GITHUB_ENV"
+          ls -l "$NAME/plugins/vpmu"
+
+      - name: Load check (dlopen, as VPX loads a plugin; no ROM, so nothing runs)
+        run: |
+          printf '%s\n' '#include <dlfcn.h>' '#include <stdio.h>' \
+            'static int load(const char *dir, const char *file, const char *sym) {' \
+            '  char p[4096]; snprintf(p, sizeof p, "%s/%s", dir, file);' \
+            '  void *h = dlopen(p, RTLD_NOW | RTLD_LOCAL);' \
+            '  if (!h) { printf("%s: %s\n", file, dlerror()); return 1; }' \
+            '  void *f = dlsym(h, sym); printf("%s: %s %s\n", file, sym, f ? "found" : "MISSING"); return !f; }' \
+            'int main(int argc, char **argv) { (void)argc; return load(argv[1], "plugin-vpmu.dylib", "VPMUPluginLoad")' \
+            '  | load(argv[1], "plugin-vpmu.dylib", "VPMUPluginUnload") | load(argv[1], "libvpmu.dylib", "PinmameRun")' \
+            '  | load(argv[1], "libGLESv2.dylib", "glGetString") | load(argv[1], "libEGL.dylib", "eglGetDisplay"); }' \
+            > "$RUNNER_TEMP/loadcheck.c"
+          cc -arch ${{ matrix.osx }} -o "$RUNNER_TEMP/loadcheck" "$RUNNER_TEMP/loadcheck.c"
+          if [ "${{ matrix.osx }}" = x86_64 ]; then
+            if arch -x86_64 /usr/bin/true 2>/dev/null; then arch -x86_64 "$RUNNER_TEMP/loadcheck" "$folder"
+            else echo "no Rosetta on this runner: the x64 load check is skipped"; fi
+          else
+            "$RUNNER_TEMP/loadcheck" "$folder"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.archive }}
+          archive: false
+          if-no-files-found: error
+
   release:
     name: Attach to the release
-    if: github.event_name == 'release'
-    needs: build
+    # the macOS job runs on VPMUnleashed/vpmu only: elsewhere it is skipped, which does not hold a release back
+    if: >-
+      github.event_name == 'release' && !cancelled() && needs.build.result == 'success'
+      && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
+    needs: [build, build-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -223,6 +390,8 @@ jobs:
           find dl -type f \( -name 'VPMU-*.zip' -o -name 'VPMU-*.tar.gz' \) -exec mv {} dist/ \;
           cd dist
           ls -l
-          [ "$(ls | wc -l)" = 3 ] || { echo "expected the Windows, the Linux x64 and the Linux ARM64 package"; exit 1; }
+          want=3; [ "$GITHUB_REPOSITORY" = VPMUnleashed/vpmu ] && want=5
+          [ "$(ls | wc -l)" = "$want" ] || {
+            echo "expected $want packages: Windows, Linux x64, Linux ARM64 (and macOS arm64 and x64 on VPMUnleashed/vpmu)"; exit 1; }
           sha256sum VPMU-* > SHA256SUMS.txt
           gh release upload "$TAG" VPMU-* SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"

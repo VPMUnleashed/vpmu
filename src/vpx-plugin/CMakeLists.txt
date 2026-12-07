@@ -2,7 +2,8 @@
 # loading the library of our own systems only (PINMAME_VPMU), vpmu64.dll. Added by
 # cmake/libpinmame/CMakeLists.txt; it installs as a VPX plugin folder:
 #    plugin.cfg, plugin-vpmu64.dll, vpmu64.dll (+ ANGLE beside it for Spike 2's LCD) on Windows,
-#    plugin.cfg, plugin-vpmu.so, libvpmu.so on Linux, x64 or aarch64 (the system's EGL/GLES for Spike 2's LCD)
+#    plugin.cfg, plugin-vpmu.so, libvpmu.so on Linux, x64 or aarch64 (the system's EGL/GLES for Spike 2's LCD),
+#    plugin.cfg, plugin-vpmu.dylib, libvpmu.dylib on macOS, arm64 or x64 (+ ANGLE beside it for Spike 2's LCD)
 
 # the plugin's own settings, as VPX builds it (make/CMakeLists_plugin_PinMAME.txt), not PinMAME's
 # directory-wide definitions and options
@@ -41,6 +42,16 @@ if(MSVC)
    target_compile_options(vpmu_plugin PRIVATE /GR /EHsc /Zc:__cplusplus /w44005
       $<$<CONFIG:Release>:/O2 /Oi /fp:fast /fp:except- /GF /GS- /Gy /GL>)
    target_link_options(vpmu_plugin PRIVATE $<$<CONFIG:Release>:/INCREMENTAL:NO /OPT:REF /OPT:ICF /LTCG>)
+elseif(APPLE)
+   # macOS, named as VPX names its own PinMAME plugin there (plugin-pinmame.dylib, a module with that suffix);
+   # libvpmu.dylib is found beside the plugin (@loader_path)
+   set_target_properties(vpmu_plugin PROPERTIES
+      OUTPUT_NAME plugin-vpmu
+      SUFFIX ".dylib"
+      BUILD_RPATH "@loader_path"
+      INSTALL_RPATH "@loader_path"
+   )
+   target_compile_definitions(vpmu_plugin PRIVATE "__forceinline=__attribute__((always_inline)) inline")
 else()
    # Linux, named as VPX names its own PinMAME plugin there (plugin-pinmame.so); libvpmu.so is found beside the
    # plugin ($ORIGIN)

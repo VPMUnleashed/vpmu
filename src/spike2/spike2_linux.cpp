@@ -632,17 +632,17 @@ void spike2_linux::deliver_signal()
 	t.sig_pending &= ~(1ull << (sig - 1));
 	const sigaction_entry sa = m_sigactions[sig];
 	if (sa.handler <= 1) return; // default or ignored: nothing runs
-	constexpr uint32_t SA_RESTORER = 0x04000000, SA_NODEFER = 0x40000000, SA_RESETHAND = 0x80000000;
-	constexpr uint32_t SIGINFO = 128, UCONTEXT = 512, TRAMPOLINE = 8, CPSR_T = 0x20;
+	constexpr uint32_t SA_RESTORER_ = 0x04000000, SA_NODEFER_ = 0x40000000, SA_RESETHAND_ = 0x80000000;
+	constexpr uint32_t SIGINFO_ = 128, UCONTEXT_ = 512, TRAMPOLINE_ = 8, CPSR_T_ = 0x20;
 	spike2_cpu::context ctx;
 	m_cpu.save_context(ctx);
 	t.sig_frames.push_back({ ctx, t.sigmask });
-	const uint32_t sp = (ctx.r[13] - SIGINFO - UCONTEXT - TRAMPOLINE) & ~7u;
-	const uint32_t info = sp, uc = sp + SIGINFO, tramp = uc + UCONTEXT;
-	const uint8_t zero[SIGINFO + UCONTEXT] = {};
+	const uint32_t sp = (ctx.r[13] - SIGINFO_ - UCONTEXT_ - TRAMPOLINE_) & ~7u;
+	const uint32_t info = sp, uc = sp + SIGINFO_, tramp = uc + UCONTEXT_;
+	const uint8_t zero[SIGINFO_ + UCONTEXT_] = {};
 	m_mem.write(sp, zero, sizeof(zero));
 	auto stored = t.sig_info.find(sig);
-	if (stored != t.sig_info.end()) { m_mem.write(info, stored->second.data(), uint32_t(std::min<size_t>(stored->second.size(), SIGINFO))); t.sig_info.erase(stored); }
+	if (stored != t.sig_info.end()) { m_mem.write(info, stored->second.data(), uint32_t(std::min<size_t>(stored->second.size(), SIGINFO_))); t.sig_info.erase(stored); }
 	m_mem.write32(info, sig);                              // si_signo; si_errno and si_code (SI_USER) 0 unless stored
 	m_mem.write32(uc + 20 + 8, uint32_t(t.sigmask));       // uc_mcontext.oldmask
 	for (int i = 0; i < 16; i++) m_mem.write32(uc + 20 + 12 + 4 * i, ctx.r[i]); // arm_r0 .. arm_pc
@@ -655,12 +655,12 @@ void spike2_linux::deliver_signal()
 	h.r[1] = info;
 	h.r[2] = uc;
 	h.r[13] = sp;
-	h.r[14] = (sa.flags & SA_RESTORER) && sa.restorer ? sa.restorer : tramp;
+	h.r[14] = (sa.flags & SA_RESTORER_) && sa.restorer ? sa.restorer : tramp;
 	h.r[15] = sa.handler & ~1u;
-	h.cpsr = (sa.handler & 1) ? (ctx.cpsr | CPSR_T) : (ctx.cpsr & ~CPSR_T);
+	h.cpsr = (sa.handler & 1) ? (ctx.cpsr | CPSR_T_) : (ctx.cpsr & ~CPSR_T_);
 	m_cpu.load_context(h);
-	t.sigmask |= sa.mask | ((sa.flags & SA_NODEFER) ? 0 : 1ull << (sig - 1));
-	if (sa.flags & SA_RESETHAND) m_sigactions[sig].handler = 0;
+	t.sigmask |= sa.mask | ((sa.flags & SA_NODEFER_) ? 0 : 1ull << (sig - 1));
+	if (sa.flags & SA_RESETHAND_) m_sigactions[sig].handler = 0;
 	log("signal " + std::to_string(sig) + " handled by thread " + std::to_string(t.tid) + " (" + t.name + ")");
 }
 
