@@ -263,9 +263,9 @@ jobs:
           export VCPKG_ROOT="$PWD"  # this vcpkg, not the runner's own
           ./bootstrap-vcpkg.sh -disableMetrics
           # this architecture, release only, everything static but ANGLE's two dylibs
-          t="${{ matrix.osx }}-osx-vpmu"
+          t="${{ matrix.arch }}-osx-vpmu"  # vcpkg names: x64 or arm64, no underscore
           mkdir -p triplets
-          printf '%s\n' 'set(VCPKG_TARGET_ARCHITECTURE ${{ matrix.osx }})' 'set(VCPKG_CRT_LINKAGE dynamic)' \
+          printf '%s\n' 'set(VCPKG_TARGET_ARCHITECTURE ${{ matrix.arch }})' 'set(VCPKG_CRT_LINKAGE dynamic)' \
             'set(VCPKG_LIBRARY_LINKAGE static)' 'if(PORT STREQUAL "angle")' '  set(VCPKG_LIBRARY_LINKAGE dynamic)' \
             'endif()' 'set(VCPKG_CMAKE_SYSTEM_NAME Darwin)' 'set(VCPKG_OSX_ARCHITECTURES ${{ matrix.osx }})' \
             "set(VCPKG_OSX_DEPLOYMENT_TARGET $MACOSX_DEPLOYMENT_TARGET)" 'set(VCPKG_BUILD_TYPE release)' > "triplets/$t.cmake"
