@@ -272,17 +272,20 @@ jobs:
           ./vcpkg install "angle[metal]:$t" --overlay-triplets=triplets --disable-metrics
           out="$GITHUB_WORKSPACE/_deps/angle"
           mkdir -p "$out"
-          cp "installed/$t/lib/libEGL.dylib" "installed/$t/lib/libGLESv2.dylib" "$out/"
-          # beside libvpmu.dylib: each finds the other there (@rpath, @loader_path), never vcpkg's folders; signed again
-          # (ad hoc) after the change, as arm64 needs
+          ls -l "installed/$t/lib"
+          # the port names them liblibEGL_angle.dylib and liblibGLESv2_angle.dylib here: copied under the names the
+          # library loads (libEGL.dylib, libGLESv2.dylib), each finding the other beside it (@rpath, @loader_path) and
+          # signed again (ad hoc) after the change, as arm64 needs
+          cp "installed/$t/lib/liblibEGL_angle.dylib" "$out/libEGL.dylib"
+          cp "installed/$t/lib/liblibGLESv2_angle.dylib" "$out/libGLESv2.dylib"
           for f in "$out"/*.dylib; do
             install_name_tool -id "@rpath/$(basename "$f")" "$f"
-            otool -L "$f" | awk 'NR > 1 { print $1 }' | grep '/installed/' | while read -r dep; do
-              install_name_tool -change "$dep" "@rpath/$(basename "$dep")" "$f"
-            done
+            install_name_tool -change @rpath/liblibEGL_angle.dylib @rpath/libEGL.dylib "$f"
+            install_name_tool -change @rpath/liblibGLESv2_angle.dylib @rpath/libGLESv2.dylib "$f"
             otool -l "$f" | grep -A2 LC_RPATH | grep -q '@loader_path' || install_name_tool -add_rpath @loader_path "$f"
             codesign --force -s - "$f"
             otool -L "$f"
+            if otool -L "$f" | awk 'NR > 1' | grep -q -e '_angle' -e '/installed/'; then echo "$f still names vcpkg's files"; exit 1; fi
           done
           # The licences of what the dylibs hold, word for word: ANGLE's, and the third-party code compiled into them
           gni="$(ls buildtrees/angle/src/*/src/libGLESv2.gni | head -1)"
