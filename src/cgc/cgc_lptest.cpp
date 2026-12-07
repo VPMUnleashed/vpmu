@@ -8,6 +8,7 @@
 //                  [--coin <switch>] [--coins N] [--coin-at <s>] [--start <switch>] [--start-at <s>]
 //                  [--press <s>:<switch>[:<ms>]]... [--on <coil>:<switch>[:<ms>]]... [--lamps] [--gi] [--solenoids]
 //                  [--wav <file>] [--mech <no>:<type>:<sol1>:<sol2>:<length>:<steps>:<sw>,<start>,<end>,<pulse>[/...]]...
+//                  [--handle-mechs <bits>] [--watch-mech <no>]...
 //                  [--memmap <platform.json> <map.json> [--states <s>]] [--read-memory <address>:<bytes>]...
 //                  [--dump-memory <s>:<address>:<bytes>:<file>]...
 //
@@ -16,7 +17,9 @@
 // --gi each change of the GI strings as <string>:<level>. --wav writes the sound the library hands out
 // as a 16-bit stereo WAV file. --mech sets up a mech as a table's cvpmMech does (core.vbs: Mech(1-7),
 // then a switch each 10, AddPulseSw n, i, l giving n,-i,l,0), once the machine runs, and prints its
-// position as it changes.
+// position as it changes. --handle-mechs is a table's HandleMechanics (default 0: the table simulates
+// its mechs): with bit n set, the driver's own mech n runs, and --watch-mech prints what GetMech(n) gives
+// as it changes.
 // The vpm path holds roms/<set>/ and nvram/<set>.nv as PinMAME has them; CGC_LOG passes the
 // subsystem's log on. --memmap hands the library a memory map (PinmameSetMemMap, the files VPX's
 // PinMAME plugin loads from its memmaps folder) and reads the states it makes of it, the plugin bus
@@ -457,6 +460,8 @@ int main(int argc, char **argv)
 	struct dump { double at = 0.0; uint32_t address = 0, bytes = 0; std::string file; bool done = false; };
 	struct mech { int no = 0; PinmameMechConfig cfg{}; int last = -2; };
 	std::vector<mech> mechs;
+	int handle_mechs = 0;
+	std::vector<std::pair<int, int>> watched; // --watch-mech: the mech, its last position
 	std::vector<dump> dumps;
 	for (int i = 4; i < argc; i++) {
 		const std::string a = argv[i];
@@ -464,6 +469,8 @@ int main(int argc, char **argv)
 		if (a == "--seconds") seconds = std::atof(next());
 		else if (a == "--frames") g_frames = next();
 		else if (a == "--frames-ms") g_frames_ms = std::atoi(next());
+		else if (a == "--handle-mechs") handle_mechs = int(std::strtol(next(), nullptr, 0));
+		else if (a == "--watch-mech") watched.emplace_back(std::atoi(next()), -2);
 		else if (a == "--mech") { // <no>:<type>:<sol1>:<sol2>:<length>:<steps>:<sw>,<start>,<end>,<pulse>[/...]
 			mech m;
 			const std::string v = next();
@@ -546,12 +553,13 @@ int main(int argc, char **argv)
 	std::snprintf(const_cast<char *>(config.vpmPath), PINMAME_MAX_PATH, "%s", vpm.c_str());
 	set_config(&config);
 	set_keyboard(0);
-	set_mechanics(0);
+	set_mechanics(handle_mechs);
 	set_solenoid_mask(2, 2); // the lamps and coils as levels, as VPX tables ask
 
 	decltype(&PinmameSetMech) set_mech = nullptr;
 	decltype(&PinmameGetMech) get_mech = nullptr;
-	if (!mechs.empty() && (!bind(dll, set_mech, "PinmameSetMech") || !bind(dll, get_mech, "PinmameGetMech"))) return 1;
+	if (!mechs.empty() && !bind(dll, set_mech, "PinmameSetMech")) return 1;
+	if ((!mechs.empty() || !watched.empty()) && !bind(dll, get_mech, "PinmameGetMech")) return 1;
 	decltype(&PinmameReadMainCPUMemory) read_memory = nullptr;
 	if ((!memory_reads.empty() || !dumps.empty()) && !bind(dll, read_memory, "PinmameReadMainCPUMemory")) return 1;
 	std::string platform_json, map_json; // the library parses them at PinmameSetMemMap; kept to the end
@@ -600,6 +608,10 @@ int main(int argc, char **argv)
 		}
 		const double t = now_s() - run_at;
 		if (t >= seconds) break;
+		for (auto &w : watched) {
+			const int pos = get_mech(w.first);
+			if (pos != w.second) { std::printf("[%7.3f] GetMech(%d) = %d\n", now_s(), w.first, pos); w.second = pos; }
+		}
 		for (mech &m : mechs) {
 			const int pos = get_mech(m.no);
 			if (pos != m.last) { std::printf("[%7.3f] mech %d at %d\n", now_s(), m.no, pos); m.last = pos; }

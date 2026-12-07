@@ -39,6 +39,7 @@
 #include "cpuintrf.h"
 #include "usrintrf.h"
 #include "cgc.h"
+#include "mech.h"
 #include "../cgc/cgc_public.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -629,9 +630,65 @@ INPUT_PORTS_END
 #define input_ports_afmr input_ports_mmr
 #define input_ports_mbr input_ports_mmr
 
+/* The playfield mechs PinMAME's own drivers of these games simulate (sims/wpc/full/mm.c and afm.c,
+   prelim/mb.c), the same way: a table that asks for one (HandleMechanics, a bit a mech) gets its switches
+   worked by the core and its position from GetMech, as with the stock ROM. Monster Bash's VPW table
+   (HandleMechanics 4) moves its Dracula by GetMech(2) */
+
+/* Medieval Madness: the drawbridge (motor 41, switches 56 up / 57 down) and the trolls (coils 34/36,
+   switches 74/75 up) */
+#define MMR_DRAWBRIDGETICK 2 /* degrees a tick */
+static int mmr_drawbridgePos;
+static void mmr_handleMech(int mech)
+{
+  if (mech & 0x01) {
+    if (core_getPulsedSol(41) > 0) mmr_drawbridgePos = (mmr_drawbridgePos + MMR_DRAWBRIDGETICK) % 500;
+    core_setSw(56, (mmr_drawbridgePos >= 490) || (mmr_drawbridgePos <= 10));
+    core_setSw(57, (mmr_drawbridgePos >= 240) && (mmr_drawbridgePos <= 260));
+  }
+  if (mech & 0x02) {
+    core_setSw(74, core_getSol(34) != 0);
+    core_setSw(75, core_getSol(36) != 0);
+  }
+}
+static int mmr_getMech(int mechNo) { return mmr_drawbridgePos; }
+
+/* Attack From Mars: the motor bank (motor 24, switches 66 down / 67 up) and the drop target (coil 16
+   resets it, switch 77) */
+#define AFMR_BANKTIME 300
+#define AFMR_BANKSLACK 50
+static int afmr_bankPos;
+static void afmr_handleMech(int mech)
+{
+  if (mech & 0x01) {
+    if (core_getSol(24)) afmr_bankPos = (afmr_bankPos + 1) % AFMR_BANKTIME;
+    core_setSw(66, afmr_bankPos < AFMR_BANKSLACK);
+    core_setSw(67, (afmr_bankPos >= AFMR_BANKTIME / 2) && (afmr_bankPos < AFMR_BANKTIME / 2 + AFMR_BANKSLACK));
+  }
+  if ((mech & 0x02) && core_getSol(16)) core_setSw(77, FALSE);
+}
+static int afmr_getMech(int mechNo) { return afmr_bankPos; }
+
+/* Monster Bash: the up/down bank (motor 28, switches 81/82), Frankenstein's table (motor 27, 83/84) and
+   Dracula (motor 41 one way, 42 the other; his position switches 78 to 74), in PinMAME's mech module */
+#define MBR_BANKTIME 120
+#define MBR_FRANKTIME 120
+#define MBR_DRACTIME 90
+static mech_tInitData mbr_mech[] = {{
+  28, 0, MECH_LINEAR | MECH_REVERSE | MECH_ONESOL, MBR_BANKTIME, MBR_BANKTIME,
+  {{81, 0, 10}, {82, MBR_BANKTIME - 10, MBR_BANKTIME - 1}}
+},{
+  27, 0, MECH_LINEAR | MECH_REVERSE | MECH_ONESOL, MBR_FRANKTIME, MBR_FRANKTIME,
+  {{83, 0, 10}, {84, MBR_FRANKTIME - 10, MBR_FRANKTIME - 1}}
+},{
+  41, 42, MECH_LINEAR | MECH_STOPEND | MECH_TWODIRSOL, MBR_DRACTIME, MBR_DRACTIME,
+  {{78, 0, 5}, {77, 18, 23}, {76, 36, 51}, {75, 64, 69}, {74, 85, 89}}
+}, 0};
+static int mbr_getMech(int mechNo) { return mech_getPos(mechNo); }
+
 static core_tGameData mmrGameData = {
   GEN_WPC95, wr_disp,
-  { FLIP_SOL(FLIP_L), 0, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL },
+  { FLIP_SOL(FLIP_L), 0, 0, 0, 0, 0, 0, 0, NULL, mmr_handleMech, mmr_getMech },
   NULL,
   {
     "559 123456 12345 123",
@@ -640,11 +697,11 @@ static core_tGameData mmrGameData = {
     { 13, 14, 21, 22, 11 }
   }
 };
-static void init_mmr(void) { core_gameData = &mmrGameData; }
+static void init_mmr(void) { core_gameData = &mmrGameData; mmr_drawbridgePos = 0; }
 
 static core_tGameData afmrGameData = {
   GEN_WPC95, wr_disp,
-  { FLIP_SOL(FLIP_L), 0, 2, 3, 0, 0, 0, 0, afmr_getSol, NULL, NULL }, /* 2 lamp columns for the saucer's LEDs, 3 custom solenoids */
+  { FLIP_SOL(FLIP_L), 0, 2, 3, 0, 0, 0, 0, afmr_getSol, afmr_handleMech, afmr_getMech }, /* 2 lamp columns for the saucer's LEDs, 3 custom solenoids */
   NULL,
   {
     "541 123456 12345 123",
@@ -652,11 +709,11 @@ static core_tGameData afmrGameData = {
     { 13, 14, 21, 22, 11 }
   }
 };
-static void init_afmr(void) { core_gameData = &afmrGameData; }
+static void init_afmr(void) { core_gameData = &afmrGameData; afmr_bankPos = 0; }
 
 static core_tGameData mbrGameData = {
   GEN_WPC95, wr_disp,
-  { FLIP_SOL(FLIP_L), 0, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL },
+  { FLIP_SOL(FLIP_L), 0, 0, 0, 0, 0, 0, 0, NULL, NULL, mbr_getMech },
   NULL,
   {
     "565 123456 12345 123",
@@ -664,7 +721,13 @@ static core_tGameData mbrGameData = {
     { 13, 14, 21, 22, 11 }
   }
 };
-static void init_mbr(void) { core_gameData = &mbrGameData; }
+static void init_mbr(void)
+{
+  core_gameData = &mbrGameData;
+  mech_add(0, &mbr_mech[0]);
+  mech_add(1, &mbr_mech[1]);
+  mech_add(2, &mbr_mech[2]);
+}
 
 /*-------------------------------------------------------------------
 / The ROM sets: scripts/cgc/make_wpc_romset.py builds them from the machine's eMMC image
