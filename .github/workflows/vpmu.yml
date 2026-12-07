@@ -3,7 +3,7 @@
 # every pull request is a build check, and each run keeps the packages for download. A published release gets them
 # attached.
 #
-# macOS (arm64, and x64 cross-compiled on the same runner, as VPX's own CI builds it) is a job of its own that runs on
+# macOS (arm64 on an Apple silicon runner, x64 on an Intel one) is a job of its own that runs on
 # VPMUnleashed/vpmu only; its package carries ANGLE too (libEGL.dylib, libGLESv2.dylib: OpenGL ES on Metal; macOS has
 # none of its own).
 #
@@ -207,14 +207,15 @@ jobs:
   build-macos:
     name: ${{ matrix.name }}
     if: github.repository == 'VPMUnleashed/vpmu'
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS arm64, platform: macos-arm64, arch: arm64, osx: arm64 }
-          - { name: macOS x64, platform: macos-x64, arch: x64, osx: x86_64 }
+          - { name: macOS arm64, os: macos-15, platform: macos-arm64, arch: arm64, osx: arm64 }
+          # an Intel runner: its own pool (the Apple silicon one is often full), and the x64 load check runs natively
+          - { name: macOS x64, os: macos-15-intel, platform: macos-x64, arch: x64, osx: x86_64 }
     defaults:
       run:
         shell: bash
@@ -313,7 +314,7 @@ jobs:
           [ -f CMakeLists.txt ] || cp cmake/libpinmame/CMakeLists.txt .
           command -v ninja >/dev/null || brew install ninja
           deps="$PWD/_deps"
-          # ARCH picks CMAKE_OSX_ARCHITECTURES (x64 is cross-compiled on this arm64 runner)
+          # ARCH picks CMAKE_OSX_ARCHITECTURES
           cmake -S . -B build -G Ninja -DPLATFORM=macos -DARCH=${{ matrix.arch }} -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
                 -DBUILD_STATIC=OFF -DPINMAME_VPMU=ON -DPINMAME_SPIKE2=ON -DPINMAME_CGC=ON \

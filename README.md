@@ -371,7 +371,7 @@ cmake -S . -B build -G Ninja -DPLATFORM=macos -DARCH=arm64 -DCMAKE_BUILD_TYPE=Re
 cmake --build build --target vpmu_plugin
 ```
 
-`-DARCH=x64` builds for Intel Macs (on Apple silicon too, as the workflow does). The three files land in
+`-DARCH=x64` builds for Intel Macs (on Apple silicon too). The three files land in
 `build/Release`: `plugin-vpmu.dylib` finds `libvpmu.dylib` beside itself (`@loader_path`), and the library loads
 ANGLE (`libEGL.dylib`, `libGLESv2.dylib`; not part of this repository) from beside itself. The workflow builds
 ANGLE with vcpkg's angle port and its `metal` feature.
