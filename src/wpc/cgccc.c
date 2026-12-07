@@ -7,7 +7,9 @@
   ARMv7 Linux program (Debian 7.5, glibc 2.13, SDL 1.2) on a BeagleBone Black with CGC's cape. It
   drives the cape itself through /dev/mem: the controller board's PIC (the playfield's 64 switches,
   lamps, coils, flashers, flippers) and the 8 KB FRAM on McSPI0, the cabinet's 16 switches on a GPIO
-  bus. The engine plays the DCS sound board's part itself (its samples in the set's usb.so) through
+  bus, and the Saloon kit's USB board (the door mechanism and the spinner of the update kit and of
+  Lyman Sheats' Complete Upgrade, modelled with the cape). The engine plays the DCS sound board's part
+  itself (its samples in the set's usb.so) through
   SDL to /dev/dsp, and draws the colour DMD on its DRM display. It runs in src/cgc (dynarmic under
   Linux emulated at the system-call level) with its own libraries from the set and the cape modelled
   in src/cgc/cgc_cc.cpp.
@@ -20,6 +22,9 @@
                             ball would close a switch, as PinMAME's Williams game has them (closed
                             while something blocks the beam): the trough jam 31, the trough 32-35,
                             36, 37, 41, 42, 71, 77, 78
+    switches 11, 12, 23     the Saloon kit's board: 11 and 12 the door open and closed (the modelled
+                            door's own), 23 the spinner (the table's; the program scores it as it
+                            closes and as it opens, and only once the playfield is valid)
     switches 111-118        the flipper switches F1-F8 (112, 114, 116, 118 the buttons)
     solenoids 1-16          coils 1-16 (1 Autoplunger, 2-5 the drop targets, 6 Mine Popper, 7
                             Knocker, 8 Saloon Popper, 9 Ball Release, 10-13 and 16 slings and jets,
@@ -31,7 +36,8 @@
     solenoids 45-48         the lower flippers: right power, right hold, left power, left hold
     solenoids 51-62         the program's outputs the Williams game has no number for: 51 the Bart
                             topper (a flipper driver), 52 the beer mug (a PWM output), 53-57 its coils
-                            18, 19, 20, 22, 23, 58-62 its flashers 3, 12-15
+                            18, 19, 20, 22, 23, 58-62 its flashers 3, 12-15, 63 the Saloon door (on
+                            while the board opens it or it stands open)
     lamps 11-88             the lamps, as the Williams game numbers them (88 the Start button's, on
                             the cabinet bus); each one's on-time over the last 32 ms, so dimmed and
                             fading lamps reach a table that takes levels (UseVPMModSol)
@@ -40,9 +46,13 @@
                             i 64-79 the cabinet bus's lamps 0-15 (lamps 91-98, 101-108), i 80-191
                             the RGB channels 0-111 (the GI zones' and the toys' and topper's
                             colours, each 0-255: lamps 111-...), i 192-194 the J8 RGB LED, i 195-197
-                            the controller board's J118 RGB LED
+                            the controller board's J118 RGB LED, i 198-207 the Saloon board's lamps
+                            (lamps 257, 258, 261-268, 0-16 each): BART 1-5, none, SALOON GI, FLASH,
+                            LOCK 1, LOCK 2
     mechs 0-9               the Bart topper's moves: the last argument of its commands 0x61-0x6a
     mech 10                 the flippers' strength (0-255)
+    mech 11                 the Saloon door's position, 0 closed - 255 open (it takes 350 ms either
+                            way: the board's timing is not known)
     GI strings 0-2          the remake's GI is three RGB LED zones, GI1-GI3 (the PIC's RGB channels
                             0-8): each string is its zone's brightest colour, 0-8 (and 0-1 for a
                             table that takes levels). The colour itself (warm white, R 255 G 112 B 56,
@@ -188,12 +198,14 @@ static const UINT8 cc_lampNo[80] = {  /* the program's lamps 0-79 (0-15 on the c
   73, 72, 75, 74, 76, 33, 77, 78, 81, 71, 61, 84, 83, 82, 47, 48
 };
 #define CC_FIRSTCUSTSOL CORE_FIRSTCUSTSOL /* 51 */
-#define CC_NCUSTSOLS    12                /* 51-62 */
+#define CC_NCUSTSOLS    13                /* 51-63 */
+#define CC_SOL_SALOON   63                /* the Saloon door */
 #define CC_LAMP_CAB     64                /* lamp indices of the outputs with no Williams lamp */
 #define CC_LAMP_RGB     80
 #define CC_LAMP_J8      (CC_LAMP_RGB + CC_RGB_CHANNELS)
 #define CC_LAMP_J118    (CC_LAMP_J8 + 3)
-#define CC_LAMPS        (CC_LAMP_J118 + 3) /* 198 */
+#define CC_LAMP_SALOON  (CC_LAMP_J118 + 3)
+#define CC_LAMPS        (CC_LAMP_SALOON + 10) /* 208 */
 #define CC_LAMPCOLS     ((CC_LAMPS + 7) / 8 - CORE_CUSTLAMPCOL)
 
 static int cc_ones(UINT32 v) { int n = 0; while (v) { v &= v - 1; n++; } return n; }
@@ -273,6 +285,11 @@ static void cc_sync_outputs(void)
       if (no && duty != 0 && (h[CC_OUT_PWM + out] & 0xff)) locals.sol[no] = 255;
     }
   }
+  { /* the Saloon door: on while the board opens it (status 2) or it stands open (3) */
+    UINT8 s[CC_SALOON_STATE];
+    cc_pinmame_saloon(s);
+    if (s[2] == 2 || s[2] == 3) locals.sol[CC_SOL_SALOON] = 255;
+  }
   for (n = 1; n <= CORE_MAXSOL; n++) {
     coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + n - 1].value = locals.sol[n] / 255.0f;
     if (locals.sol[n] && n <= 32) sols |= CORE_SOLBIT(n);
@@ -302,18 +319,21 @@ static void cc_sync_lamps(void)
     coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + i].value = level / 255.0f;
     if (level) coreGlobals.lampMatrix[i / 8] |= 1 << (i % 8);
   }
-  /* the outputs with no Williams lamp: the cabinet bus's lamps, the RGB channels, J8 and J118 */
+  /* the outputs with no Williams lamp: the cabinet bus's lamps, the RGB channels, J8, J118 and the
+     Saloon board's lamps */
   {
-    UINT8 rgb[CC_RGB_CHANNELS], j118[3];
+    UINT8 rgb[CC_RGB_CHANNELS], j118[3], saloon[CC_SALOON_STATE];
     cc_pinmame_rgb(rgb);
     cc_pinmame_j118(j118);
+    cc_pinmame_saloon(saloon);
     for (k = 0; k < CC_LAMPS - CC_LAMP_CAB; k++) {
       const int i = CC_LAMP_CAB + k;
       int level;
       if (i < CC_LAMP_RGB) level = cc_ones(h[CC_OUT_LAMP + k]) * 255 / 32;
       else if (i < CC_LAMP_J8) level = rgb[i - CC_LAMP_RGB];
       else if (i < CC_LAMP_J118) level = cc_ones(h[CC_OUT_J8 + i - CC_LAMP_J8] & 0xff) * 255 / 8;
-      else level = j118[i - CC_LAMP_J118] * 255 / 8;
+      else if (i < CC_LAMP_SALOON) level = j118[i - CC_LAMP_J118] * 255 / 8;
+      else level = saloon[4 + i - CC_LAMP_SALOON] * 255 / 16;
       if (level > 255) level = 255;
       coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + i].value = level / 255.0f;
       if (level) coreGlobals.lampMatrix[i / 8] |= 1 << (i % 8);
@@ -341,11 +361,12 @@ static void cc_sync_gi(void)
 static int cc_getSol(int solNo) { return solNo >= 1 && solNo <= CORE_MAXSOL ? locals.sol[solNo] : 0; }
 
 /* mechs 0-9: the Bart topper's moves (commands 0x61-0x6a); 10: the flippers' strength (0x2a). -1:
-   not sent yet */
+   not sent yet. 11: the Saloon door's position, 0 closed - 255 open */
 static int cc_getMech(int mechNo)
 {
   if (mechNo >= 0 && mechNo <= 9) return cc_pinmame_command(0x61 + mechNo);
   if (mechNo == 10) return cc_pinmame_command(0x2a);
+  if (mechNo == 11) { UINT8 s[CC_SALOON_STATE]; cc_pinmame_saloon(s); return s[1]; }
   return 0;
 }
 
@@ -732,5 +753,32 @@ ROM_START(ccr_115)
     ROM_LOAD("root/home/debian/pin/ccdata/font/score_font_s4_table.bmp", 0x00f0c000, 0x00000756, CRC(6e30fb27) SHA1(c1906d169f8790a75d696d5909d6e3ec701b703c))
 ROM_END
 CORE_GAMEDEF(ccr, 115, "Cactus Canyon (Chicago Gaming remake, 1.15 Saloon)", 2021, "Chicago Gaming", cgccc, 0)
+
+/* 1.1.7 Saloon (2026), on CGC OS (Buildroot, glibc 2.39): the game at /opt/pin, its art inside cgc.so.
+   Built by scripts/cgc/make_cc_romset.py --program /opt/pin/pin from the eMMC image in its installer
+   (/opt/pinstall/emmc.img) */
+ROM_START(ccr_117)
+  ROM_REGION(0x00768000, REGION_USER1, 0)
+    ROM_LOAD("root/opt/pin/pin", 0x00000000, 0x0027f750, CRC(4bc85968) SHA1(56773d549286f904a4bc7989a36ddedbc4f9e485))
+    ROM_LOAD("root/lib/ld-linux-armhf.so.3", 0x00280000, 0x0002d3ec, CRC(da97dde9) SHA1(96dd7bbfa8970fc3079584dd77d1ec0278974f0f))
+    ROM_LOAD("root/lib/libgcc_s.so.1", 0x002ae000, 0x0001d5ec, CRC(8552e448) SHA1(a16f7be0cce85786b12ca71aec9aef7f911108d8))
+    ROM_LOAD("root/etc/asound.conf", 0x002cc000, 0x00000292, CRC(2941c27f) SHA1(aedbdcb0f67e947af0125e47445042bd9aef3f1b))
+    ROM_LOAD("root/usr/share/alsa/alsa.conf", 0x002cd000, 0x00002787, CRC(f8f09609) SHA1(858a3fa44f7630e50f7f6487249be67303bd141c))
+    ROM_LOAD("root/usr/share/alsa/cards/aliases.conf", 0x002d0000, 0x000005e7, CRC(605f1e51) SHA1(146cedde065f6dccd564414fc7f642b1d94a1c32))
+    ROM_LOAD("root/usr/share/alsa/pcm/default.conf", 0x002d1000, 0x000002f8, CRC(15ca11c9) SHA1(ca9adfd71f19f0e271be463424253b68bf2606f4))
+    ROM_LOAD("root/usr/share/alsa/pcm/dmix.conf", 0x002d2000, 0x000006ac, CRC(11120114) SHA1(a9d81055b6b1628d5246fd0b3e6781b755f2e4ff))
+    ROM_LOAD("root/usr/share/alsa/pcm/dsnoop.conf", 0x002d3000, 0x00000636, CRC(cee9495c) SHA1(e10f5c265d70c6776d3f654abea0972d09132531))
+    ROM_LOAD("root/lib/libm.so.6", 0x002d4000, 0x00046534, CRC(a4d74a4f) SHA1(d6068dd13aab5234322f4d48f9820bb1168ab1df))
+    ROM_LOAD("root/usr/lib/libSDL-1.2.so.0", 0x0031b000, 0x0003e614, CRC(54cff95b) SHA1(00f9c67d6ec176d1034687cacef2ac44817a3f97))
+    ROM_LOAD("root/usr/lib/libdrm.so.2", 0x0035a000, 0x000134f0, CRC(3310e8a4) SHA1(4d43f28e8d1ed45f425b48783ee26678f56e461f))
+    ROM_LOAD("root/usr/lib/libasound.so.2", 0x0036e000, 0x000e264c, CRC(c6c948f8) SHA1(b85c739dc78b6302a7b915c341ab7901b8bd036f))
+    ROM_LOAD("root/lib/libc.so.6", 0x00451000, 0x00163074, CRC(5c7c234b) SHA1(30036ceae286bf61a654fcbcba8acbbd78a3d83d))
+    ROM_LOAD("root/opt/pin/ccdata/bally.raw", 0x005b5000, 0x000c8000, CRC(15b85c4e) SHA1(8b95ba6eea143c921f490061d14e0b32a1d9c9ad))
+    ROM_LOAD("root/opt/pin/ccdata/bootlogo.raw", 0x0067d000, 0x000c8000, CRC(ae91ef42) SHA1(d8b0f49ae07c8a6863ae6bff5d4b10a2071fc016))
+    ROM_LOAD("root/opt/pin/ccdata/i2c.so", 0x00745000, 0x0000a499, CRC(006300f3) SHA1(d625bbbf3c47647c4f22e43ce7e296ec8cb3895c))
+    ROM_LOAD("root/opt/pin/ccdata/logo.bmp", 0x00750000, 0x00012c36, CRC(870b9a45) SHA1(0b74e4c6b4f794916d3d1012fd4aadddba544cd8))
+    ROM_LOAD("root/opt/pin/ccdata/logo_original.png", 0x00763000, 0x000041dd, CRC(03f8c744) SHA1(0ce4c1dc5d598dfdfe0598ab32c1f5b531c6601d))
+ROM_END
+CORE_CLONEDEF(ccr, 117, 115, "Cactus Canyon (Chicago Gaming remake, 1.1.7 Saloon)", 2026, "Chicago Gaming", cgccc, 0)
 
 #endif /* HAS_CGC */

@@ -138,6 +138,7 @@ Gaming's WPC-95 emulator with the original Williams ROM. How it works: [src/cgc/
 | Machine | Set |
 |---|---|
 | Attack From Mars (Chicago Gaming remake, 1.0) | `afmr_100` |
+| Cactus Canyon (Chicago Gaming remake, 1.1.7 Saloon) | `ccr_117` |
 | Cactus Canyon (Chicago Gaming remake, 1.15 Saloon) | `ccr_115` |
 | Medieval Madness (Chicago Gaming remake, 3.0.0) | `mmr_300` |
 | Monster Bash (Chicago Gaming remake, 1.0.3 B6) | `mbr_103` |
@@ -270,6 +271,9 @@ What a table's script needs to run these machines on VPMU. The system scripts' h
   instead (below).
 - Pulp Fiction's briefcase is mech 0. FunHouse 2.0 shows the kit's LCD panels as displays 0 (1280x390) and 1
   (480x800); a new machine starts at the kit's select screen (Rudy's Nightmare or the classic game).
+- Cactus Canyon's Saloon kit (1.1.7, and 1.15 when its CODE adjustment picks the kit's rules): the door is
+  solenoid 63 (on while it opens or stands open) and mech 11 (0 closed to 255 open), with its own switches 11
+  (open) and 12 (closed); the spinner is switch 23; the kit board's lamps are 198-207.
 
 ### The start of the script
 

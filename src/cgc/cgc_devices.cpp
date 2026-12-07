@@ -167,6 +167,24 @@ void cgc_devices::pf_mapped(const handle &h, uint32_t addr, uint32_t len, uint64
 int32_t cgc_devices::pf_read(handle &h, uint32_t buf, uint32_t len, uint64_t now_ns, uint64_t &wait_ns, std::string &note)
 {
 	(void)buf; (void)now_ns; (void)wait_ns;
+	if (h.type == kind::drm) {
+		if (m_pf_flips.empty()) return 0; // no flip asked for an event: a blocking read waits
+		if (m_pf_flips.front().due_ns > now_ns) { wait_ns = m_pf_flips.front().due_ns; return WAIT; }
+		uint32_t n = 0;
+		while (!m_pf_flips.empty() && m_pf_flips.front().due_ns <= now_ns && n + 32 <= len) {
+			const pf_flip f = m_pf_flips.front();
+			m_pf_flips.pop_front();
+			uint8_t e[32] = {};
+			const uint32_t type = 2, length = 32; // DRM_EVENT_FLIP_COMPLETE
+			const uint32_t sec = uint32_t(f.due_ns / 1000000000ull), usec = uint32_t(f.due_ns % 1000000000ull / 1000);
+			const uint32_t seq = uint32_t(f.due_ns / (1000000000ull / 60));
+			std::memcpy(e, &type, 4); std::memcpy(e + 4, &length, 4); std::memcpy(e + 8, &f.user_data, 8);
+			std::memcpy(e + 16, &sec, 4); std::memcpy(e + 20, &usec, 4); std::memcpy(e + 24, &seq, 4); std::memcpy(e + 28, &f.crtc, 4);
+			if (!m_mem.write(buf + n, e, 32)) return n ? int32_t(n) : -E_FAULT;
+			n += 32;
+		}
+		return n ? int32_t(n) : -E_INVAL; // a buffer too small for one event
+	}
 	if (h.type == kind::uio) {
 		// waiting for a PRU event: none ever comes (a 0 result blocks the reader, as the driver would)
 		if (first_time("read " + h.path)) note = "pf uio: " + h.path + " read " + std::to_string(len) + " waits for a PRU event (none is modelled)";
@@ -227,7 +245,7 @@ int32_t cgc_devices::pf_ioctl(handle &h, uint32_t req, uint32_t arg, uint64_t no
 {
 	switch (h.type) {
 	case kind::drm:
-		return pf_drm_ioctl(req, arg, note);
+		return pf_drm_ioctl(req, arg, now_ns, note);
 	case kind::pf_spi: {
 		const uint8_t mode = 0, bits = 8;
 		switch (req) {
@@ -290,7 +308,7 @@ int32_t cgc_devices::pf_ioctl(handle &h, uint32_t req, uint32_t arg, uint64_t no
 	return 0;
 }
 
-int32_t cgc_devices::pf_drm_ioctl(uint32_t req, uint32_t arg, std::string &note)
+int32_t cgc_devices::pf_drm_ioctl(uint32_t req, uint32_t arg, uint64_t now_ns, std::string &note)
 {
 	auto rd = [&](uint32_t at, void *p, uint32_t n) { return guest_read(arg + at, p, n); };
 	auto w32 = [&](uint32_t at, uint32_t v) { return m_mem.write32(arg + at, v); };
@@ -341,6 +359,25 @@ int32_t cgc_devices::pf_drm_ioctl(uint32_t req, uint32_t arg, std::string &note)
 		m_pf_shown_text = pf_outputs_text(); // what the outputs were as this picture went up
 		m_pf_setcrtc++;
 		if (m_pf_setcrtc <= 3) log("pf drm: SETCRTC shows framebuffer " + std::to_string(fb) + " (call " + std::to_string(m_pf_setcrtc) + ")");
+		return 0;
+	}
+	case 0xc01864b0: { // MODE_PAGE_FLIP {crtc_id, fb_id, flags, reserved, u64 user_data}
+		const uint32_t crtc = r32(0), fb = r32(4), flags = r32(8);
+		if (!m_pf_fb.count(fb)) return -E_INVAL;
+		m_pf_shown_fb = fb;
+		if (m_pf_copy_frames) pf_copy_shown();
+		m_pf_shown_text = pf_outputs_text();
+		m_pf_page_flips++;
+		if (m_pf_page_flips <= 3) log("pf drm: PAGE_FLIP shows framebuffer " + std::to_string(fb) + " (call " + std::to_string(m_pf_page_flips) + ")");
+		if (flags & 1) { // DRM_MODE_PAGE_FLIP_EVENT
+			constexpr uint64_t VBLANK_NS = 1000000000ull / 60;
+			pf_flip f;
+			const uint64_t after = m_pf_flips.empty() ? now_ns : std::max(now_ns, m_pf_flips.back().due_ns);
+			f.due_ns = (after / VBLANK_NS + 1) * VBLANK_NS;
+			f.user_data = r64(16);
+			f.crtc = crtc;
+			m_pf_flips.push_back(f);
+		}
 		return 0;
 	}
 	case 0xc02064b2: { // MODE_CREATE_DUMB {height, width, bpp, flags, handle, pitch, u64 size}

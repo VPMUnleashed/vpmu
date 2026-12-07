@@ -130,6 +130,12 @@ void cc_pinmame_rgb(unsigned char *rgb);
 int cc_pinmame_command(int cmd);
 /* The J118 RGB LED on the controller board: red, green, blue, 0-8 each */
 void cc_pinmame_j118(unsigned char *rgb);
+/* The Saloon kit's USB board, into state[CC_SALOON_STATE]: 0 present (1 once the program talks to it),
+   1 the door's position (0 closed - 255 open), 2 its status (0 unknown, 1 closed, 2 opening, 3 open,
+   4 closing), 3 the last door command (1 open, 2 close, 3 the motor nudged), 4-13 its ten lamps'
+   levels, 0-16: BART 1-5, none, SALOON GI, FLASH, LOCK 1, LOCK 2 */
+#define CC_SALOON_STATE 14
+void cc_pinmame_saloon(unsigned char *state);
 /* The picture the program last showed on its display, as RGBA bytes (width x height x 4) into rgba
    when it is not NULL; the pictures shown so far, 0 before the first */
 unsigned cc_pinmame_display(unsigned char *rgba, unsigned *width, unsigned *height);

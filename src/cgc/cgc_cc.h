@@ -23,9 +23,27 @@
 //   each latched by a rising GPIO 66 / 67, and two input bytes, the cabinet's 16 switches (the
 //   program's switches 0-15, active low), on the bus while GPIO 69 / 68 is low
 //
+// - the Saloon kit's board (the update kit's door mechanism and its spinner): a USB HID device,
+//   VID 0x4313 PID 0x0224, that the program finds among
+//   /dev/hidraw0-17 at power-up (z5_usbhid_populate_list; never again if it is not there). Every 8 ms
+//   it sends the board a 64-byte feature report (HIDIOCSFEATURE) and reads its 64-byte answer, both
+//   scrambled by usbcp (usbcp_encrypt_tx, usbcp_decrypt_rx): the report's first 25 bytes XORed with
+//   one random byte (all but bytes 0 and 12), checksummed in byte 24 and shuffled by one of 16
+//   permutations that another random byte, in byte 12, picks; the answer's first 16 the same way with
+//   the report's own two random bytes, its checksum seeding the answer's (byte 35). The tables are the
+//   program's (1.15, 1.1.6 and 1.1.7 keep the same ones), read from its memory. The report: 7, a
+//   sequence number, the board's ten lamp levels (bytes 2-11, 0-16, 100 a pulse), the door command
+//   (byte 16: 1 open, 2 close, 3 a nudge of the motor, byte 17 0x10 opening or 0xf0 closing). The
+//   answer: 0x20, the firmware version (byte 3, two nibbles), the door's status (byte 7: 0 unknown, 1
+//   closed, 2 opening, 3 open, 4 closing, 0xff stuck), the motor's (byte 15: 2 OK), the switches
+//   (byte 16 + byte 4: bit 0 the door open, 1 the door closed, 2 the spinner: the program's 88-90,
+//   WPC 11, 12, 23), the sequence number echoed (byte 36). Without the board the program falls back
+//   from CODE (adjustment 26) UPDATE KIT to EXTENDED and shows SALOON MECH NOT FOUND
+//
 // Switches here are the program's own numbers, 0-91: 0-15 the cabinet, 16-79 the playfield matrix,
 // 80-91 the switches the PIC passes on from its UART (the engine maps WPC numbers to them:
-// z5_io_map_sw_wms_to_cgc)
+// z5_io_map_sw_wms_to_cgc; 88-90 come from the Saloon kit's board instead, its switch byte
+// overwriting what the UART says every input cycle)
 
 #pragma once
 
@@ -41,16 +59,23 @@ class cgc_cc : public cgc_title_devices
 {
 public:
 	static constexpr int SWITCHES = 92;
+	static constexpr int SALOON_SPINNER = 90; // the Saloon board's spinner (WPC 23)
 	static constexpr uint32_t FRAM_SIZE = 8192;
 	static constexpr int PIC_PACKET = 24;
 
-	// read: the program's memory, for the copy-protection key table it shares with the PIC
-	cgc_cc(std::function<void (const std::string &)> log, std::function<bool (uint32_t, void *, uint32_t)> read)
-		: m_log(std::move(log)), m_read(std::move(read)) {}
+	// read: the program's memory, for the copy-protection key table it shares with the PIC and the
+	// Saloon board's usbcp tables; write: its memory written, for the board's ioctl answers
+	cgc_cc(std::function<void (const std::string &)> log, std::function<bool (uint32_t, void *, uint32_t)> read,
+		std::function<bool (uint32_t, const void *, uint32_t)> write = {})
+		: m_log(std::move(log)), m_read(std::move(read)), m_write(std::move(write)) {}
 
-	// cgc_title_devices: the McSPI and GPIO pages of /dev/mem. No USB HID devices: the machine has no
-	// USB Saloon (the Saloon kit's USB board, which the program looks for on /dev/hidraw0-17)
-	bool absent(const std::string &path) const override { return path.rfind("/dev/hidraw", 0) == 0; }
+	// cgc_title_devices: the McSPI and GPIO pages of /dev/mem, and the Saloon kit's board as
+	// /dev/hidraw0 (the other hidraw nodes are absent)
+	bool claims(const std::string &path) const override { return path == SALOON_NODE; }
+	bool absent(const std::string &path) const override { return path.rfind("/dev/hidraw", 0) == 0 && path != SALOON_NODE; }
+	int32_t read(const std::string &path, uint8_t *dst, uint32_t len, uint64_t now_ns) override;
+	int32_t ioctl(const std::string &path, uint32_t req, uint32_t arg, uint64_t now_ns, std::string &note) override;
+	bool readable(const std::string &path) const override { return path == SALOON_NODE && m_saloon_ready; }
 	bool wants_mmio(uint64_t phys) const override;
 	void mmio_mapped(uint64_t phys, uint32_t addr, uint32_t len) override;
 	bool mmio(uint32_t addr, uint32_t size, bool write, uint32_t &value) override;
@@ -87,11 +112,28 @@ public:
 	uint8_t j118(int colour) const { return colour >= 0 && colour < 3 ? m_j118[colour] : 0; } // 0-8: red, green, blue
 	// Copy-protection answers that matched what the program expects (all of them once the key is read)
 	uint64_t ccp_answers() const { return m_ccp_answers; }
+
+	// The Saloon kit's board as the program drives it: present once a report reached it; the door's
+	// position (0 closed - 255 open) and status (as the board reports it: 0 unknown, 1 closed, 2
+	// opening, 3 open, 4 closing); the last door command (1 open, 2 close, 3 the motor nudged); its ten
+	// lamps' levels, 0-16 (a pulsing one as it stands): report bytes 2-11, BART 1-5 (the program's
+	// lamps 79-83), none, SALOON GI (85), FLASH (84), LOCK 1 and LOCK 2 (copies of lamps 63 and 60)
+	static constexpr const char *SALOON_NODE = "/dev/hidraw0";
+	static constexpr int SALOON_LAMPS = 10;
+	struct saloon_state
+	{
+		bool present = false;
+		uint8_t position = 0, status = 1, command = 0;
+		uint8_t lamps[SALOON_LAMPS] = {};
+		uint64_t reports = 0, bad = 0;
+	};
+	const saloon_state &saloon() const { return m_saloon; }
 	std::string summary() const;
 
 private:
 	std::function<void (const std::string &)> m_log;
 	std::function<bool (uint32_t, void *, uint32_t)> m_read;
+	std::function<bool (uint32_t, const void *, uint32_t)> m_write;
 	void log(const std::string &line) const { if (m_log) m_log(line); }
 
 	// GPIO: banks 0-3 (0x44e07000, 0x4804c000, 0x481ac000, 0x481ae000)
@@ -147,4 +189,21 @@ private:
 	bool m_fram_wel = false;
 	uint64_t m_fram_reads = 0, m_fram_writes = 0;
 	uint8_t fram_byte(uint8_t tx);
+
+	// the Saloon kit's board: the program's usbcp tables (TX 16 rows of 25 bytes, RX 16 of 16), the
+	// door (0 closed - 1 open, moving one way, a nudge's end), the answer waiting to be read
+	std::vector<uint8_t> m_usbcp_tx, m_usbcp_rx;
+	bool m_usbcp_tried = false;
+	bool usbcp_tables();
+	saloon_state m_saloon;
+	double m_door = 0.0;
+	int m_door_dir = 0;
+	uint64_t m_door_ns = 0, m_nudge_until_ns = 0;
+	bool m_spinner_seen = false; // the spinner closed since the last answer
+	uint64_t m_door_logged = 0;
+	uint8_t m_saloon_answer[64] = {};
+	bool m_saloon_ready = false;
+	void door_move(uint64_t now_ns);
+	uint8_t door_status() const;
+	int32_t saloon_report(const uint8_t *report, uint32_t len, uint64_t now_ns);
 };

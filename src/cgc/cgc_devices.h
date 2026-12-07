@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <map>
 #include <set>
@@ -94,7 +95,11 @@ public:
 	int32_t read(handle &h, uint32_t buf, uint32_t len, uint64_t now_ns, uint64_t &wait_ns, std::string &note);
 	int32_t write(handle &h, uint32_t buf, uint32_t len, uint64_t now_ns, uint64_t &wait_ns, std::string &note);
 	int32_t ioctl(handle &h, uint32_t req, uint32_t arg, uint64_t now_ns, uint64_t &wait_ns, std::string &note);
-	bool readable(const handle &h, uint64_t now_ns) const { (void)now_ns; return h.type == kind::title && m_title && m_title->readable(h.path); }
+	bool readable(const handle &h, uint64_t now_ns) const
+	{
+		if (h.type == kind::drm) return !m_pf_flips.empty() && m_pf_flips.front().due_ns <= now_ns; // a page flip's completion
+		return h.type == kind::title && m_title && m_title->readable(h.path);
+	}
 
 	// The title's devices (none for Pulp Fiction): they outlive the machine's run
 	void set_title(cgc_title_devices *title) { m_title = title; }
@@ -111,7 +116,7 @@ public:
 	// The picture on the display (the framebuffer the last SETCRTC showed), as RGBA; false when the
 	// game has not shown one yet
 	bool pf_drm_frame(std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h);
-	uint64_t pf_drm_shown() const { return m_pf_setcrtc; } // the pictures shown so far (SETCRTCs)
+	uint64_t pf_drm_shown() const { return m_pf_setcrtc + m_pf_page_flips; } // the pictures shown so far (SETCRTCs, page flips)
 	// Counts for the end-of-run summary
 	std::string pf_summary() const;
 	// The PRU's side of the program's SPI mailbox, answered between CPU slices
@@ -182,6 +187,11 @@ private:
 	void pf_copy_shown();
 	uint32_t m_pf_next_handle = 1, m_pf_next_fb = 100, m_pf_shown_fb = 0, m_pf_mapping = 0;
 	uint64_t m_pf_setcrtc = 0, m_pf_spi_transfers = 0, m_pf_spi_bytes = 0, m_pf_dsp_bytes = 0;
+	// PAGE_FLIP (CGC OS's libdrm, Cactus Canyon 1.1.6 on): the flip shows its framebuffer at once,
+	// and one that asks for an event gets DRM_EVENT_FLIP_COMPLETE at the next 60 Hz vblank
+	struct pf_flip { uint64_t due_ns = 0, user_data = 0; uint32_t crtc = 0; };
+	std::deque<pf_flip> m_pf_flips;
+	uint64_t m_pf_page_flips = 0;
 	uint64_t m_pf_pru_commands = 0, m_pf_pru_bytes = 0;
 	uint8_t m_pf_switches[8] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }; // all open
 	uint8_t m_pf_out[39] = {};
@@ -238,7 +248,7 @@ private:
 	int32_t pf_read(handle &h, uint32_t buf, uint32_t len, uint64_t now_ns, uint64_t &wait_ns, std::string &note);
 	int32_t pf_write(handle &h, uint32_t buf, uint32_t len, uint64_t now_ns, uint64_t &wait_ns, std::string &note);
 	int32_t pf_ioctl(handle &h, uint32_t req, uint32_t arg, uint64_t now_ns, uint64_t &wait_ns, std::string &note);
-	int32_t pf_drm_ioctl(uint32_t req, uint32_t arg, std::string &note);
+	int32_t pf_drm_ioctl(uint32_t req, uint32_t arg, uint64_t now_ns, std::string &note);
 	void pf_mapped(const handle &h, uint32_t addr, uint32_t len, uint64_t offset);
 
 	void log(const std::string &line) const { if (m_cfg.log) m_cfg.log(line); }

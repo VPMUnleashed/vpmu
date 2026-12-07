@@ -494,10 +494,12 @@ int cc_pinmame_start(const cgc_file *files, unsigned count, const char *set,
 	cgc_linux::config cfg;
 	std::string reason;
 	if (!add_set_files(*m, cfg, files, count, set, reason)) { copy_text(reason, error, error_size); return 0; }
-	// service.sh: cd /home/debian/pin, LD_LIBRARY_PATH=./lib, nice -n -20 ./pin. SDL's audio goes to
-	// OSS (/dev/dsp), the one sound device modelled
+	// service.sh: cd /home/debian/pin, LD_LIBRARY_PATH=./lib, nice -n -20 ./pin (1.1.6 and 1.1.7, on CGC
+	// OS: cd /opt/pin, chrt -f 99 ./pin). SDL's audio goes to OSS (/dev/dsp), the one sound device modelled
 	cfg.executable = "/home/debian/pin/pin";
 	cfg.cwd = "/home/debian/pin";
+	for (unsigned i = 0; i < count; i++)
+		if (files[i].path && !std::strcmp(files[i].path, "/opt/pin/pin")) { cfg.executable = "/opt/pin/pin"; cfg.cwd = "/opt/pin"; }
 	cfg.environment = { "HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin", "TERM=linux", "SHELL=/bin/sh",
 		"USER=root", "LD_LIBRARY_PATH=./lib:", "SDL_AUDIODRIVER=dsp" };
 	cfg.clock_hz = CGC_CPU_HZ;
@@ -516,7 +518,8 @@ int cc_pinmame_start(const cgc_file *files, unsigned count, const char *set,
 		cfg.copy_out_files = { "/tmp/z5.log" };
 		cfg.copy_out = [](const std::string &path, const uint8_t *data, size_t size) { copy_out_lines(path, data, size, "z5"); };
 	}
-	m->cc = std::make_unique<cgc_cc>(cfg.log, [mem = &m->memory](uint32_t addr, void *dst, uint32_t len) { return mem->read(addr, dst, len); });
+	m->cc = std::make_unique<cgc_cc>(cfg.log, [mem = &m->memory](uint32_t addr, void *dst, uint32_t len) { return mem->read(addr, dst, len); },
+		[mem = &m->memory](uint32_t addr, const void *src, uint32_t len) { return mem->write(addr, src, len); });
 	if (fram && fram_size == CC_FRAM_SIZE) std::memcpy(m->cc->fram().data(), fram, CC_FRAM_SIZE);
 	m->os.devices().set_title(m->cc.get());
 	{
@@ -598,6 +601,18 @@ int cc_pinmame_command(int cmd)
 void cc_pinmame_j118(unsigned char *rgb)
 {
 	for (int c = 0; c < 3; c++) rgb[c] = g_machine && g_machine->cc ? g_machine->cc->j118(c) : 0;
+}
+
+void cc_pinmame_saloon(unsigned char *state)
+{
+	std::memset(state, 0, CC_SALOON_STATE);
+	if (!g_machine || !g_machine->cc) return;
+	const cgc_cc::saloon_state &s = g_machine->cc->saloon();
+	state[0] = s.present ? 1 : 0;
+	state[1] = s.position;
+	state[2] = s.status;
+	state[3] = s.command;
+	std::memcpy(state + 4, s.lamps, cgc_cc::SALOON_LAMPS);
 }
 
 unsigned cc_pinmame_display(unsigned char *rgba, unsigned *width, unsigned *height)

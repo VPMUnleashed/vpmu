@@ -237,8 +237,9 @@ looking for home, which is not modelled); START fires the Ball Release (9, 62 ms
 slingshot's switch (51) fires its coil (10); the flipper buttons give power then hold (114: 47 for
 44 ms, then 48 until released); every lamp but 85-87 moves in attract.
 
-Program switches 88-95 are also the Saloon kit's (`saloon_kit_sw_isr_post`), fed from the USB
-Saloon's packets when that is present.
+Program switches 88-95 are also the Saloon kit's: every input cycle the program overwrites them with
+the USB Saloon's switch byte (`saloon_kit_io_pre_input_process`; 88 the door open, 89 the door
+closed, 90 the spinner: WPC 11, 12, 23), whatever the PIC's UART said.
 
 ## Sound
 
@@ -265,11 +266,25 @@ sound test's TEST VOLUME "does not affect gameplay volume".
 
 ## The Saloon
 
-1.15 is the "SALOON" build: CGC's update kit (the Lyman Sheats code with a new Saloon mech) talks to
-the program over USB HID (`cc_usb_*`, "USB SALOON"). At start the program tries `/dev/hidraw0`-17
-(`z5_usbhid_populate_list`) and logs "NO USB SALOON FOUND"; the model has no hidraw devices.
+1.15 and 1.1.7 are "SALOON" builds: CGC's update kit (the Lyman Sheats code with a new Saloon mech
+and a spinner) talks to the program over USB HID (`cc_usb_*`, "USB SALOON"). At start the program
+tries `/dev/hidraw0`-17 (`z5_usbhid_populate_list`), keeps the device that reports VID 0x4313 PID
+0x0224 and never looks again; with none it logs "NO USB SALOON FOUND". The door's motor, the board's
+ten lamps (BART 1-5, SALOON GI, FLASH, copies of LOCK 1 and 2), the door's two switches and the
+spinner travel only in that board's reports: nothing else in the program drives or reads them.
 
-Without it the game still runs: it reaches attract mode and starts a game either way. What it does
+The model is that board, as `/dev/hidraw0` (`cgc_cc.h` describes its protocol): it answers the
+program's 8 ms feature reports, scrambled by usbcp with the program's own tables, follows the door
+commands (the door takes 350 ms either way, a guess) and the lamps, and answers with the door's status
+and the switch byte. The driver hands the door out as solenoid 63 (on while it opens or stands open)
+and mech 11 (its position), the lamps as i 198-207, and takes the spinner from WPC 23.
+
+The spinner (`swd_saloon_kit_spinner`) scores only on a valid playfield (`sys_check_valid`: the game
+state + 0x127, set by a switch flagged 0x4000 or 0x8000 in `hook_switch_table`, 17 for one), and on
+both edges (flags 0xf8), so one pass counts twice. In a `cgc_lptest` game its audit (0x121 SPINNER)
+did not reach the FRAM: `aud_chalk` sends it down its other branch (0x7f21c in 1.1.7), not followed.
+
+Without the board the game still runs: it reaches attract mode and starts a game either way. What it does
 depends on adjustment 26, **CODE** (FRAM 0xC34; 0-2, factory 2). Its value texts are message 0x165-0x167:
 ORIGINAL, EXTENDED and UPDATE KIT (`name_codetype` through the program's message lookup,
 `cgc_get_message`). With CODE 2 and no USB Saloon (`usbcp_check` fails), `game_gameloop` lays
@@ -351,4 +366,15 @@ Williams switch's internal number; flippers + 0x98) show which switches it has s
   out of the PIC's UART (command 0x12) go nowhere; the topper, J8, J118 and the LED controller (0x51,
   0x53) are handed out, not modelled.
 - The converted table has not run in VPX: VPX's library needs a build with this driver.
-- 1.01 (stripped), Lyman 1.1.7.
+- 1.01 (stripped).
+
+## 1.1.7
+
+Lyman Sheats' Complete Upgrade, "1.1.7 SALOON" (`ccr_117`), runs on CGC OS 2026.08.31 (Buildroot,
+glibc 2.39) with the game at `/opt/pin`, stripped and loaded at its link addresses. Same Z5 engine
+and devices as 1.15; the adjustments (FRAM 0xC00 + 2n), audits and I/O maps are unchanged, and the
+copy-protection key and the usbcp tables are the same bytes (here at 0x10aad8, and at 0x1090c0 and
+0x109250). It needs what 1.15
+did not: `statx` and the 64-bit time calls, `libgcc_s.so.1` in the set (glibc's `pthread_exit` loads
+it), and DRM page flips with their flip events. CODE defaults to 2 (UPDATE KIT), so without the
+Saloon board it shows SALOON MECH NOT FOUND; with the model it does not.

@@ -2,13 +2,14 @@
 # license:BSD-3-Clause
 """Builds Cactus Canyon's (Chicago Gaming remake) PinMAME ROM set from its extracted root filesystem.
 
-    make_cc_romset.py <rootfs> <roms folder> [--set ccr_115] [--block <file>] [--zip]
+    make_cc_romset.py <rootfs> <roms folder> [--set ccr_115] [--program <path>] [--block <file>] [--zip]
 
 The rootfs is the eMMC image's first partition, extracted
-with its symlinks (7-Zip: x -snl). The set is a folder, <roms folder>/<set>/, of hard links
-(copies where a link cannot be made) to the files the game reads, each under root/ at its path on
-the BeagleBone:
-- the program, /home/debian/pin/pin, and its data folder ccdata/ (art, fonts, the encrypted
+with its symlinks (7-Zip: x -snl). 1.1.6 and 1.1.7 come on CGC OS, whose installer image carries the
+eMMC image at /opt/pinstall/emmc.img, and keep the game at /opt/pin: --program /opt/pin/pin. The
+set is a folder, <roms folder>/<set>/, of hard links (copies where a link cannot be made) to the
+files the game reads, each under root/ at its path on the BeagleBone:
+- the program, /home/debian/pin/pin (--program), and its data folder ccdata/ (art, fonts, the encrypted
   libraries cgc.so, usb.so and i2c.so, the DCS map dcsrom.c, the Williams ROMs in rom/);
 - the dynamic linker, /etc/ld.so.cache, and every library the program loads: its DT_NEEDED
   closure, found as the dynamic linker finds it (the program's RPATH /usr/local/lib, then the
@@ -35,6 +36,8 @@ DATA = "/home/debian/pin/ccdata"
 FIXED = [
     "/lib/ld-linux-armhf.so.3",
     "/etc/ld.so.cache",
+    "/lib/libgcc_s.so.1",  # CGC OS: glibc loads it when a thread exits (pthread_exit unwinds)
+    "/etc/asound.conf",
     "/usr/share/alsa/alsa.conf",
     "/usr/share/alsa/cards/aliases.conf",
     "/usr/share/alsa/pcm/default.conf",
@@ -155,14 +158,18 @@ def write_zip(path, files):
 
 
 def main():
+    global PROGRAM, DATA
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("rootfs")
     ap.add_argument("roms")
     ap.add_argument("--set", default="ccr_115")
+    ap.add_argument("--program", default=PROGRAM, help="the program's path on the machine (1.1.6, 1.1.7: /opt/pin/pin)")
     ap.add_argument("--block", help="write the ROM_START block here")
     ap.add_argument("--zip", action="store_true", help="also write <roms folder>/<set>.zip")
     a = ap.parse_args()
 
+    PROGRAM = a.program
+    DATA = PROGRAM.rsplit("/", 1)[0] + "/ccdata"
     guests = [PROGRAM] + [g for g in FIXED if os.path.isfile(host_path(a.rootfs, g))]
     guests += [g for g in library_closure(a.rootfs, PROGRAM) if g not in guests]
     data_host = host_path(a.rootfs, DATA)

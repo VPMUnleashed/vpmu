@@ -64,6 +64,15 @@
   Williams ROMs). The ROMs are checked against the set's CRCs. Code 1.01's software is read but
   has no set yet: its program does not match.
 
+  Cactus Canyon 1.1.7 ("1.1.7 SALOON", Lyman Sheats' Complete Upgrade; set ccr_117) is built the
+  same way from the game's software for the machine (a .zip, compressed with Deflate64, which
+  this script reads through 7-Zip, as a .7z), the card image in it, or a dump of the machine's
+  eMMC. Its card keeps the eMMC image in its own root file system, /opt/pinstall/emmc.img; the
+  eMMC image's root file system holds the game in /opt/pin. The set is
+  the program, the dynamic linker, libgcc_s, the libraries the program loads and the ALSA
+  configuration, each under root/ at its path, and every file in ccdata. Code 1.1.6's software is
+  read but has no set: its program does not match.
+
   Chicago Gaming's WPC remakes - Medieval Madness (set mmr_300, code 3.0.0), Attack From Mars
   (afmr_100, 1.0) and Monster Bash (mbr_103, 1.0.3 B6) - are built the same way from the game's
   software for the machine, the card image in it, or a dump of the machine's eMMC. The game is
@@ -77,7 +86,7 @@
   the file or on the card image inside a .7z; anything else is taken for Spike 1's. A Spike 2 card
   under another name is known by its game folder, and an image that holds no Spike 1 game (an eMMC
   dump, or Chicago Gaming's software under another name) is looked through for Pulp Fiction's,
-  then Cactus Canyon's, then the WPC remakes'.
+  then Cactus Canyon's (1.15's, then 1.1.7's), then the WPC remakes'.
 
   Without -Image it opens a window. Start it with "Build ROM set.cmd", or drop the game's software
   (the .iso.zip, card dump, .spk, .sdcard.raw.zip, .7z or card image - or FunHouse 2.0's files)
@@ -87,8 +96,9 @@
   subfolders, one at a time: the .iso.zip, .sdcard.raw.zip and .spk files; the .iso, .img, .bin
   and .raw files that are whole card or eMMC images (they start with a partition table, which a
   partition image or a game's own image.bin does not); each .7z whose largest file is such an
-  image; and FunHouse 2.0's files, once for a folder. A set already in the output folder is kept,
-  so the same game found twice is built once and a stopped run can be started again; a code
+  image, and each .zip whose largest file is a .img, .iso or .raw card image (Cactus Canyon
+  1.1.7's software; not a set's zip); and FunHouse 2.0's files, once for a folder. A set already
+  in the output folder is kept, so the same game found twice is built once and a stopped run can be started again; a code
   version PinMAME has no set for yet is passed over. The end lists what each file gave. Until it
   ends, it keeps a record of the files it has finished (in %LOCALAPPDATA%\PinMAME ROM set
   builder\runs), so that a stopped build can go on where it left off: -Continue, or Yes when the
@@ -2703,6 +2713,43 @@ namespace PinmameRomSet
 		}
 	}
 
+	// Cactus Canyon 1.1.7 ("1.1.7 SALOON", Lyman Sheats' Complete Upgrade, 2026; the same engine on
+	// Chicago Gaming's newer Linux): its set is the machine's files the same way, out of the eMMC
+	// image the game's card carries in its own root file system, not in a partition's root
+	public static class CactusCanyon117
+	{
+		public const string Set = "ccr_117", Title = "Cactus Canyon 1.1.7 (Saloon)";
+		// The eMMC image, a file in the card's root file system
+		public const string Emmc = "/opt/pinstall/emmc.img";
+		// The program and its data folder, every file in it in the set as for 1.15
+		public const string Program = "/opt/pin/pin", Data = "/opt/pin/ccdata";
+		// src/wpc/cgccc.c's ROMs (scripts/cgc/make_cc_romset.py): the program, the dynamic linker,
+		// libgcc_s (the C library loads it to end a thread), the ALSA configuration, the libraries the
+		// program loads (its whole DT_NEEDED closure), and ccdata's small files
+		public static readonly KnownFile[] Roms = {
+			new KnownFile("/opt/pin/pin", 0x0027f750, 0x4bc85968),
+			new KnownFile("/lib/ld-linux-armhf.so.3", 0x0002d3ec, 0xda97dde9),
+			new KnownFile("/lib/libgcc_s.so.1", 0x0001d5ec, 0x8552e448),
+			new KnownFile("/etc/asound.conf", 0x00000292, 0x2941c27f),
+			new KnownFile("/usr/share/alsa/alsa.conf", 0x00002787, 0xf8f09609),
+			new KnownFile("/usr/share/alsa/cards/aliases.conf", 0x000005e7, 0x605f1e51),
+			new KnownFile("/usr/share/alsa/pcm/default.conf", 0x000002f8, 0x15ca11c9),
+			new KnownFile("/usr/share/alsa/pcm/dmix.conf", 0x000006ac, 0x11120114),
+			new KnownFile("/usr/share/alsa/pcm/dsnoop.conf", 0x00000636, 0xcee9495c),
+			new KnownFile("/lib/libm.so.6", 0x00046534, 0xa4d74a4f),
+			new KnownFile("/usr/lib/libSDL-1.2.so.0", 0x0003e614, 0x54cff95b),
+			new KnownFile("/usr/lib/libdrm.so.2", 0x000134f0, 0x3310e8a4),
+			new KnownFile("/usr/lib/libasound.so.2", 0x000e264c, 0xc6c948f8),
+			new KnownFile("/lib/libc.so.6", 0x00163074, 0x5c7c234b),
+			new KnownFile("/opt/pin/ccdata/bally.raw", 0x000c8000, 0x15b85c4e),
+			new KnownFile("/opt/pin/ccdata/bootlogo.raw", 0x000c8000, 0xae91ef42),
+			new KnownFile("/opt/pin/ccdata/i2c.so", 0x0000a499, 0x006300f3),
+			new KnownFile("/opt/pin/ccdata/logo.bmp", 0x00012c36, 0x870b9a45),
+			new KnownFile("/opt/pin/ccdata/logo_original.png", 0x000041dd, 0x03f8c744) };
+		public static readonly CgcGame Game = new CgcGame { Name = "Cactus Canyon", Set = Set, Title = Title, Code = "code 1.1.7", Emmc = Emmc,
+			Program = Program, DataDir = Data, Recursive = true, DataWhat = "data files", Skip = new string[] { "desktop.ini" }, Roms = Roms };
+	}
+
 	// Chicago Gaming's remakes of Williams WPC-95 games: Medieval Madness (code 3.0.0), Attack From
 	// Mars (1.0), Monster Bash (1.0.3 B6). Each runs emumm, Steve Ellenoff's WPC-95 emulator, in which
 	// a 6809 runs the stock Williams ROM, with Chicago Gaming's colour DMD, menus and sound on top. Its
@@ -2996,7 +3043,9 @@ namespace PinmameRomSet
 					at += 46 + nameLen + extraLen + commentLen;
 				}
 				if (bestSize < 0) throw new Exception("The zip file is empty.");
-				if (m_method != 0 && m_method != 8) throw new Exception(EntryName + " is compressed in a way this builder does not read (method " + m_method + ").");
+				// Deflate64 (method 9), as Windows writes a big zip, and the other methods .NET does not
+				// unpack: 7-Zip unpacks the entry, a pass at a time, as it does a .7z's
+				if (m_method != 0 && m_method != 8) m_7zip = Find7Zip();
 				byte[] local = ReadAt(s, bestHeader, 30);
 				if (U32(local, 0) != 0x04034b50) throw new Exception("The zip's entry header is damaged.");
 				m_dataAt = bestHeader + 30 + U16(local, 26) + U16(local, 28);
@@ -3084,6 +3133,8 @@ namespace PinmameRomSet
 				return new ForwardReader(p.StandardOutput.BaseStream, new ProcessOwner(p), false);
 			}
 			if (!m_zipped) return new ForwardReader(File.OpenRead(m_path), null, true);
+			if (m_method != 0 && m_method != 8)
+				throw new Exception(EntryName + " is compressed in a way (" + (m_method == 9 ? "Deflate64" : "method " + m_method) + ") this builder reads only through 7-Zip, and it is not installed: install it from www.7-zip.org, or unpack the .zip and choose " + EntryName + ".");
 			var file = File.OpenRead(m_path);
 			file.Seek(m_dataAt, SeekOrigin.Begin);
 			if (m_method == 0) return new ForwardReader(file, null, false);
@@ -4150,6 +4201,7 @@ namespace PinmameRomSet
 				}
 				else if (EndsWithAny(name, new[] { ".iso.zip", ".sdcard.raw.zip", ".spk" })) found.Add(path);
 				else if (name.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)) { if (HoldsImage(path)) found.Add(path); }
+				else if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) { if (ZipHoldsImage(path)) found.Add(path); }
 				else if (EndsWithAny(name, RawImages)) { if (HasPartitionTable(path)) found.Add(path); }
 			}
 			foreach (var sub in folders)
@@ -4174,20 +4226,47 @@ namespace PinmameRomSet
 					if (s.Length < 1024) return false;
 					var b = new byte[512];
 					for (int o = 0; o < b.Length; ) { int n = s.Read(b, o, b.Length - o); if (n <= 0) return false; o += n; }
-					if (b[510] != 0x55 || b[511] != 0xAA) return false;
-					long sectors = s.Length / 512;
-					bool inside = false;
-					for (int e = 446; e < 510; e += 16)
-					{
-						if (b[e] != 0 && b[e] != 0x80) return false;
-						uint start = U32(b, e + 8);
-						if (b[e + 4] != 0 && start > 0 && start < sectors) inside = true;
-					}
-					return inside;
+					return IsPartitionTable(b, s.Length);
 				}
 			}
 			catch (IOException) { return false; }
 			catch (UnauthorizedAccessException) { return false; }
+		}
+
+		static bool IsPartitionTable(byte[] b, long length)
+		{
+			if (b[510] != 0x55 || b[511] != 0xAA) return false;
+			long sectors = length / 512;
+			bool inside = false;
+			for (int e = 446; e < 510; e += 16)
+			{
+				if (b[e] != 0 && b[e] != 0x80) return false;
+				uint start = U32(b, e + 8);
+				if (b[e + 4] != 0 && start > 0 && start < sectors) inside = true;
+			}
+			return inside;
+		}
+
+		// A .zip whose largest file is a whole card image (.img, .iso or .raw that starts with a
+		// partition table), as Cactus Canyon 1.1.7's software is; not a set's zip (its largest file
+		// image.bin, a library or a sound file), nor one that is not a zip. One whose image cannot be
+		// unpacked here (no 7-Zip for its Deflate64) counts, so that its build says why
+		static bool ZipHoldsImage(string path)
+		{
+			ImageSource source;
+			try { source = new ImageSource(path); }
+			catch (Exception) { return false; }
+			if (source.Length < 1024 || !EndsWithAny(source.EntryName, new[] { ".img", ".iso", ".raw" })) return false;
+			try
+			{
+				using (var r = source.Open())
+				{
+					var b = new byte[512];
+					r.ReadExactly(b, 0, 512);
+					return IsPartitionTable(b, source.Length);
+				}
+			}
+			catch (Exception) { return true; }
 		}
 
 		// A .7z whose largest file is a disk image, by its name; one 7-Zip cannot list counts, so that
@@ -4228,7 +4307,7 @@ namespace PinmameRomSet
 			foreach (var name in names)
 			{
 				if (PulpFiction.IsDownload(name)) return BuildCgc(PulpFiction.Game, inputs[0], outDir, false);
-				if (CactusCanyon.IsDownload(name)) return BuildCgc(CactusCanyon.Game, inputs[0], outDir, false);
+				if (CactusCanyon.IsDownload(name)) return BuildCactusCanyon(inputs[0], outDir, false);
 				CgcGame remake = WpcRemakes.ForDownload(name);
 				if (remake != null) return BuildCgc(remake, inputs[0], outDir, false);
 			}
@@ -4259,7 +4338,7 @@ namespace PinmameRomSet
 				catch (NoGameException) { }
 				Log("No Pulp Fiction: looking for Cactus Canyon's files.");
 				m_partitions.Clear(); m_inputs.Clear();
-				try { return BuildCgc(CactusCanyon.Game, imagePath, outDir, true); }
+				try { return BuildCactusCanyon(imagePath, outDir, true); }
 				catch (NoGameException) { }
 				// the WPC remakes share their program's path: the first whose ROMs match is the one (a
 				// size that does not match is another machine's program, not this game's)
@@ -4559,6 +4638,17 @@ namespace PinmameRomSet
 		// No game of the machine the build looked for: the caller may look for another
 		class NoGameException : Exception { public NoGameException(string message) : base(message) { } }
 
+		// Cactus Canyon: code 1.15's files, else 1.1.7's (its eMMC image lies elsewhere on the card)
+		string BuildCactusCanyon(string imagePath, string outDir, bool again)
+		{
+			try { return BuildCgc(CactusCanyon.Game, imagePath, outDir, again); }
+			catch (NoGameException) { }
+			Log("No Cactus Canyon 1.15: looking for 1.1.7's files.");
+			m_partitions.Clear(); m_inputs.Clear();
+			try { return BuildCgc(CactusCanyon117.Game, imagePath, outDir, true); }
+			catch (NoGameException) { throw new NoGameException("No Cactus Canyon found in the image. Choose Cactus Canyon's software for your machine (code 1.15 or 1.1.7), the card image in it, or a dump of the machine's eMMC."); }
+		}
+
 		// The set is the machine's files, each under root/ at its path there: the ROMs and the data
 		// (Pulp Fiction's sound banks, Cactus Canyon's data folder, the WPC remakes' game folder), links followed, from the root
 		// file system that holds the program. On the game's card that is in the eMMC image, a file
@@ -4629,19 +4719,23 @@ namespace PinmameRomSet
 						});
 					}
 				});
-				// the game's card: the eMMC image, a file in the root of one of its partitions
+				// the game's card: the eMMC image, a file in the root of one of its partitions, or at a
+				// path in the card's root file system (Cactus Canyon 1.1.7's)
 				if (p.Nest != null) return;
-				int at = entries.FindIndex(delegate(KeyValuePair<string, uint> e) { return e.Key == game.Emmc; });
-				if (at < 0) return;
-				ReadInode(p, entries[at].Value, delegate(byte[] ei) {
-					if ((U16(ei, 0) & 0xF000) != 0x8000) return;
-					long size = SizeOf(ei);
-					MapBlocks(p, ei, delegate(uint[] blocks) {
-						var nest = Nest.Of(blocks, p.Start, p.BlockSize, size);
-						Log("Card: the machine's eMMC image, " + game.Emmc + " (" + (size / 1048576) + " MB, " + nest.Runs.Count + " pieces)");
-						Read(nest, 0, 512, delegate(byte[] mbr) { ReadMbr(mbr, nest); });
+				Action<uint> emmc = delegate(uint inode) {
+					ReadInode(p, inode, delegate(byte[] ei) {
+						if ((U16(ei, 0) & 0xF000) != 0x8000) return;
+						long size = SizeOf(ei);
+						MapBlocks(p, ei, delegate(uint[] blocks) {
+							var nest = Nest.Of(blocks, p.Start, p.BlockSize, size);
+							Log("Card: the machine's eMMC image, " + Path.GetFileName(game.Emmc) + " (" + (size / 1048576) + " MB, " + nest.Runs.Count + " pieces)");
+							Read(nest, 0, 512, delegate(byte[] mbr) { ReadMbr(mbr, nest); });
+						});
 					});
-				});
+				};
+				if (game.Emmc.StartsWith("/")) { Resolve(p, game.Emmc, 0, emmc); return; }
+				int at = entries.FindIndex(delegate(KeyValuePair<string, uint> e) { return e.Key == game.Emmc; });
+				if (at >= 0) emmc(entries[at].Value);
 			};
 			Want(0, 512, ReadMbr);
 			RunMetadataPasses();
