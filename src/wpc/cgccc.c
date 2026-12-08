@@ -449,10 +449,14 @@ static int cc_stream = -1;
 #define CC_FIFO 16384 /* stereo frames */
 static struct { INT16 s[2 * CC_FIFO]; int head, count, primed; INT16 last[2]; } fifo;
 
-/* The engine's DCS mix leaves through Chicago Gaming's fader (audio_fader: each side 256 of 512 at
-   its centre, never more), so the program writes half the DCS code's own level; the machine's
-   amplifier makes that up. PinMAME's DCS games play at the DCS level itself: double it back */
-#define CC_OUTPUT_GAIN 2
+/* The engine's DCS mix is quiet: each channel is its level times the sample, >> 14 and >> 16, with the
+   master level from its own log table (vol_log10: volume 31 gives 70, against 255 in the WPC remakes'
+   engine), and the mix leaves through Chicago Gaming's fader (audio_fader: each side 256 of 512 at its
+   centre, never more). The machine's amplifier makes that up. Measured against cc_13 at volume 31, the
+   game's music came out 27 dB under PinMAME's DCS level: x16 leaves it 3 dB under (as the WPC remakes
+   at x4), coin sounds 3 dB over, and clips less than cc_13 itself. (The power-on bong bypasses the mix,
+   so it comes out louder by the same factor, as it does on the machine.) */
+#define CC_OUTPUT_GAIN 16
 static INT16 cc_gain(INT16 s)
 {
   const int v = s * CC_OUTPUT_GAIN;

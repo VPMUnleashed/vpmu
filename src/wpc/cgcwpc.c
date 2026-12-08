@@ -336,6 +336,19 @@ static int wr_stream = -1;
 #define WR_FIFO 16384 /* stereo frames */
 static struct { INT16 s[2 * WR_FIFO]; int head, count, primed; INT16 last[2]; } fifo;
 
+/* The engine mixes its sound channels at about half scale (each channel's level times the sample, then
+   >> 14 and >> 16, at most 0.496 of the sample at volume 31) and its output leaves through Chicago
+   Gaming's fader (audio_fader: each side 256 of 512 at its centre, never more): a quarter of the level
+   PinMAME's DCS games play at. The machine's amplifier makes that up; here it is multiplied back,
+   clamped. (The power-on bong bypasses the mixer, so it comes out louder by the same factor, as it does
+   on the machine.) */
+#define WR_OUTPUT_GAIN 4
+static INT16 wr_gain(INT16 s)
+{
+  const int v = s * WR_OUTPUT_GAIN;
+  return (INT16)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+}
+
 static void wr_snd_update(int num, INT16 **buffer, int length)
 {
   static INT16 tmp[2 * 1024];
@@ -353,8 +366,8 @@ static void wr_snd_update(int num, INT16 **buffer, int length)
     const int n = (int)wpc_pinmame_audio(tmp, want);
     for (i = 0; i < n; i++) {
       const int at = (fifo.head + fifo.count + i) % WR_FIFO;
-      fifo.s[2 * at] = tmp[2 * i];
-      fifo.s[2 * at + 1] = tmp[2 * i + 1];
+      fifo.s[2 * at] = wr_gain(tmp[2 * i]);
+      fifo.s[2 * at + 1] = wr_gain(tmp[2 * i + 1]);
     }
     fifo.count += n;
     if (n < want) break;
