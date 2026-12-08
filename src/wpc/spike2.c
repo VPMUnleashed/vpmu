@@ -113,6 +113,7 @@ static struct {
   int swM[256];           /* its matrix entry */
   UINT32 swSeen[256];     /* and the count of changes to it as of the last look */
   UINT8 swAgain[256];     /* 1: the last look found a change half made and left it for this one */
+  UINT8 swWait[256];      /* looks to leave it alone: a press that came and went between two looks lasts its time */
   int coilSol[SPIKE2_MAXCOILS]; /* the PinMAME solenoid of coil k, 0 if the game has no coil k */
   UINT8 coilWasOn[SPIKE2_MAXCOILS]; /* for the log: pulses of each coil since the last heartbeat */
   UINT32 coilPulses[SPIKE2_MAXCOILS];
@@ -291,12 +292,21 @@ static SWITCH_UPDATE(spike2)
 
 /* A table sets switches from its own thread, and VPX runs a frame's physics in a burst: a fast ball
    through a trigger closes and opens it within a fraction of a millisecond, between two looks here.
-   The core counts each change, so such a closure still reaches the machine - closed, then open */
+   The core counts each change, so such a closure still reaches the machine - closed, then open.
+   The machine runs in bursts too (a frame's milliseconds at once, then a wait for the clock), so a
+   flipper button tapped for 15 ms can come and go between two looks: the change now and the change
+   back at once fired the flipper for 0 ms (the boards fire it while its button is in), 1 tap in 4 in
+   our harness. The time of each change, on the table's clock, gives such a press its length here */
 static volatile UINT32 spike2_swChanges[128];
+static volatile UINT32 spike2_swAtUs[128][2]; /* change k of switch m came at [m][k & 1] (wall, us) */
+#define SPIKE2_MAXWAIT 250                    /* looks: the longest press kept so */
 
 static void spike2_swChanged(int m)
 {
-  if (m >= 0 && m < 128) spike2_swChanges[m]++;
+  if (m >= 0 && m < 128) {
+    spike2_swAtUs[m][spike2_swChanges[m] & 1] = spike2_pinmame_wall_us();
+    spike2_swChanges[m]++;
+  }
 }
 
 static void spike2_sync_switches_coils(void)
@@ -304,13 +314,21 @@ static void spike2_sync_switches_coils(void)
   int i;
   UINT32 sols = 0;
   for (i = 0; i < locals.nsw; i++) {
+    UINT32 changes, ahead, us, looks;
+    UINT8 closed;
+    int moved;
+    if (locals.swWait[i]) { /* a short press still lasting */
+      locals.swWait[i]--;
+      continue;
+    }
     /* the count, then the level. core_setSw clears the bit, sets the level and only then counts, so
        a level that disagrees with the count's parity is a change half made: it waits for the next
        look, which takes what it finds - also a change made without core_setSw, which is never counted */
-    const UINT32 changes = spike2_swChanges[locals.swM[i]];
-    const UINT8 closed = core_getSw(locals.sw[i]) ? 1 : 0;
-    const int moved = closed != locals.swState[i];
-    if (moved != (int)((changes - locals.swSeen[i]) & 1) && !locals.swAgain[i]) {
+    changes = spike2_swChanges[locals.swM[i]];
+    closed = core_getSw(locals.sw[i]) ? 1 : 0;
+    moved = closed != locals.swState[i];
+    ahead = changes - locals.swSeen[i];
+    if (moved != (int)(ahead & 1) && !locals.swAgain[i]) {
       locals.swAgain[i] = 1;
       continue;
     }
@@ -318,11 +336,18 @@ static void spike2_sync_switches_coils(void)
     if (moved) {
       locals.swState[i] = closed;
       spike2_pinmame_set_switch(locals.sw[i], closed);
-    } else if (changes != locals.swSeen[i]) { /* changed and changed back since the last look */
+      /* three changes or more: the last now, the presses before it from the next look on */
+      locals.swSeen[i] = ahead >= 3 ? locals.swSeen[i] + 1 : changes;
+    } else if (ahead) {
+      /* changed and changed back since the last look: the change now, the change back as many looks
+         on as it came after it (1 at least), and any further presses after that */
+      us = ahead >= 2 ? spike2_swAtUs[locals.swM[i]][(changes - 1) & 1] - spike2_swAtUs[locals.swM[i]][changes & 1] : 0;
+      looks = (us + 500) / (1000000 / SPIKE2_IO_HZ);
+      locals.swState[i] = !closed;
       spike2_pinmame_set_switch(locals.sw[i], !closed);
-      spike2_pinmame_set_switch(locals.sw[i], closed);
+      locals.swSeen[i]++;
+      locals.swWait[i] = (UINT8)(looks <= 1 ? 0 : (looks > SPIKE2_MAXWAIT ? SPIKE2_MAXWAIT : looks) - 1);
     }
-    locals.swSeen[i] = changes;
   }
   /* coils */
   for (i = 0; i < SPIKE2_MAXCOILS; i++) {
@@ -778,6 +803,7 @@ static void spike2_map_switches(void)
     locals.swM[i] = spike2_sw2m(locals.sw[i]) & 127;
     locals.swSeen[i] = spike2_swChanges[locals.swM[i]];
     locals.swAgain[i] = 0;
+    locals.swWait[i] = 0;
   }
   core_swChangedHook = spike2_swChanged;
   locals.startSw = spike2_pinmame_find_switch("START BUTTON");

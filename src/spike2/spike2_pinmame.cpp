@@ -14,6 +14,7 @@
 #include "spike2_set.h"
 
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -278,6 +279,11 @@ int spike2_pinmame_find_switch(const char *name)
 	const spike2_devices *d = devices();
 	const spike2_devices::switch_info *s = d && name ? d->find_switch(name) : nullptr;
 	return s ? s->number : -1;
+}
+
+unsigned spike2_pinmame_wall_us(void)
+{
+	return unsigned(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
 void spike2_pinmame_set_switch(int number, int closed)

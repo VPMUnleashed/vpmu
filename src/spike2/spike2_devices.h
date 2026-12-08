@@ -397,8 +397,18 @@ private:
 		// a flipper's rule (0x41 byte 44 or 46 set): its hold lasts while the trigger stays active, not
 		// its time 2
 		bool hold_while_active = false;
+		// the lockout's end: it runs from the fire, and a trigger that moves in it starts it again
 		uint64_t holdoff_end_ns = 0;
 		bool trigger_was_active = false;
+		// the end-of-stroke switch (a held rule, 0x41 bytes 44 and 45 - see coil_reflex): once it
+		// opens, at least time 2 after the fire, the pulse ends within byte 45's time; closing again
+		// in the hold, the flipper knocked back, it fires the pulse again, byte 44 times a fire
+		uint32_t eos_tail_ms = 0;
+		uint8_t repulses = 0, repulses_left = 0;
+		bool eos_was_active = false;
+		uint64_t eos_min_end_ns = 0;   // the fire (or re-pulse) + time 2: the end-of-stroke cut no sooner
+		uint64_t eos_cut_ns = 0;       // when the open end-of-stroke cuts the pulse (0: not open)
+		uint64_t uncut_end_ns = 0;     // the pulse's end before that cut, should it close again first
 		// inputs the board drives for the rule (0x41 bytes 33, 34 here - the spike2docs notes' 34,
 		// 35: 0x40 | input, 0x80 for a 1 when on): "fired" while the coil it fired runs, "locked
 		// out" while its lockout runs

@@ -221,6 +221,18 @@ emulated at the system-call level.
     a ball has passed; the node firmware is encrypted, and the Rush table runs no diverter, so nothing
     here tells them apart. (PAD's emulators hold every second power while the switch is made - its own
     comment calls that "the plain reading" of the fields.)
+    **The board's own rule code** (Deadpool's pinnode 1.33.0, its 0x41 handler and per-tick driver
+    service run in our bench with scripted inputs, 2026-12-07) settles the flippers: a trigger closing
+    fires at once; a held rule (byte 45 set) stops the coil the moment its trigger opens, mid-pulse
+    too, and fires again on the next closing; the lockout (time 3) runs from the fire, and any change
+    of the trigger inside it starts it again without a fire - a flipper's lockout is 0, so nothing
+    locks it out (a sling's, 192 ms on Deadpool's, runs from its switch's last change). Before
+    2026-12-07 the lockout ran from the pulse's end: a flipper pressed again within 40 ms of its last
+    fire was lost, and stayed down while held. The end-of-stroke switch (rests closed, opens at the
+    top of the stroke) ends the pulse within byte 45's time once open, but no sooner than time 2 after
+    the fire (Deadpool: 40 ms pulse, 32, 5 - so 37-40 ms), and closing again in the hold, the flipper
+    knocked back, fires the pulse again up to byte 44's count a fire. Tables leave it open, so it
+    changes nothing in VPX; before 2026-12-07 its closing cut the pulse.
     A switch byte is 0x40 | input, with 0x80 when the input counts at a 1 on the wire - which the
     board reads as it is: a closed switch 0, an active-high one 1 (King Kong's Kick Target, 0xc5,
     fired on its release before 2026-10-12). Bytes 33 and 34 (the spike2docs notes' 34 and 35)
@@ -551,7 +563,13 @@ libpinmame build expects.)
   second). A change that came and went meanwhile
   shows next (`inputs_update()`). The boards' reflexes (flippers, slingshots) follow the switch
   itself at once. Proof (harness, KK, `--switch "26:X1:<ms>" --led X1 --led X2`): 2, 5 and
-  100 ms hits on X1 all start its insert blinking apart from X2; no hit, no change.
+  100 ms hits on X1 all start its insert blinking apart from X2; no hit, no change. (3) The
+  machine runs in bursts too (a frame's milliseconds at once, then a wait), so a flipper button
+  tapped for 15 ms can come and go between two looks; reaching the board at the same moment, it
+  fired the flipper for 0 ms (1 tap in 4 in the harness, before 2026-12-07). The hook stamps each
+  change with a wall clock, and a change and change back in one look reach the machine as long
+  apart as they came (1 ms at least, 250 at most); further changes follow from the next look on,
+  so quick taps are not merged.
 - **The input service** (since 2026-10-12, from the spike2docs notes): the bus is event-driven.
   A board raises a service request when an input in its service mask (0x71, four u16 words; no
   title sends one, so every input) changes as it shows it; the bridge's poll (the byte 00) names

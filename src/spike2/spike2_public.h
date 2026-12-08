@@ -87,6 +87,8 @@ int spike2_pinmame_power_down(unsigned max_ms);
 int spike2_pinmame_switch(unsigned index, int *number, int *closed_at_rest, const char **name); /* 0 past the last */
 int spike2_pinmame_find_switch(const char *name); /* the number of the switch so named, -1 if none */
 void spike2_pinmame_set_switch(int number, int closed);
+/* A steady wall clock in microseconds (it wraps; take differences): when the table changed a switch */
+unsigned spike2_pinmame_wall_us(void);
 
 /* Coils: their Driver Reference numbers and names, and a driver's level now (0-255): 0 while the
    coin door interlock is open, which takes the coils' 48 V away */

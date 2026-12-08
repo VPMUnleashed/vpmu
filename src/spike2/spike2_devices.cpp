@@ -2373,7 +2373,13 @@ bool spike2_devices::motor_at(size_t i, int16_t &position, bool &moving, uint64_
 //            0x2fdcc8) leaves 42-46 0; the rule builder is 0x5c9cfc. A second power with no second
 //            time holds while active too (The Mandalorian's mini playfield flippers, byte 44 0).
 //            Before 2026-11-27 every second power held while the trigger stayed active: a post's
-//            rollover let it go after its pulse, and a stop input could never act
+//            rollover let it go after its pulse, and a stop input could never act.
+//            The board's own code (Deadpool's pinnode 1.33.0, run in our bench 2026-12-07) reads
+//            byte 45 as the mark of a rule that holds while its trigger is active - it stops the coil
+//            the moment the trigger lets go, mid-pulse too - and as the end-of-stroke time, byte 44
+//            as the end-of-stroke re-pulses a fire may give (byte 46, a count, 0 read as 255, is not
+//            needed here); time 2 of such a rule is the least time before its end-of-stroke switch
+//            may end the pulse. The lockout runs from the fire; see run_reflexes()
 
 static uint32_t ticks_ms(const uint8_t *p) { return uint32_t(p[0] | (p[1] << 8)) * 1000u / NODE_TICK_HZ; }
 
@@ -2456,6 +2462,10 @@ void spike2_devices::coil_reflex(uint8_t node, const uint8_t *data, uint32_t len
 	// a flipper's mark (byte 44 or 46, see above), or no second time: the hold lasts while the trigger
 	// does. Spike 1's shorter rule keeps that reading for all
 	c.hold_while_active = switches != 21 || !c.reflex_hold_ms || (len > 44 && data[44]) || (len > 46 && data[46]);
+	// the end-of-stroke switch's part (the board's firmware, see above): byte 45's time, byte 44's re-pulses
+	c.eos_tail_ms = switches == 21 && len > 45 ? uint32_t(data[45]) * 1000u / NODE_TICK_HZ : 0;
+	c.repulses = switches == 21 && len > 44 ? data[44] : 0;
+	c.eos_was_active = reflex_switch_active(node, c.eos);
 	c.trigger_was_active = c.reflex && reflex_triggered(node, c);
 	if (!c.reflex) c.holding = false;
 	// the inputs the rule drives (released first, should the rule name others now)
@@ -2496,8 +2506,17 @@ void spike2_devices::run_reflexes(uint8_t node, uint64_t now_ns)
 			c.holding = false;
 		}
 		if (!c.reflex) continue;
+		// As Deadpool's node board runs its rules (pinnode 1.33.0, its own code run in our bench,
+		// 2026-12-07): a trigger closing fires the coil at once; the lockout runs from the fire, and a
+		// trigger that moves in it (closes or opens) starts it again, with no fire - a lockout of 0,
+		// every flipper's, locks nothing out. Before 2026-12-07 the lockout ran from the pulse's end
+		// and a press in it was lost while held: a flipper tapped again within 40 ms of its last fire
+		// stayed down until its button was let go and pressed once more
 		const bool active = reflex_triggered(node, c);
-		if (active && !c.trigger_was_active && now_ns >= c.holdoff_end_ns) {
+		const uint64_t lockout_ns = uint64_t(c.reflex_holdoff_ms) * 1000000;
+		if (active != c.trigger_was_active && now_ns < c.holdoff_end_ns) {
+			c.holdoff_end_ns = now_ns + lockout_ns;
+		} else if (active && !c.trigger_was_active) {
 			c.from_rule = true;
 			c.check_pulse = false;
 			c.power1 = c.reflex_power1;
@@ -2505,13 +2524,42 @@ void spike2_devices::run_reflexes(uint8_t node, uint64_t now_ns)
 			c.phase1_end_ns = now_ns + uint64_t(c.reflex_pulse_ms) * 1000000;
 			c.holding = c.reflex_power2 && c.hold_while_active;
 			c.phase2_end_ns = c.reflex_power2 && !c.hold_while_active ? c.phase1_end_ns + uint64_t(c.reflex_hold_ms) * 1000000 : 0;
-			c.holdoff_end_ns = c.phase1_end_ns + uint64_t(c.reflex_holdoff_ms) * 1000000;
-		} else if (!active && c.trigger_was_active && c.holding) {
+			c.holdoff_end_ns = now_ns + lockout_ns;
+			c.repulses_left = c.repulses;
+			c.eos_min_end_ns = now_ns + uint64_t(c.reflex_hold_ms) * 1000000;
+			c.eos_cut_ns = 0;
+		}
+		// a held rule's trigger let go: the coil stops at once, mid-pulse too (a rule that does not
+		// hold runs its times out)
+		if (!active && c.trigger_was_active && c.holding) {
 			c.holding = false;
 			c.phase1_end_ns = std::min(c.phase1_end_ns, now_ns);
+			c.eos_cut_ns = 0;
 		}
-		if (c.holding && now_ns < c.phase1_end_ns && reflex_switch_active(node, c.eos))
-			c.phase1_end_ns = now_ns;
+		// the end-of-stroke switch of a held rule (rests closed, opens at the top of the stroke): its
+		// opening ends the pulse within the rule's byte 45 time, but no sooner than time 2 after the
+		// fire (Deadpool's flippers: 40 ms, 32, 5 - the pulse ends 37-40 ms in); closing again before
+		// that undoes it. Closing in the hold - the flipper knocked back - fires the pulse again, up to
+		// byte 44 times a fire. Before 2026-12-07 its closing cut the pulse; tables leave it open
+		const bool eos = reflex_switch_active(node, c.eos);
+		if (eos != c.eos_was_active && c.holding && c.eos_tail_ms) {
+			if (!eos) {
+				if (now_ns < c.phase1_end_ns && !c.eos_cut_ns) {
+					c.eos_cut_ns = std::max(now_ns, c.eos_min_end_ns);
+					c.uncut_end_ns = c.phase1_end_ns;
+					c.phase1_end_ns = std::min(c.phase1_end_ns, c.eos_cut_ns + uint64_t(c.eos_tail_ms) * 1000000);
+				}
+			} else {
+				if (c.eos_cut_ns && now_ns < c.eos_cut_ns) c.phase1_end_ns = c.uncut_end_ns;
+				c.eos_cut_ns = 0;
+				if (now_ns >= c.phase1_end_ns && c.repulses_left) {
+					c.repulses_left--;
+					c.phase1_end_ns = now_ns + uint64_t(c.reflex_pulse_ms) * 1000000;
+					c.eos_min_end_ns = now_ns;
+				}
+			}
+		}
+		c.eos_was_active = eos;
 		c.trigger_was_active = active;
 	}
 }
