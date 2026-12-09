@@ -1,0 +1,507 @@
+// license:BSD-3-Clause
+
+#include "checks.h"
+
+#include "ini.h"
+#include "library.h"
+#include "platform.h"
+#include "sha256.h"
+#include "vpx.h"
+
+#include <algorithm>
+
+namespace
+{
+
+std::string P(const fs::path& p) { return u8(p); }
+
+// Two paths name the same folder: the file system says so, else their text (letter case ignored where the system
+// ignores it)
+bool same_path(const fs::path& a, const fs::path& b)
+{
+   if (a.empty() || b.empty())
+      return a.empty() && b.empty();
+   std::error_code ec;
+   if (fs::exists(a, ec) && fs::exists(b, ec) && fs::equivalent(a, b, ec))
+      return true;
+   std::string x = u8(a.lexically_normal()), y = u8(b.lexically_normal());
+   while (x.size() > 1 && (x.back() == '/' || x.back() == '\\'))
+      x.pop_back();
+   while (y.size() > 1 && (y.back() == '/' || y.back() == '\\'))
+      y.pop_back();
+   if constexpr (plat::os == plat::Os::Linux)
+      return x == y;
+   else
+      return iequals(x, y);
+}
+
+struct HashEntry
+{
+   std::string hash, path;
+};
+
+// sha256sum's lines: "<hash>  <path>" (or "<hash> *<path>")
+std::vector<HashEntry> read_hashes(const fs::path& file)
+{
+   std::vector<HashEntry> out;
+   std::string text;
+   if (!read_file(file, text))
+      return out;
+   for (std::string line : split(text, '\n'))
+   {
+      if (!line.empty() && line.back() == '\r')
+         line.pop_back();
+      if (line.size() < 67 || line[64] != ' ')
+         continue;
+      HashEntry e { lower(line.substr(0, 64)), line.substr(66) };
+      if (line[65] != ' ' && line[65] != '*')
+         continue;
+      out.push_back(e);
+   }
+   return out;
+}
+
+// Where the installer put a file of its hash list: plugins/vpmu/<file> in its plugin folder, scripts/<name> where its
+// state file says
+fs::path hashed_target(const Vpx& x, const std::string& rel)
+{
+   if (rel.rfind("plugins/vpmu/", 0) == 0)
+   {
+      const std::string s = x.setup.get("plugin");
+      const fs::path dir = s.empty() ? x.plugin() : path_u8(s);
+      return dir.empty() ? fs::path() : dir / path_u8(rel.substr(13));
+   }
+   if (rel.rfind("scripts/", 0) == 0)
+      return x.setup.script(rel.substr(8));
+   return {};
+}
+
+std::string expected_hash(const Vpx& x, const std::string& rel)
+{
+   for (const HashEntry& e : read_hashes(x.setup.hashes))
+      if (e.path == rel)
+         return e.hash;
+   (void)x;
+   return {};
+}
+
+std::string join(const std::vector<std::string>& v, const char* sep)
+{
+   std::string s;
+   for (size_t i = 0; i < v.size(); i++)
+      s += (i ? sep : "") + v[i];
+   return s;
+}
+
+void add(std::vector<Check>& out, const char* id, Level l, const char* title, std::string text, const char* fix = "", const char* fix_label = "")
+{
+   out.push_back({ id, l, title, std::move(text), fix, fix_label });
+}
+
+bool has_kept_copy(const Vpx& x)
+{
+   if constexpr (plat::os == plat::Os::Windows)
+      return is_file(x.setup.kept);
+   else
+      return is_file(x.setup.kept / "install.sh");
+}
+
+// The fix for files that are missing or wrong: a repair from the installer's copy, else VPMU's download
+void add_repair(std::vector<Check>& out, const Vpx& x, const char* id, Level l, const char* title, std::string text)
+{
+   if (has_kept_copy(x))
+      add(out, id, l, title, std::move(text), "repair", "Repair VPMU");
+   else
+      add(out, id, l, title, std::move(text), "download", "Download VPMU");
+}
+
+} // namespace
+
+const char* level_tag(Level l)
+{
+   switch (l)
+   {
+   case Level::Ok: return "ok";
+   case Level::Info: return "info";
+   case Level::Warn: return "warn";
+   default: return "problem";
+   }
+}
+
+bool vpx_running(std::string& which)
+{
+   const std::vector<std::string> r = plat::running_vpx();
+   which = join(r, ", ");
+   return !r.empty();
+}
+
+std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
+{
+   std::vector<Check> out;
+   std::string running;
+   if (vpx_running(running))
+      add(out, "running", Level::Info, "Visual Pinball X is running", running + ": the fixes that change its settings wait until it is closed");
+
+   // Visual Pinball X
+   if (!x.app.empty() && !x.app_problem.empty())
+      add(out, "vpx", Level::Problem, "Visual Pinball X", P(x.app) + ": " + x.app_problem);
+   else if (!x.app.empty())
+   {
+      std::string t = "Visual Pinball X";
+      if (plat::os == plat::Os::Windows || plat::os == plat::Os::MacOS)
+         t += x.version_known() ? " " + x.version_text() : "";
+      t += " in " + P(x.app);
+      if (plat::os == plat::Os::MacOS && x.version_known() && (x.version[0] < 10 || (x.version[0] == 10 && (x.version[1] < 8 || (x.version[1] == 8 && x.version[2] < 1)))))
+         add(out, "vpx", Level::Problem, "Visual Pinball X", t + ": VPMU needs 10.8.1 or newer");
+      else
+         add(out, "vpx", Level::Ok, "Visual Pinball X", t);
+   }
+   else if (plat::os == plat::Os::Windows)
+      add(out, "vpx", Level::Warn, "Visual Pinball X", "its program folder was not found (VPMU works without it: only the copies in it are not checked)");
+   else
+      add(out, "vpx", Level::Info, "Visual Pinball X", "its program folder was not found: only its settings folder is checked");
+
+   // its settings
+   if (x.ini.empty())
+   {
+      add(out, "settings", Level::Problem, "Visual Pinball X's settings",
+         "there is no VPinballX.ini" + (x.user.empty() ? std::string() : " in " + P(x.user))
+            + ". Start Visual Pinball X once and close it: it makes its settings folder on its first start");
+      return out;
+   }
+   std::string s = "Settings: " + P(x.ini);
+   if (plat::os != plat::Os::Windows && x.version_known() && (x.version[0] < 10 || (x.version[0] == 10 && x.version[1] < 8)))
+      add(out, "settings", Level::Problem, "Visual Pinball X's settings", s + ": a version before 10.8, which has no plugins");
+   else
+      add(out, "settings", Level::Ok, "Visual Pinball X's settings", s);
+
+   // the VPMU copy VPX loads first
+   const std::string want = VPMU_VERSION;
+   if (x.plugins.empty())
+      add_repair(out, x, "plugin", Level::Problem, "VPMU plugin", "VPMU is not installed for this Visual Pinball X (no plugins folder holds it)");
+   else
+   {
+      const std::string v = plugin_version(x.plugin());
+      if (v == want)
+         add(out, "plugin", Level::Ok, "VPMU plugin", "VPMU " + v + " in " + P(x.plugin()));
+      else
+         add_repair(out, x, "plugin", Level::Problem, "VPMU plugin",
+            "VPX loads VPMU " + (v.empty() ? std::string("(no version)") : v) + " from " + P(x.plugin()) + ": this app is VPMU " + want);
+   }
+
+   // the files the installer put in, by its hash list
+   if (x.setup.file.empty() || !is_file(x.setup.hashes))
+      add(out, "files", Level::Info, "VPMU's files", x.setup.file.empty() ? "not checked: VPMU was not installed by its setup here"
+                                                                            : "not checked: the setup left no list of its files");
+   else
+   {
+      std::vector<std::string> bad;
+      int n = 0;
+      for (const HashEntry& e : read_hashes(x.setup.hashes))
+      {
+         const fs::path f = hashed_target(x, e.path);
+         if (f.empty())
+            continue;
+         n++;
+         if (!is_file(f))
+            bad.push_back(e.path + " is missing");
+         else if (sha256_file(f) != e.hash)
+            bad.push_back(e.path + " is not the one VPMU " + x.setup.get("version") + " installed");
+      }
+      if (bad.empty())
+         add(out, "files", Level::Ok, "VPMU's files", std::to_string(n) + " files as the setup installed them");
+      else
+         add_repair(out, x, "files", Level::Problem, "VPMU's files", join(bad, "; "));
+   }
+
+   // another copy VPX loads before the setup's
+   const std::string setup_plugin = x.setup.get("plugin");
+   if (!setup_plugin.empty() && !x.plugins.empty() && !same_path(path_u8(setup_plugin), x.plugin()))
+      add_repair(out, x, "shadow", Level::Problem, "Other VPMU copies",
+         "VPX loads the copy in " + P(x.plugin()) + " first, not the one the setup installed in " + setup_plugin);
+   else if (x.plugins.size() > 1)
+   {
+      std::vector<std::string> others;
+      for (size_t i = 1; i < x.plugins.size(); i++)
+         others.push_back(P(x.plugins[i]));
+      add(out, "shadow", Level::Info, "Other VPMU copies", "not used by VPX (it loads the first one): " + join(others, "; "));
+   }
+   else
+      add(out, "shadow", Level::Ok, "Other VPMU copies", "none");
+
+   // [Plugin.VPMU] Enable
+   if (x.vpmu_enable == "1" || iequals(x.vpmu_enable, "true"))
+      add(out, "enable", Level::Ok, "VPMU turned on", "[Plugin.VPMU] Enable = " + x.vpmu_enable);
+   else
+      add(out, "enable", Level::Problem, "VPMU turned on",
+         x.vpmu_enable.empty() ? "VPinballX.ini does not turn VPMU on" : "VPinballX.ini has [Plugin.VPMU] Enable = " + x.vpmu_enable, "enable", "Turn VPMU on");
+
+   // the PinMAME folder
+   if (x.pinmame.vpm.empty())
+   {
+      if (!x.vpx_pinmame.empty())
+         add(out, "pinmame", Level::Problem, "PinMAME folder", "VPMU has none: VPX's PinMAME plugin uses " + x.vpx_pinmame, "pinmame", "Use it for VPMU too");
+      else
+         add(out, "pinmame", Level::Problem, "PinMAME folder", "VPMU has none: set [Plugin.VPMU] PinMAMEPath in VPX's settings, or install Visual PinMAME");
+   }
+   else if (!x.vpx_pinmame.empty() && !same_path(path_u8(x.vpx_pinmame), x.pinmame.vpm))
+      add(out, "pinmame", Level::Warn, "PinMAME folder",
+         "VPMU uses " + P(x.pinmame.vpm) + " (" + x.pinmame.from + "), VPX's PinMAME plugin " + x.vpx_pinmame, "pinmame", "Use PinMAME's for VPMU too");
+   else
+      add(out, "pinmame", Level::Ok, "PinMAME folder", P(x.pinmame.vpm) + " (" + x.pinmame.from + ")");
+
+   // the roms folder
+   const fs::path roms = x.pinmame.first_roms();
+   if (!roms.empty())
+   {
+      if (is_dir(roms))
+         add(out, "roms", Level::Ok, "roms folder", P(roms));
+      else
+         add(out, "roms", Level::Problem, "roms folder", P(roms) + " is not there", "roms", "Make it");
+   }
+
+   // the scripts VPX finds first
+   for (const Script& sc : x.scripts)
+   {
+      const std::string want_hash = x.setup.hashes.empty() ? std::string() : expected_hash(x, "scripts/" + sc.name);
+      if (sc.found.empty())
+         add_repair(out, x, "scripts", Level::Problem, sc.name.c_str(), "VPX does not find " + sc.name);
+      else if (!want_hash.empty() && sha256_file(sc.found) != want_hash)
+         add_repair(out, x, "scripts", Level::Problem, sc.name.c_str(),
+            "VPX finds " + P(sc.found) + " first: it is not the one VPMU " + x.setup.get("version") + " installed"
+               + (sc.installed.empty() || same_path(sc.installed, sc.found) ? std::string() : " (in " + P(sc.installed) + ")"));
+      else
+         add(out, "scripts", Level::Ok, sc.name.c_str(), "VPX finds " + P(sc.found));
+   }
+
+   // what the system needs
+   if (!x.plugins.empty() && plat::os != plat::Os::Linux)
+   {
+      const char* const names[2] = { plat::os == plat::Os::Windows ? "libEGL.dll" : "libEGL.dylib", plat::os == plat::Os::Windows ? "libGLESv2.dll" : "libGLESv2.dylib" };
+      std::vector<std::string> missing;
+      for (const char* n : names)
+         if (!is_file(x.plugin() / n))
+            missing.push_back(n);
+      if (missing.empty())
+         add(out, "angle", Level::Ok, "ANGLE (the games' displays)", std::string(names[0]) + " and " + names[1] + " beside the library");
+      else
+         add_repair(out, x, "angle", Level::Problem, "ANGLE (the games' displays)", join(missing, " and ") + " missing in " + P(x.plugin()));
+   }
+   if constexpr (plat::os == plat::Os::Linux)
+   {
+      std::vector<std::string> missing;
+      for (const char* so : { "libEGL.so.1", "libGLESv2.so.2" })
+      {
+         std::string err;
+         if (!plat::so_loads(so, err))
+            missing.push_back(so);
+      }
+      if (missing.empty())
+         add(out, "gl", Level::Ok, "OpenGL ES (the games' displays)", "libEGL.so.1 and libGLESv2.so.2 load");
+      else
+         add(out, "gl", Level::Problem, "OpenGL ES (the games' displays)",
+            join(missing, " and ") + " not found: install them (Ubuntu, Debian: sudo apt install libegl1 libgles2)");
+   }
+   if constexpr (plat::os != plat::Os::MacOS)
+   {
+      std::string what;
+      if (plat::h264_decoder(what))
+         add(out, "h264", Level::Ok, "H.264 decoder (the games' video clips)", what);
+      else if constexpr (plat::os == plat::Os::Windows)
+         add(out, "h264", Level::Warn, "H.264 decoder (the games' video clips)",
+            what + ". Windows \"N\" editions need the Media Feature Pack (Settings, Apps, Optional features)");
+      else
+         add(out, "h264", Level::Warn, "H.264 decoder (the games' video clips)",
+            what + ": install FFmpeg's libavcodec (Ubuntu, Debian: sudo apt install ffmpeg)");
+   }
+   if constexpr (plat::os == plat::Os::MacOS)
+   {
+      std::vector<std::string> marked;
+      if (!x.plugins.empty())
+         for (const fs::path& f : list_dir(x.plugin(), false))
+            if (plat::quarantined(f))
+               marked.push_back(u8(f.filename()));
+      if (marked.empty())
+         add(out, "quarantine", Level::Ok, "Download mark", "none on VPMU's files");
+      else
+         add(out, "quarantine", Level::Problem, "Download mark",
+            join(marked, ", ") + " carry macOS's download mark: macOS refuses to load them", "unquarantine", "Remove the mark");
+   }
+
+   // the library itself
+   if (lib.tried && !lib.loaded)
+      add_repair(out, x, "library", Level::Problem, "VPMU's library", P(lib.file) + " does not load: " + lib.error);
+   else if (lib.loaded)
+      add(out, "library", Level::Ok, "VPMU's library", P(lib.file) + " loads");
+   return out;
+}
+
+int problems(const std::vector<Check>& checks)
+{
+   return static_cast<int>(std::count_if(checks.begin(), checks.end(), [](const Check& c) { return c.level == Level::Warn || c.level == Level::Problem; }));
+}
+
+fs::path repair_log()
+{
+   return plat::temp_dir() / "vpmu-repair.log";
+}
+
+std::vector<std::string> repair_command(const Vpx& x, bool from_window)
+{
+   std::vector<std::string> cmd;
+   if (!has_kept_copy(x))
+      return cmd;
+   if constexpr (plat::os == plat::Os::Windows)
+   {
+      cmd = { u8(x.setup.kept), "/NORESTART", "/LOG=" + u8(repair_log()) };
+      if (from_window)
+      {
+         cmd.push_back("/SILENT");
+         cmd.push_back("/REOPEN=1");
+      }
+      else
+      {
+         cmd.push_back("/VERYSILENT");
+         cmd.push_back("/SUPPRESSMSGBOXES");
+      }
+      if (!x.user.empty())
+         cmd.push_back("/VPXUSER=" + u8(x.user));
+      if (!x.app.empty())
+         cmd.push_back("/VPXAPP=" + u8(x.app));
+   }
+   else
+   {
+      cmd = { "/bin/sh", u8(x.setup.kept / "install.sh"), "--yes" };
+      if (!x.user.empty())
+      {
+         cmd.push_back("--vpx-user");
+         cmd.push_back(u8(x.user));
+      }
+      if (!x.app.empty())
+      {
+         cmd.push_back("--vpx-app");
+         cmd.push_back(u8(x.app));
+      }
+   }
+   return cmd;
+}
+
+bool apply_fix(const std::string& fix, const Vpx& x, std::string& message)
+{
+   std::string running;
+   if ((fix == "enable" || fix == "pinmame") && vpx_running(running))
+   {
+      message = "Visual Pinball X is running (" + running + "): close it first, it writes its settings when it quits";
+      return false;
+   }
+   if (fix == "enable" || fix == "pinmame")
+   {
+      bool changed = false;
+      std::string why;
+      const bool ok = fix == "enable" ? turn_on_vpmu(x.ini, changed, why) : copy_pinmame_path(x.ini, changed, why);
+      if (!ok)
+      {
+         message = "VPinballX.ini could not be changed: " + why;
+         return false;
+      }
+      message = changed ? "VPinballX.ini changed (its copy as it was is beside it, .before-vpmu-<date>)" : "VPinballX.ini needed no change";
+      return true;
+   }
+   if (fix == "roms")
+   {
+      std::error_code ec;
+      const fs::path roms = x.pinmame.first_roms();
+      if (roms.empty() || (!fs::create_directories(roms, ec) && ec))
+      {
+         message = "the roms folder could not be made: " + (ec ? ec.message() : std::string("none is set"));
+         return false;
+      }
+      message = "made " + u8(roms);
+      return true;
+   }
+   if (fix == "unquarantine")
+   {
+      std::string err;
+      bool ok = plat::unquarantine(x.plugin(), err);
+      for (const fs::path& f : list_dir(x.plugin(), false))
+         ok = plat::unquarantine(f, err) && ok;
+      message = ok ? "the download mark is off VPMU's files" : "the mark could not be removed: " + err;
+      return ok;
+   }
+   message = "no such fix: " + fix;
+   return false;
+}
+
+std::string anonymize(std::string text)
+{
+   std::vector<std::pair<std::string, std::string>> subs;
+   if constexpr (plat::os == plat::Os::Windows)
+   {
+      subs.push_back({ u8(plat::local_appdata()), "%LOCALAPPDATA%" });
+      subs.push_back({ u8(plat::roaming()), "%APPDATA%" });
+      subs.push_back({ u8(plat::home()), "%USERPROFILE%" });
+   }
+   else
+      subs.push_back({ u8(plat::home()), "~" });
+   for (const auto& [from0, to] : subs)
+   {
+      if (from0.size() < 3)
+         continue;
+      for (int slash = 0; slash < 2; slash++)
+      {
+         std::string from = from0;
+         if (slash)
+            std::replace(from.begin(), from.end(), '\\', '/');
+         const std::string lf = lower(from);
+         for (size_t p = 0; (p = (plat::os == plat::Os::Linux ? text.find(from, p) : lower(text).find(lf, p))) != std::string::npos;)
+         {
+            text.replace(p, from.size(), to);
+            p += to.size();
+         }
+      }
+   }
+   const std::string user = plat::user_name();
+   if (user.size() >= 2)
+   {
+      const std::string lu = lower(user);
+      for (size_t p = 0; (p = lower(text).find(lu, p)) != std::string::npos;)
+      {
+         text.replace(p, user.size(), "<user>");
+         p += 6;
+      }
+   }
+   return text;
+}
+
+std::string make_report(const Vpx& x, const std::vector<Check>& checks, const std::vector<GameRow>* games)
+{
+   std::string r = "VPMU " + std::string(VPMU_VERSION) + " on " + plat::os_description() + "\n";
+   r += "App: " + P(plat::exe_path()) + "\n";
+   r += "Visual Pinball X: " + (x.app.empty() ? std::string("(program folder not found)") : P(x.app));
+   if (x.version_known())
+      r += " (" + x.version_text() + ")";
+   r += "\nSettings: " + (x.ini.empty() ? std::string("(none)") : P(x.ini)) + "\n";
+   r += "VPMU plugin: " + (x.plugins.empty() ? std::string("(none)") : P(x.plugin()) + " (" + plugin_version(x.plugin()) + ")") + "\n";
+   r += "Installed by: " + (x.setup.file.empty() ? std::string("(not by its setup)") : P(x.setup.file) + " (VPMU " + x.setup.get("version") + ")") + "\n";
+   r += "PinMAME folder: " + (x.pinmame.vpm.empty() ? std::string("(none)") : P(x.pinmame.vpm) + " (" + x.pinmame.from + ")") + "\n";
+   if (!x.pinmame.roms.empty())
+      r += "Visual PinMAME's rompath: " + x.pinmame.roms + "\n";
+   r += "\nChecks:\n";
+   for (const Check& c : checks)
+      r += std::string("[") + level_tag(c.level) + "] " + c.id + ": " + c.title + ": " + c.text + "\n";
+   if (games)
+   {
+      int ready = 0, wrong = 0, missing = 0;
+      for (const GameRow& g : *games)
+         (g.status == SetStatus::Ready ? ready : g.status == SetStatus::Wrong ? wrong : missing)++;
+      r += "\nGames: " + std::to_string(games->size()) + " in the library, " + std::to_string(ready) + " ready, " + std::to_string(wrong)
+         + " with ROMs wrong, " + std::to_string(missing) + " missing\n";
+      for (const GameRow& g : *games)
+         if (g.status == SetStatus::Ready)
+            r += "  " + g.name + ": ready\n";
+      for (const GameRow& g : *games)
+         if (g.status == SetStatus::Wrong)
+            r += "  " + g.name + ": " + join(g.wrong, "; ") + "\n";
+   }
+   return anonymize(r);
+}

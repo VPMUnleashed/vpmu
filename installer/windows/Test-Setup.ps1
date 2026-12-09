@@ -1,0 +1,378 @@
+<#
+.SYNOPSIS
+  Tests VPMU's Windows setup against scratch Visual Pinball X folders: install, upgrade over a hand-installed and
+  a setup-installed older VPMU, repair, uninstall and the restore of what was there before, and the refusals; the
+  VPMU app it installs (VPMU.exe), the hash list and the copy of the setup the app repairs from, and the app's own
+  checks, repair and "Turn VPMU on" against the setup's (the same ini bytes).
+
+.DESCRIPTION
+  Every case builds its own VPX in -Work: a program folder (a copy of -VpxExe, for its version, and a stand-in
+  pinmame plugin that must stay as it is) and a user folder with a VPinballX.ini, and points the setup at them with
+  /VPXAPP and /VPXUSER, so the PC's own VPX and %APPDATA%\VPinballX are never looked at. Each case uninstalls at
+  its end. While it runs, Settings > Apps lists VPMU (the setup's uninstall entry, per user).
+  Files are compared by SHA-256; VPinballX.ini byte for byte against the expected text.
+
+.EXAMPLE
+  pwsh -File Test-Setup.ps1 -Setup VPMU-v1.2.2-windows-x64-setup.exe -OldSetup VPMU-v1.2.1-windows-x64-setup.exe `
+       -Package VPMU-v1.2.2-windows-x64 -OldPackage VPMU-v1.2.1-windows-x64 -VpxExe <VPX>\VPinballX_BGFX64.exe -Work <scratch>
+#>
+param(
+  [Parameter(Mandatory)] [string]$Setup,       # the setup under test
+  [Parameter(Mandatory)] [string]$OldSetup,    # an older version's setup (built by the same VPMU.iss)
+  [Parameter(Mandatory)] [string]$Package,     # the unpacked package $Setup was built from (with VPMU.exe)
+  [Parameter(Mandatory)] [string]$OldPackage,  # the unpacked older package (also the "installed by hand" VPMU)
+  [Parameter(Mandatory)] [string]$VpxExe,      # a 64-bit VPinballX*.exe, 10.8.1 or newer: only its version is read
+  [Parameter(Mandatory)] [string]$Work         # an empty folder, or one this script made before (emptied first)
+)
+$ErrorActionPreference = 'Stop'
+$UninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{346FABBE-4FB7-43BF-B145-3C9D53E00803}_is1'
+$Utf8 = [Text.UTF8Encoding]::new($false)
+$Results = [Collections.Generic.List[object]]::new()
+
+foreach ($p in $Setup, $OldSetup, $Package, $OldPackage, $VpxExe) { if (-not (Test-Path -LiteralPath $p)) { throw "missing: $p" } }
+$Setup, $OldSetup, $Package, $OldPackage, $VpxExe = ($Setup, $OldSetup, $Package, $OldPackage, $VpxExe | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
+if (Test-Path $UninstKey) { throw "VPMU is installed by a setup on this PC ($((Get-ItemProperty $UninstKey).InstallLocation)): uninstall it first; the tests share its uninstall entry" }
+$Work = [IO.Path]::GetFullPath($Work)
+foreach ($real in $env:APPDATA, $env:LOCALAPPDATA, (Split-Path $VpxExe)) {
+  if ($Work.StartsWith($real, [StringComparison]::OrdinalIgnoreCase)) { throw "-Work must not be inside $real" }
+}
+if (Test-Path -LiteralPath $Work) {
+  if ((Get-ChildItem -LiteralPath $Work -Force | Measure-Object).Count -and -not (Test-Path -LiteralPath "$Work\.vpmu-setup-test")) {
+    throw "$Work is not empty and was not made by this script"
+  }
+  Get-ChildItem -LiteralPath $Work -Force | Remove-Item -Recurse -Force
+}
+New-Item -ItemType Directory -Force $Work | Out-Null
+Set-Content -LiteralPath "$Work\.vpmu-setup-test" 'Made by Test-Setup.ps1; emptied at its next run.'
+
+function Check([string]$Case, [string]$What, [bool]$Ok, [string]$Detail = '') {
+  $Results.Add([pscustomobject]@{ Case = $Case; Check = $What; Ok = $Ok; Detail = $Detail })
+  $mark = if ($Ok) { 'ok  ' } else { 'FAIL' }
+  Write-Host "$mark [$Case] $What $(if (-not $Ok) { $Detail })"
+}
+
+# relative path -> SHA-256 of every file under a folder
+function Get-Tree([string]$Dir) {
+  $h = @{}
+  if (Test-Path -LiteralPath $Dir) {
+    Get-ChildItem -LiteralPath $Dir -Recurse -File -Force | ForEach-Object {
+      $h[$_.FullName.Substring($Dir.Length).TrimStart('\')] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    }
+  }
+  $h
+}
+function Compare-Tree([hashtable]$A, [hashtable]$B) {
+  $diff = @($A.Keys | Where-Object { $B[$_] -ne $A[$_] }) + @($B.Keys | Where-Object { -not $A.ContainsKey($_) })
+  ($diff | Sort-Object -Unique) -join ', '
+}
+
+# A VPinballX.ini as VPX writes it (UTF-8, CRLF), with non-ASCII text; $Vpmu: the [Plugin.VPMU] section's lines, or $null
+function Get-IniText($Vpmu, [string]$PinmamePath) {
+  $l = @('[Version]', 'VPinball = 10.9.0.7267', '', '[Player]', '; BGFXRenderer: Renderer used by BGFX [Default: Default]',
+    'BGFXRenderer = Direct3D11', 'PlayfieldFullScreen = 0', '', '[Plugin.PinMAME]', '; Enable: Enable PinMAME plugin [Default: 1]',
+    'Enable = ', 'Cheat = ', "PinMAMEPath = $PinmamePath", '', '[Plugin.B2S]', 'Enable = 1', 'ScoreViewPath = \\nas\Tables\Café', '')
+  if ($null -ne $Vpmu) { $l += @('[Plugin.VPMU]') + $Vpmu + @('') }
+  $l += @('[Standalone]', 'Name = テスト')
+  ($l -join "`r`n") + "`r`n"
+}
+
+# The app's command line (--report, --fix ...): exit code and what it printed (UTF-8)
+function Invoke-App([string]$Exe, [string[]]$Arguments) {
+  $out = Join-Path $Work 'app-out.txt'
+  $p = Start-Process -FilePath $Exe -ArgumentList ($Arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) `
+    -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+  [pscustomobject]@{ Code = $p.ExitCode; Text = [IO.File]::ReadAllText($out, $Utf8) + [IO.File]::ReadAllText("$out.err", $Utf8) }
+}
+function Test-ReportHas([string]$Case, [string]$Exe, [string]$LineStart, [string]$What) {
+  $r = Invoke-App $Exe @('--report')
+  $ok = ($r.Code -eq 0) -and [bool](($r.Text -split "`r?`n") | Where-Object { $_.StartsWith($LineStart) })
+  Check $Case $What $ok $r.Text
+}
+# The app's "Turn VPMU on" on a copy of an ini in its own folder: the same bytes as the setup's, the same copy kept first
+function Test-AppFix([string]$Case, [string]$Ini0, [string]$Expected) {
+  $d = Join-Path $Case "app-fix-$(@(Get-ChildItem $Case -Filter 'app-fix-*' -Directory).Count + 1)"
+  New-Item -ItemType Directory $d | Out-Null
+  [IO.File]::WriteAllText("$d\VPinballX.ini", $Ini0, $Utf8)
+  $r = Invoke-App "$Package\VPMU.exe" @('--fix', 'enable', '--vpx-user', $d)
+  $got = [IO.File]::ReadAllBytes("$d\VPinballX.ini")
+  $want = $Utf8.GetBytes($Expected)
+  $copies = @(Get-ChildItem $d -Filter 'VPinballX.ini.before-vpmu-*')
+  $ok = ($r.Code -eq 0) -and ($got.Length -eq $want.Length) -and -not (Compare-Object $got $want -SyncWindow 0) -and
+    ($copies.Count -eq 1) -and ([IO.File]::ReadAllText($copies[0].FullName, $Utf8) -eq $Ini0)
+  Check $Case 'the app''s "Turn VPMU on": the same bytes as the setup''s' $ok ($r.Text + "`ngot:`n" + $Utf8.GetString($got))
+}
+# The hash list the setup writes: each plugin file and script with its SHA-256, as sha256sum lists them
+function Get-HashList([string]$Pkg) {
+  $l = @(Get-ChildItem "$Pkg\plugins\vpmu" -File | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLower())  plugins/vpmu/$($_.Name)" })
+  $l += foreach ($s in 'spike2.vbs', 'cgc.vbs') { "$((Get-FileHash "$Pkg\scripts\$s").Hash.ToLower())  scripts/$s" }
+  ($l | Sort-Object) -join "`n"
+}
+function Test-SetupApp([string]$Case) {
+  $p = "$Case\programs\VPMU"
+  Check $Case 'VPMU.exe installed, the package''s' ((Get-FileHash "$p\VPMU.exe").Hash -eq (Get-FileHash "$Package\VPMU.exe").Hash)
+  Check $Case 'this setup kept for repairs (setup\VPMU-setup.exe)' ((Test-Path "$p\setup\VPMU-setup.exe") -and (Get-FileHash "$p\setup\VPMU-setup.exe").Hash -eq $SetupHash)
+  $list = if (Test-Path "$p\vpmu-files.sha256") { ((Get-Content "$p\vpmu-files.sha256") | Where-Object { $_ } | Sort-Object) -join "`n" } else { '' }
+  Check $Case 'vpmu-files.sha256: each plugin file and script with its hash' ($list -eq $PackageHashes) $list
+}
+
+if (-not (Test-Path -LiteralPath "$Package\VPMU.exe")) { throw "the package has no VPMU.exe: $Package" }
+$SetupHash = (Get-FileHash $Setup).Hash
+$PackageHashes = Get-HashList $Package
+$NewPlugin = Get-Tree "$Package\plugins\vpmu"
+$OldPlugin = Get-Tree "$OldPackage\plugins\vpmu"
+$NewScripts = @{ 'spike2.vbs' = (Get-FileHash "$Package\scripts\spike2.vbs").Hash; 'cgc.vbs' = (Get-FileHash "$Package\scripts\cgc.vbs").Hash }
+$OldScripts = @{ 'spike2.vbs' = (Get-FileHash "$OldPackage\scripts\spike2.vbs").Hash; 'cgc.vbs' = (Get-FileHash "$OldPackage\scripts\cgc.vbs").Hash }
+
+# A scratch VPX: <case>\app (VPX's program folder) and <case>\user (its user folder, with $Ini unless $null)
+function New-Case([string]$Name, $Ini, [switch]$NoApp) {
+  $c = Join-Path $Work $Name
+  New-Item -ItemType Directory -Force "$c\logs", "$c\user" | Out-Null
+  if (-not $NoApp) {
+    New-Item -ItemType Directory -Force "$c\app\plugins\pinmame", "$c\app\scripts" | Out-Null
+    Copy-Item -LiteralPath $VpxExe "$c\app\"
+    [IO.File]::WriteAllText("$c\app\plugins\pinmame\plugin.cfg", "[configuration]`r`nid = `"PinMAME`"`r`n")
+    [IO.File]::WriteAllText("$c\app\plugins\pinmame\pinmame64.dll", 'stands in for VPX''s own PinMAME: must stay as it is')
+  }
+  if ($null -ne $Ini) { [IO.File]::WriteAllText("$c\user\VPinballX.ini", $Ini, $Utf8) }
+  $c
+}
+
+function Invoke-Setup([string]$Exe, [string]$Case, [switch]$NoApp, [string]$App = '') {
+  $n = @(Get-ChildItem "$Case\logs" -Filter 'setup-*.log' -ErrorAction SilentlyContinue).Count + 1
+  if (-not $App) { $App = "$Case\app" }
+  $a = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$Case\programs\VPMU`"", "/LOG=`"$Case\logs\setup-$n.log`"",
+    "/VPXUSER=`"$Case\user`"")
+  if (-not $NoApp) { $a += "/VPXAPP=`"$App`"" }
+  $p = Start-Process -FilePath $Exe -ArgumentList $a -Wait -PassThru
+  $p.ExitCode
+}
+
+function Invoke-Uninstall([string]$Case) {
+  $u = "$Case\programs\VPMU\unins000.exe"
+  if (-not (Test-Path -LiteralPath $u)) { return $false }
+  $n = @(Get-ChildItem "$Case\logs" -Filter 'uninstall-*.log' -ErrorAction SilentlyContinue).Count + 1
+  Start-Process -FilePath $u -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$Case\logs\uninstall-$n.log`"" -Wait | Out-Null
+  # the uninstaller hands over to a copy of itself in %TEMP% and returns: wait for that copy to finish
+  for ($t = 0; $t -lt 300 -and ((Test-Path -LiteralPath $u) -or (Test-Path $UninstKey)); $t++) { Start-Sleep -Milliseconds 500 }
+  Start-Sleep -Milliseconds 500
+  -not (Test-Path -LiteralPath $u)
+}
+
+function Get-IniBytes([string]$Path) { [IO.File]::ReadAllBytes($Path) }
+function Test-IniIs([string]$Case, [string]$Path, [string]$Expected) {
+  $got = [IO.File]::ReadAllBytes($Path)
+  $want = $Utf8.GetBytes($Expected)
+  $same = ($got.Length -eq $want.Length) -and -not (Compare-Object $got $want -SyncWindow 0)
+  Check $Case 'VPinballX.ini is the expected text, byte for byte' $same ("got:`n" + $Utf8.GetString($got))
+}
+function Test-AppUntouched([string]$Case, [hashtable]$Before) {
+  $diff = Compare-Tree $Before (Get-Tree "$Case\app")
+  Check $Case 'VPX program folder (and its pinmame plugin) as it was' (-not $diff) $diff
+}
+function Test-Plugin([string]$Case, [string]$Dir, [hashtable]$Want, [string]$Name) {
+  $got = Get-Tree $Dir
+  $diff = @($Want.Keys | Where-Object { $got[$_] -ne $Want[$_] })
+  Check $Case "$Name in $($Dir.Substring($Case.Length + 1))" ($diff.Count -eq 0) ($diff -join ', ')
+}
+function Test-Script([string]$Case, [string]$Path, [hashtable]$Want, [string]$Name) {
+  $ok = (Test-Path -LiteralPath $Path) -and ((Get-FileHash -LiteralPath $Path).Hash -eq $Want[(Split-Path $Path -Leaf)])
+  Check $Case "$Name $($Path.Substring($Case.Length + 1))" $ok
+}
+function Test-Clean([string]$Case) {
+  Check $Case 'uninstall entry gone' (-not (Test-Path $UninstKey))
+  Check $Case 'VPMU folder gone' (-not (Test-Path -LiteralPath "$Case\programs\VPMU"))
+}
+
+$Pm = '\\nas\VPinMAME-ü'   # a PinMAME folder name with non-ASCII text, copied into [Plugin.VPMU]
+
+# 1. A fresh install, then uninstall. The ini has no [Plugin.VPMU]: it is added, with VPX's PinMAME folder.
+$c = New-Case 'fresh-é' (Get-IniText $null $Pm)
+$ini0 = Get-IniText $null $Pm
+$app0 = Get-Tree "$c\app"
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+Check $c 'plugin folder holds only the package''s files' (@(Get-ChildItem "$c\user\plugins\vpmu").Count -eq $NewPlugin.Count)
+foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
+Test-IniIs $c "$c\user\VPinballX.ini" ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`r`nPinMAMEPath = $Pm`r`n")
+$copies = @(Get-ChildItem "$c\user" -Filter 'VPinballX.ini.before-vpmu-*')
+Check $c 'a copy of VPinballX.ini kept, as it was' (($copies.Count -eq 1) -and ([IO.File]::ReadAllText($copies[0].FullName, $Utf8) -eq $ini0))
+Test-AppUntouched $c $app0
+foreach ($f in 'rom-builder\Build ROM set.cmd', 'rom-builder\Build-RomSet.ps1', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'source\vpx-plugin\plugin.cfg', 'vpmu-setup.ini', 'unins000.exe') {
+  Check $c "installed $f" (Test-Path -LiteralPath "$c\programs\VPMU\$f")
+}
+Test-SetupApp $c
+Test-AppFix $c $ini0 ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`r`nPinMAMEPath = $Pm`r`n")
+Check $c 'backup made, with nothing in it (no VPMU before)' ((Test-Path "$c\programs\VPMU\backup\before-setup\backup.ini") -and -not (Test-Path "$c\programs\VPMU\backup\before-setup\plugin"))
+Check $c 'uninstall entry: VPMU <version>' ((Get-ItemProperty $UninstKey).DisplayName -like 'VPMU *')
+$iniAfter = Get-Tree "$c\user"
+Check $c 'uninstall finished' (Invoke-Uninstall $c)
+Check $c 'plugin folder removed' (-not (Test-Path "$c\user\plugins\vpmu"))
+Check $c 'scripts removed' (-not (Test-Path "$c\user\scripts\spike2.vbs") -and -not (Test-Path "$c\user\scripts\cgc.vbs"))
+Check $c 'VPinballX.ini left as it is (VPX skips a plugin that is not there)' ((Get-FileHash "$c\user\VPinballX.ini").Hash -eq $iniAfter['VPinballX.ini'])
+Test-AppUntouched $c $app0
+Test-Clean $c
+
+# 2. Over VPMU 1.2.1 installed by hand in the user folder, with a memory map the user added; then uninstall puts 1.2.1 back
+$ini0 = Get-IniText @('Enable = 0', 'Cheat = 0', 'PinMAMEPath = \\nas\My PinMAME') $Pm
+$c = New-Case 'by-hand-user' $ini0
+Copy-Item "$OldPackage\plugins\vpmu" "$c\user\plugins\vpmu" -Recurse
+New-Item -ItemType Directory "$c\user\plugins\vpmu\memmaps", "$c\user\scripts" | Out-Null
+Set-Content "$c\user\plugins\vpmu\memmaps\index.json" '{"mine": true}'
+Copy-Item "$OldPackage\scripts\*.vbs" "$c\user\scripts\"
+foreach ($s in 'spike2.vbs', 'cgc.vbs') { Add-Content "$c\user\scripts\$s" "' installed by hand" }   # unlike any release's
+$Hand = @{ 'spike2.vbs' = (Get-FileHash "$c\user\scripts\spike2.vbs").Hash; 'cgc.vbs' = (Get-FileHash "$c\user\scripts\cgc.vbs").Hash }
+$before = Get-Tree "$c\user\plugins\vpmu"
+$app0 = Get-Tree "$c\app"
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+Check $c 'the user''s memmaps kept' ((Get-Tree "$c\user\plugins\vpmu\memmaps")['index.json'] -eq $before['memmaps\index.json'])
+foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
+Test-Plugin $c "$c\programs\VPMU\backup\before-setup\plugin" $OldPlugin 'old plugin kept'
+foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\programs\VPMU\backup\before-setup\scripts\$s" $Hand 'hand-installed script kept' }
+Test-IniIs $c "$c\user\VPinballX.ini" ($ini0.Replace("[Plugin.VPMU]`r`nEnable = 0", "[Plugin.VPMU]`r`nEnable = 1"))
+Test-AppFix $c $ini0 ($ini0.Replace("[Plugin.VPMU]`r`nEnable = 0", "[Plugin.VPMU]`r`nEnable = 1"))
+Test-AppUntouched $c $app0
+Check $c 'uninstall finished' (Invoke-Uninstall $c)
+$diff = Compare-Tree $before (Get-Tree "$c\user\plugins\vpmu")
+Check $c 'plugin folder exactly as before setup (1.2.1 + memmaps)' (-not $diff) $diff
+foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $Hand 'hand-installed script back' }
+Test-Clean $c
+
+# 3. VPMU 1.2.1 by hand in VPX's PROGRAM folder (VPX loads that one first), spike2.vbs there too, cgc.vbs in the user
+#    folder: each is updated where VPX finds it, and put back there. [Plugin.VPMU] without Enable: the keys are added.
+$ini0 = Get-IniText @('Cheat = 0') $Pm
+$c = New-Case 'by-hand-program-folder' $ini0
+Copy-Item "$OldPackage\plugins\vpmu" "$c\app\plugins\vpmu" -Recurse
+Copy-Item "$OldPackage\scripts\spike2.vbs" "$c\app\scripts\"
+New-Item -ItemType Directory "$c\user\scripts" | Out-Null
+Copy-Item "$OldPackage\scripts\cgc.vbs" "$c\user\scripts\"
+Add-Content "$c\app\scripts\spike2.vbs" "' installed by hand"
+Add-Content "$c\user\scripts\cgc.vbs" "' installed by hand"
+$Hand = @{ 'cgc.vbs' = (Get-FileHash "$c\user\scripts\cgc.vbs").Hash }
+$app0 = Get-Tree "$c\app"
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
+Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'new plugin'
+Check $c 'no second copy in the user folder' (-not (Test-Path "$c\user\plugins\vpmu"))
+Test-Script $c "$c\app\scripts\spike2.vbs" $NewScripts 'new script'
+Test-Script $c "$c\user\scripts\cgc.vbs" $NewScripts 'new script'
+Check $c 'no spike2.vbs added to the user folder' (-not (Test-Path "$c\user\scripts\spike2.vbs"))
+Test-IniIs $c "$c\user\VPinballX.ini" ($ini0.Replace("[Plugin.VPMU]`r`nCheat = 0`r`n", "[Plugin.VPMU]`r`nCheat = 0`r`nEnable = 1`r`nPinMAMEPath = $Pm`r`n"))
+Test-AppFix $c $ini0 ($ini0.Replace("[Plugin.VPMU]`r`nCheat = 0`r`n", "[Plugin.VPMU]`r`nCheat = 0`r`nEnable = 1`r`nPinMAMEPath = $Pm`r`n"))
+Check $c 'VPX''s pinmame plugin untouched' ((Compare-Tree (Get-Tree "$c\app\plugins\pinmame") @{ 'plugin.cfg' = $app0['plugins\pinmame\plugin.cfg']; 'pinmame64.dll' = $app0['plugins\pinmame\pinmame64.dll'] }) -eq '')
+Check $c 'uninstall finished' (Invoke-Uninstall $c)
+Test-AppUntouched $c $app0
+Test-Script $c "$c\user\scripts\cgc.vbs" $Hand 'hand-installed script back'
+Test-Clean $c
+
+# 4. Upgrade from an older VPMU setup, repair, uninstall: nothing to put back (the old one came from a setup)
+$ini0 = Get-IniText $null ''
+$c = New-Case 'setup-upgrade' $ini0
+$app0 = Get-Tree "$c\app"
+Check $c 'old setup exit code 0' ((Invoke-Setup $OldSetup $c) -eq 0)
+Test-Plugin $c "$c\user\plugins\vpmu" $OldPlugin 'old plugin'
+Test-IniIs $c "$c\user\VPinballX.ini" ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`r`n")
+$ini1 = [IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8)
+Check $c 'new setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
+Check $c 'VPinballX.ini unchanged by the upgrade (VPMU already on), no second copy' (([IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8) -eq $ini1) -and @(Get-ChildItem "$c\user" -Filter 'VPinballX.ini.before-vpmu-*').Count -eq 1)
+Check $c 'no backup of the older setup''s files' (-not (Test-Path "$c\programs\VPMU\backup\before-setup\plugin"))
+Test-SetupApp $c
+Check $c 'uninstall entry names the new version' ((Get-ItemProperty $UninstKey).DisplayVersion -eq (Get-Content "$Package\plugins\vpmu\plugin.cfg" | Select-String 'version' | ForEach-Object { ($_ -split '"')[1] }))
+Remove-Item "$c\user\plugins\vpmu\libEGL.dll"
+Check $c 'repair (the same setup again) exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'repaired plugin'
+Check $c 'uninstall finished' (Invoke-Uninstall $c)
+Check $c 'plugin folder removed' (-not (Test-Path "$c\user\plugins\vpmu"))
+Check $c 'scripts removed' (-not (Test-Path "$c\user\scripts\spike2.vbs"))
+Test-AppUntouched $c $app0
+Test-Clean $c
+
+# 5. VPX never started (no user folder, no ini): setup refuses and makes nothing, so VPX still brings over its settings
+$c = New-Case 'vpx-never-started' $null
+Remove-Item "$c\user"
+$code = Invoke-Setup $Setup $c; Check $c "setup refuses (exit code $code)" ($code -ne 0)
+Check $c 'user folder still not there' (-not (Test-Path "$c\user"))
+Check $c 'nothing installed' (-not (Test-Path "$c\programs\VPMU\unins000.exe") -and -not (Test-Path $UninstKey))
+Check $c 'the log says why' ((Get-Content "$c\logs\setup-1.log" -Raw) -match 'Start Visual Pinball X once')
+
+# 6. VPX running from that folder: setup refuses, changes nothing
+$ini0 = Get-IniText $null $Pm
+$c = New-Case 'vpx-running' $ini0
+Copy-Item "$env:WINDIR\System32\PING.EXE" "$c\app\VPinballX_Running64.exe"
+$app0 = Get-Tree "$c\app"
+$running = Start-Process "$c\app\VPinballX_Running64.exe" -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
+try {
+  $code = Invoke-Setup $Setup $c; Check $c "setup refuses (exit code $code)" ($code -ne 0)
+} finally { Stop-Process -Id $running.Id -Force -ErrorAction SilentlyContinue; $running.WaitForExit() }
+Check $c 'the log names the running VPX' ((Get-Content "$c\logs\setup-1.log" -Raw) -match 'Visual Pinball X is running')
+Check $c 'nothing installed, ini as it was' (-not (Test-Path "$c\user\plugins") -and ([IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8) -eq $ini0) -and -not (Test-Path $UninstKey))
+Test-AppUntouched $c $app0
+
+# 7. A 32-bit or a too old VPX: setup refuses
+foreach ($k in @(@{ Name = 'vpx-32-bit'; Exe = 'VPinballX_GL.exe'; Says = '32-bit' }, @{ Name = 'vpx-too-old'; Exe = 'VPinballX64.exe'; Says = '10.8.1 or newer' })) {
+  $c = New-Case $k.Name (Get-IniText $null '') -NoApp
+  New-Item -ItemType Directory "$c\app" | Out-Null
+  Copy-Item "$env:WINDIR\System32\PING.EXE" "$c\app\$($k.Exe)"   # a 10.0 version resource
+  $code = Invoke-Setup $Setup $c; Check $c "setup refuses (exit code $code)" ($code -ne 0)
+  Check $c "the log says: $($k.Says)" ((Get-Content "$c\logs\setup-1.log" -Raw) -match [regex]::Escape($k.Says))
+  Check $c 'nothing installed' (-not (Test-Path "$c\user\plugins") -and -not (Test-Path $UninstKey))
+}
+
+# 8. VPX's older layout: no ini in the user folder, VPinballX.ini beside VPinballX.exe: that one is edited
+$ini0 = Get-IniText @('Enable = ') ''
+$c = New-Case 'ini-beside-vpx' $null
+[IO.File]::WriteAllText("$c\app\VPinballX.ini", $ini0, $Utf8)
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
+Test-IniIs $c "$c\app\VPinballX.ini" ($ini0.Replace("[Plugin.VPMU]`r`nEnable = `r`n", "[Plugin.VPMU]`r`nEnable = 1`r`n"))
+Test-AppFix $c $ini0 ($ini0.Replace("[Plugin.VPMU]`r`nEnable = `r`n", "[Plugin.VPMU]`r`nEnable = 1`r`n"))
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+Check $c 'uninstall finished' (Invoke-Uninstall $c)
+Test-Clean $c
+
+# 9. The app open (its mutex held, as its window holds it): setup refuses, changes nothing
+$ini0 = Get-IniText $null $Pm
+$c = New-Case 'app-running' $ini0
+$mutex = [Threading.Mutex]::new($false, 'VPMUnleashed.VPMU.App')
+try {
+  $code = Invoke-Setup $Setup $c; Check $c "setup refuses (exit code $code)" ($code -ne 0)
+} finally { $mutex.Dispose() }
+Check $c 'nothing installed, ini as it was' (-not (Test-Path "$c\user\plugins") -and ([IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8) -eq $ini0) -and -not (Test-Path $UninstKey))
+
+# 10. The app as installed: its checks find VPMU as the setup put it; a file gone is found and repaired from the kept
+#     setup (the app starts it and quits; the repair writes %TEMP%\vpmu-repair.log); local PinMAME and roms folders
+$c = New-Case 'app-checks' $null
+New-Item -ItemType Directory "$c\pinmame\roms" | Out-Null
+$ini0 = Get-IniText $null "$c\pinmame"
+[IO.File]::WriteAllText("$c\user\VPinballX.ini", $ini0, $Utf8)
+$app0 = Get-Tree "$c\app"
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
+$exe = "$c\programs\VPMU\VPMU.exe"
+Test-ReportHas $c $exe '[ok] vpx:' 'app --report: VPX found (the setup''s vpx)'
+Test-ReportHas $c $exe '[ok] files:' 'app --report: the files as the setup installed them'
+Test-ReportHas $c $exe '[ok] enable:' 'app --report: VPMU turned on'
+Test-ReportHas $c $exe '[ok] pinmame:' 'app --report: VPMU''s and VPX''s PinMAME folder agree'
+Test-ReportHas $c $exe '[ok] roms:' 'app --report: the roms folder'
+Test-ReportHas $c $exe '[ok] library:' 'app --report: VPMU''s library loads'
+Remove-Item "$c\user\plugins\vpmu\libEGL.dll"
+Test-ReportHas $c $exe '[problem] files: VPMU''s files: plugins/vpmu/libEGL.dll is missing' 'app --report: the file gone found'
+$log = Join-Path ([IO.Path]::GetTempPath()) 'vpmu-repair.log'
+$r = Invoke-App $exe @('--fix', 'repair')
+Check $c 'app --fix repair starts the kept setup' ($r.Code -eq 0) $r.Text
+for ($t = 0; $t -lt 240 -and -not ((Test-Path $log) -and (Get-Content $log -Raw) -match 'Log closed'); $t++) { Start-Sleep -Milliseconds 500 }
+Start-Sleep -Milliseconds 500
+Check $c 'the repair finished (its log closed)' ((Test-Path $log) -and (Get-Content $log -Raw) -match 'Log closed')
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'repaired plugin'
+Check $c 'the kept setup as it was (not copied onto itself)' ((Get-FileHash "$c\programs\VPMU\setup\VPMU-setup.exe").Hash -eq $SetupHash)
+Test-ReportHas $c $exe '[ok] files:' 'app --report after the repair: the files as installed'
+Test-IniIs $c "$c\user\VPinballX.ini" ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`r`nPinMAMEPath = $c\pinmame`r`n")
+Check $c 'uninstall finished' (Invoke-Uninstall $c)
+Check $c 'the app, the hash list and the kept setup removed' (-not (Test-Path "$c\programs\VPMU"))
+Test-AppUntouched $c $app0
+Test-Clean $c
+
+$failed = @($Results | Where-Object { -not $_.Ok })
+''
+"$($Results.Count) checks, $($failed.Count) failed"
+$Results | Export-Csv -NoTypeInformation -Encoding utf8 "$Work\results.csv"
+if ($failed.Count) { exit 1 }

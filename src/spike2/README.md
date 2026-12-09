@@ -231,8 +231,9 @@ emulated at the system-call level.
     fire was lost, and stayed down while held. The end-of-stroke switch (rests closed, opens at the
     top of the stroke) ends the pulse within byte 45's time once open, but no sooner than time 2 after
     the fire (Deadpool: 40 ms pulse, 32, 5 - so 37-40 ms), and closing again in the hold, the flipper
-    knocked back, fires the pulse again up to byte 44's count a fire. Tables leave it open, so it
-    changes nothing in VPX; before 2026-12-07 its closing cut the pulse.
+    knocked back, fires the pulse again up to byte 44's count a fire. The board acts only when it
+    opens, so a table that leaves it open and one that sets it from the flipper's angle (the
+    converters do) both see the pulse end on time; before 2026-12-07 its closing cut the pulse.
     A switch byte is 0x40 | input, with 0x80 when the input counts at a 1 on the wire - which the
     board reads as it is: a closed switch 0, an active-high one 1 (King Kong's Kick Target, 0xc5,
     fired on its release before 2026-10-12). Bytes 33 and 34 (the spike2docs notes' 34 and 35)
@@ -311,16 +312,25 @@ emulated at the system-call level.
     A][B][watch input][...] (JP: A T-Rex Up, B T-Rex Down, no watch input): 0x55 [channel][input,
     0x40 | input][00][power][time, u16][flags] runs it toward A (flag 0x04) or B until that input is
     active - JP sends its head to Mid with `00 45 00 80 204e 02` from Up, `...06` from Down, 20 s at
-    most; 0x53 / 0x54 [channel][power][byte][time, u16] run until A / B, 0x58 for a time; any run
-    stops at the end it heads for. The time is a countdown in board ticks (the game converts its ms
+    most; no end stops it (with no input, bit 6 clear, and flag 0x02 it stops at the end it heads
+    for, status 0x80); 0x53 / 0x54 [channel][power][byte][time, u16] run until A / B (only that end
+    stops it), 0x58 [channel][time, u16][power][flags] for a time, through both ends (then 0x800).
+    As pinnode 1.33.0 runs them (its own code in a bench, 2026-12-09; every Spike 2 set here ships
+    it): an input byte with 0x80 is active when its wire is high - a switch OPEN (Elvira's house
+    ramp is at Up / Down when that switch opens); a run already at its input when it is sent ends at
+    once, not running; after an arrival the board drives on for the set-up's settle 1 (bytes 15-16 of
+    the 0x51 data, ms: Batman 66's turntable 1250, Elvira's diverter 500, Iron Maiden's ramp 175 and
+    diverter 400) and waits out settle 2 (bytes 17-18) with the drive off, "running" all the while
+    (mech: the drive through settle 1). The time is a countdown in board ticks (the game converts its ms
     with the board's rate), 0 for none (Black Knight sends 0 so), and each closing of the watch input
     starts it over, as in the 0.52 firmware's motor loop (`src/spike1/spike1_devices.cpp`); a run
     whose countdown runs out ends with 0x40. 0x51 stops the channel and clears its status (0x57 sets
-    it up without either here; 0.52's clears the status too, and no title here sends one); 0x56 stops it and clears 0x40 (and bits 7 and 8), keeping 0x08 / 0x10 /
-    0x20, as 0.52 does (`status &= 0xfe3f`). 0x52 answers [figure, u16:
-    0, no counter][status]: bit 0 running (also the first answer after a start), and how the last
-    run ended, kept until the next: 0x08 at A, 0x10 at B, 0x20 at its 0x55 target, 0x40 time up -
-    NOT the inputs' levels. JP's head reads them so (0x1d1f08: 0x08 = ended at Up, a Mid miss
+    it up without either here; 0.52's clears the status too, and no title here sends one); 0x56 stops it, ends a settle and clears 0x40 (and bits 7 and 8), keeping 0x08 / 0x10 /
+    0x20, as 0.52 does (`status &= 0xfe3f`). 0x52 answers [figure, u16: the input the channel last
+    stopped at - Elvira's motors and Batman 66's turntable take their place from it][status]: bit 0
+    running (settling too; also the first answer after a start), bit 1 toward A, 0x400 settle 1 done,
+    and how the last run ended, kept until the next: 0x08 at A, 0x10 at B, 0x20 at its 0x55 target,
+    0x40 time up - NOT the inputs' levels. JP's head reads them so (0x1d1f08: 0x08 = ended at Up, a Mid miss
     when Mid was the target; 3 misses in a row = tech alert "CHECK SW. 65", 2 arrivals clear it,
     kept in NVRAM `trex_vertical_motor_errors`); with levels, every move away from Up or Down
     counted a miss at once. A channel set up with an **encoder** (0x51 names both its fifth and sixth
@@ -338,7 +348,8 @@ emulated at the system-call level.
     count. Where the head is, is the table's:
     the channel's drive is PinMAME's mech, and the table moves the head and closes Up / Mid / Down.
     Iron Maiden runs two channels on its node 9: the Sarcophagus lock's ramp (`00 58 59 ...`: A Ramp
-    Motor CPU Unload, B Load, Unload and Flat between them) and the diverter (`01 41 40 ...`: A
+    Motor CPU Unload, B Load; along it CPU Unload, Flat, Unload, Load - the game's own position table,
+    0x545a88, whose order its moves take their direction from) and the diverter (`01 41 40 ...`: A
     Diverter Motor Down, B Up), and homes both at A (harness: with Up / Load closed it runs them
     until Down / CPU Unload toward A, `...06`; at Down / CPU Unload it sends nothing). With neither
     end closed it tries B first (until Flat / Down, `...02`), and A after that run's 20 s.
@@ -643,12 +654,24 @@ libpinmame build expects.)
   T-Rex mech 0 (the tilt channel's drive: -1 up, +1 down, 0) and 1 (the sweep's position, a
   running total in steps); Rush's Drum Clock mech 0 and its lift ramp 1 (node 10's steppers, in
   steps from home); Godzilla's mech 0 the building (node 10's stepper 0, in steps from Building Down;
-  the game raises it to the axis' end, 8250, and backs off to 8100 once Building Up, 55 - the table's
-  to close - is made); Iron Maiden's mech 0 the lock ramp's drive (-1 toward CPU Unload, +1 toward
+  the game raises it to the axis' end, 8250, and backs off to 8100 once Building Up, 55 - closed by
+  the library at the axis' end, 8250 and up - is made). **Motor toys the library moves** (2026-12-09): Iron Maiden's lock ramp and
+  diverter, Batman 66's crane and turntable, Elvira's crypt, house diverter, house ramp and turret,
+  and JAWS' shark fin. The library moves each while its channel drives (not while the board
+  settles: a cam's or Geneva drive's dwell), sets its switches as it passes them - the game's own
+  order and senses, from its tables - and its mech is its place: 0 at the channel's A to 1000 at B,
+  or a one-way toy's 0-359 degrees (`toy_rules` in `spike2_devices.cpp`: times chosen, inside each
+  game's limits). A table only animates these and closes none of their switches; `SPIKE2_TOYS=0`
+  leaves them to the table as before (mech: the drive), `SPIKE2_TOYS_AT=<0-1>` starts every toy
+  there (tests). Without that: Iron Maiden's mech 0 the lock ramp's drive (-1 toward CPU Unload, +1 toward
   Load) and 1 the diverter's (-1 toward Down, +1 toward Up); Batman 66's mech 0 the crane's (node 9's
   motor channel 1, set up with Crane Pos. #1 Home 59 and #6 Away 54: -1 toward Home, +1 toward Away)
   and 1 the turntable's (channel 2, Turntable Pos. #1 Home 64 and #3 Away 66) - at power-on the game
   homes both and stops each on its switch (lptest `--axis`), and runs through Pos. #2 (65) on the way;
+  the turntable's Motor Location (63) is its lock switch: with it and a position switch made at
+  power-on the game trusts that position, and a closing of 63 while the board settles after an
+  arrival (1.25 s) makes the game stop the board (harness, 2026-12-09) - a table closes 63 just after
+  each arrival and keeps it closed at rest;
   Elvira's House of Horrors' node 9 runs four (channels 0-3, mechs 0-3): the crypt, two drive lines
   (-1 toward Crypt Motor Sw 1, 77, +1 toward Sw 3, 79; at power-on the game homes it to 77, then
   parks it on Sw 2, 78), and three that turn one way only, +1 while they run - the house diverter
@@ -656,8 +679,9 @@ libpinmame build expects.)
   (power-on: Diverter Down 53 then Up 52, Ramp Down 50, Turret Opto 4 60; at a game's start the
   turret round to Opto 1, 57, and on to 60), so a table turns the toy while its mech is +1 and
   closes the switches as it passes them (lptest `--axis` with the switches repeated along the
-  track; the ramp's two inputs carry a flag, 0x80, the others' do not: its meaning is not known,
-  and the board model ignores it); JAWS'
+  track). The house ramp is the other way round: the game wants its Up (49) / Down (50) OPEN at
+  the place (its position table asks for "open", and its inputs carry 0x80), so a table keeps both
+  closed while the ramp moves and opens the one it reaches; JAWS'
   mech 0 the shark fin's (node 9's motor channel 0, set up with Shark Position 1 (55) as A and Shark Position
   7 (61) as B: -1 toward 1, +1 toward 7) - about 10 s after power-on the game runs it to 7 and back to 4 (58),
   and with no position switch answering it gives up after 24 s; a motor LED (Deadpool's disco ball, 1; The Beatles' record, Motor A0 / A1 at 1 and 2;
@@ -923,8 +947,9 @@ libpinmame build expects.)
   as ELVIRA'S HOUSE OF HORRORS PRE (an LE or SLE record, harness `--model I0`/`I3`, changes nothing
   there). A fresh NVRAM opens Guided Setup about 20 s in (the 1001+ recipe: door open, Minus,
   Select). Cabinet: Foo Fighters' numbers, the Lockdown Button 100; coil 7 is the shaker motor.
-  What a table needs besides the switches, coils and lamps: the four motors above (mechs 0-3), the
-  trough's six balls, and the shooter lane's auto plunger (2).
+  What a table needs besides the switches, coils and lamps: the four motor toys above shown from mechs
+  0-3 (the library moves them and closes their switches), the trough's six balls, and the shooter lane's
+  auto plunger (2).
 - **The Mandalorian** (Premium/LE 1.45.0, `mando_145h`, 2026-11-26; no table here yet): one program
   for the Premium and the LE (folder `mando_le`, boot screen MANDO PRE/LE; the Pro's code is
   `mando_145`, below), numbered as
@@ -1016,7 +1041,7 @@ libpinmame build expects.)
   8, its EOS 23), the outlane up post (10) and the Overlord's magnet (17) and hit coil (19).
   Batman 66 (`bm66_114h`, 1.14.0: one program for every model; it calls itself BATMAN PRE) numbers
   its switches, drivers and lamps as the manual does, and the game's own device tables agree. The
-  crane and the turntable are mechs 0 and 1 (+1 toward Away, -1 toward Home); the Batmobile
+  crane and the turntable are mechs 0 and 1 (their places, Home 0 to Away 1000); the Batmobile
   spinner's encoder is 73/74; the flippers' EOS 11 and 12; the Action Button 79; the GI strings
   135-140; the magnet (20) a level (`SolModCallback`). The TV on the turntable is PinMAME's display
   1: Villain Vision, below.
@@ -1193,9 +1218,9 @@ libpinmame build expects.)
   flipper (9, EOS 24; 80-82), the shark's motor (13; Shark Up-Mag 68, Down-Mag 69, Shark Hit 70) and the
   3-bank's drop coil (17; its 36-38 are standups there). What a table has to do, from the harness
   (lptest, 2026-11-26): the Up Right Flipper Button (14) fires the Mid Right flipper (8) and the upper
-  playfield's (9) together; the Action Button (90) fires the Auto Plunger (2); the shark fin rides mech 0
-  (above), each Shark Position switch closed while the fin is at it (lptest `--axis`: 55 at 0, 56-60 evenly
-  between, 61 at 1, 3 s end to end); the shark rises and falls while Shark Motor Up/Down (13) is
+  playfield's (9) together; the Action Button (90) fires the Auto Plunger (2); the library moves the shark fin
+  (above) and closes Shark Position 1-7 (55-61) as it passes them, so a table shows it from mech 0 (0 at
+  Position 1, 1000 at 7) and closes none of them; the shark rises and falls while Shark Motor Up/Down (13) is
   on, and the game stops it on Down-Mag (69) at a game's start (`--bank 13:69:68:1500`); the 3-bank's optos
   36-38 are CLOSED while a target is down, and 3 Bank Drop (17) resets the bank 50 ms after the third goes
   down. The inlane up posts (15, 16; virtual switches 107, 108) and the Shark Fin target's coil (14, virtual
@@ -1276,7 +1301,8 @@ libpinmame build expects.)
   on a timetable (from when the machine runs), the LCD saved once a second, coils, lamps and sound
   reported. `SPIKE2_LOG=1` passes the subsystem's log on. `--lamp <n>` (repeatable) prints that lamp's
   level as it changes. `--axis <mech>:<ms>:<half>:<start>:<switch>@<place>,...` (repeatable) is a toy
-  a motor channel drives along a track, as a table would move it: the mech's sign is the drive (-1
+  a motor channel drives along a track, as a table would move it (for a toy the library moves, only with
+  `SPIKE2_TOYS=0`): the mech's sign is the drive (-1
   toward 0, +1 toward 1), it crosses the track in `ms`, and each switch is closed within `half` of its
   place (Batman 66's crane: `--axis "0:1500:0.02:0:59@0,58@0.2,57@0.4,56@0.6,55@0.8,54@1"`). `--cam
   <solenoid>:<ms>:<half>:<start>:<switch>@<place>,...` (repeatable) is a cam a coil turns one way round
@@ -1323,8 +1349,8 @@ libpinmame build expects.)
     SPIKE 2 (Select 1009 where the interlock is past 1000, as spike2.c numbers the CPU board, else 109);
     wpc.vbs's for the Chicago Gaming remakes, Cactus Canyon and FunHouse 2.0 (coins 1-4, START 13,
     Escape/Down/Up/Enter 5-8, coin door 22); cgc.vbs's for Pulp Fiction. A title also gets what its
-    table always gives its machine (TMNT LE's switches at rest, Batman 66's crane and turntable, the
-    coin door shut). A set it lacks takes `--coin --start --flippers <L>:<R>[:<UL>:<UR>] --launch
+    table always gives its machine (TMNT LE's switches at rest, the coin door shut; Batman 66's crane
+    and turntable only with `SPIKE2_TOYS=0`, as the library moves them otherwise). A set it lacks takes `--coin --start --flippers <L>:<R>[:<UL>:<UR>] --launch
     --door --service`. `--background` opens the window without the keyboard (a test beside other work),
     `--mute` without sound.
   - The machine runs a little under its 60 frames (56-59), so its sound comes short of 44.1 kHz: the

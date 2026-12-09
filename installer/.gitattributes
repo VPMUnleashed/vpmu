@@ -1,0 +1,3 @@
+# sh reads these: LF in every checkout, Windows ones too
+*.sh text eol=lf
+*.command text eol=lf

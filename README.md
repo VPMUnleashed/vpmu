@@ -17,7 +17,8 @@ made, approved or supported by them, nor by any pinball manufacturer.
 
 ## Download
 
-Each [release](https://github.com/VPMUnleashed/vpmu/releases) has a Windows x64 `.zip`, a Linux x64 `.tar.gz`, a
+Each [release](https://github.com/VPMUnleashed/vpmu/releases) has a Windows x64 setup (`-setup.exe`, see
+"Installing in Visual Pinball X") and `.zip`, a Linux x64 `.tar.gz`, a
 Linux ARM64 `.tar.gz` (`linux-aarch64`: a Raspberry Pi 5, or another board VPX standalone has an ARM64 build for)
 and macOS `.tar.gz`s (`macos-arm64` for Apple silicon, `macos-x64` for Intel), built by this repository's workflow
 (`.github/workflows/vpmu.yml`) from the release's own source, and
@@ -29,6 +30,8 @@ and macOS `.tar.gz`s (`macos-arm64` for Apple silicon, `macos-x64` for Intel), b
 | `scripts` | the system scripts, `spike2.vbs` and `cgc.vbs` |
 | `rom-builder` | the ROM Builder (see "Making a ROM set") |
 | `source/vpx-plugin` | the plugin's source (GPLv3+) |
+| `VPMU.exe` (Windows), `vpmu` (Linux), `VPMU.app` (macOS) | the VPMU app (below) |
+| `install.sh` (Linux, macOS), `Install VPMU.command`, `Uninstall VPMU.command` (macOS) | the installer (below) |
 | `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` | this file and the licences |
 
 The plugin folder:
@@ -169,6 +172,24 @@ A code version VPMU has no set for still gives a zip, named after the game's fol
 share a set: it is the makers' software.
 
 ## Installing in Visual Pinball X
+
+Start Visual Pinball X once and quit it first: VPX makes its settings folder on its first start. Then:
+
+- Windows: run `VPMU-<version>-windows-x64-setup.exe`. It finds VPX, shows where each file goes and turns VPMU on.
+  It is not signed, so Windows may say "Windows protected your PC": click "More info", then "Run anyway". To remove
+  VPMU: Settings > Apps > VPMU (a VPMU you had copied in by hand comes back).
+- Linux: unpack the package and run `sh install.sh` in its folder; `sh install.sh --uninstall` removes VPMU.
+- macOS: unpack the package and double-click `Install VPMU.command` (or run `sh install.sh` in Terminal). If macOS
+  says it cannot check the file, open System Settings > Privacy & Security and click "Open Anyway".
+
+The installers also install the VPMU app ("VPMU" in the Start menu or the applications menu; `VPMU.app` in your
+Applications folder on macOS). It shows the games VPMU runs and which of their ROM sets you have, adds one with the
+ROM Builder and watches one without VPX (Windows), checks the install with a fix for each problem it finds (Repair
+puts VPMU's files back as the installer left them), and checks for a newer release when asked. It changes nothing
+until you click a fix.
+
+The installers need no administrator rights and change only VPMU's own files and its two settings below
+(`installer/README.md` has the details). To install by hand instead:
 
 VPMU goes in your own VPX folder, not in VPX's program folder (VPX loads plugins and scripts from both). That way no
 administrator rights are needed, VPX's own PinMAME stays as VPX ships it, and a VPX update or reinstall leaves VPMU
@@ -375,6 +396,19 @@ cmake --build build --target vpmu_plugin
 `build/Release`: `plugin-vpmu.dylib` finds `libvpmu.dylib` beside itself (`@loader_path`), and the library loads
 ANGLE (`libEGL.dylib`, `libGLESv2.dylib`; not part of this repository) from beside itself. The workflow builds
 ANGLE with vcpkg's angle port and its `metal` feature.
+
+### The app
+
+The VPMU app (`src/vpmu-app`) is built on its own, with the same tools; it needs no dynarmic:
+
+```
+cmake -S src/vpmu-app -B build-app [-G Ninja -DCMAKE_BUILD_TYPE=Release]
+cmake --build build-app --config Release
+```
+
+It lands in `build-app/Release`: `VPMU.exe`, `vpmu` or `VPMU.app`. Configuring downloads SDL3 and the app's font,
+each checked by the SHA-512 its `CMakeLists.txt` pins; on Linux, SDL3 needs the X11, Wayland, EGL and OpenGL
+development packages that file lists (the workflow's "App" step installs them).
 
 ## Credits
 

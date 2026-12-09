@@ -103,7 +103,10 @@ cabinet cabinet_for(const std::string &set)
 	}
 	// what the title's table always does for its machine
 	if (title == "tmnt" && !pro) cab.extra = "--set 0:58:1 --set 0:15:0"; // LE: glider lock empty, 5 balls in the trough
-	if (title == "bm66") // the crane (mech 0, switches 54-59) and the turntable (mech 1, 63-66) move as its table moves them
+	// Batman 66's crane (mech 0, switches 54-59) and turntable (mech 1, 63-66): the library moves them and closes their
+	// switches; only with SPIKE2_TOYS=0 (the toys left to the table, the mech the drive) does the view move them
+	const char *toys = std::getenv("SPIKE2_TOYS");
+	if (title == "bm66" && toys && std::string(toys) == "0")
 		cab.extra = "--axis 0:1500:0.02:0:59@0,58@0.2,57@0.4,56@0.6,55@0.8,54@1"
 		            " --axis 1:7200:0.02:0:64@0,65@0.333,66@1,63@0,63@0.333,63@0.667,63@1";
 	return cab;

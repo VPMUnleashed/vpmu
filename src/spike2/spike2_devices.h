@@ -260,30 +260,47 @@ private:
 	bool hex_header_version(const std::string &file, uint8_t version[4]);
 	bool image_record_version(const std::string &family, uint32_t chip_family, uint8_t version[4]);
 
-	// Spike 2's pinnode motor channel (0x51 sets it up): it runs toward A (-1) or B (+1) until an
-	// input it watches is active - its target (0x55), or the end it runs toward (0x53 A, 0x54 B) - or
-	// its countdown runs out (also 0x58). Jurassic Park's T-Rex head: A Up, B Down. A channel with no
-	// ends (Black Knight: Sword of Rage's flail) turns: it runs until its target, a stop, a new set-up
-	// or run, or the countdown
+	// Spike 2's pinnode motor channel (0x51 sets it up), as pinnode 1.33.0 runs one (its own code in
+	// a bench, 2026-12-09): it runs toward A (-1) or B (+1) until an input it watches is active - the
+	// end it runs toward (0x53 A, 0x54 B), or its target (0x55, which no end stops) - or its countdown
+	// runs out; 0x58 runs for a time, through the ends. After an arrival it keeps driving for the
+	// set-up's settle 1, then waits out settle 2 with the drive off, "running" all the while. Jurassic
+	// Park's T-Rex head: A Up, B Down. A channel with no ends (Black Knight: Sword of Rage's flail)
+	// turns: it runs until its target, a stop, a new set-up or run, or the countdown
 	struct motor
 	{
 		bool logged = false;
 		int8_t input_a = -1, input_b = -1, until = -1;
+		// The inputs as the board takes them: bit 6 used, bit 7 active when the wire is high (a switch
+		// open: Elvira's house ramp is at Up or Down when that switch opens), bits 0-5 the input
+		uint8_t id_a = 0, id_b = 0, id_until = 0, id_watch = 0;
 		// The set-up's watch input (its fourth byte, 0x40 | input): each time it closes, the countdown
 		// starts over - Black Knight's flail spins with Flail Motor Opto 1 there and a countdown of
 		// 31250 / power ms, its stall time-out
 		int8_t watch = -1;
 		bool watch_was = false;
-		int8_t drive = 0;              // -1 toward A, +1 toward B, 0 stopped
+		int8_t drive = 0;              // -1 toward A, +1 toward B, 0 stopped (running: settling too)
 		uint8_t power = 0;             // the run's power byte (0-255)
 		uint64_t countdown_ns = 0;     // the run's countdown, 0: none (the game sends 0 for "no limit")
 		uint64_t run_end_ns = 0;       // when it runs out: UINT64_MAX with none
+		// What the run stops on: an end (0x53 / 0x54), a target (0x55; with none and flags bit 1, the
+		// end it runs toward, status 0x80), only its time (0x58), or a target or the end (0x5b)
+		enum class run_kind : uint8_t { end, go, timed, pattern } kind = run_kind::end;
+		bool stop_at_end = false;
+		// The set-up's settle times (ticks = ms, bytes 15-16 and 17-18: Batman 66's turntable 1250,
+		// 0; Elvira's diverter 500), and this run's: driving until settle1_end_ns, running until
+		// settle_end_ns
+		uint16_t settle1 = 0, settle2 = 0;
+		bool settling = false;
+		uint64_t settle1_end_ns = 0, settle_end_ns = 0;
 		// How the last run ended, which 0x52 reports until the next run starts: 0x08 at A, 0x10 at
-		// B, 0x20 at its target (0x55), 0x40 the board gave up (time up). Not where the inputs are:
-		// Jurassic Park reads 0x08 as "the head ended at Up" (0x1d1f08) - a level there failed every
-		// move away from Up. `arrive`: this run's bit at its target; the first status after a start
-		// says running even when the run has already ended
-		uint16_t result = 0, arrive = 0;
+		// B, 0x20 at its target (0x55), 0x40 the board gave up (time up), 0x80 at an end a 0x55 with
+		// no target stopped at, 0x800 a timed run's time up. Not where the inputs are: Jurassic Park
+		// reads 0x08 as "the head ended at Up" (0x1d1f08) - a level there failed every move away from
+		// Up. `arrive`: this run's bit at its target; the first status after a start says running even
+		// when the run has already ended. `figure`: the input it last stopped at, 0x52's first half -
+		// Elvira and Batman 66 take their toy's place from it
+		uint16_t result = 0, arrive = 0, figure = 0;
 		bool moving_owed = false;
 		// A channel with no ends whose drive lines' name has optos (Black Knight's FLAIL MOTOR A0 / A1
 		// and FLAIL MOTOR OPTO 1 / 2): a flag on the shaft turns past them. Its angle, in degrees, as
@@ -294,6 +311,7 @@ private:
 		uint64_t angle_ns = 0;
 		// A channel set up with an encoder (both of 0x51's encoder inputs named) the board runs on
 		// its own (encoder_command); none of the fields above apply to it
+		int toy = -1;                  // its toy in m_toys, which the library moves
 		bool encoder = false;
 		struct encoder_run
 		{
@@ -322,6 +340,34 @@ private:
 	// reset of the boards
 	struct mechanism { double x = -0.5, low = -30000.0, high = 30000.0, counts_per_s = 50.0; };
 	std::map<uint32_t, mechanism> m_mechanics; // (node << 8 | motor)
+	// A motor toy the library runs as its mechanism (toy_rules in spike2_devices.cpp): the switches
+	// along it, in order from its channel's A (a loop: in the order a +1 run passes them, each the
+	// same share of a turn apart), how long a run takes from end to end (a loop: once round), each
+	// switch's half window as a share of the track, and where it is, 0-1. It moves while its channel
+	// drives, and stands still while the board settles (a cam's or Geneva drive's dwell). A lock switch
+	// (Batman 66's turntable, 63) closes once it has stood at a place for lock_ns. A channel takes
+	// the toy whose switch its set-up names first; it keeps its place over a reset of the boards
+	struct toy
+	{
+		std::string name;
+		uint8_t node = 0;
+		uint32_t key = UINT32_MAX;     // its motor channel (node << 8 | channel), once one names it
+		bool loop = false, open_at_place = false;
+		uint64_t travel_ns = 1000000000ull;
+		double half = 0.03, x = 0.0;
+		std::vector<std::pair<uint8_t, double>> places; // input, place 0-1
+		int8_t lock = -1;
+		uint64_t lock_ns = 0;
+		uint64_t at_ns = 0;            // moved up to here
+		uint64_t rest_ns = 0;          // standing still since; UINT64_MAX while it moves
+	};
+	std::vector<toy> m_toys;
+	bool m_motors_busy = false;        // a toy's switches call back into the motors: once is enough
+	void toys_find();
+	void toy_attach(uint32_t key, motor &m, uint64_t now_ns);
+	void toy_run(uint8_t node, motor &m, toy &t, uint64_t now_ns);
+	void toy_switches(toy &t, uint64_t now_ns);
+	void motor_step(uint8_t node, motor &m, uint64_t now_ns);
 	void encoder_command(uint8_t node, uint32_t key, uint8_t cmd, const uint8_t *data, uint32_t n, uint64_t now_ns);
 	void encoders_run(uint64_t now_ns);
 	void encoder_tick(uint8_t node, motor::encoder_run &e, mechanism &k, uint64_t now_ns);
@@ -330,12 +376,20 @@ private:
 	uint8_t encoder_pins(uint8_t node, const motor::encoder_run &e) const;
 	void encoder_switches(uint8_t node, const motor::encoder_run &e, const mechanism &k, uint64_t now_ns);
 	void motor_find_optos(uint8_t node, motor &m, const uint8_t *lines, uint32_t count, uint64_t now_ns);
-	void motor_run(uint8_t node, motor &m, int8_t until, int8_t drive, uint8_t power, uint32_t ticks, uint16_t arrive, uint64_t now_ns);
+	void motor_run(uint8_t node, motor &m, motor::run_kind kind, uint8_t until, int8_t drive, uint8_t power, uint32_t ticks, bool stop_at_end,
+		uint64_t now_ns);
 	void motor_watch(uint8_t node, uint64_t now_ns);  // a channel stops on the input it watches
 	void motor_turn(uint8_t node, motor &m, uint64_t now_ns);
 	void motor_flags(uint64_t now_ns);
 	bool motor_opto_made(const motor &m, double angle, const motor::opto &o) const;
-	int8_t motor_drive(const motor &m, uint64_t now_ns) const { return m.drive && now_ns < m.run_end_ns ? m.drive : 0; }
+	// the drive as the mech shows it: on through settle 1, off in settle 2
+	int8_t motor_drive(const motor &m, uint64_t now_ns) const
+	{
+		if (m.settling) return now_ns < m.settle1_end_ns ? m.drive : 0;
+		return m.drive && now_ns < m.run_end_ns ? m.drive : 0;
+	}
+	bool motor_input_active(uint8_t node, uint8_t id) const { bool a = false; return encoder_input(node, id, a) && a; }
+	void motor_arrive(motor &m, uint16_t result, int8_t input, bool settle, uint64_t now_ns);
 	// Spike 2's stepper board, tmc5041node: three TMC5041 chips of two motors each, motors 0-5. The
 	// board turns the game's commands into the chip's ramps; one step of the protocol is a full step
 	// (256 of the chip's microsteps). Its motors here: Bond's score reels (an axis that turns, its

@@ -1,0 +1,440 @@
+// license:BSD-3-Clause
+
+// VPMU app: Windows
+#include "platform.h"
+
+#include <windows.h>
+#include <shlobj.h>
+#include <tlhelp32.h>
+#include <winhttp.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <iterator>
+#include <thread>
+
+namespace
+{
+
+std::wstring wide(std::string_view s)
+{
+   if (s.empty())
+      return {};
+   const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+   std::wstring w(n, L'\0');
+   MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+   return w;
+}
+
+std::string narrow(std::wstring_view w)
+{
+   if (w.empty())
+      return {};
+   const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+   std::string s(n, '\0');
+   WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+   return s;
+}
+
+std::string last_error_text(DWORD code)
+{
+   wchar_t* buf = nullptr;
+   FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0,
+      reinterpret_cast<wchar_t*>(&buf), 0, nullptr);
+   std::string s = buf ? trim(narrow(buf)) : std::string();
+   if (buf)
+      LocalFree(buf);
+   return s + " (" + std::to_string(code) + ")";
+}
+
+fs::path known_folder(REFKNOWNFOLDERID id)
+{
+   PWSTR p = nullptr;
+   fs::path out;
+   if (SHGetKnownFolderPath(id, 0, nullptr, &p) == S_OK)
+      out = p;
+   CoTaskMemFree(p);
+   return out;
+}
+
+// One argument as the C runtime splits a command line (CommandLineToArgvW's rules)
+std::wstring quote_arg(const std::wstring& a)
+{
+   if (!a.empty() && a.find_first_of(L" \t\"") == std::wstring::npos)
+      return a;
+   std::wstring q = L"\"";
+   size_t backslashes = 0;
+   for (const wchar_t c : a)
+   {
+      if (c == L'\\')
+      {
+         backslashes++;
+         continue;
+      }
+      q.append(c == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
+      backslashes = 0;
+      q += c;
+   }
+   q.append(backslashes * 2, L'\\');
+   return q + L"\"";
+}
+
+HANDLE app_mutex = nullptr;
+
+} // namespace
+
+namespace plat
+{
+
+const char* os_name() { return "Windows"; }
+
+std::string os_description()
+{
+   // the real version (GetVersionEx answers with the manifest's): RtlGetVersion
+   using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+   OSVERSIONINFOW v { sizeof(v) };
+   if (const auto f = reinterpret_cast<RtlGetVersionFn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"))))
+      f(&v);
+   // Windows 11 still says 10.0: its builds start at 22000
+   const bool eleven = v.dwMajorVersion == 10 && v.dwBuildNumber >= 22000;
+   std::string s = std::string(eleven ? "Windows 11 (" : "Windows (") + std::to_string(v.dwMajorVersion) + "." + std::to_string(v.dwMinorVersion) + "."
+      + std::to_string(v.dwBuildNumber) + ")";
+   const std::string edition = reg_string('M', "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "EditionID");
+   if (!edition.empty())
+      s += " " + edition;
+   return s + " " + cpu();
+}
+
+std::string cpu()
+{
+   USHORT process = 0, native = 0;
+   using IsWow64Process2Fn = BOOL(WINAPI*)(HANDLE, USHORT*, USHORT*);
+   if (const auto f = reinterpret_cast<IsWow64Process2Fn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "IsWow64Process2"))))
+      if (f(GetCurrentProcess(), &process, &native) && native == IMAGE_FILE_MACHINE_ARM64)
+         return "ARM64 (x64 emulated)";
+   return "x64";
+}
+
+fs::path exe_path()
+{
+   std::wstring buf(MAX_PATH, L'\0');
+   for (;;)
+   {
+      const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+      if (n < buf.size())
+      {
+         buf.resize(n);
+         return buf;
+      }
+      buf.resize(buf.size() * 2);
+   }
+}
+
+fs::path home() { return known_folder(FOLDERID_Profile); }
+fs::path roaming() { return known_folder(FOLDERID_RoamingAppData); }
+fs::path local_appdata() { return known_folder(FOLDERID_LocalAppData); }
+
+std::string user_name()
+{
+   wchar_t buf[256];
+   DWORD n = 256;
+   return GetUserNameW(buf, &n) ? narrow(buf) : env("USERNAME");
+}
+
+std::string env(const char* name)
+{
+   const std::wstring w = wide(name);
+   const DWORD n = GetEnvironmentVariableW(w.c_str(), nullptr, 0);
+   if (n == 0)
+      return {};
+   std::wstring v(n, L'\0');
+   const DWORD got = GetEnvironmentVariableW(w.c_str(), v.data(), n);
+   v.resize(got);
+   return narrow(v);
+}
+
+fs::path temp_dir()
+{
+   std::error_code ec;
+   return fs::temp_directory_path(ec);
+}
+
+std::string reg_string(char root, const std::string& key, const std::string& value, int view)
+{
+   const HKEY r = root == 'M' ? HKEY_LOCAL_MACHINE : root == 'C' ? HKEY_CLASSES_ROOT : HKEY_CURRENT_USER;
+   DWORD flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+   if (view == 64)
+      flags |= RRF_SUBKEY_WOW6464KEY;
+   else if (view == 32)
+      flags |= RRF_SUBKEY_WOW6432KEY;
+   const std::wstring k = wide(key), v = wide(value);
+   DWORD size = 0;
+   if (RegGetValueW(r, k.c_str(), value.empty() ? nullptr : v.c_str(), flags, nullptr, nullptr, &size) != ERROR_SUCCESS || size == 0)
+      return {};
+   std::wstring buf(size / sizeof(wchar_t) + 1, L'\0');
+   size = static_cast<DWORD>(buf.size() * sizeof(wchar_t));
+   if (RegGetValueW(r, k.c_str(), value.empty() ? nullptr : v.c_str(), flags, nullptr, buf.data(), &size) != ERROR_SUCCESS)
+      return {};
+   buf.resize(wcsnlen(buf.c_str(), buf.size()));
+   return narrow(buf);
+}
+
+bool file_version(const fs::path& exe, int v[4])
+{
+   DWORD handle = 0;
+   const DWORD size = GetFileVersionInfoSizeW(exe.c_str(), &handle);
+   if (size == 0)
+      return false;
+   std::vector<char> data(size);
+   if (!GetFileVersionInfoW(exe.c_str(), 0, size, data.data()))
+      return false;
+   VS_FIXEDFILEINFO* info = nullptr;
+   UINT len = 0;
+   if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &len) || !info)
+      return false;
+   v[0] = HIWORD(info->dwFileVersionMS);
+   v[1] = LOWORD(info->dwFileVersionMS);
+   v[2] = HIWORD(info->dwFileVersionLS);
+   v[3] = LOWORD(info->dwFileVersionLS);
+   return true;
+}
+
+std::vector<std::string> running_vpx()
+{
+   std::vector<std::string> out;
+   const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+   if (snap == INVALID_HANDLE_VALUE)
+      return out;
+   PROCESSENTRY32W e { sizeof(e) };
+   for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e))
+   {
+      const std::string name = narrow(e.szExeFile);
+      if (!starts_with_i(name, "VPinballX"))
+         continue;
+      std::string what = name;
+      if (const HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID))
+      {
+         wchar_t buf[MAX_PATH * 2];
+         DWORD n = static_cast<DWORD>(std::size(buf));
+         if (QueryFullProcessImageNameW(p, 0, buf, &n))
+            what = narrow(std::wstring_view(buf, n));
+         CloseHandle(p);
+      }
+      out.push_back(what);
+   }
+   CloseHandle(snap);
+   return out;
+}
+
+bool spawn(const std::vector<std::string>& argv, bool wait, int* exit_code, std::string& error, const fs::path& log, bool hidden)
+{
+   if (argv.empty())
+      return false;
+   std::wstring cmd;
+   for (const std::string& a : argv)
+      cmd += (cmd.empty() ? L"" : L" ") + quote_arg(wide(a));
+   STARTUPINFOW si { sizeof(si) };
+   PROCESS_INFORMATION pi {};
+   HANDLE out = INVALID_HANDLE_VALUE;
+   if (!log.empty())
+   {
+      SECURITY_ATTRIBUTES sa { sizeof(sa), nullptr, TRUE };
+      std::error_code ec;
+      fs::create_directories(log.parent_path(), ec);
+      out = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (out != INVALID_HANDLE_VALUE)
+      {
+         si.dwFlags |= STARTF_USESTDHANDLES;
+         si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+         si.hStdOutput = out;
+         si.hStdError = out;
+      }
+   }
+   const fs::path program = path_u8(argv[0]);
+   const fs::path dir = program.parent_path();
+   const BOOL ok = CreateProcessW(program.c_str(), cmd.data(), nullptr, nullptr, out != INVALID_HANDLE_VALUE, (hidden ? CREATE_NO_WINDOW : 0) | CREATE_UNICODE_ENVIRONMENT,
+      nullptr, dir.empty() ? nullptr : dir.c_str(), &si, &pi);
+   if (out != INVALID_HANDLE_VALUE)
+      CloseHandle(out);
+   if (!ok)
+   {
+      error = last_error_text(GetLastError());
+      return false;
+   }
+   CloseHandle(pi.hThread);
+   if (wait)
+   {
+      WaitForSingleObject(pi.hProcess, INFINITE);
+      DWORD code = 0;
+      GetExitCodeProcess(pi.hProcess, &code);
+      if (exit_code)
+         *exit_code = static_cast<int>(code);
+   }
+   CloseHandle(pi.hProcess);
+   return true;
+}
+
+void* lib_open(const fs::path& file, std::string& error)
+{
+   // the library's folder is searched for what it loads (ANGLE's DLLs beside it), as when VPX loads it
+   HMODULE h = LoadLibraryExW(file.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+   if (!h)
+   {
+      const DWORD code = GetLastError();
+      error = last_error_text(code);
+      if (code == ERROR_MOD_NOT_FOUND)
+         error += ": a DLL it needs is missing (the Microsoft Visual C++ runtime, x64?)";
+   }
+   return h;
+}
+
+void* lib_sym(void* lib, const char* name)
+{
+   return lib ? reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(lib), name)) : nullptr;
+}
+
+void lib_close(void* lib)
+{
+   if (lib)
+      FreeLibrary(static_cast<HMODULE>(lib));
+}
+
+bool http_available() { return true; }
+
+bool http_get(const std::string& url, const std::string& user_agent, std::string& body, int& status, std::string& error)
+{
+   status = 0;
+   body.clear();
+   std::wstring u = wide(url);
+   URL_COMPONENTS c { sizeof(c) };
+   wchar_t host[256] {}, path[2048] {};
+   c.lpszHostName = host;
+   c.dwHostNameLength = static_cast<DWORD>(std::size(host));
+   c.lpszUrlPath = path;
+   c.dwUrlPathLength = static_cast<DWORD>(std::size(path));
+   if (!WinHttpCrackUrl(u.c_str(), 0, 0, &c))
+   {
+      error = "not a URL";
+      return false;
+   }
+   const HINTERNET session = WinHttpOpen(wide(user_agent).c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+   if (!session)
+   {
+      error = last_error_text(GetLastError());
+      return false;
+   }
+   WinHttpSetTimeouts(session, 10000, 10000, 15000, 15000);
+   bool ok = false;
+   if (const HINTERNET connect = WinHttpConnect(session, host, c.nPort, 0))
+   {
+      if (const HINTERNET req = WinHttpOpenRequest(connect, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+             c.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0))
+      {
+         // no cookies, no credentials: the User-Agent and Accept headers are all that goes with it
+         DWORD opt = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+         WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &opt, sizeof(opt));
+         const wchar_t* headers = L"Accept: application/vnd.github+json\r\n";
+         if (WinHttpSendRequest(req, headers, static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(req, nullptr))
+         {
+            DWORD code = 0, size = sizeof(code);
+            WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
+            status = static_cast<int>(code);
+            ok = true;
+            for (;;)
+            {
+               DWORD avail = 0;
+               if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0)
+                  break;
+               std::string chunk(avail, '\0');
+               DWORD got = 0;
+               if (!WinHttpReadData(req, chunk.data(), avail, &got) || got == 0)
+                  break;
+               body.append(chunk.data(), got);
+               if (body.size() > (4 << 20))
+                  break;
+            }
+         }
+         else
+            error = last_error_text(GetLastError());
+         WinHttpCloseHandle(req);
+      }
+      else
+         error = last_error_text(GetLastError());
+      WinHttpCloseHandle(connect);
+   }
+   else
+      error = last_error_text(GetLastError());
+   WinHttpCloseHandle(session);
+   return ok;
+}
+
+bool h264_decoder(std::string& what)
+{
+   const char* const n_edition = "an \"N\" edition of Windows needs Microsoft's Media Feature Pack (Settings > Apps > Optional features)";
+   HMODULE mf = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+   if (!mf)
+   {
+      what = std::string("Windows has no Media Foundation (mfplat.dll): ") + n_edition;
+      return false;
+   }
+   FreeLibrary(mf);
+   // Media Foundation's H.264 decoder (msmpeg2vdec.dll), made the way the library makes it; on a thread of its own,
+   // as COM is set up per thread
+   bool ok = false;
+   HRESULT made = E_FAIL;
+   std::thread([&] {
+      const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+      static const CLSID decoder = { 0x62CE7E72, 0x4C71, 0x4D20, { 0xB1, 0x5D, 0x45, 0x28, 0x31, 0xA8, 0x7D, 0x9D } };
+      IUnknown* t = nullptr;
+      made = CoCreateInstance(decoder, nullptr, CLSCTX_INPROC_SERVER, IID_IUnknown, reinterpret_cast<void**>(&t));
+      if (SUCCEEDED(made) && t)
+      {
+         ok = true;
+         t->Release();
+      }
+      if (SUCCEEDED(init))
+         CoUninitialize();
+   }).join();
+   if (ok)
+      what = "Windows' Media Foundation H.264 decoder";
+   else
+   {
+      char hex[16];
+      std::snprintf(hex, sizeof(hex), "0x%08lX", static_cast<unsigned long>(made));
+      what = std::string("Windows has no H.264 decoder (") + hex + "): " + n_edition;
+   }
+   return ok;
+}
+
+bool so_loads(const char*, std::string&) { return true; }
+bool quarantined(const fs::path&) { return false; }
+bool unquarantine(const fs::path&, std::string&) { return true; }
+
+void attach_console()
+{
+   const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+   if (out != nullptr && out != INVALID_HANDLE_VALUE)
+      return; // redirected to a file or a pipe: printf goes there already
+   if (AttachConsole(ATTACH_PARENT_PROCESS))
+   {
+      FILE* f = nullptr;
+      freopen_s(&f, "CONOUT$", "w", stdout);
+      freopen_s(&f, "CONOUT$", "w", stderr);
+      SetConsoleOutputCP(CP_UTF8);
+   }
+}
+
+void hold_app_mutex()
+{
+   if (!app_mutex)
+      app_mutex = CreateMutexW(nullptr, FALSE, L"VPMUnleashed.VPMU.App");
+}
+
+void release_app_mutex()
+{
+   if (app_mutex)
+      CloseHandle(app_mutex);
+   app_mutex = nullptr;
+}
+
+} // namespace plat

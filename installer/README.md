@@ -1,0 +1,117 @@
+# VPMU's installers
+
+VPMU is a few files in the right folders plus one setting, but people expect an installer. These do the same steps as
+README.md's "Installing in Visual Pinball X", checked, and can undo them:
+
+| | Windows | Linux, macOS |
+|---|---|---|
+| what | `VPMU-<version>-windows-x64-setup.exe` (Inno Setup 6, `windows/VPMU.iss`) | `install.sh` in the package (`unix/install.sh`); on macOS also `Install VPMU.command` and `Uninstall VPMU.command` to double-click |
+| install | run the setup | `sh install.sh` in the unpacked package |
+| uninstall | Settings > Apps > VPMU, or the Start menu | `sh install.sh --uninstall` (a copy is kept in `<VPX user folder>/vpmu-setup`) |
+| rights | the user's own: no administrator | the user's own: no `sudo` |
+
+## What they do
+
+1. Find Visual Pinball X: its user folder (`%APPDATA%\VPinballX\<version>`, `~/.local/share/VPinballX/<version>`,
+   `~/Library/Application Support/VPinballX/<version>`: the newest 10.8 or later that has a `VPinballX.ini`) and its
+   program folder. On Windows the program folder comes from the last install, the `.vpx` file association, Visual
+   PinMAME's registration, or the usual folders, the newest VPX of them; the setup's own page shows it and can change
+   it. On Linux and macOS it is looked for on `PATH`, in the home folder, `/opt` and `/Applications`, or given
+   with `--vpx-app`.
+2. Put `plugins/vpmu` and the system scripts where VPX loads them. VPX loads the first plugin with id `VPMU` it finds,
+   in its program folder first, and takes a system script from its program folder (root, `user`, `scripts`,
+   `tables`) before the user folder (root, `user`, `scripts`). So a VPMU or a `spike2.vbs`/`cgc.vbs` that is already
+   in one of those places is updated where it is (any letter case); otherwise they go in the user folder's
+   `plugins/vpmu` and `scripts`.
+3. Turn the plugin on: in `VPinballX.ini`, `[Plugin.VPMU]` `Enable = 1`, and `PinMAMEPath` as VPX's PinMAME has it
+   when VPMU has none. Nothing else in the file changes: its bytes, line ends and text encoding stay as they were. A
+   copy, `VPinballX.ini.before-vpmu-<date>-<time>`, is kept first, when something changes.
+4. Keep what was there: the first install copies a VPMU and system scripts already in place (installed by hand)
+   to `<backup>/before-setup`, and uninstalling puts them back exactly. Later installs are upgrades of the setup's
+   own files and keep nothing.
+
+They never:
+
+- make VPX's user folder. VPX makes it on its first start and brings an older version's settings into it; before that
+  the installers stop and say "start Visual Pinball X once, then run this again".
+- run while VPX is running (it would write its ini back over the change).
+- touch VPX's own `plugins/pinmame`, a `memmaps` folder or any other file of the user's in `plugins/vpmu`, or files
+  outside the VPX folders and their own (Windows: `{autopf}\VPMU`, the per-user Programs folder, with the app, the
+  ROM Builder, the plugin's source, README and licences, and its Start menu entries; Linux: `vpmu.desktop` in
+  `~/.local/share/applications`; macOS: `~/Applications/VPMU.app`). Another program's `vpmu.desktop` or `VPMU.app`
+  is left as it is, and the app is then not added there.
+- take a package for another machine: Linux x64 and ARM64 share the library's name, so the Linux and macOS installer
+  reads the library's header (ELF machine, Mach-O CPU type).
+
+Uninstalling removes what the setup put there and leaves `VPinballX.ini` as it is: VPX skips a plugin it does not
+find. The ini copies stay.
+
+## The VPMU app
+
+Both install the VPMU app (`src/vpmu-app`) and leave what it checks VPMU's files by and repairs them from:
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| the app | `{app}\VPMU.exe`, Start menu "VPMU", "Open VPMU" on the last page | `<user>/vpmu-setup/vpmu`, and `vpmu.desktop` (applications menu) | `~/Applications/VPMU.app` (download mark removed) |
+| hash list | `{app}\vpmu-files.sha256` | `<user>/vpmu-setup/files.sha256` | the same |
+| kept for repairs | the setup itself: `{app}\setup\VPMU-setup.exe` | the package's `plugins/vpmu`, `scripts` and `install.sh`: `<user>/vpmu-setup/package` | the same |
+
+The hash list is `sha256sum`'s format, one line per installed file: `<sha256>  plugins/vpmu/<file>` and
+`scripts/spike2.vbs`, `scripts/cgc.vbs` (the state file says where each went). The app's Repair runs the kept copy:
+Windows `VPMU-setup.exe /SILENT /NORESTART /REOPEN=1 /VPXUSER=... /VPXAPP=...` (the app lets go of its mutex and
+quits: the setup replaces it, then opens it again), Linux and macOS `sh <kept>/install.sh --yes --vpx-user ...
+[--vpx-app ...]` (the app closes the library first; install.sh renames new copies onto the files, so a program or
+library in use keeps its old copy). A repair from the kept copy does not copy it onto itself, and leaves the app as
+it is (the kept package has none). `installed.txt` also names `vpx=` (VPX's program folder), `app=` and `desktop=`.
+
+## Windows details
+
+- Command line, besides Inno Setup's own (`/SILENT`, `/VERYSILENT`, `/DIR=`, `/LOG=`, ...): `/VPXAPP=<folder>`, VPX's
+  program folder, and `/VPXUSER=<folder>`, its user folder (given alone: no program folder is looked for);
+  `/REOPEN=1` opens the app when done (the app's repairs).
+- `AppMutex=VPMUnleashed.VPMU.App`: the app holds it while its window is open, so the setup and the uninstaller ask
+  for the app to be closed first.
+- The setup is not signed (owner, 2026-12-08). SmartScreen says "Windows protected your PC" for a while after each
+  release: "More info", then "Run anyway". The packages' `SHA256SUMS.txt` lists the setup.
+- VPX 10.8.1 or newer, 64-bit (`VPinballX_BGFX64.exe`, `VPinballX_GL64.exe`, `VPinballX64.exe`); older or 32-bit
+  VPX is refused. A VPX program folder the user cannot write (`Program Files`) is fine unless a VPMU or a system
+  script is already there; then the setup says so.
+
+## Building
+
+Windows: Inno Setup 6.7 or newer (the `windows-2025-vs2026` runner has it), from an unpacked Windows package with
+`VPMU.exe` in its top folder (the setup refuses to build without it; its hash list is made when it is built):
+
+    iscc /DSrc=<package folder> [/DAppVersion=1.2.3] [/DOutputDir=<folder>] [/DOutputName=<name>] VPMU.iss
+
+`AppVersion` defaults to `plugin.cfg`'s version, `OutputName` to `VPMU-v<AppVersion>-windows-x64-setup`.
+
+Linux and macOS: copy `unix/install.sh` into the package's top folder (and the two `.command` files into the macOS
+packages), executable. The app goes in the same top folder: `vpmu` (Linux), `VPMU.app` (macOS); a package without
+it installs the rest, as before.
+
+## Testing
+
+Both suites build scratch VPX folders of their own and never look at the PC's own VPX or settings.
+
+    pwsh -File windows/Test-Setup.ps1 -Setup <new setup.exe> -OldSetup <older setup.exe> -Package <new package> `
+         -OldPackage <older package> -VpxExe <any 64-bit VPinballX*.exe> -Work <empty folder>
+    sh unix/test-install.sh <new linux-x64 package> <older linux-x64 package> <new macos-arm64 package> <empty folder> [<built vpmu>]
+
+Cases: a fresh install; over an older VPMU installed by hand in the user folder (with the user's `memmaps`) and in
+VPX's program folder (`Spike2.vbs` in another letter case); a setup upgrade (and on Windows a repair); uninstall
+after each, with everything that was there before back byte for byte; `VPinballX.ini` compared byte for byte (UTF-8
+with non-ASCII text, CRLF and LF); and the refusals: VPX never started, VPX running, a package for another machine,
+a 32-bit or older VPX, an ini beside VPX (its older layout). The app: installed, its hash list and kept copy as the
+package has them; its `--report` finds the files as installed, a damaged or missing one, and its `--fix repair`
+puts it back from the kept copy; its `--fix enable` makes the same `VPinballX.ini` bytes as the installer in each
+ini case; the setup refuses while the app is open (Windows); an update while the app runs, and another program's
+`vpmu.desktop` (Linux). `Test-Setup.ps1` adds and removes a VPMU entry in Settings > Apps while it runs.
+`test-install.sh` runs the macOS paths on Linux (`VPMU_TEST_OS=macos`); without a built `vpmu` it installs a
+stand-in and skips the app's own checks.
+
+2026-12-08, v1.2.2 over v1.2.1: Windows 11, 92 checks; Linux (WSL Debian 13 and Ubuntu 24.04), 57 checks each with
+dash + mawk, bash `--posix` + BusyBox awk, dash + gawk. 2026-12-09, with the app (a 1.2.2 package with the app
+added): Windows 11, 123 checks; Linux (WSL Ubuntu 24.04, the built `vpmu`), 92 checks each with the same three.
+Not yet run: a real VPX loading the installed plugin, and macOS's own `sh` and `awk` (the Mac app is built only by
+CI).

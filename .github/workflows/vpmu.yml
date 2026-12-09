@@ -13,6 +13,14 @@
 # The Windows package also carries ANGLE (libEGL.dll, libGLESv2.dll: OpenGL ES on Direct3D 11, which draws the SPIKE 2
 # games' screens; VPX does not ship it), built from its sources with vcpkg's angle port at the vcpkg commit below and
 # cached by it, with its licences in ANGLE-NOTICES.txt; and vpmu_view.exe, which runs a game without VPX.
+#
+# The installers (installer/README.md): Windows gets a setup of its own beside the .zip, VPMU-...-setup.exe, made by
+# Inno Setup (on the Windows runner) from the unpacked package; the Linux and macOS packages carry install.sh, and
+# the macOS ones also "Install VPMU.command" and "Uninstall VPMU.command" to double-click.
+#
+# Every package carries the VPMU app in its top folder (src/vpmu-app: Dear ImGui on SDL3, built on its own): VPMU.exe,
+# vpmu (Linux) or VPMU.app (macOS), which the installers install. SDL3 and the app's font are downloaded when it is
+# configured, each checked by the SHA-512 src/vpmu-app/CMakeLists.txt pins.
 
 name: VPMU
 
@@ -172,6 +180,50 @@ jobs:
           cmake -S _deps/vpmu_view -B build-view -G "Visual Studio 18 2026" -A x64 -DSRC="$(cygpath -m "$PWD/src/spike2")"
           cmake --build build-view --config Release -- -m
 
+      - name: App (VPMU.exe, vpmu; src/vpmu-app)
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmake -S src/vpmu-app -B build-app -G "Visual Studio 18 2026" -A x64
+            cmake --build build-app --config Release -- -m
+            build-app/Release/VPMU.exe --version
+            exit
+          fi
+          # the X11, Wayland, EGL and OpenGL headers SDL3 builds its video drivers with (src/vpmu-app/CMakeLists.txt);
+          # SDL3 opens those libraries at run time, the app links none of them
+          dev="libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev
+               libxkbcommon-dev libwayland-dev libdecor-0-dev libdbus-1-dev libegl-dev libgl-dev"
+          if [ "${{ matrix.arch }}" = aarch64 ]; then
+            # their arm64 side, from Ubuntu's ports archive (the runner's mirror has amd64 only), as multiarch puts
+            # them (/usr/lib/aarch64-linux-gnu, /usr/include): the toolchain finds them there, with no find root
+            s=/etc/apt/sources.list.d/ubuntu.sources
+            if [ -f "$s" ]; then sudo sed -i -E '/^Architectures:/d; s/^Types: .*$/&\nArchitectures: amd64/' "$s"; fi
+            if [ -f /etc/apt/sources.list ]; then sudo sed -i -E 's/^deb (https?:)/deb [arch=amd64] \1/' /etc/apt/sources.list; fi
+            printf '%s\n' 'Types: deb' 'URIs: http://ports.ubuntu.com/ubuntu-ports/' \
+              'Suites: noble noble-updates noble-security' 'Components: main universe restricted multiverse' \
+              'Architectures: arm64' 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' |
+              sudo tee /etc/apt/sources.list.d/ubuntu-ports-arm64.sources >/dev/null
+            sudo dpkg --add-architecture arm64
+            sudo apt-get update -q
+            sudo apt-get install -y -q $(printf '%s:arm64 ' $dev)
+            tc="$RUNNER_TEMP/aarch64-app.cmake"
+            printf '%s\n' 'set(CMAKE_SYSTEM_NAME Linux)' 'set(CMAKE_SYSTEM_PROCESSOR aarch64)' \
+              'set(CMAKE_C_COMPILER aarch64-linux-gnu-gcc-14)' 'set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++-14)' \
+              'set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)' > "$tc"
+            PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
+              cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release
+            cmake --build build-app
+            file build-app/Release/vpmu
+          else
+            sudo apt-get update -q && sudo apt-get install -y -q $dev
+            CC=gcc-14 CXX=g++-14 cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake --build build-app
+            build-app/Release/vpmu --version
+          fi
+          cfg="$(find build-app/_deps/sdl3-build -name SDL_build_config.h | head -n 1)"
+          for d in X11 WAYLAND; do
+            grep -q "define SDL_VIDEO_DRIVER_$d 1" "$cfg" || { echo "SDL3 was configured without its $d video driver"; exit 1; }
+          done
+
       - name: Package
         env:
           NAME: ${{ steps.name.outputs.name }}
@@ -188,6 +240,8 @@ jobs:
           cp rom-builder/* "$pkg/rom-builder/"
           cp -r src/vpx-plugin "$pkg/source/vpx-plugin"
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "$pkg/"
+          if [ "$RUNNER_OS" = Windows ]; then cp build-app/Release/VPMU.exe "$pkg/"; else cp build-app/Release/vpmu "$pkg/" && chmod +x "$pkg/vpmu"; fi
+          if [ "$RUNNER_OS" != Windows ]; then cp installer/unix/install.sh "$pkg/" && chmod +x "$pkg/install.sh"; fi
           cd _pkg
           if [ "$RUNNER_OS" = Windows ]; then
             7z a -tzip -bso0 "$NAME.zip" "$NAME"
@@ -201,6 +255,24 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           path: ${{ env.archive }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Setup (Inno Setup, from the unpacked package; its version is plugin.cfg's)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          NAME: ${{ steps.name.outputs.name }}
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DSrc=$PWD\_pkg\$env:NAME" "/DOutputDir=$PWD\_pkg" `
+            "/DOutputName=$env:NAME-setup" installer\windows\VPMU.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Item "_pkg\$env:NAME-setup.exe" | Format-List Name, Length
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          path: _pkg/${{ steps.name.outputs.name }}-setup.exe
           archive: false
           if-no-files-found: error
 
@@ -323,6 +395,21 @@ jobs:
       - name: Build
         run: cmake --build build --target vpmu_plugin
 
+      - name: App (VPMU.app; src/vpmu-app)
+        run: |
+          cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx }} -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET"
+          cmake --build build-app
+          # signed ad hoc as one bundle (the linker signs the program alone; Apple silicon runs signed code only)
+          codesign --force --deep -s - build-app/Release/VPMU.app
+          codesign --verify --deep --strict build-app/Release/VPMU.app
+          grep -q io.github.vpmunleashed.vpmu build-app/Release/VPMU.app/Contents/Info.plist
+          if [ "${{ matrix.osx }}" = x86_64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "no Rosetta on this runner: --version is skipped"
+          else
+            build-app/Release/VPMU.app/Contents/MacOS/VPMU --version
+          fi
+
       - name: Package
         env:
           NAME: ${{ steps.name.outputs.name }}
@@ -335,6 +422,9 @@ jobs:
           cp rom-builder/* "$pkg/rom-builder/"
           cp -r src/vpx-plugin "$pkg/source/vpx-plugin"
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "$pkg/"
+          cp -R build-app/Release/VPMU.app "$pkg/"
+          cp installer/unix/install.sh "installer/unix/Install VPMU.command" "installer/unix/Uninstall VPMU.command" "$pkg/"
+          chmod +x "$pkg/install.sh" "$pkg/"*.command
           otool -L "$pkg/plugins/vpmu/"*.dylib
           cd _pkg
           tar -czf "$NAME.tar.gz" "$NAME"
@@ -391,11 +481,11 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           mkdir dist
-          find dl -type f \( -name 'VPMU-*.zip' -o -name 'VPMU-*.tar.gz' \) -exec mv {} dist/ \;
+          find dl -type f \( -name 'VPMU-*.zip' -o -name 'VPMU-*.tar.gz' -o -name 'VPMU-*-setup.exe' \) -exec mv {} dist/ \;
           cd dist
           ls -l
-          want=3; [ "$GITHUB_REPOSITORY" = VPMUnleashed/vpmu ] && want=5
+          want=4; [ "$GITHUB_REPOSITORY" = VPMUnleashed/vpmu ] && want=6
           [ "$(ls | wc -l)" = "$want" ] || {
-            echo "expected $want packages: Windows, Linux x64, Linux ARM64 (and macOS arm64 and x64 on VPMUnleashed/vpmu)"; exit 1; }
+            echo "expected $want files: Windows (.zip and setup), Linux x64, Linux ARM64 (and macOS arm64 and x64 on VPMUnleashed/vpmu)"; exit 1; }
           sha256sum VPMU-* > SHA256SUMS.txt
           gh release upload "$TAG" VPMU-* SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"

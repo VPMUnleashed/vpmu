@@ -498,6 +498,7 @@ void spike2_devices::load_device_table()
 			m_interlock_position = s.position;
 		}
 	for (const auto &s : m_switches) if (upper(s.name) == "TOPPER CLOSED") set_switch(s.node, s.position, true, 0);
+	toys_find();
 	std::string closed;
 	for (const auto &s : m_switches) if (switch_closed(s.node, s.position)) closed += " " + s.name + ",";
 	log("devices: " + std::to_string(m_coils.size()) + " coils, " + std::to_string(m_leds.size()) + " LED channels, " +
@@ -1266,12 +1267,18 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 		motor &m = m_motors[(uint32_t(node) << 8) | frame[3]];
 		m.encoder = false;
 		motor_watch(node, now_ns);
-		m.input_a = (data[1] & 0x40) ? int8_t(data[1] & 0x3f) : int8_t(-1);
-		m.input_b = (data[2] & 0x40) ? int8_t(data[2] & 0x3f) : int8_t(-1);
-		m.watch = n >= 4 && (data[3] & 0x40) ? int8_t(data[3] & 0x3f) : int8_t(-1);
-		m.watch_was = m.watch >= 0 && switch_closed(node, uint8_t(m.watch));
+		m.id_a = (data[1] & 0x40) ? data[1] : 0;
+		m.id_b = (data[2] & 0x40) ? data[2] : 0;
+		m.id_watch = n >= 4 && (data[3] & 0x40) ? data[3] : 0;
+		m.input_a = m.id_a ? int8_t(m.id_a & 0x3f) : int8_t(-1);
+		m.input_b = m.id_b ? int8_t(m.id_b & 0x3f) : int8_t(-1);
+		m.watch = m.id_watch ? int8_t(m.id_watch & 0x3f) : int8_t(-1);
+		m.watch_was = motor_input_active(node, m.id_watch);
+		m.settle1 = n >= 17 ? uint16_t(data[15] | (data[16] << 8)) : 0;
+		m.settle2 = n >= 19 ? uint16_t(data[17] | (data[18] << 8)) : 0;
 		if (cmd == 0x51) {
 			m.drive = 0;
+			m.settling = false;
 			m.result = 0;
 			m.moving_owed = false;
 		}
@@ -1284,6 +1291,7 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 				" (set up with " + bytes_hex(data, n, 32) + ")");
 		}
 		m.logged = true;
+		toy_attach((uint32_t(node) << 8) | frame[3], m, now_ns);
 		return;
 	}
 	case 0x53: case 0x54: { // run until position input A (0x53, toward A) or B: [channel][power][byte][time, u16]. The time is
@@ -1295,13 +1303,14 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 			return;
 		}
 		motor &m = m_motors[(uint32_t(node) << 8) | frame[3]];
-		motor_run(node, m, cmd == 0x53 ? m.input_a : m.input_b, cmd == 0x53 ? -1 : 1, data[1], n >= 5 ? uint32_t(data[3] | (data[4] << 8)) : 0,
-			cmd == 0x53 ? 0x08 : 0x10, now_ns);
+		motor_run(node, m, motor::run_kind::end, 0, cmd == 0x53 ? -1 : 1, data[1], n >= 5 ? uint32_t(data[3] | (data[4] << 8)) : 0, false, now_ns);
 		return;
 	}
-	case 0x55: { // go: [channel][input: 0x40 | input, a u16][power][time, u16][flags: bit 2 toward A] - run until that
-		// input is active. Jurassic Park's head to Mid: 00 45 00 80 204e 02 from Up (toward B, down), ...06 from Down;
-		// Black Knight's flail to Flail Motor Opto 1: 00 4b 00 28 0d03 00 (power 40, 781 ms = 31250 / 40)
+	case 0x55: { // go: [channel][input: 0x40 | input (0x80: active when open), a u16][power][time, u16][flags: bit 2
+		// toward A] - run until that input is active; an end does not stop it. With no input (bit 6 clear) and
+		// flags bit 1 it stops at the end it runs toward (status 0x80). Jurassic Park's head to Mid: 00 45 00 80
+		// 204e 02 from Up (toward B, down), ...06 from Down; Black Knight's flail to Flail Motor Opto 1: 00 4b 00 28
+		// 0d03 00 (power 40, 781 ms = 31250 / 40)
 		if (len <= 6) break;
 		if (n < 7) return;
 		if (const auto e = m_motors.find((uint32_t(node) << 8) | frame[3]); e != m_motors.end() && e->second.encoder) {
@@ -1309,8 +1318,8 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 			return;
 		}
 		motor &m = m_motors[(uint32_t(node) << 8) | frame[3]];
-		motor_run(node, m, (data[1] & 0x40) ? int8_t(data[1] & 0x3f) : int8_t(-1), (data[6] & 0x04) ? -1 : 1, data[3], uint32_t(data[4] | (data[5] << 8)),
-			0x20, now_ns);
+		motor_run(node, m, motor::run_kind::go, (data[1] & 0x40) ? data[1] : 0, (data[6] & 0x04) ? -1 : 1, data[3], uint32_t(data[4] | (data[5] << 8)),
+			(data[6] & 0x02) != 0, now_ns);
 		return;
 	}
 	case 0x5b: { // a channel's run, 0x55's layout: [channel][input: 0x40 | input, or 0][byte][power][time, u16][flags: bit 2
@@ -1319,20 +1328,23 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 		       // is 01 in the service menu's test; its meaning is not known). 1.10 on run it with 0x58
 		if (len <= 4) break;
 		if (n < 7) return;
+		// (pinnode 1.33.0 compares A's and B's levels with a wanted pattern here - not modelled: which bytes it
+		// wants is not settled)
 		motor &m = m_motors[(uint32_t(node) << 8) | frame[3]];
-		const int8_t until = (data[1] & 0x40) ? int8_t(data[1] & 0x3f) : int8_t(-1), drive = (data[6] & 0x04) ? -1 : 1;
-		motor_run(node, m, until, drive, data[3], uint32_t(data[4] | (data[5] << 8)), until >= 0 ? 0x20 : drive < 0 ? 0x08 : 0x10, now_ns);
+		motor_run(node, m, motor::run_kind::pattern, (data[1] & 0x40) ? data[1] : 0, (data[6] & 0x04) ? -1 : 1, data[3],
+			uint32_t(data[4] | (data[5] << 8)), false, now_ns);
 		return;
 	}
-	case 0x58: { // a channel's timed run: [channel][time, u16][power][flags: bit 2 toward A] - it stops at the end it runs toward
+	case 0x58: { // a channel's timed run: [channel][time, u16][power][flags: bit 2 toward A] - for its time, through the ends,
+		// then it settles (status 0x800)
 		if (len <= 4) break;
 		if (n < 5) return;
 		motor &m = m_motors[(uint32_t(node) << 8) | frame[3]];
-		motor_run(node, m, -1, (data[4] & 0x04) ? -1 : 1, data[3], uint32_t(data[1] | (data[2] << 8)), 0, now_ns);
+		motor_run(node, m, motor::run_kind::timed, 0, (data[4] & 0x04) ? -1 : 1, data[3], uint32_t(data[1] | (data[2] << 8)), false, now_ns);
 		return;
 	}
 	case 0x56: { // stop: [channel]. As the 0.52 firmware's (status &= 0xfe3f): a time-out (0x40) and bits 7 and 8 go,
-		// where the last run ended (0x08, 0x10, 0x20) stays
+		// where the last run ended (0x08, 0x10, 0x20) stays; a settle ends (Batman 66 stops its turntable's on 63)
 		if (len <= 4) break;
 		if (const auto e = m_motors.find((uint32_t(node) << 8) | frame[3]); e != m_motors.end() && e->second.encoder) {
 			encoder_command(node, e->first, cmd, data, n, now_ns);
@@ -1341,12 +1353,14 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 		motor &m = m_motors[(uint32_t(node) << 8) | frame[3]];
 		motor_watch(node, now_ns);
 		m.drive = 0;
+		m.settling = false;
 		m.result &= uint16_t(~0x01c0);
 		m.moving_owed = false;
 		return;
 	}
-	case 0x52: { // status: [channel] -> [figure, u16][status, u16]. No counter on its inputs: the figure stays 0
-		// (Black Knight's flail reads only the status: FlailMotorBeta, 0x3b4c4); bit 0 running, and how the last run ended.
+	case 0x52: { // status: [channel] -> [figure, u16][status, u16]. The figure: the input the channel last stopped at
+		// (Elvira's motors take their place from it); bit 0 running (settling too), bit 1 toward A, 0x400 settle 1 done,
+		// and how the last run ended. Black Knight's flail reads only the status (FlailMotorBeta, 0x3b4c4).
 		// An encoder motor's figure is its count, its status the board's (encoder_command)
 		if (len <= 4 || data_len != 4) break;
 		if (const auto e = m_motors.find((uint32_t(node) << 8) | frame[3]); e != m_motors.end() && e->second.encoder) {
@@ -1358,7 +1372,12 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 		}
 		motor &m = m_motors[(uint32_t(node) << 8) | frame[3]];
 		motor_watch(node, now_ns);
-		const uint16_t pos = 0, status = uint16_t(m.result | (motor_drive(m, now_ns) || m.moving_owed ? 0x01 : 0));
+		const bool running = m.drive != 0 && (m.settling || now_ns < m.run_end_ns);
+		uint16_t status = m.result;
+		if (running || m.moving_owed) status |= 0x01;
+		if (running && m.drive < 0) status |= 0x02;
+		if (running && m.settling && now_ns >= m.settle1_end_ns) status |= 0x400;
+		const uint16_t pos = m.figure;
 		m.moving_owed = false;
 		const uint8_t r[4] = { uint8_t(pos), uint8_t(pos >> 8), uint8_t(status), uint8_t(status >> 8) };
 		node_bus_reply(r, sizeof(r));
@@ -1858,46 +1877,254 @@ bool spike2_devices::motor_opto_made(const motor &, double angle, const motor::o
 // the end it runs toward - is active. Where the motor is, is the table's: it moves the T-Rex's head
 // while the channel drives (PinMAME's mech) and closes T-Rex Up / Mid / Down as the head reaches
 // them. A turning flag's place is the board's (motor_turn)
-void spike2_devices::motor_run(uint8_t node, motor &m, int8_t until, int8_t drive, uint8_t power, uint32_t ticks, uint16_t arrive, uint64_t now_ns)
+void spike2_devices::motor_run(uint8_t node, motor &m, motor::run_kind kind, uint8_t until, int8_t drive, uint8_t power, uint32_t ticks, bool stop_at_end,
+	uint64_t now_ns)
 {
 	motor_watch(node, now_ns); // a turning flag gets to now with the run it had
-	m.until = until;
+	m.kind = kind;
+	m.id_until = (until & 0x40) ? until : 0;
+	m.until = m.id_until ? int8_t(m.id_until & 0x3f) : int8_t(-1);
+	m.stop_at_end = stop_at_end && !m.id_until;
 	m.drive = drive;
 	m.power = power;
-	m.arrive = arrive;
+	m.settling = false;
+	m.arrive = kind == motor::run_kind::timed ? 0x800 : m.id_until ? 0x20 : drive < 0 ? 0x08 : 0x10;
 	m.result = 0;
 	m.moving_owed = true;
 	m.countdown_ns = uint64_t(ticks) * 1000000000ull / NODE_TICK_HZ;
 	m.run_end_ns = m.countdown_ns ? now_ns + m.countdown_ns : UINT64_MAX;
-	m.watch_was = m.watch >= 0 && switch_closed(node, uint8_t(m.watch));
-	if (!m.optos.empty() && until >= 0) // a flag already in its target's opto: there at once
-		for (const auto &o : m.optos)
-			if (o.input == until && motor_opto_made(m, m.angle, o)) { m.result = arrive; m.drive = 0; }
+	m.watch_was = motor_input_active(node, m.id_watch);
+	if (!m.optos.empty()) {
+		if (m.until >= 0) // a flag already in its target's opto: there at once
+			for (const auto &o : m.optos)
+				if (o.input == m.until && motor_opto_made(m, m.angle, o)) { m.result = m.arrive; m.drive = 0; }
+		motor_watch(node, now_ns);
+		return;
+	}
+	// already where it is sent: the board says so at once and runs nothing (bench go5, end2)
+	const uint8_t end = drive < 0 ? m.id_a : m.id_b;
+	const uint8_t there = kind == motor::run_kind::end ? end : kind == motor::run_kind::go ? m.id_until : 0;
+	if (there && motor_input_active(node, there)) {
+		m.drive = 0;
+		m.moving_owed = false;
+		m.result = m.arrive;
+		m.figure = there & 0x3f;
+		return;
+	}
 	motor_watch(node, now_ns);
 }
 
-// A run ends at its target (its `arrive` bit), at the end it heads for (0x08 A, 0x10 B) or when
-// its countdown runs out (0x40 for a run to an input - Jurassic Park's head to Mid: 20 s, then
-// CHECK SW. 65; nothing for a timed run, 0x58). Each closing of the watch input starts the countdown
-// over (the 0.52 firmware's motor loop does so)
+// A run stops: its status bit, the input it stopped at as the figure, and - after an arrival - the
+// set-up's settle: driving on for settle 1, then settle 2 with the drive off, "running" throughout,
+// and the board's own few ticks at the end (bench settle1-3)
+void spike2_devices::motor_arrive(motor &m, uint16_t result, int8_t input, bool settle, uint64_t now_ns)
+{
+	constexpr uint64_t MS = 1000000000ull / NODE_TICK_HZ;
+	m.result = result;
+	if (input >= 0) m.figure = uint16_t(input);
+	if (!settle) {
+		m.drive = 0;
+		return;
+	}
+	m.settling = true;
+	m.settle1_end_ns = now_ns + (uint64_t(m.settle1) + 1) * MS;
+	m.settle_end_ns = m.settle1_end_ns + (uint64_t(m.settle2) + (m.settle2 ? 3 : 2)) * MS;
+}
+
+// A run ends at its target (0x20), at the end it heads for (0x53 / 0x54: 0x08 A, 0x10 B; a 0x55
+// with no target and flags bit 1: 0x80), when a timed run's time is up (0x800) or when its
+// countdown runs out (0x40 - Jurassic Park's head to Mid: 20 s, then CHECK SW. 65). A 0x55 with a
+// target runs past both ends. Each closing of the watch input starts the countdown over. The inputs
+// as the board takes them: 0x80 in an id is active when the switch is open
 void spike2_devices::motor_watch(uint8_t node, uint64_t now_ns)
 {
+	if (m_motors_busy) return;
+	m_motors_busy = true;
 	for (auto &it : m_motors) {
 		motor &m = it.second;
 		if ((it.first >> 8) != node) continue;
-		if (!m.optos.empty()) { motor_turn(node, m, now_ns); continue; }
-		if (!m.drive) continue;
-		if (m.watch >= 0) {
-			const bool closed = switch_closed(node, uint8_t(m.watch));
-			if (closed && !m.watch_was && m.countdown_ns) m.run_end_ns = now_ns + m.countdown_ns;
-			m.watch_was = closed;
+		if (!m.optos.empty()) motor_turn(node, m, now_ns);
+		else if (m.toy >= 0) toy_run(node, m, m_toys[size_t(m.toy)], now_ns);
+		else motor_step(node, m, now_ns);
+	}
+	m_motors_busy = false;
+}
+
+// One channel's run at now_ns, as the board's loop takes it
+void spike2_devices::motor_step(uint8_t node, motor &m, uint64_t now_ns)
+{
+	if (!m.drive) return;
+	if (m.settling) {
+		if (now_ns >= m.settle_end_ns) { m.drive = 0; m.settling = false; }
+		return;
+	}
+	if (m.id_watch) {
+		const bool active = motor_input_active(node, m.id_watch);
+		if (active && !m.watch_was && m.countdown_ns) m.run_end_ns = now_ns + m.countdown_ns;
+		m.watch_was = active;
+	}
+	const uint8_t end = m.drive < 0 ? m.id_a : m.id_b;
+	switch (m.kind) {
+	case motor::run_kind::timed:
+		if (now_ns >= m.run_end_ns) motor_arrive(m, 0x800, -1, true, now_ns);
+		return;
+	case motor::run_kind::end:
+		if (end && motor_input_active(node, end)) { motor_arrive(m, m.arrive, int8_t(end & 0x3f), true, now_ns); return; }
+		break;
+	case motor::run_kind::go:
+		if (m.id_until && motor_input_active(node, m.id_until)) { motor_arrive(m, 0x20, m.until, true, now_ns); return; }
+		if (m.stop_at_end && end && motor_input_active(node, end)) { motor_arrive(m, 0x80, int8_t(end & 0x3f), false, now_ns); return; }
+		break;
+	case motor::run_kind::pattern: // as before 1.33.0 was benched: its target, or the end it heads for
+		if (m.id_until && motor_input_active(node, m.id_until)) { motor_arrive(m, 0x20, m.until, false, now_ns); return; }
+		if (end && motor_input_active(node, end)) { motor_arrive(m, m.drive < 0 ? 0x08 : 0x10, int8_t(end & 0x3f), false, now_ns); return; }
+		break;
+	}
+	if (now_ns >= m.run_end_ns) motor_arrive(m, 0x40, -1, false, now_ns);
+}
+
+// ---------------------------------------------------------------- motor toys
+//
+// The toys the library moves (2026-12-09; SPIKE2_TOYS=0: none, the table's again; SPIKE2_TOYS_AT=<0-1>:
+// every toy starts there, for tests). Each from the
+// game's own tables (REA): the switches in the order its moves take their direction from, which
+// way round a one-way toy turns, and which place reads "open". Times are chosen, not measured
+// (no machine to hand): well inside each game's limit for a move - Iron Maiden 20 s, Batman 66's
+// crane 2 s and turntable 8.5 s, Elvira's 5 s, JAWS' 20 s. Windows are wide enough to pass a
+// place at speed in several board ticks (the debounce is 2 ms, Batman's turntable 8 ms)
+namespace {
+struct toy_rule
+{
+	const char *name;
+	const char *places[8];       // upper case; the first at the channel's A
+	bool loop, open_at_place;
+	uint32_t travel_ms;
+	double half, start;
+	const char *lock;
+	uint32_t lock_ms;
+};
+const toy_rule toy_rules[] = {
+	// node 9 channel 0, A CPU Unload, B Load; the game's position table 0x545a88 puts Flat before Unload
+	{ "Iron Maiden's lock ramp", { "RAMP MOTOR CPU UNLOAD", "RAMP MOTOR FLAT", "RAMP MOTOR UNLOAD", "RAMP MOTOR LOAD" }, false, false, 2400, 0.04, 0.0, nullptr, 0 },
+	{ "Iron Maiden's diverter", { "DIVERTER MOTOR DOWN", "DIVERTER MOTOR UP" }, false, false, 600, 0.06, 0.0, nullptr, 0 },
+	{ "Batman 66's crane", { "CRANE POS. #1 (HOME)", "CRANE POS. #2", "CRANE POS. #3", "CRANE POS. #4", "CRANE POS. #5", "CRANE POS. #6 (AWAY)" },
+		false, false, 1500, 0.03, 0.0, nullptr, 0 },
+	// 63 is its Geneva lock: made at rest at a place, and a closing while the board settles makes the game stop it
+	{ "Batman 66's turntable", { "TURNTABLE POS. #1 HOME", "TURNTABLE POS. #2", "TURNTABLE POS. #3 AWAY" }, false, false, 2000, 0.05, 0.0,
+		"TURNTABLE MOTOR LOCATION", 250 },
+	// Elvira's: the crypt runs both ways; the other three only toward B, the game naming the switch it stops on
+	{ "Elvira's crypt", { "CRYPT MOTOR SW 1", "CRYPT MOTOR SW 2", "CRYPT MOTOR SW 3" }, false, false, 2000, 0.04, 0.5, nullptr, 0 },
+	{ "Elvira's house diverter", { "HOUSE DIVERTER MOTOR DOWN", "HOUSE DIVERTER MOTOR UP" }, true, false, 1200, 0.04, 0.5, nullptr, 0 },
+	// the game asks for Up / Down open at the place (state 2 in its table 0x5e36d8)
+	{ "Elvira's house ramp", { "HOUSE RAMP MOTOR DOWN", "HOUSE RAMP MOTOR UP" }, true, true, 2000, 0.04, 0.0, nullptr, 0 },
+	{ "Elvira's turret", { "TURRET OPTO 4", "TURRET OPTO 3", "TURRET OPTO 2", "TURRET OPTO 1" }, true, false, 4000, 0.03, 0.0, nullptr, 0 },
+	{ "JAWS' shark fin", { "SHARK POSITION 1", "SHARK POSITION 2", "SHARK POSITION 3", "SHARK POSITION 4", "SHARK POSITION 5", "SHARK POSITION 6",
+		"SHARK POSITION 7" }, false, false, 4000, 0.03, 0.5, nullptr, 0 },
+};
+} // namespace
+
+// The toys this game has: every switch of a rule on one board. Once the switch table is read;
+// a toy found before keeps its place
+void spike2_devices::toys_find()
+{
+	std::vector<toy> found;
+	if (const char *v = std::getenv("SPIKE2_TOYS"); v && *v == '0') { m_toys.clear(); return; }
+	for (const toy_rule &r : toy_rules) {
+		toy t;
+		t.name = r.name;
+		size_t count = 0;
+		while (count < 8 && r.places[count]) count++;
+		bool all = true;
+		for (size_t i = 0; i < count && all; i++) {
+			const switch_info *at = nullptr;
+			for (const auto &s : m_switches)
+				if (upper(s.name) == r.places[i] && (!i || s.node == t.node)) { at = &s; break; }
+			if (!at) { all = false; break; }
+			t.node = at->node;
+			t.places.push_back({ at->position, r.loop ? double(i) / double(count) : count > 1 ? double(i) / double(count - 1) : 0.0 });
 		}
-		const int8_t end = m.drive < 0 ? m.input_a : m.input_b;
-		if (m.until >= 0 && switch_closed(node, uint8_t(m.until))) m.result = m.arrive;
-		else if (end >= 0 && switch_closed(node, uint8_t(end))) m.result = m.drive < 0 ? 0x08 : 0x10;
-		else if (now_ns >= m.run_end_ns) m.result = m.arrive ? 0x40 : 0;
-		else continue;
-		m.drive = 0;
+		if (!all || !count) continue;
+		if (r.lock)
+			for (const auto &s : m_switches)
+				if (s.node == t.node && upper(s.name) == r.lock) { t.lock = int8_t(s.position); t.lock_ns = uint64_t(r.lock_ms) * 1000000; }
+		t.loop = r.loop;
+		t.open_at_place = r.open_at_place;
+		t.travel_ns = uint64_t(r.travel_ms) * 1000000;
+		t.half = r.half;
+		t.x = r.start;
+		for (const toy &old : m_toys) if (old.name == t.name && old.node == t.node) t.x = old.x;
+		if (const char *at = std::getenv("SPIKE2_TOYS_AT"); at && *at) t.x = std::clamp(std::atof(at), 0.0, 1.0); // tests: every toy starts there
+		found.push_back(std::move(t));
+	}
+	m_toys = std::move(found);
+	for (auto &it : m_motors) it.second.toy = -1;
+	for (const toy &t : m_toys) log("devices: node " + std::to_string(t.node) + " has " + t.name + ", which the library moves");
+}
+
+// A set-up naming one of a toy's switches gives the toy that channel; its switches then show
+// where it stands
+void spike2_devices::toy_attach(uint32_t key, motor &m, uint64_t now_ns)
+{
+	if (m.toy >= 0 || m.encoder || !m.optos.empty()) return;
+	const uint8_t node = uint8_t(key >> 8);
+	for (size_t i = 0; i < m_toys.size(); i++) {
+		toy &t = m_toys[i];
+		if (t.node != node || (t.key != UINT32_MAX && t.key != key)) continue;
+		bool named = false;
+		for (const auto &p : t.places) named = named || p.first == m.input_a || p.first == m.input_b;
+		if (!named) continue;
+		t.key = key;
+		t.at_ns = now_ns;
+		t.rest_ns = 0;
+		m.toy = int(i);
+		toy_switches(t, now_ns);
+		log("devices: node " + std::to_string(node) + " motor channel " + std::to_string(key & 0xff) + " drives " + t.name +
+			" (the library moves it and sets its switches; mech: its place)");
+		return;
+	}
+}
+
+// The toy from where it was to now, a board tick at a time: it moves while its channel drives (not
+// while it settles), its switches follow, and the board's loop looks at them each tick - so a
+// run stops on the tick its switch is made, as on the machine
+void spike2_devices::toy_run(uint8_t node, motor &m, toy &t, uint64_t now_ns)
+{
+	constexpr uint64_t TICK_NS = 1000000000ull / NODE_TICK_HZ;
+	if (!t.at_ns || now_ns < t.at_ns) t.at_ns = now_ns;
+	while (t.at_ns < now_ns) {
+		if (!(m.drive && !m.settling && t.at_ns < m.run_end_ns)) {
+			// standing still: on to now, or to where its settle ends
+			if (t.rest_ns == UINT64_MAX) t.rest_ns = t.at_ns;
+			t.at_ns = m.drive && m.settling && m.settle_end_ns > t.at_ns ? std::min(now_ns, m.settle_end_ns) : now_ns;
+		} else {
+			const uint64_t step = std::min<uint64_t>(TICK_NS, now_ns - t.at_ns);
+			t.x += double(m.drive) * double(step) / double(t.travel_ns);
+			t.x = t.loop ? t.x - std::floor(t.x) : std::clamp(t.x, 0.0, 1.0);
+			t.rest_ns = UINT64_MAX;
+			t.at_ns += step;
+		}
+		toy_switches(t, t.at_ns);
+		motor_step(node, m, t.at_ns);
+	}
+	if (!(m.drive && !m.settling) && t.rest_ns == UINT64_MAX) t.rest_ns = now_ns;
+	toy_switches(t, now_ns);
+	motor_step(node, m, now_ns);
+}
+
+void spike2_devices::toy_switches(toy &t, uint64_t now_ns)
+{
+	bool at_place = false;
+	for (const auto &p : t.places) {
+		double d = std::fabs(t.x - p.second);
+		if (t.loop) d = std::min(d, 1.0 - d);
+		const bool made = d <= t.half + 1e-9;
+		at_place = at_place || made;
+		const bool closed = made != t.open_at_place;
+		if (switch_closed(t.node, p.first) != closed) set_switch(t.node, p.first, closed, now_ns);
+	}
+	if (t.lock >= 0) {
+		const bool closed = at_place && t.rest_ns != UINT64_MAX && now_ns >= t.rest_ns + t.lock_ns;
+		if (switch_closed(t.node, uint8_t(t.lock)) != closed) set_switch(t.node, uint8_t(t.lock), closed, now_ns);
 	}
 }
 
@@ -1927,7 +2154,7 @@ void spike2_devices::motor_turn(uint8_t node, motor &m, uint64_t now_ns)
 		return UINT64_MAX;
 	};
 	while (m.drive) {
-		if (m.angle_ns >= m.run_end_ns) { m.result = m.arrive ? 0x40 : 0; m.drive = 0; break; }
+		if (m.angle_ns >= m.run_end_ns) { m.result = m.kind == motor::run_kind::timed ? 0 : 0x40; m.drive = 0; break; }
 		if (m.angle_ns >= now_ns) break;
 		const uint64_t target = reaches(m.until), watch = m.countdown_ns ? reaches(m.watch) : UINT64_MAX;
 		const uint64_t t = std::min({ now_ns, m.run_end_ns, target, watch });
@@ -1948,8 +2175,13 @@ void spike2_devices::motor_turn(uint8_t node, motor &m, uint64_t now_ns)
 // Every turning flag up to now (the bus's polls and input reads come every few ms)
 void spike2_devices::motor_flags(uint64_t now_ns)
 {
-	for (auto &it : m_motors)
+	if (m_motors_busy) return;
+	m_motors_busy = true;
+	for (auto &it : m_motors) {
 		if (!it.second.optos.empty()) motor_turn(uint8_t(it.first >> 8), it.second, now_ns);
+		else if (it.second.toy >= 0) toy_run(uint8_t(it.first >> 8), it.second, m_toys[size_t(it.second.toy)], now_ns); // and every toy
+	}
+	m_motors_busy = false;
 }
 
 // ---------------------------------------------------------------- encoder motors
@@ -2328,6 +2560,12 @@ bool spike2_devices::motor_at(size_t i, int16_t &position, bool &moving, uint64_
 				const auto k = m_mechanics.find(mi->first);
 				position = k == m_mechanics.end() ? 0 : int16_t(std::clamp(std::floor(k->second.x), -32768.0, 32767.0));
 				moving = m.enc.duty != 0;
+				return true;
+			}
+			if (m.toy >= 0) { // a toy the library moves: its place, 0 at A - 1000 at B, or a loop's 0-359 degrees
+				const toy &t = m_toys[size_t(m.toy)];
+				moving = m.drive && !m.settling && now_ns < m.run_end_ns;
+				position = int16_t(t.loop ? int(std::lround(t.x * 360.0)) % 360 : int(std::lround(t.x * 1000.0)));
 				return true;
 			}
 			moving = motor_drive(m, now_ns) != 0;

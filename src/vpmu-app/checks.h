@@ -1,0 +1,48 @@
+// license:BSD-3-Clause
+
+// VPMU app: the Check page's checks, their fixes, and the report for a support post
+#pragma once
+
+#include "common.h"
+
+struct Vpx;
+struct GameRow;
+
+enum class Level { Ok, Info, Warn, Problem };
+
+struct Check
+{
+   std::string id;          // stable, for the report and the tests: vpx, settings, plugin, files, ...
+   Level level = Level::Ok;
+   std::string title;       // what is checked
+   std::string text;        // what was found
+   std::string fix;         // the fix's id ("" if none): enable, pinmame, roms, repair, download, unquarantine
+   std::string fix_label;   // its button
+};
+
+struct LibraryState
+{
+   bool tried = false;
+   bool loaded = false;
+   std::string error;
+   fs::path file;
+};
+
+std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib);
+int problems(const std::vector<Check>& checks);   // checks at Warn or Problem
+
+// The fixes the app makes itself (repair starts the installer: repair_command()). False and why if it could not
+bool apply_fix(const std::string& fix, const Vpx& x, std::string& message);
+// The command that repairs VPMU from the installer's kept copy; empty if there is none. Windows: the setup replaces
+// this app, so the app quits once it started it; from the window its progress shows and it opens the app again,
+// from the command line nothing shows. Its log: repair_log()
+std::vector<std::string> repair_command(const Vpx& x, bool from_window);
+fs::path repair_log();
+bool vpx_running(std::string& which);
+
+// All of it as text, paths written as %APPDATA%, ~ and the like: no user name in it
+std::string make_report(const Vpx& x, const std::vector<Check>& checks, const std::vector<GameRow>* games);
+std::string anonymize(std::string text);
+const char* level_tag(Level l);   // ok, info, warn, problem
+
+constexpr const char* releases_url = "https://github.com/VPMUnleashed/vpmu/releases/latest";

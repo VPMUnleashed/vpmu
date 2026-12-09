@@ -1,0 +1,149 @@
+# VPMU, the app (src/vpmu-app): the games VPMU runs and their sets, a check of the install with its fixes, and the
+# version. Dear ImGui (ext/imgui) on SDL3; the library (vpmu64.dll, libvpmu.so, libvpmu.dylib) is loaded at run
+# time from the plugin folder Visual Pinball X loads, so the app is built on its own:
+#
+#    cmake -S src/vpmu-app -B build-app [-G Ninja -DCMAKE_BUILD_TYPE=Release]
+#    cmake --build build-app --config Release
+#
+# gives build-app/Release/VPMU.exe (Windows), vpmu (Linux) or VPMU.app (macOS). The version is the plugin's
+# (src/vpx-plugin/plugin.cfg): the app and the plugin it checks are one release.
+#
+# Two things are downloaded when the build is configured, each pinned and checked by its SHA-512: SDL3's source
+# archive (built here and linked statically) and the font (Noto Sans, SIL Open Font License), which is compiled
+# into the app. VPMU_SDL3_URL and VPMU_FONT_URL may name copies of the same files (a path) instead.
+#
+# Linux needs the X11, Wayland, EGL and OpenGL development headers SDL3 builds its video drivers with (Ubuntu:
+# libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev
+# libwayland-dev libdecor-0-dev libdbus-1-dev libegl-dev libgl-dev; without libegl-dev SDL3 leaves Wayland out);
+# SDL3 opens those libraries at run time, the app links none of them.
+cmake_minimum_required(VERSION 3.25)
+
+get_filename_component(VPMU_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+file(STRINGS "${VPMU_ROOT}/src/vpx-plugin/plugin.cfg" _vpmu_cfg_version REGEX "^version *= *\"[0-9.]+\"")
+string(REGEX REPLACE "^version *= *\"([0-9.]+)\".*$" "\\1" VPMU_VERSION "${_vpmu_cfg_version}")
+if(NOT VPMU_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+   message(FATAL_ERROR "src/vpx-plugin/plugin.cfg names no version")
+endif()
+
+set(_vpmu_languages C CXX)
+if(APPLE)
+   list(APPEND _vpmu_languages OBJCXX)
+endif()
+project(vpmu_app VERSION ${VPMU_VERSION} LANGUAGES ${_vpmu_languages})
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+# the C runtime linked in (MSVC), for SDL3 too: VPMU.exe is one file
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+
+# --- SDL3, release-3.4.22, static, only what a window with a renderer needs
+include(FetchContent)
+set(VPMU_SDL3_URL "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz"
+   CACHE STRING "SDL3's source archive, release-3.4.22 (or a copy of it)")
+FetchContent_Declare(SDL3
+   URL "${VPMU_SDL3_URL}"
+   URL_HASH SHA512=929dc9e8b8ef75eed1a54cb8d9cecdcf6b47e56851ae47323499361cef96d5f1469a4f7109d9fe37fa50c83737972957e974a3309764a07e78dfd973f89ee447
+   DOWNLOAD_EXTRACT_TIMESTAMP ON
+)
+foreach(_off SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL SDL_AUDIO SDL_CAMERA SDL_JOYSTICK
+             SDL_HAPTIC SDL_HIDAPI SDL_SENSOR SDL_POWER SDL_LIBURING SDL_IBUS SDL_LIBUDEV SDL_OPENVR)
+   set(${_off} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(SDL3)
+
+# --- the font: Noto Sans Regular (Latin, Greek, Cyrillic), from the Noto project's own site repository at the
+# commit below; its licence is licenses/NotoSans-OFL.txt
+set(VPMU_FONT_URL
+   "https://raw.githubusercontent.com/notofonts/notofonts.github.io/28b15b4b43b7bed62b5cf6e6b0b5ff5846270535/fonts/NotoSans/unhinted/ttf/NotoSans-Regular.ttf"
+   CACHE STRING "NotoSans-Regular.ttf (or a copy of it)")
+set(_vpmu_font "${CMAKE_CURRENT_BINARY_DIR}/NotoSans-Regular.ttf")
+set(_vpmu_font_hash SHA512=a931009a0b633462154336c3af852d5518bc2a1aeba950e41c338249a16bcf06198846d248984f2f0bfcd6e067cf3f069e081bb287cd6c52ff87b49a67d934f3)
+if(NOT EXISTS "${_vpmu_font}")
+   if(EXISTS "${VPMU_FONT_URL}")
+      file(COPY_FILE "${VPMU_FONT_URL}" "${_vpmu_font}.part")
+   else()
+      file(DOWNLOAD "${VPMU_FONT_URL}" "${_vpmu_font}.part" STATUS _vpmu_font_status)
+      list(GET _vpmu_font_status 0 _vpmu_font_code)
+      if(NOT _vpmu_font_code EQUAL 0)
+         file(REMOVE "${_vpmu_font}.part")
+         message(FATAL_ERROR "the font could not be downloaded: ${_vpmu_font_status}")
+      endif()
+   endif()
+   file(SHA512 "${_vpmu_font}.part" _vpmu_font_sha)
+   if(NOT "SHA512=${_vpmu_font_sha}" STREQUAL "${_vpmu_font_hash}")
+      file(REMOVE "${_vpmu_font}.part")
+      message(FATAL_ERROR "the font is not the one pinned here (SHA-512 ${_vpmu_font_sha})")
+   endif()
+   file(RENAME "${_vpmu_font}.part" "${_vpmu_font}")
+endif()
+
+# --- what the app shows as it is: the font and the licences of what is compiled in
+set(_vpmu_embedded "${CMAKE_CURRENT_BINARY_DIR}/embedded.cpp")
+add_custom_command(OUTPUT "${_vpmu_embedded}"
+   COMMAND ${CMAKE_COMMAND} -DOUT=${_vpmu_embedded}
+      "-DFILES=font_noto_sans=${_vpmu_font}|license_imgui=${VPMU_ROOT}/ext/imgui/LICENSE.txt|license_sdl3=${sdl3_SOURCE_DIR}/LICENSE.txt|license_noto_sans=${CMAKE_CURRENT_SOURCE_DIR}/licenses/NotoSans-OFL.txt"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake"
+   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake" "${_vpmu_font}" "${VPMU_ROOT}/ext/imgui/LICENSE.txt"
+      "${sdl3_SOURCE_DIR}/LICENSE.txt" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/NotoSans-OFL.txt"
+   VERBATIM)
+
+# --- Dear ImGui, with the SDL3 backends
+set(_imgui "${VPMU_ROOT}/ext/imgui")
+add_library(vpmu_imgui STATIC
+   ${_imgui}/imgui.cpp ${_imgui}/imgui_draw.cpp ${_imgui}/imgui_tables.cpp ${_imgui}/imgui_widgets.cpp
+   ${_imgui}/backends/imgui_impl_sdl3.cpp ${_imgui}/backends/imgui_impl_sdlrenderer3.cpp)
+target_include_directories(vpmu_imgui PUBLIC ${_imgui} ${_imgui}/backends)
+target_compile_definitions(vpmu_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_DISABLE_DEMO_WINDOWS)
+target_compile_features(vpmu_imgui PUBLIC cxx_std_20)
+target_link_libraries(vpmu_imgui PUBLIC SDL3::SDL3-static)
+
+# --- the app
+set(_vpmu_sources
+   main.cpp app.h ui.cpp common.cpp common.h platform.h ini.cpp ini.h sha256.cpp sha256.h vpx.cpp vpx.h
+   library.cpp library.h checks.cpp checks.h update.cpp update.h "${_vpmu_embedded}")
+if(WIN32)
+   list(APPEND _vpmu_sources platform_win.cpp app.manifest)
+else()
+   list(APPEND _vpmu_sources platform_posix.cpp)
+   if(APPLE)
+      list(APPEND _vpmu_sources platform_mac.mm)
+   endif()
+endif()
+add_executable(vpmu_app WIN32 MACOSX_BUNDLE ${_vpmu_sources})
+target_include_directories(vpmu_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${VPMU_ROOT}/src/libpinmame)
+target_compile_definitions(vpmu_app PRIVATE VPMU_VERSION="${VPMU_VERSION}")
+target_compile_features(vpmu_app PRIVATE cxx_std_20)
+target_link_libraries(vpmu_app PRIVATE vpmu_imgui SDL3::SDL3-static Threads::Threads)
+set_target_properties(vpmu_app PROPERTIES
+   CXX_STANDARD 20
+   CXX_STANDARD_REQUIRED ON
+   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
+)
+if(MSVC)
+   target_compile_options(vpmu_app PRIVATE /utf-8 /W3)
+   target_compile_options(vpmu_imgui PRIVATE /utf-8)
+   target_compile_definitions(vpmu_app PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+endif()
+if(WIN32)
+   set_target_properties(vpmu_app PROPERTIES OUTPUT_NAME VPMU)
+   target_link_libraries(vpmu_app PRIVATE winhttp version advapi32 ole32 shell32)
+elseif(APPLE)
+   set_target_properties(vpmu_app PROPERTIES
+      OUTPUT_NAME VPMU
+      MACOSX_BUNDLE_BUNDLE_NAME VPMU
+      MACOSX_BUNDLE_GUI_IDENTIFIER io.github.vpmunleashed.vpmu
+      MACOSX_BUNDLE_BUNDLE_VERSION ${VPMU_VERSION}
+      MACOSX_BUNDLE_SHORT_VERSION_STRING ${VPMU_VERSION}
+      MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in
+   )
+   target_compile_options(vpmu_app PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+   target_link_libraries(vpmu_app PRIVATE "-framework Foundation")
+else()
+   set_target_properties(vpmu_app PROPERTIES OUTPUT_NAME vpmu)
+   target_link_libraries(vpmu_app PRIVATE ${CMAKE_DL_LIBS})
+endif()
