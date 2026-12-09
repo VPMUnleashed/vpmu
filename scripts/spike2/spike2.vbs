@@ -288,18 +288,20 @@ On Error Goto 0
 If Not spike2PulseTimer Then MsgBox "This table has no timer named PulseTimer, which vpmTimer runs from:" & vbNewLine &_
 	"every switch it pulses (vpmTimer.PulseSw) is lost. Add a Timer named PulseTimer to the table."
 
-' Dungeons & Dragons' topper (node 12): a treasure chest whose lid PinMAME's mech 2 drives - -1 toward Topper
-' Teeth (open on the mimic's teeth), +1 toward Topper Gold (open on the gold), 0 stopped; shut between. The game
-' ends each run itself when it sees the switch it wants, so the lid is moved here, at Spike2ChestHalfTime seconds
-' from shut to open, and its switches set as it gets there: Teeth 232, Closed 233 (1.10 on; 1.01 calls 232 Topper
-' Mouth and has no 233), Gold 231. Topper Closed is held while the lid stands shut. A table that moves a chest of
-' its own turns this off: vpmTimer.EnableUpdate Spike2Chest, False, False. Spike2Chest.Position is the lid for a
-' table to show: -1 teeth, 0 shut, 1 gold
+' Dungeons & Dragons' topper (node 12): a treasure chest whose lid opens on the mimic's teeth one way and on the
+' gold the other, shut between. PinMAME moves the lid itself and sets its switches; its mech 2 is the lid's place,
+' 0 at Topper Teeth, 500 shut, 1000 at Topper Gold, and Spike2Chest.Position follows it. With the library's toys
+' off (SPIKE2_TOYS=0) mech 2 is the drive instead - -1 toward Teeth, +1 toward Gold, 0 stopped - and the lid is
+' moved here, at Spike2ChestHalfTime seconds from shut to open, its switches set as it gets there: Teeth 232,
+' Closed 233 (1.10 on; 1.01 calls 232 Topper Mouth and has no 233), Gold 231, Topper Closed held while it stands
+' shut. A mech beyond -1..1 says which. A table that moves a chest of its own turns this off:
+' vpmTimer.EnableUpdate Spike2Chest, False, False. Spike2Chest.Position is the lid for a table to show: -1 teeth,
+' 0 shut, 1 gold
 Dim Spike2ChestHalfTime : Spike2ChestHalfTime = 0.3
 Class spike2ChestLid
 	Public Position
-	Private mLast, mDrive, mSwitches
-	Private Sub Class_Initialize : Position = 0 : mLast = -1 : mDrive = 0 : mSwitches = -1 : End Sub
+	Private mLast, mDrive, mSwitches, mPlaced
+	Private Sub Class_Initialize : Position = 0 : mLast = -1 : mDrive = 0 : mSwitches = -1 : mPlaced = False : End Sub
 	Public Sub Update
 		Dim now, dt, d, sw
 		now = GameTime
@@ -310,6 +312,8 @@ Class spike2ChestLid
 		d = Controller.GetMech(2)
 		If Err Then d = 0
 		On Error Goto 0
+		If d > 1 Or d < -1 Then mPlaced = True
+		If mPlaced Then Position = (d - 500) / 500 : Exit Sub ' PinMAME's place; its switches are PinMAME's too
 		If d < 0 Then Position = Position - dt / Spike2ChestHalfTime
 		If d > 0 Then Position = Position + dt / Spike2ChestHalfTime
 		If Position < -1 Then Position = -1

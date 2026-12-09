@@ -465,7 +465,9 @@ static INTERRUPT_GEN(spike2_vblank)
 }
 
 /* mech n: the n-th motor or stepper the boards run themselves (its position - a motor channel's drive,
-   -1/0/+1, or the place of a toy the library moves: 0-1000 from A to B, or 0-359 degrees), else the motor whose Motor Reference is n when an LED channel drives it (its level, 0-255:
+   -1/0/+1, or the place of a toy the library moves: 0-1000 from A to B, or 0-359 degrees), then each toy
+   the library moves that a coil or LED lines drive (its place, in the library's order; none with
+   SPIKE2_TOYS=0), else the motor whose Motor Reference is n when an LED channel drives it (its level, 0-255:
    Deadpool's disco ball is 1). A board that runs a motor names its own drive lines as motor LEDs
    too (Jurassic Park's Stepper Ph0, Motor A Enable ...): those are the board's, not the table's */
 static int spike2_mech(int mechNo)

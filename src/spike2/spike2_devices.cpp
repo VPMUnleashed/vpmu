@@ -949,6 +949,11 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 		return;
 	}
 	const uint32_t data_len = reply_len >= 2 ? reply_len - 2u : 0u;
+	if (!m_motors_busy && !m_toys.empty()) { // a coil's or LED lines' toy up to now before this frame changes its drive
+		m_motors_busy = true;
+		toys_tick(now_ns);
+		m_motors_busy = false;
+	}
 	m_nb_received[node]++;
 	m_nb_counts[(uint32_t(cmd) << 8) | node]++;
 	const uint8_t *data = frame + 3;     // the command's own bytes, between cmd and checksum
@@ -1318,21 +1323,39 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 			return;
 		}
 		motor &m = m_motors[(uint32_t(node) << 8) | frame[3]];
+		// a channel set up with no ends (Star Wars' fork ramp: its lines alone) finds its toy by the
+		// input a run goes to
+		if (m.toy < 0 && m.input_a < 0 && m.input_b < 0 && (data[1] & 0x40)) toy_attach((uint32_t(node) << 8) | frame[3], m, now_ns, int8_t(data[1] & 0x3f));
 		motor_run(node, m, motor::run_kind::go, (data[1] & 0x40) ? data[1] : 0, (data[6] & 0x04) ? -1 : 1, data[3], uint32_t(data[4] | (data[5] << 8)),
 			(data[6] & 0x02) != 0, now_ns);
 		return;
 	}
-	case 0x5b: { // a channel's run, 0x55's layout: [channel][input: 0x40 | input, or 0][byte][power][time, u16][flags: bit 2
-		       // toward A] - until that input or, with none, the end it runs toward. Dungeons & Dragons 1.01's chest:
-		       // 02 00 00 80 8813 04 toward Topper Mouth (A), ...00 toward Topper Gold (B), 5 s at most (the byte
-		       // is 01 in the service menu's test; its meaning is not known). 1.10 on run it with 0x58
+	case 0x5b: { // a channel's run to a pattern of its ends (pinnode 1.33.0: 0x53d4, and the loop's state 4 at
+		       // 0x5b62): [channel][A wanted][B wanted][power][time, u16][flags: bit 2 toward A]. A wanted / B
+		       // wanted are the ends' inputs as the board masks them, 1 << (input & 15) cut to a byte (0x40e0,
+		       // then uxtb): only inputs 0-7 of a word show at all. With both ends inputs and that pattern there
+		       // already it runs nothing and says 0x08 / 0x10 as A / B are active; else it runs until A is
+		       // inactive and B shows the second byte's bit 0 (all it keeps, at +0x26; A's wanted bit, bit 1 of
+		       // that, is always 0), then arrives and settles as any run, or runs out of time (0x40). Dungeons &
+		       // Dragons 1.01's chest: 02 00 00 80 8813 04 runs toward Topper Mouth (A), ...00 toward Topper Gold,
+		       // until neither is made - the lid shut between them - 5 s at most. 1.10 on run it with 0x58
 		if (len <= 4) break;
 		if (n < 7) return;
-		// (pinnode 1.33.0 compares A's and B's levels with a wanted pattern here - not modelled: which bytes it
-		// wants is not settled)
 		motor &m = m_motors[(uint32_t(node) << 8) | frame[3]];
-		motor_run(node, m, motor::run_kind::pattern, (data[1] & 0x40) ? data[1] : 0, (data[6] & 0x04) ? -1 : 1, data[3],
-			uint32_t(data[4] | (data[5] << 8)), false, now_ns);
+		motor_watch(node, now_ns);
+		m.pattern_ok = (m.id_a & 0x40) && (m.id_b & 0x40);
+		m.pattern = data[2] & 1;
+		const int a = pattern_bits(node, m.id_a), b = pattern_bits(node, m.id_b);
+		if (m.pattern_ok && a == data[1] && b == data[2]) { // there already (0x550c)
+			m.kind = motor::run_kind::pattern;
+			m.drive = 0;
+			m.settling = false;
+			m.moving_owed = false;
+			m.result = uint16_t((a ? 0x08 : 0) | (b ? 0x10 : 0));
+			if (!m.id_watch) m.figure = uint16_t(b & 1);
+			return;
+		}
+		motor_run(node, m, motor::run_kind::pattern, 0, (data[6] & 0x04) ? -1 : 1, data[3], uint32_t(data[4] | (data[5] << 8)), false, now_ns);
 		return;
 	}
 	case 0x58: { // a channel's timed run: [channel][time, u16][power][flags: bit 2 toward A] - for its time, through the ends,
@@ -1951,6 +1974,15 @@ void spike2_devices::motor_watch(uint8_t node, uint64_t now_ns)
 }
 
 // One channel's run at now_ns, as the board's loop takes it
+// 0x5b's view of an input: its bit (1 << (input & 15)) while it is active, as a byte - so inputs 8-15 of a
+// word never show (pinnode 1.33.0 0x40e0 and the uxtb after it)
+int spike2_devices::pattern_bits(uint8_t node, uint8_t id) const
+{
+	if (!(id & 0x40)) return 0;
+	const int bit = id & 15;
+	return bit < 8 && motor_input_active(node, id) ? 1 << bit : 0;
+}
+
 void spike2_devices::motor_step(uint8_t node, motor &m, uint64_t now_ns)
 {
 	if (!m.drive) return;
@@ -1975,9 +2007,15 @@ void spike2_devices::motor_step(uint8_t node, motor &m, uint64_t now_ns)
 		if (m.id_until && motor_input_active(node, m.id_until)) { motor_arrive(m, 0x20, m.until, true, now_ns); return; }
 		if (m.stop_at_end && end && motor_input_active(node, end)) { motor_arrive(m, 0x80, int8_t(end & 0x3f), false, now_ns); return; }
 		break;
-	case motor::run_kind::pattern: // as before 1.33.0 was benched: its target, or the end it heads for
-		if (m.id_until && motor_input_active(node, m.id_until)) { motor_arrive(m, 0x20, m.until, false, now_ns); return; }
-		if (end && motor_input_active(node, end)) { motor_arrive(m, m.drive < 0 ? 0x08 : 0x10, int8_t(end & 0x3f), false, now_ns); return; }
+	case motor::run_kind::pattern: // 0x5b: A inactive and B as the pattern's bit 0 (state 4, 0x5c2e-0x5c66)
+		if (m.pattern_ok) {
+			const int a = pattern_bits(node, m.id_a), b = pattern_bits(node, m.id_b);
+			if (a == ((m.pattern >> 1) & 1) && b == (m.pattern & 1)) {
+				if (!m.id_watch) m.figure = m.pattern;
+				motor_arrive(m, uint16_t((a ? 0x08 : 0) | (b ? 0x10 : 0)), -1, true, now_ns);
+				return;
+			}
+		}
 		break;
 	}
 	if (now_ns >= m.run_end_ns) motor_arrive(m, 0x40, -1, false, now_ns);
@@ -1993,15 +2031,18 @@ void spike2_devices::motor_step(uint8_t node, motor &m, uint64_t now_ns)
 // crane 2 s and turntable 8.5 s, Elvira's 5 s, JAWS' 20 s. Windows are wide enough to pass a
 // place at speed in several board ticks (the debounce is 2 ms, Batman's turntable 8 ms)
 namespace {
+constexpr uint8_t BY_CHANNEL = 0, BY_COIL = 1, BY_LINES = 2; // what drives a toy (spike2_devices::toy_drive)
 struct toy_rule
 {
 	const char *name;
-	const char *places[8];       // upper case; the first at the channel's A
+	const char *places[8];       // upper case; the first at the channel's A (place 0), the last at B
 	bool loop, open_at_place;
 	uint32_t travel_ms;
 	double half, start;
 	const char *lock;
 	uint32_t lock_ms;
+	uint8_t drive;               // BY_CHANNEL: the motor channel whose set-up names its switches
+	const char *out[3];          // BY_COIL: the coil; BY_LINES: the LED lines enable (or none), toward B, toward A
 };
 const toy_rule toy_rules[] = {
 	// node 9 channel 0, A CPU Unload, B Load; the game's position table 0x545a88 puts Flat before Unload
@@ -2020,6 +2061,85 @@ const toy_rule toy_rules[] = {
 	{ "Elvira's turret", { "TURRET OPTO 4", "TURRET OPTO 3", "TURRET OPTO 2", "TURRET OPTO 1" }, true, false, 4000, 0.03, 0.0, nullptr, 0 },
 	{ "JAWS' shark fin", { "SHARK POSITION 1", "SHARK POSITION 2", "SHARK POSITION 3", "SHARK POSITION 4", "SHARK POSITION 5", "SHARK POSITION 6",
 		"SHARK POSITION 7" }, false, false, 4000, 0.03, 0.5, nullptr, 0 },
+	// node 9 channel 0, A T-Rex Up, B T-Rex Down (set-up 00 44 46, settle 1 175 ms); the game sends the head to
+	// Mid (0x55 00 45 ... 204e: 20 s at most) and reads how each run ended (0x1d1f08)
+	{ "Jurassic Park's T-Rex head", { "T-REX UP", "T-REX MID", "T-REX DOWN" }, false, false, 1500, 0.04, 0.0, nullptr, 0 },
+	// Dungeons & Dragons' topper chest (node 12 channel 2, A Topper Teeth / Mouth, B Topper Gold, set-up 02 45 44):
+	// the lid open on the teeth one way, on the gold the other, shut between. 400 ms end to end: the game's own
+	// "Chest Gold/Teeth-to-Closed Travel Time" adjustments, 200 ms each by default. 1.10 on: Topper Closed (233)
+	// is made while it stands shut
+	{ "Dungeons & Dragons' chest", { "TOPPER TEETH", "TOPPER CLOSED", "TOPPER GOLD" }, false, false, 400, 0.08, 0.5, nullptr, 0 },
+	// 1.01: no Topper Closed; a 0x5b run for every move (its chest device, 0x478c0: speed and timeout from its
+	// Chest Motor Speed / Seek Timeout adjustments). Its switch table calls Mouth and Gold active-high where its
+	// set-up reads them active-low (no 0x80): a switch the board reads made is open to the game. Shut is both
+	// closed to the game; it shuts the lid with 02 00 00 ("neither end made"), flags 0 from the Mouth side,
+	// 04 from the Gold side. So each switch is made over its whole side but for a narrow band at shut - chosen
+	// as 0.08 of the travel either side of it, as 1.10's Closed. Its opens (01 01 flags 0 to the teeth, 00 01
+	// flags 04 to the gold) wait for status 0x08 / 0x10, which 1.33.0's 0x5b never gives for them (coil4node
+	// 1.33.0 has pinnode's 0x5b code; bench dnd-teeth, dnd-gold): such a run ends on the game's 5 s, 0x40
+	{ "Dungeons & Dragons' chest (1.01)", { "TOPPER MOUTH", "TOPPER GOLD" }, false, true, 400, 0.42, 0.5, nullptr, 0 },
+	// John Wick's car (node 9 channel 0, A Car Motor Home, B Car Motor Away; set-up 00 44 43): homed with 0x53
+	// toward A at power 250, 2 s at most (`53 00 fa 14 d007`)
+	{ "John Wick's car", { "CAR MOTOR HOME", "CAR MOTOR AWAY" }, false, false, 1200, 0.04, 0.0, nullptr, 0 },
+	// The Mandalorian's mini playfield (node 9 channel 0, A MINI PF UP, B MINI PF DOWN; set-up 00 40 41): to Up
+	// with 0x53 at power 128, 10 s at most (`53 00 80 00 1027`), then Down at 48 if Up never comes
+	{ "The Mandalorian's mini playfield", { "MINI PF UP", "MINI PF DOWN" }, false, false, 2500, 0.04, 0.0, nullptr, 0 },
+	// Toys a coil turns one way while it is on (a crank): two places half a turn apart (inferred - no game
+	// states where on the turn they are), each switch closed at its place (none active-high). The game
+	// sends one 0x41 rule a move with the place's input as its stop (or, X-Men and Avengers, fires and
+	// stops the coil itself); the time a turn takes is chosen inside its limit (agent spec groupA.md)
+	// JAWS: Shark Motor Up/Down (13), power 90, 10 s a move (0x5146c); power-on with neither made: to Up
+	{ "JAWS' shark", { "SHARK UP-MAG SW", "SHARK DOWN-MAG SW" }, true, false, 3000, 0.03, 0.0, nullptr, 0, BY_COIL, { "SHARK MOTOR UP/DOWN" } },
+	// Godzilla: Shield Motor (12), power 100, 10 s a move (0x1db58c); power-on: to Open
+	{ "Godzilla's shield", { "SHIELD MOTOR OPEN", "SHIELD MOTOR CLOSED" }, true, false, 3000, 0.03, 0.0, nullptr, 0, BY_COIL, { "SHIELD MOTOR" } },
+	// Led Zeppelin: Electric Magic Motor (24), power 180, 10 s a move; power-on: to Down (list 0x4e675c)
+	{ "Led Zeppelin's Electric Magic", { "ELECTRIC MAGIC MOTOR DOWN", "ELECTRIC MAGIC MOTOR UP" }, true, false, 3000, 0.03, 0.0, nullptr, 0,
+		BY_COIL, { "ELECTRIC MAGIC MOTOR" } },
+	// Avengers: Motor-Disc Up/Down (14) held on by long fires every 250 ms; an arrival is its switch seen
+	// open, then closed 10 polls; 468 polls at most, each at least the 1 ms it sleeps (1.36 s idle in the
+	// harness), so 0.4 s a move, and a switch made long enough for 10 slow polls
+	{ "Avengers' disc scoop", { "DISC SCOOP DOWN", "DISC SCOOP UP" }, true, false, 800, 0.08, 0.0, nullptr, 0, BY_COIL, { "MOTOR-DISC UP/DOWN" } },
+	// X-Men: Sentinel Motor (13) fired with no stop input, stopped by the game on Head Up / Down (Up 15 ms
+	// later, its Travel Bias); a move fails after 625 ms (timer 0xa, 0x33444), so 0.5 s a move. It rests
+	// on Head Down; no move was seen in the harness (the game homes it neither at power-on nor at a start)
+	{ "X-Men's Sentinel head", { "SENTINEL HEAD DOWN", "SENTINEL HEAD UP" }, true, false, 1000, 0.04, 0.0, nullptr, 0, BY_COIL, { "SENTINEL MOTOR" } },
+	// Jurassic Park: Motor-Raptor Pit (17) turns the raptor bank: a 0x41 rule a move, power 51, 10 s, its
+	// stop the place's switch closed; Motor 1 (44) is Down, the rest place and the power-on target, Motor 2
+	// (45) Up (the motor test page, 0x1cc4a0); with Motor 1 made at power-on it sends no run (spec groupB.md)
+	{ "Jurassic Park's raptor bank", { "MOTOR 1", "MOTOR 2" }, true, false, 3000, 0.03, 0.0, nullptr, 0, BY_COIL, { "MOTOR-RAPTOR PIT" } },
+	// Metallica Remastered: Grave Marker Motor (30, node 11) cranks the marker: a 0x41 rule a move, power 51,
+	// 10 s, its stop the place's switch closed (input 63, Grave Motor Stopped Virtual, the board's while the
+	// coil runs); Up (75) is the rest and attract place, Dn (74) the other half of the turn
+	{ "Metallica's grave marker", { "GRAVE MARKER UP", "GRAVE MARKER DN" }, true, false, 3000, 0.03, 0.0, nullptr, 0, BY_COIL, { "GRAVE MARKER MOTOR" } },
+	// Venom: 180 Scoop Motor (22) turns the scoop to three places; each switch is OPEN at its place and
+	// closed elsewhere (its stop byte carries 0x80; only the opening counts as an arrival). The game fires
+	// the coil for 20 s, then ~100 ms later arms the stop - so the scoop leaves its place's zone well within
+	// that (72 ms across it); 20.8 s a move at most. Scoop Motor 1 (84) is home; the order round is not known
+	{ "Venom's 180 scoop", { "SCOOP MOTOR 1", "SCOOP MOTOR 2", "SCOOP MOTOR 3" }, true, true, 3000, 0.012, 0.0, nullptr, 0,
+		BY_COIL, { "180 SCOOP MOTOR" } },
+	// Star Wars: the fork ramp, node 9's motor channel 0, set up with no ends (its lines, LEDs 191-193,
+	// the board's): each move is one 0x55 to the place's input, 10 s at most, forward Home -> Mid -> Up ->
+	// Home and backward the other way, a step at a time (0x1089f4); spacing chosen (spec groupC.md)
+	{ "Star Wars' fork ramp", { "FORK RAMP HOME", "FORK RAMP MID", "FORK RAMP UP" }, true, false, 3000, 0.03, 0.0, nullptr, 0 },
+	// Toys on LED lines as an H-bridge (spec groupC.md): [enable (none: nullptr), the line toward the
+	// last place, the line toward the first]; the stop is a brake (both lines 0). Guardians: the Orb, Home
+	// 51 / Away 52, Enable 127 with one Control at 255, a move failing after 124 game ticks (2.07 s, less
+	// at power-on: 0.8 s a move); Groot's jaw, Home 47 (shut) / Away 46, a Control at 128, 434 ticks (2 s).
+	// The Orb's arrival is its switch closing during the move, and the game's first move (Guided Setup's
+	// Select or a game's start) is to Home: an Orb resting there never arrives (2.07 s, a failed move),
+	// so it starts at Away (harness 2026-12-09: from Away it arrives home in 0.8 s and stays)
+	{ "Guardians' orb", { "ORB MOTOR HOME", "ORB MOTOR AWAY" }, false, false, 800, 0.04, 1.0, nullptr, 0,
+		BY_LINES, { "MOTOR A ENABLE-ORB", "MOTOR A CONTROL 1A-ORB", "MOTOR A CONTROL 2A-ORB" } },
+	{ "Guardians' Groot jaw", { "GROOT MOTOR HOME", "GROOT MOTOR AWAY" }, false, false, 2000, 0.04, 0.0, nullptr, 0,
+		BY_LINES, { "MOTOR B ENABLE-GROOT JAW", "MOTOR B CONTROL 1A-GROOT JAW", "MOTOR B CONTROL 2A-GROOT JAW" } },
+	// Aerosmith: the toy box turns one way only (Control 2A both ways, 1A never driven): Motor Home 39 and
+	// Away 40 half a turn apart (inferred); 434 ticks a move (7.2 s): 1.5 s a move
+	{ "Aerosmith's toy box", { "MOTOR HOME", "MOTOR AWAY" }, true, false, 3000, 0.03, 0.0, nullptr, 0,
+		BY_LINES, { "MOTOR A ENABLE", "MOTOR A CONTROL 2A", "MOTOR A CONTROL 1A" } },
+	// Stranger Things: the screen ramp, no enable, Control 1A at 128 to Up (82), 2A to Down (83); 248 ticks
+	// a move (4.1 s, about 2.1 s at power-on): 1.2 s a move
+	{ "Stranger Things' screen ramp", { "SCREEN MOTOR DOWN", "SCREEN MOTOR UP" }, false, false, 1200, 0.04, 0.0, nullptr, 0,
+		BY_LINES, { nullptr, "MOTOR A CONTROL 1A-SCREEN", "MOTOR A CONTROL 2A-SCREEN" } },
 };
 } // namespace
 
@@ -2028,6 +2148,7 @@ const toy_rule toy_rules[] = {
 void spike2_devices::toys_find()
 {
 	std::vector<toy> found;
+	std::vector<uint32_t> claimed; // a switch is one toy's: the first rule that has it all (D&D 1.10's chest before 1.01's)
 	if (const char *v = std::getenv("SPIKE2_TOYS"); v && *v == '0') { m_toys.clear(); return; }
 	for (const toy_rule &r : toy_rules) {
 		toy t;
@@ -2044,6 +2165,25 @@ void spike2_devices::toys_find()
 			t.places.push_back({ at->position, r.loop ? double(i) / double(count) : count > 1 ? double(i) / double(count - 1) : 0.0 });
 		}
 		if (!all || !count) continue;
+		bool taken = false;
+		for (const auto &p : t.places) taken = taken || std::find(claimed.begin(), claimed.end(), (uint32_t(t.node) << 8) | p.first) != claimed.end();
+		if (taken) continue;
+		if (r.drive != BY_CHANNEL) { // its coil or LED lines, by name, on one board
+			t.drive = r.drive == BY_COIL ? toy_drive::coil : toy_drive::lines;
+			bool have = true, first = true;
+			for (int k = 0; k < 3 && have; k++) {
+				if (!r.out[k]) continue;
+				const output_info *o = nullptr;
+				for (const auto &c : r.drive == BY_COIL ? m_coils : m_leds)
+					if (upper(c.name) == r.out[k] && (first || c.node == t.out_node)) { o = &c; break; }
+				if (!o) { have = false; break; }
+				t.out_node = o->node;
+				t.out[k] = int16_t(o->position);
+				first = false;
+			}
+			if (!have || (r.drive == BY_COIL && t.out[0] < 0) || (r.drive == BY_LINES && (t.out[1] < 0 || t.out[2] < 0))) continue;
+		}
+		for (const auto &p : t.places) claimed.push_back((uint32_t(t.node) << 8) | p.first);
 		if (r.lock)
 			for (const auto &s : m_switches)
 				if (s.node == t.node && upper(s.name) == r.lock) { t.lock = int8_t(s.position); t.lock_ns = uint64_t(r.lock_ms) * 1000000; }
@@ -2058,20 +2198,64 @@ void spike2_devices::toys_find()
 	}
 	m_toys = std::move(found);
 	for (auto &it : m_motors) it.second.toy = -1;
-	for (const toy &t : m_toys) log("devices: node " + std::to_string(t.node) + " has " + t.name + ", which the library moves");
+	for (toy &t : m_toys) {
+		log("devices: node " + std::to_string(t.node) + " has " + t.name + ", which the library moves" +
+			(t.drive == toy_drive::coil ? " (its coil: node " + std::to_string(t.out_node) + " driver " + std::to_string(t.out[0]) + ")" :
+			 t.drive == toy_drive::lines ? " (its LED lines: node " + std::to_string(t.out_node) + ")" : ""));
+		if (t.drive != toy_drive::channel) { t.at_ns = 0; t.rest_ns = 0; toy_switches(t, 0); } // where it stands
+	}
+}
+
+// A toy a coil or LED lines drive: -1 toward A, +1 toward B, 0 stopped. A coil turns it one way while it
+// is on at all (a held coil's lower power too); LED lines as an H-bridge: the enable line (if it has one)
+// on, and one of the two others
+int spike2_devices::toy_drive_at(const toy &t, uint64_t now_ns) const
+{
+	if (t.drive == toy_drive::coil) return t.out[0] >= 0 && coil_level(t.out_node, uint8_t(t.out[0]), now_ns) ? 1 : 0;
+	if (t.drive != toy_drive::lines) return 0;
+	if (t.out[0] >= 0 && !led_level(t.out_node, uint16_t(t.out[0]), now_ns)) return 0;
+	const bool b = led_level(t.out_node, uint16_t(t.out[1]), now_ns) != 0, a = led_level(t.out_node, uint16_t(t.out[2]), now_ns) != 0;
+	return a == b ? 0 : b ? 1 : -1;
+}
+
+// The toys a coil or LED lines drive, from where they were to now, a board tick at a time while they
+// move; their switches follow, so a coil's rule with a stop input (Jurassic Park's raptor gate) ends
+// on the tick its switch changes. Before each frame the game sends and at each poll: a frame that
+// changes a drive finds its toy up to date
+void spike2_devices::toys_tick(uint64_t now_ns)
+{
+	constexpr uint64_t TICK_NS = 1000000000ull / NODE_TICK_HZ;
+	for (toy &t : m_toys) {
+		if (t.drive == toy_drive::channel) continue;
+		if (!t.at_ns || now_ns < t.at_ns) t.at_ns = now_ns;
+		while (t.at_ns < now_ns) {
+			const int d = toy_drive_at(t, t.at_ns);
+			if (!d) { // standing still until the next frame can change that
+				if (t.rest_ns == UINT64_MAX) t.rest_ns = t.at_ns;
+				t.at_ns = now_ns;
+			} else {
+				const uint64_t step = std::min<uint64_t>(TICK_NS, now_ns - t.at_ns);
+				t.x += double(d) * double(step) / double(t.travel_ns);
+				t.x = t.loop ? t.x - std::floor(t.x) : std::clamp(t.x, 0.0, 1.0);
+				t.rest_ns = UINT64_MAX;
+				t.at_ns += step;
+			}
+			toy_switches(t, t.at_ns);
+		}
+	}
 }
 
 // A set-up naming one of a toy's switches gives the toy that channel; its switches then show
 // where it stands
-void spike2_devices::toy_attach(uint32_t key, motor &m, uint64_t now_ns)
+void spike2_devices::toy_attach(uint32_t key, motor &m, uint64_t now_ns, int8_t target)
 {
 	if (m.toy >= 0 || m.encoder || !m.optos.empty()) return;
 	const uint8_t node = uint8_t(key >> 8);
 	for (size_t i = 0; i < m_toys.size(); i++) {
 		toy &t = m_toys[i];
-		if (t.node != node || (t.key != UINT32_MAX && t.key != key)) continue;
+		if (t.drive != toy_drive::channel || t.node != node || (t.key != UINT32_MAX && t.key != key)) continue;
 		bool named = false;
-		for (const auto &p : t.places) named = named || p.first == m.input_a || p.first == m.input_b;
+		for (const auto &p : t.places) named = named || p.first == m.input_a || p.first == m.input_b || p.first == target;
 		if (!named) continue;
 		t.key = key;
 		t.at_ns = now_ns;
@@ -2181,6 +2365,7 @@ void spike2_devices::motor_flags(uint64_t now_ns)
 		if (!it.second.optos.empty()) motor_turn(uint8_t(it.first >> 8), it.second, now_ns);
 		else if (it.second.toy >= 0) toy_run(uint8_t(it.first >> 8), it.second, m_toys[size_t(it.second.toy)], now_ns); // and every toy
 	}
+	toys_tick(now_ns);
 	m_motors_busy = false;
 }
 
@@ -2544,7 +2729,16 @@ bool spike2_devices::motor_at(size_t i, int16_t &position, bool &moving, uint64_
 	auto si = m_steppers.begin();
 	for (;;) {
 		const bool motors = mi != m_motors.end(), steppers = si != m_steppers.end();
-		if (!motors && !steppers) return false;
+		if (!motors && !steppers) { // then each toy a coil or LED lines drive, in the library's order: its place
+			for (const toy &t : m_toys) {
+				if (t.drive == toy_drive::channel) continue;
+				if (i--) continue;
+				moving = toy_drive_at(t, now_ns) != 0;
+				position = int16_t(t.loop ? int(std::lround(t.x * 360.0)) % 360 : int(std::lround(t.x * 1000.0)));
+				return true;
+			}
+			return false;
+		}
 		const bool motor_next = motors && (!steppers || (mi->first >> 8) <= (si->first >> 8));
 		if (i) {
 			if (motor_next) ++mi; else ++si;

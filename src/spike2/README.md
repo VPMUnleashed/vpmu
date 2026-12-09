@@ -345,8 +345,8 @@ emulated at the system-call level.
     own mechanism: the home switch closed below count 0, the two encoder inputs a count apart, 50
     counts a second at full duty, no stops (harness `--encoder-motor` sets them). The loop runs at
     the rate the boards report (1000 a second), so the game's time-outs hold. Its mech is the
-    count. Where the head is, is the table's:
-    the channel's drive is PinMAME's mech, and the table moves the head and closes Up / Mid / Down.
+    count. The library moves JP's head and closes Up / Mid / Down (motor toys, below); with
+    `SPIKE2_TOYS=0` the channel's drive is PinMAME's mech, and the table moves the head and closes them.
     Iron Maiden runs two channels on its node 9: the Sarcophagus lock's ramp (`00 58 59 ...`: A Ramp
     Motor CPU Unload, B Load; along it CPU Unload, Flat, Unload, Load - the game's own position table,
     0x545a88, whose order its moves take their direction from) and the diverter (`01 41 40 ...`: A
@@ -360,11 +360,18 @@ emulated at the system-call level.
     power 0x40) or B (`...00`), and the game ends each run itself with 0x56 the moment it sees the
     switch it wants: Topper Teeth, Topper Gold, or Topper Closed (233) on the way back; at power-on,
     with Topper Closed open, it tries 0.65 s each way and then leaves it (no technician alert). 1.01
-    runs it with **0x5b**, 0x55's layout with no input (`5b 02 00 00 80 8813 04`): to the end it
-    heads for, which the board stops at; it has no Topper Closed and times the way back ("Chest
-    Gold/Teeth-to-Closed Travel Time", 200 ms each by default). How 1.01 reads its two active-high
-    switches is not clear: its test screen showed a moving lid's open Mouth switch as "Teeth active",
-    and two switches held from power-up as inactive. The service menu's Device Tests, Topper Chest
+    runs every move with **0x5b** [channel][A wanted][B wanted][power][time, u16][flags: 0x04 toward
+    A]: the ends' inputs as the board masks them (1 << input, cut to a byte: only inputs 0-7 of a
+    word show at all). With both ends inputs and that pattern there already it runs nothing (0x08 /
+    0x10 as A / B are made); else it runs until A is not made and B shows the second byte's bit 0 -
+    all the board keeps of it - then arrives and settles as any run, or to its time (0x40): pinnode
+    1.33.0's 0x53d4 and its loop's state 4, the same code in coil4node 1.33.0, benched 2026-12-09.
+    1.01's chest (0x478c0) shuts the lid with `5b 02 00 00 80 8813` - flags 0 from the Mouth side, 04
+    from the Gold side - until neither is made; its switch table calls the two active-high where the
+    set-up reads them active-low, so a switch the board reads made is open to the game, and shut is
+    both closed. Its opens (`01 01 ... 00` to the teeth, `00 01 ... 04` to the gold) wait for a 0x08 /
+    0x10 that board never gives them: each ends on the 5 s time-out, the game's error path. It has
+    no Topper Closed. The service menu's Device Tests, Topper Chest
     Motor, steps the chest (Teeth, Close, Gold, Close, Chatter) - with 48 V on (the interlock closed;
     with the door open the game sends nothing). The program's adjustments: Chest Motor Disabled,
     Speed (128), Seek Timeout (5000 ms), Gold- and Teeth-to-Closed Travel Time (200 ms); 1.11 adds
@@ -645,23 +652,40 @@ libpinmame build expects.)
   their coils, Aerosmith's upper left flipper is coil 8, D&D's upper right coil 9. Mechs: the
   motors and steppers in board order, a board's motors before its steppers (until 2026-11-15 all
   motors came first: fitting D&D's topper would have moved its dragon to 1 and 2) - D&D's dragon is
-  mech 0 (left/right) and 1 (up/down), its topper chest's lid 2 (the drive: -1 toward Topper Mouth /
-  Teeth, +1 toward Topper Gold; `spike2.vbs` moves the lid for every D&D table - `Spike2Chest`, 0.3 s
-  shut to open - and sets Teeth 232, Closed 233 - 1.10 on - and Gold 231 as it reaches them, Closed
-  held while the lid stands shut; the game's stop comes a few tens of ms after the switch, so a lid
-  stopped near shut snaps to it. The topper is drawn in VPX's Topper window by our PinTopper plugin,
+  mech 0 (left/right) and 1 (up/down), its topper chest's lid 2 (the library's: the lid's place, 0 at
+  Topper Teeth / Mouth, 500 shut, 1000 at Topper Gold, which `spike2.vbs`'s `Spike2Chest.Position`
+  follows; with `SPIKE2_TOYS=0` mech 2 is the drive, -1 toward Teeth, +1 toward Gold, and
+  `spike2.vbs` moves the lid itself, 0.3 s shut to open, and sets Teeth 232, Closed 233 - 1.10 on -
+  and Gold 231 as it reaches them, Closed held while the lid stands shut, a lid stopped near shut
+  snapping to it). The topper is drawn in VPX's Topper window by our PinTopper plugin,
   `src/vpx-topper`, from photographs and a layout beside the table); JP's
-  T-Rex mech 0 (the tilt channel's drive: -1 up, +1 down, 0) and 1 (the sweep's position, a
-  running total in steps); Rush's Drum Clock mech 0 and its lift ramp 1 (node 10's steppers, in
+  T-Rex mech 0 (the head's place, the library's: 0 Up, 500 Mid, 1000 Down; with `SPIKE2_TOYS=0` the
+  tilt channel's drive: -1 up, +1 down, 0), 1 (the sweep's position, a
+  running total in steps) and 2 the raptor bank's (the library's, degrees: Motor 1 / Down 0, Motor 2 /
+  Up 180, 1.5 s a move; the game runs Motor-Raptor Pit, 17, with one 0x41 rule a move, 10 s at most,
+  until the place's switch closes, and none with Motor 1 made at power-on); Rush's Drum Clock mech 0 and its lift ramp 1 (node 10's steppers, in
   steps from home); Godzilla's mech 0 the building (node 10's stepper 0, in steps from Building Down;
   the game raises it to the axis' end, 8250, and backs off to 8100 once Building Up, 55 - closed by
-  the library at the axis' end, 8250 and up - is made). **Motor toys the library moves** (2026-12-09): Iron Maiden's lock ramp and
-  diverter, Batman 66's crane and turntable, Elvira's crypt, house diverter, house ramp and turret,
-  and JAWS' shark fin. The library moves each while its channel drives (not while the board
-  settles: a cam's or Geneva drive's dwell), sets its switches as it passes them - the game's own
-  order and senses, from its tables - and its mech is its place: 0 at the channel's A to 1000 at B,
-  or a one-way toy's 0-359 degrees (`toy_rules` in `spike2_devices.cpp`: times chosen, inside each
-  game's limits). A table only animates these and closes none of their switches; `SPIKE2_TOYS=0`
+  the library at the axis' end, 8250 and up - is made). **Motor toys the library moves** (2026-12-09): on a board's motor channel,
+  Iron Maiden's lock ramp and diverter, Batman 66's crane and turntable, Elvira's crypt, house
+  diverter, house ramp and turret, JAWS' shark fin, Jurassic Park's T-Rex head, D&D's topper chest,
+  John Wick's car, The Mandalorian's mini playfield and Star Wars' fork ramp (a channel set up with
+  no ends: its toy is found by the input its first run goes to); on a coil that turns them one way
+  while it is on, JAWS' shark (Shark Motor Up/Down), Godzilla's shield (Shield Motor), Led
+  Zeppelin's Electric Magic, Avengers' disc scoop (Motor-Disc Up/Down), X-Men's Sentinel head
+  (Sentinel Motor), Jurassic Park's raptor bank (Motor-Raptor Pit), Metallica's grave marker and
+  Venom's 180 scoop; on LED lines as an H-bridge (an enable, if any, and a line each way; both off is
+  the brake), Guardians' Orb and Groot's jaw, Aerosmith's toy box (one way round) and Stranger
+  Things' screen ramp. The library moves each while its channel drives (not while the board
+  settles: a cam's or Geneva drive's dwell), its coil is on or its lines drive, sets its switches as
+  it passes them - the game's own order and senses, from its tables - and its mech is its place: 0
+  at A (the first place) to 1000 at B, or a one-way toy's 0-359 degrees, its places evenly round
+  (`toy_rules` in `spike2_devices.cpp`: times chosen, inside each game's limits). Mechs: the board's
+  motors and steppers first, then the coil and LED-line toys in that order (JAWS: 0 the fin, 1 the
+  shark; Godzilla: 0 the building, 1 the shield; Jurassic Park: 2 the raptor bank; Guardians: 0 the
+  Orb, 1 Groot's jaw) - a mech number a toy takes is no longer a motor LED's level (below). Not moved:
+  Rush's topper (four places, their order round not known), X-Men's topper (its places by three optos,
+  not read), TMNT's pizza disc and the Mandalorian's Razor Crest (no switches). A table only animates these and closes none of their switches; `SPIKE2_TOYS=0`
   leaves them to the table as before (mech: the drive), `SPIKE2_TOYS_AT=<0-1>` starts every toy
   there (tests). Without that: Iron Maiden's mech 0 the lock ramp's drive (-1 toward CPU Unload, +1 toward
   Load) and 1 the diverter's (-1 toward Down, +1 toward Up); Batman 66's mech 0 the crane's (node 9's
@@ -857,7 +881,10 @@ libpinmame build expects.)
   game wants of a table (harness, 2026-11-19): no motor channels or steppers, so no mechs. The Strange
   Motor (14) is a plain driver cranking Doctor Strange's disc between Disc Scoop Down (87) and Up (86): at
   power-on it runs to Up, at a game's start to Down, stopping on the switch it wants (lptest `--bank
-  14:86:87:750`); up, the portal under the disc is open to the subway. A ball at Subway Lock 1 (47) makes
+  14:86:87:750`, now with `SPIKE2_TOYS=0`). The library turns it (mech 0, degrees: Down 0, Up 180; 0.4 s a
+  move): the game holds the coil on with a long fire re-sent every 250 ms and counts an arrival once the
+  switch it wants was open and then closed for 10 of its polls, giving up after 468 polls (each at least
+  1 ms) - from Down it runs to Up, from Up or neither made to Down (harness 2026-12-09); up, the portal under the disc is open to the subway. A ball at Subway Lock 1 (47) makes
   the Subway Lock coil (16) pulse about every 1.6 s (on ~1 s), walking it past the windows (48, 49) to the
   Subway VUK (33), which coil 9 empties 2 s after a ball arrives. A ball at Tower Opto 1 (36) fires the
   Tower Magnet (13) within 20 ms, held 3-5 s; the Up Post Left (12) is at the tower's foot. The disc spins
@@ -912,8 +939,9 @@ libpinmame build expects.)
   it the other way round the game resets and trips it for ever); the Crate (32) bashes open the
   crate diverter (8, held ~10 s); a ball on Lock 1 (54) unlit holds the Lock Post (20) on, which
   lets the balls out; car hits are the Car Front (40) and Car Back (42, active high) optos ("CAR
-  EXTENDED"). The car motor did not run in attract, ball search or the first car hits, so a
-  table learns which control line drives it away from its first move, which leaves home. core.vbs
+  EXTENDED"). The car is node 9's motor channel 0 (set up `00 44 43`: A Car Motor Home, B Away; its
+  lines are the Car Motor ones): at power-on the game homes it (`53 00 fa 14 d007`, 2 s at most), and
+  the library moves it - mech 0 its place, 0 Home to 1000 Away - so a table closes neither switch. core.vbs
   has a `SolDiverter(d, s, e)` of its own, so a table's callback for the diverter needs another name.
   John Wick's Pro is `jw_102` (1.02.0, 2026-11-27; Stern's `john_wick_pro` card: its own program, conagent, image files
   and 49 LCD scenes; it calls itself JOHN WICK PRO; the rest is the LE's). The LE's cabinet (coins 96-99, START 93,
@@ -960,8 +988,11 @@ libpinmame build expects.)
   targets (70-75), an enter opto (66), a diverter (21) and a motor that moves it between Mini PF Up
   (68) and Down (69): MINI PF CW and CCW, LED lines numbered 173 and 174 as are the Razor Crest's
   FORWARD and BACKWARD (above). The game's adjustments include DISABLE MINI PLAYFIELD and DISABLE
-  RAZOR CREST. In the harness neither motor ran (attract, Guided Setup, a game start, the ball through
-  66, which starts PROTECT THE CHILD), so no alert either. A fresh NVRAM opens Guided Setup about
+  RAZOR CREST. The mini playfield is node 9's motor channel 0 (set up `00 40 41`: A Mini PF Up, B
+  Down): at power-on the game runs it to Up (`53 00 80 00 1027`, power 128, 10 s at most), then to
+  Down (`54 00 30 00 1027`, power 48), and the library moves it (mech 0 its place, 0 Up to 1000 Down;
+  harness 2026-12-09). The Razor Crest did not run in the harness (attract, Guided Setup, a game
+  start, the ball through 66, which starts PROTECT THE CHILD). A fresh NVRAM opens Guided Setup about
   12 s in (door open, Minus, Select: `--press 15:-124:12000 --press 18:111:200 --press 21:109:200`);
   coins on 86 work the coin meter (coil 33, solenoid 51), START turns GAME ON (33) and the trough on,
   BALL 1 and the weapon pick on the LCD, 58 fps. The game also sets `/dev/fb2` to 1280x800 for the
@@ -992,7 +1023,11 @@ libpinmame build expects.)
   start; CARNAGE BALL HOME (72) and the 50% and 75% optos (73, 74, active high), CARNAGE AWAY (75).
   The 3-bank's DOWN 3 BANK-LEFT/CENTER/RIGHT (47-49) are active high. The game's adjustments
   DISABLE 180 SCOOP MOTOR and DISABLE CARNAGE turn those toys off, as Metallica Remastered's do
-  for its toys.
+  for its toys. The library turns the scoop (mech 0, degrees: SCOOP MOTOR 1 at 0, 2 at 120, 3 at 240
+  - the order round is not known, the game never needing it - each switch open within 4 degrees of its
+  place, closed elsewhere; 1 s for a third of a turn, the game allowing 20.8 s), so a table closes none
+  of 84, 85, 87: the game fires the coil, arms the stop on the place's switch opening 100 ms later and
+  counts the opening alone as the arrival.
   Venom Pro 1.07.0 (`venom_107`, 2026-11-27): its own program and conagent (VENOM PRO, folder
   venom_pro), the other 42 ROMs and the kernel the LE's. Its device tables are the LE's less the
   180 scoop (coil 22, SCOOP MOTOR 84, 85, 87, 180 SCOOP MADE 65), the right up ramp (23, R RAMP
@@ -1096,14 +1131,16 @@ libpinmame build expects.)
   Action Button is 90; the GI strings 151-157; the Magneto magnet (14) and the Sentinel finger (15)
   run at levels (the finger holds at a low one and flicks at a high one). The Sentinel head's motor
   (13) is a plain driver turning a cam one way round, the head rising to Sentinel Head Up (71) and
-  falling to Down (72): a table turns the cam while the motor is on and closes 71/72 itself. What
+  falling to Down (72); the library turns the cam (motor toys, above: mech 0 is its degrees, Head
+  Down 0, Up 180, 0.5 s a move - the game fails a move its switch does not end within 625 ms, timer 0xa
+  set at 0x33444), so a table closes neither. What
   the game wants (harness, 2026-11-26): Guided Setup at boot on a blank NVRAM (the 1001+ recipe:
   door open, Minus, Select); coins on 96, START 93 -> GAME ON (33) at once and the trough (1, at
   level 225); it neither homes the head at power-up nor at a game's start, with 72 closed or with
   both open, and ran no ball search in 160 s of a ball in play; its Sentinel Head device test (HEAD
   AWAY/HIT, JAW, MOUTH) runs only with 48V on, i.e. the door shut, while the service buttons work
   only with it open: the motor's direction to the switches and the cam's timing are for a VPX test.
-  lptest `--cam` turns such a cam.
+  lptest `--cam` turns such a cam (with `SPIKE2_TOYS=0`).
   The Pro is `uxm_098` (0.98.0, 2026-11-27; Stern's `uncanny_xmen_pro` card: its own program and
   conagent, Uncanny X-Men PRO; the node firmware 1.33, root files and kernel are the LE 0.98.0's). The
   LE's cabinet numbers, Danger Room flipper (13; EOS 23; coil 8), Sentinel jaw (11), mouth (12) and
@@ -1201,7 +1238,11 @@ libpinmame build expects.)
   (Adjustments > Machine Settings > Device Enables: Disable Grave Marker Motor, Disable Coffin
   Magnet, Disable Hammer Coil, Disable Snake Jaw - the last sets Snake Lock Holds Ball to No): so
   set, the LE plays on the 2013 playfield with no stand-ins and no alerts in attract, and the Grave
-  Marker motor no longer runs its 10 s search at power-on. The coffin magnet's board, node 10
+  Marker motor no longer runs its 10 s search at power-on. With it on, the library turns the marker
+  (mech 0, degrees: Grave Marker Up, 75, at 0 - the rest place - and Dn, 74, at 180; 1.5 s a move, the
+  game allowing 10 s; one 0x41 rule a move until the place's switch closes; its byte 34 names Grave
+  Motor Stopped Virtual, 52, the board's input 63, which the library makes while the coil runs - the
+  board's own use of it is not settled), so a table closes neither. The coffin magnet's board, node 10
   (magsensornode), gets the magnet's mode on 0x50 - six bytes, idle at power-on and at every game start
   even with the magnet off, grab when the lock lights - not the motor form: read as a motor, idle put out
   the Coffin Flash (192) for good. The magnet is not modelled (the board's own inputs, 83-86, stay open),
@@ -1221,7 +1262,9 @@ libpinmame build expects.)
   playfield's (9) together; the Action Button (90) fires the Auto Plunger (2); the library moves the shark fin
   (above) and closes Shark Position 1-7 (55-61) as it passes them, so a table shows it from mech 0 (0 at
   Position 1, 1000 at 7) and closes none of them; the shark rises and falls while Shark Motor Up/Down (13) is
-  on, and the game stops it on Down-Mag (69) at a game's start (`--bank 13:69:68:1500`); the 3-bank's optos
+  on - one way round, Up-Mag (68) and Down-Mag (69) half a turn apart - and the library turns it too (mech 1,
+  degrees: Up 0, Down 180; 1.5 s a move, the game allowing 10 s): at power-on with neither made the game runs
+  it to Up (one 0x41 rule, power 90 = SHARK MOTOR SPEED, stop input Up-Mag), at a game's start to Down; the 3-bank's optos
   36-38 are CLOSED while a target is down, and 3 Bank Drop (17) resets the bank 50 ms after the third goes
   down. The inlane up posts (15, 16; virtual switches 107, 108) and the Shark Fin target's coil (14, virtual
   109; the program's FIN TARGET draw and hold) are the game's rules in play: in the harness they fired in the
@@ -1245,10 +1288,12 @@ libpinmame build expects.)
   expressive lighting (2, 200-487) and the topper (12: lights 180-195 and its two motors, Left and
   Right Servo, coils 29 and 30) are optional and stay dark (`spike2boot --list`). No motor channels or steppers, so no mechs. What the
   game wants of a table (harness and lptest, 2026-11-26): Electric Magic (Premium/LE) is plain drivers
-  and switches - its motor (24) runs until Electric Magic Motor Up (70) or Down (71) closes, so the
-  table moves it and closes them: at power-on it wants Up (with neither closed it runs the motor 10 s
-  and gives up), at a game's start it runs to Down, and after a plunge (22) and the Entrance Opto
-  (68) back to Up some 4 s later (lptest `--bank 24:71:70:1500`); its magnet (25), backstop (26) and
+  and switches - its motor (24) runs one way until Electric Magic Motor Up (70) or Down (71) closes,
+  half a turn apart, and the library turns it (mech 0, degrees: Down 0, Up 180; 1.5 s a move, the game
+  allowing 10 s) and closes them: at power-on with neither made the game runs it to Down (one 0x41
+  rule, power 180, stop input DOWN 71; at Down or Up it stays - harness 2026-12-09), at a game's start
+  to Down, and after a plunge (22) and the Entrance Opto (68) to Up some 4 s later (lptest `--bank
+  24:71:70:1500`, with `SPIKE2_TOYS=0`); its magnet (25), backstop (26) and
   Spinner and Magnet Optos (66, 67) are the table's too (the magnet and backstop did not fire in a
   short probe with Electric Magic unlit). A fresh NVRAM opens Guided Setup ~12 s in: the 101+ recipe
   (`--press 28:-124:14000 --press 31:111:200 --press 34:109:200`); then 4 coins on 91 = 1 credit,
@@ -1307,7 +1352,8 @@ libpinmame build expects.)
   place (Batman 66's crane: `--axis "0:1500:0.02:0:59@0,58@0.2,57@0.4,56@0.6,55@0.8,54@1"`). `--cam
   <solenoid>:<ms>:<half>:<start>:<switch>@<place>,...` (repeatable) is a cam a coil turns one way round
   while it is on, once round in `ms`, each switch closed within `half` (of a turn) of its place (The
-  Uncanny X-Men's Sentinel head: `--cam "13:5300:0.035:0:72@0,71@0.5"`); a solenoid's level is printed
+  Uncanny X-Men's Sentinel head, with `SPIKE2_TOYS=0`: `--cam "13:5300:0.035:0:72@0,71@0.5"`; with the
+  library's toys a `--cam` or `--bank` on a coil toy the library moves fights it); a solenoid's level is printed
   when it is not 0 or 1 (the boards' PWM). `--memmap <platform.json> <map.json>`
   hands the library a memory map and prints the "Game States" it makes of it as they change (a
   minimal plugin host, as `spike1_lptest` has it); `--read-memory <address>:<bytes>` prints game

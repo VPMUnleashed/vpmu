@@ -284,9 +284,13 @@ private:
 		uint64_t countdown_ns = 0;     // the run's countdown, 0: none (the game sends 0 for "no limit")
 		uint64_t run_end_ns = 0;       // when it runs out: UINT64_MAX with none
 		// What the run stops on: an end (0x53 / 0x54), a target (0x55; with none and flags bit 1, the
-		// end it runs toward, status 0x80), only its time (0x58), or a target or the end (0x5b)
+		// end it runs toward, status 0x80), only its time (0x58), or a pattern of A and B (0x5b)
 		enum class run_kind : uint8_t { end, go, timed, pattern } kind = run_kind::end;
 		bool stop_at_end = false;
+		// 0x5b's: the A / B levels it runs to (bit 1 A, bit 0 B - pinnode 1.33.0 keeps only the second
+		// byte's bit 0, so A wanted is always 0), and whether both ends are inputs (else no match ever)
+		uint8_t pattern = 0;
+		bool pattern_ok = false;
 		// The set-up's settle times (ticks = ms, bytes 15-16 and 17-18: Batman 66's turntable 1250,
 		// 0; Elvira's diverter 500), and this run's: driving until settle1_end_ns, running until
 		// settle_end_ns
@@ -347,11 +351,18 @@ private:
 	// drives, and stands still while the board settles (a cam's or Geneva drive's dwell). A lock switch
 	// (Batman 66's turntable, 63) closes once it has stood at a place for lock_ns. A channel takes
 	// the toy whose switch its set-up names first; it keeps its place over a reset of the boards
+	// What drives a toy: a node board's motor channel (it runs the toy as its set-up and runs say),
+	// a coil (a motor on a driver: one way round while it is on), or a motor's LED lines (an
+	// H-bridge: an enable line, if any, and one line for each way)
+	enum class toy_drive : uint8_t { channel, coil, lines };
 	struct toy
 	{
 		std::string name;
 		uint8_t node = 0;
 		uint32_t key = UINT32_MAX;     // its motor channel (node << 8 | channel), once one names it
+		toy_drive drive = toy_drive::channel;
+		uint8_t out_node = 0;          // a coil's or LED lines' board
+		int16_t out[3] = { -1, -1, -1 }; // a coil: [0]; LED lines: the enable (-1: none), toward B, toward A
 		bool loop = false, open_at_place = false;
 		uint64_t travel_ns = 1000000000ull;
 		double half = 0.03, x = 0.0;
@@ -364,9 +375,12 @@ private:
 	std::vector<toy> m_toys;
 	bool m_motors_busy = false;        // a toy's switches call back into the motors: once is enough
 	void toys_find();
-	void toy_attach(uint32_t key, motor &m, uint64_t now_ns);
+	void toy_attach(uint32_t key, motor &m, uint64_t now_ns, int8_t target = -1);
 	void toy_run(uint8_t node, motor &m, toy &t, uint64_t now_ns);
 	void toy_switches(toy &t, uint64_t now_ns);
+	void toys_tick(uint64_t now_ns);   // the toys a coil or LED lines drive, up to now
+	int toy_drive_at(const toy &t, uint64_t now_ns) const; // -1 toward A, +1 toward B, 0 stopped
+	int pattern_bits(uint8_t node, uint8_t id) const; // 0x5b's view of an input: its bit if active, inputs 0-7 of a word only
 	void motor_step(uint8_t node, motor &m, uint64_t now_ns);
 	void encoder_command(uint8_t node, uint32_t key, uint8_t cmd, const uint8_t *data, uint32_t n, uint64_t now_ns);
 	void encoders_run(uint64_t now_ns);
