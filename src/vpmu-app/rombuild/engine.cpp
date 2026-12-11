@@ -1338,7 +1338,7 @@ public:
       const auto when = fs::last_write_time(path, ec);
       if (ec)
          return "";
-      return std::to_string(size) + "\t" + std::to_string(when.time_since_epoch().count());
+      return std::to_string(size) + "\t" + std::to_string(static_cast<long long>(when.time_since_epoch().count()));
    }
 
    static std::string flat(std::string text)
