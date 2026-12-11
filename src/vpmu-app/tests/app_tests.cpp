@@ -89,8 +89,9 @@ std::string pe_header(unsigned machine)
 }
 
 // A VPX of each kind in root: new1, new2 (the newest version), old (an older one), x32 (32-bit only), tooold (older
-// than 10.8.1), empty (none); Windows also: renamed (a 64-bit one named VPinballX.exe), arm64, noversion (a 64-bit
-// program without a version); settings (VPX's settings folder: a VPinballX.ini, no program)
+// than 10.8.1), empty (none); Windows also: renamed (a 64-bit one named VPinballX.exe), arm64, standalone (VPX's
+// standalone player: a 64-bit program without a version, and its docs\Changelog.txt), noversion (the same without the
+// Changelog); settings (VPX's settings folder: a VPinballX.ini, no program)
 void make_vpx_folders(const fs::path& root)
 {
    mkdir(root / "settings");
@@ -109,11 +110,13 @@ void make_vpx_folders(const fs::path& root)
    copy_to(not_vpx, root / "tooold" / "VPinballX64.exe");
    copy_to(fresh, root / "renamed" / "VPinballX.exe");
    for (const auto& [dir, name, machine] : { std::tuple { "x32", "VPinballX_GL.exe", 0x14cu }, std::tuple { "arm64", "VPinballX_BGFX.exe", 0xaa64u },
-           std::tuple { "noversion", "VPinballX_BGFX64.exe", 0x8664u } })
+           std::tuple { "standalone", "VPinballX_BGFX64.exe", 0x8664u }, std::tuple { "noversion", "VPinballX_BGFX64.exe", 0x8664u } })
    {
       mkdir(root / dir);
       write_file(root / dir / name, pe_header(machine));
    }
+   mkdir(root / "standalone" / "docs");
+   write_file(root / "standalone" / "docs" / "Changelog.txt", "VP 10.9.0 Changelog\r\n------------------------\r\n");
 #else
    // Linux: the ELF class says 64- or 32-bit; there is no version to read
    const std::string elf64("\x7f" "ELF\x02\x01\x01", 7), elf32("\x7f" "ELF\x01\x01\x01", 7);
@@ -198,8 +201,11 @@ void test_finding(const fs::path& root)
       "a 64-bit VPX renamed VPinballX.exe is taken: " + u8(in.exe.filename()) + " " + in.version_text() + why);
    CHECK(!vpx_in_folder(vpx / "x32", in, why) && contains(why, "VPinballX_GL.exe is the 32-bit"), "the 32-bit program is named: " + why);
    CHECK(!vpx_in_folder(vpx / "arm64", in, why) && contains(why, "VPinballX_BGFX.exe is Visual Pinball X for ARM64"), "an ARM64 VPX is refused: " + why);
-   CHECK(!vpx_in_folder(vpx / "noversion", in, why) && contains(why, "version of VPinballX_BGFX64.exe can not be read"),
-      "a 64-bit program without a version is refused: " + why);
+   // VPX's standalone player has no version in the program: the Changelog beside it has it, else it is not known
+   CHECK(vpx_in_folder(vpx / "standalone", in, why) && in.problem.empty() && in.version_text() == "10.9.0",
+      "VPX's standalone player is taken, its version from docs\\Changelog.txt: " + in.version_text() + why);
+   CHECK(vpx_in_folder(vpx / "noversion", in, why) && in.problem.empty() && in.version_text().empty(),
+      "a 64-bit VPX without a version (a standalone player without its Changelog) is taken: " + in.version_text() + why);
 #endif
    CHECK(!vpx_in_folder(vpx / "settings", in, why) && contains(why, "settings folder"), "VPX's settings folder is refused, saying so: " + why);
 }

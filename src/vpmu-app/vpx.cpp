@@ -37,15 +37,15 @@ bool folder_version(const std::string& name, int& major, int& minor)
    return true;
 }
 
-// The newest <base>/<10.x> (10.8 and up: the versions with plugins), one with a VPinballX.ini first
-fs::path newest_user_dir()
+// The newest <base>/<10.x> (10.<min_minor> and up; 10.8: the first versions with plugins), one with a VPinballX.ini first
+fs::path newest_user_dir(int min_minor = 8)
 {
    fs::path best;
    int bh = -1, bma = 0, bmi = 0;
    for (const fs::path& d : list_dir(vpx_user_base(), true))
    {
       int ma = 0, mi = 0;
-      if (!folder_version(u8(d.filename()), ma, mi) || !(ma > 10 || (ma == 10 && mi >= 8)))
+      if (!folder_version(u8(d.filename()), ma, mi) || !(ma > 10 || (ma == 10 && mi >= min_minor)))
          continue;
       const int has = is_file(d / "VPinballX.ini") ? 1 : 0;
       if (has > bh || (has == bh && (ma > bma || (ma == bma && mi > bmi))))
@@ -97,13 +97,37 @@ unsigned pe_machine(const fs::path& file)
    return p[4] | (p[5] << 8);
 }
 
+// VPX's standalone player (VPX's windows-standalone download, 10.9 on) has no version in the program: its version is
+// the first line of the docs\Changelog.txt it comes with ("VP 10.9.0 Changelog")
+bool changelog_version(const fs::path& dir, int v[4])
+{
+   std::string text;
+   if (!read_file(dir / "docs" / "Changelog.txt", text))
+      return false;
+   const std::string line = trim(text.substr(0, text.find('\n')));
+   if (line.rfind("VP ", 0) != 0)
+      return false;
+   const std::vector<std::string> parts = split(line.substr(3, line.find(' ', 3) - 3), '.');
+   if (parts.size() < 3)
+      return false;
+   for (int i = 0; i < 3; i++)
+   {
+      if (parts[i].empty() || parts[i].find_first_not_of("0123456789") != std::string::npos)
+         return false;
+      v[i] = std::atoi(parts[i].c_str());
+   }
+   v[3] = 0;
+   return v[0] > 0;
+}
+
 // The VPinballX*.exe programs in a folder. VPMU runs in a 64-bit (x64) one, whatever its name (a front-end may start
-// a renamed VPinballX.exe); the newest of those, and the others by kind, for a refusal that says what is there
+// a renamed VPinballX.exe); the newest of those, and the others by kind, for a refusal that says what is there. Its
+// version is the program's; VPX's standalone player has none: then the Changelog's, else 0 (not known)
 struct VpxExes
 {
    fs::path exe;
    int version[4] {};
-   std::vector<std::string> x86, arm64, no_version, other;
+   std::vector<std::string> x86, arm64, other;
 };
 
 bool is_vpx_exe_name(const std::string& name)
@@ -126,12 +150,10 @@ VpxExes vpx_exes(const fs::path& dir)
          (machine == pe_x86 ? r.x86 : machine == pe_arm64 ? r.arm64 : r.other).push_back(name);
          continue;
       }
-      int fv[4];
-      if (!plat::file_version(f, fv))
-      {
-         r.no_version.push_back(name);
-         continue;
-      }
+      int fv[4] {};
+      if (!plat::file_version(f, fv) && !changelog_version(dir, fv))
+         for (int& n : fv)
+            n = 0;
       bool newer = r.exe.empty();
       for (int i = 0; i < 4 && !newer; i++)
       {
@@ -215,7 +237,7 @@ bool vpx_at(const fs::path& dir, VpxInstall& in)
       in.exe = e.exe;
       for (int i = 0; i < 4; i++)
          in.version[i] = e.version[i];
-      if (too_old(in.version))
+      if (in.version[0] > 0 && too_old(in.version))
          in.problem = "it is Visual Pinball X " + in.version_text() + ": VPMU needs 10.8.1 or newer (older versions have no plugins)";
       return true;
    }
@@ -225,8 +247,6 @@ bool vpx_at(const fs::path& dir, VpxInstall& in)
    else if (!e.arm64.empty())
       in.problem = names(e.arm64) + (e.arm64.size() > 1 ? " are" : " is") + " Visual Pinball X for ARM64: VPMU has only a 64-bit "
          "x64 build (VPX's windows-x64 download runs on ARM64 Windows too)";
-   else if (!e.no_version.empty())
-      in.problem = "the version of " + names(e.no_version) + " can not be read: VPMU needs Visual Pinball X 10.8.1 or newer";
    else if (!e.other.empty())
       in.problem = names(e.other) + (e.other.size() > 1 ? " are not Windows programs" : " is not a Windows program") + " VPMU can run in";
    else
@@ -963,13 +983,15 @@ Vpx locate_vpx(const Overrides& o)
    }
    if (x.user.empty() && x.version_known() && plat::os == plat::Os::Windows)
       x.user = vpx_user_base() / (std::to_string(x.version[0]) + "." + std::to_string(x.version[1]));
+   // Windows: a VPX without a version is VPX's standalone player without its Changelog, 10.9 or newer
+   const bool standalone = plat::os == plat::Os::Windows && !x.exe.empty() && !x.version_known();
    if (x.user.empty())
-      x.user = newest_user_dir();
+      x.user = newest_user_dir(standalone ? 9 : 8);
    if (!x.user.empty() && is_file(x.user / "VPinballX.ini"))
       x.ini = x.user / "VPinballX.ini";
    else if (plat::os == plat::Os::Windows && !x.app.empty() && is_file(x.app / "VPinballX.ini"))
       x.ini = x.app / "VPinballX.ini";
-   if (plat::os != plat::Os::Windows && !x.version_known() && !x.user.empty())
+   if ((plat::os != plat::Os::Windows || standalone) && !x.version_known() && !x.user.empty())
    {
       int ma = 0, mi = 0;
       if (folder_version(u8(x.user.filename()), ma, mi))

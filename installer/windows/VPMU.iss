@@ -171,6 +171,15 @@ begin
   Result := IntToStr(Major) + '.' + IntToStr(Minor) + '.' + IntToStr(Rev);
 end;
 
+{ 'Visual Pinball X 10.9.0'; a version not known (VPX's standalone player without its Changelog) is said so }
+function VpxText(Major, Minor, Rev: Integer): String;
+begin
+  if Major = 0 then
+    Result := 'Visual Pinball X (standalone player: its version is not in the program)'
+  else
+    Result := 'Visual Pinball X ' + VersionText(Major, Minor, Rev);
+end;
+
 { Our own small state files: UTF-8 lines key=value (the INI API writes the system code page) }
 function ReadKey(FileName, Key: String): String;
 var
@@ -265,7 +274,39 @@ begin
   end;
 end;
 
-{ The newest 64-bit (x64) VPinballX*.exe in Dir with a version (VPMU is x64 only); False if there is none }
+{ VPX's standalone player (VPX's windows-standalone download, 10.9 on) has no version in the program: its version is
+  the first line of the docs\Changelog.txt it comes with ('VP 10.9.0 Changelog') }
+function ChangelogVersion(Dir: String; var Major, Minor, Rev: Integer): Boolean;
+var
+  Lines: TArrayOfString;
+  S: String;
+  P: Integer;
+begin
+  Result := False;
+  if not LoadStringsFromFile(AddBackslash(Dir) + 'docs\Changelog.txt', Lines) or (GetArrayLength(Lines) = 0) then
+    Exit;
+  S := Trim(Lines[0]);
+  if Copy(S, 1, 3) <> 'VP ' then
+    Exit;
+  S := Copy(S, 4, Length(S));
+  P := Pos(' ', S);
+  if P > 0 then
+    S := Copy(S, 1, P - 1);
+  P := Pos('.', S);
+  if P < 2 then
+    Exit;
+  Major := StrToIntDef(Copy(S, 1, P - 1), -1);
+  S := Copy(S, P + 1, Length(S));
+  P := Pos('.', S);
+  if P < 2 then
+    Exit;
+  Minor := StrToIntDef(Copy(S, 1, P - 1), -1);
+  Rev := StrToIntDef(Copy(S, P + 1, Length(S)), -1);
+  Result := (Major > 0) and (Minor >= 0) and (Rev >= 0);
+end;
+
+{ The newest 64-bit (x64) VPinballX*.exe in Dir (VPMU is x64 only), whatever its name; False if there is none.
+  Its version is the program's; VPX's standalone player has none: then its Changelog's, else 0.0.0 (not known) }
 function FindVpxExe(Dir: String; var Exe: String; var Major, Minor, Rev: Integer): Boolean;
 var
   F: TFindRec;
@@ -279,20 +320,28 @@ begin
   try
     repeat
       if ((F.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and (PeMachine(AddBackslash(Dir) + F.Name) = PE_X64) then
+      begin
         if GetVersionNumbers(AddBackslash(Dir) + F.Name, MS, LS) then
         begin
           Ma := MS shr 16;
           Mi := MS and $FFFF;
           Re := LS shr 16;
-          if (not Result) or (Ma > Major) or ((Ma = Major) and (Mi > Minor)) or ((Ma = Major) and (Mi = Minor) and (Re > Rev)) then
-          begin
-            Exe := AddBackslash(Dir) + F.Name;
-            Major := Ma;
-            Minor := Mi;
-            Rev := Re;
-            Result := True;
-          end;
+        end
+        else if not ChangelogVersion(Dir, Ma, Mi, Re) then
+        begin
+          Ma := 0;
+          Mi := 0;
+          Re := 0;
         end;
+        if (not Result) or (Ma > Major) or ((Ma = Major) and (Mi > Minor)) or ((Ma = Major) and (Mi = Minor) and (Re > Rev)) then
+        begin
+          Exe := AddBackslash(Dir) + F.Name;
+          Major := Ma;
+          Minor := Mi;
+          Rev := Re;
+          Result := True;
+        end;
+      end;
     until not FindNext(F);
   finally
     FindClose(F);
@@ -319,7 +368,7 @@ end;
 function VpxRefusal(Dir: String): String;
 var
   F: TFindRec;
-  X86, Arm, NoVersion, Other: String;
+  X86, Arm, Other: String;
   M: Integer;
 begin
   Result := '';
@@ -333,9 +382,7 @@ begin
           AddName(X86, F.Name)
         else if M = PE_ARM64 then
           AddName(Arm, F.Name)
-        else if M = PE_X64 then
-          AddName(NoVersion, F.Name)   // FindVpxExe passed it over: its version can not be read
-        else
+        else if M <> PE_X64 then   // FindVpxExe takes an x64 one
           AddName(Other, F.Name);
       end;
     until not FindNext(F);
@@ -346,8 +393,6 @@ begin
     Result := X86 + ': this is the 32-bit Visual Pinball X. VPMU needs the 64-bit one: VPX''s windows-x64 download (VPinballX_BGFX64.exe or VPinballX_GL64.exe).'
   else if Arm <> '' then
     Result := Arm + ': this is Visual Pinball X for ARM64. VPMU has only a 64-bit x64 build: use VPX''s windows-x64 download, which runs on ARM64 Windows too.'
-  else if NoVersion <> '' then
-    Result := 'The version of ' + NoVersion + ' cannot be read. VPMU needs Visual Pinball X 10.8.1 or newer: pick the folder that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe.'
   else if Other <> '' then
     Result := Other + ': not a Windows program VPMU can run in. Pick the folder that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe.';
 end;
@@ -387,8 +432,9 @@ begin
     Result := '';
 end;
 
-{ The newest %APPDATA%\VPinballX\<10.x> that holds a VPinballX.ini (10.8 and up: the versions with plugins) }
-function NewestUserDir(): String;
+{ The newest %APPDATA%\VPinballX\<10.x> that holds a VPinballX.ini (10.<MinMinor> and up; 10.8: the first versions
+  with plugins) }
+function NewestUserDirFrom(MinMinor: Integer): String;
 var
   F: TFindRec;
   Ma, Mi, BMa, BMi, P: Integer;
@@ -404,7 +450,7 @@ begin
       begin
         Ma := StrToIntDef(Copy(F.Name, 1, P - 1), -1);
         Mi := StrToIntDef(Copy(F.Name, P + 1, 10), -1);
-        if ((Ma > 10) or ((Ma = 10) and (Mi >= 8))) and FileExists(UserBase + '\' + F.Name + '\VPinballX.ini') then
+        if ((Ma > 10) or ((Ma = 10) and (Mi >= MinMinor))) and FileExists(UserBase + '\' + F.Name + '\VPinballX.ini') then
           if (Result = '') or (Ma > BMa) or ((Ma = BMa) and (Mi > BMi)) then
           begin
             Result := UserBase + '\' + F.Name;
@@ -534,20 +580,27 @@ begin
         PlanError := 'There is no Visual Pinball X in this folder. Pick the folder that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe.';
       Exit;
     end;
-    if (VpxMajor < 10) or ((VpxMajor = 10) and ((VpxMinor < 8) or ((VpxMinor = 8) and (VpxRev < 1)))) then
+    if (VpxMajor > 0) and ((VpxMajor < 10) or ((VpxMajor = 10) and ((VpxMinor < 8) or ((VpxMinor = 8) and (VpxRev < 1))))) then
     begin
       PlanError := 'This is Visual Pinball X ' + VersionText(VpxMajor, VpxMinor, VpxRev) + '. VPMU needs 10.8.1 or newer: older versions have no plugins.';
       Exit;
     end;
     UserDir := ExpandConstant('{param:VPXUSER|}');
-    if UserDir = '' then
+    if (UserDir = '') and (VpxMajor > 0) then
       UserDir := UserBase + '\' + IntToStr(VpxMajor) + '.' + IntToStr(VpxMinor);
+    if UserDir = '' then
+    begin
+      // no version: VPX's standalone player without its Changelog, 10.9 or newer
+      UserDir := NewestUserDirFrom(9);
+      if UserDir = '' then
+        UserDir := UserBase + '\10.9';
+    end;
   end
   else
   begin
     UserDir := ExpandConstant('{param:VPXUSER|}');
     if UserDir = '' then
-      UserDir := NewestUserDir;
+      UserDir := NewestUserDirFrom(8);
     if UserDir = '' then
     begin
       PlanError := 'Setup did not find Visual Pinball X. Click Browse and pick its folder (the one that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe).';
@@ -604,7 +657,7 @@ begin
     Result := PlanError;
     Exit;
   end;
-  Result := 'Visual Pinball X ' + VersionText(VpxMajor, VpxMinor, VpxRev) + ' (' + ExtractFileName(VpxExe) + ')';
+  Result := VpxText(VpxMajor, VpxMinor, VpxRev) + ' (' + ExtractFileName(VpxExe) + ')';
   if VpxDir = '' then
     Result := 'Visual Pinball X (its program folder was not found: Setup can still install VPMU)';
   Result := Result + NewLine + Space + 'Settings: ' + IniPath + NewLine + NewLine +
@@ -1299,8 +1352,8 @@ begin
           for J := Recent.Count - 1 downto 0 do
             if SameFolder(Recent[J], Cands[I]) then
               R := J;
-          Usable := CompareVersion(Ma, Mi, Re, 10, 8, 1) >= 0;
-          S := 'Visual Pinball X ' + VersionText(Ma, Mi, Re) + ' found in ' + Cands[I];
+          Usable := (Ma = 0) or (CompareVersion(Ma, Mi, Re, 10, 8, 1) >= 0);   // 0: a standalone player, 10.9 on
+          S := VpxText(Ma, Mi, Re) + ' found in ' + Cands[I];
           if R < NoRecency then
             S := S + ' (used recently: ' + IntToStr(R) + ')';
           if not Usable then
