@@ -134,6 +134,14 @@ fs::path find_ci(const fs::path& dir, std::string_view name)
    return {};
 }
 
+fs::path find_ci_dir(const fs::path& dir, std::string_view name)
+{
+   for (const fs::path& f : list_dir(dir, true))
+      if (iequals(u8(f.filename()), name))
+         return f;
+   return {};
+}
+
 int compare_versions(std::string_view a, std::string_view b)
 {
    const std::vector<std::string> x = split(a, '.'), y = split(b, '.');

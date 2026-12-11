@@ -126,6 +126,11 @@ if(MSVC)
    )
 endif()
 
+# sse2neon (the SSE paths on Arm) requires MSVC's standard conforming preprocessor
+if(MSVC AND CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "^ARM")
+   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/Zc:preprocessor>")
+endif()
+
 
 add_compile_definitions(
    HAS_M6809=1
@@ -692,6 +697,7 @@ set(PINMAME_SOURCES
    src/wpc/sims/s7/full/tmfnt.c
    src/wpc/sims/sleic/bikerace.c
    src/wpc/sims/sleic/iomoon.c
+   src/wpc/sims/spinb/vrnwrld.c
    src/wpc/slalom.c
    src/wpc/sleic.c
    src/wpc/sleic.h

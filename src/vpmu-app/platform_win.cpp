@@ -226,6 +226,72 @@ std::vector<std::string> running_vpx()
    return out;
 }
 
+std::vector<fs::path> fixed_drives()
+{
+   std::vector<fs::path> out;
+   const DWORD mask = GetLogicalDrives();
+   for (int i = 0; i < 26; i++)
+   {
+      if (!(mask & (1u << i)))
+         continue;
+      const wchar_t root[] = { static_cast<wchar_t>(L'A' + i), L':', L'\\', 0 };
+      if (GetDriveTypeW(root) == DRIVE_FIXED)
+         out.emplace_back(root);
+   }
+   return out;
+}
+
+std::vector<fs::path> shortcut_targets()
+{
+   // the .lnk files whose name mentions pinball or VPX, on the desktops and in the Start menus (two folders deep)
+   std::vector<fs::path> links;
+   std::function<void(const fs::path&, int)> collect = [&](const fs::path& dir, int depth) {
+      std::error_code ec;
+      for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+      {
+         const fs::path p = it->path();
+         if (it->is_directory(ec))
+         {
+            if (depth > 0)
+               collect(p, depth - 1);
+            continue;
+         }
+         const std::string n = lower(u8(p.filename()));
+         if (n.size() > 4 && n.substr(n.size() - 4) == ".lnk" && (n.find("pinball") != std::string::npos || n.find("vpx") != std::string::npos))
+            links.push_back(p);
+      }
+   };
+   for (const KNOWNFOLDERID* id : { &FOLDERID_Desktop, &FOLDERID_PublicDesktop, &FOLDERID_Programs, &FOLDERID_CommonPrograms })
+      if (const fs::path base = known_folder(*id); !base.empty())
+         collect(base, 2);
+   std::vector<fs::path> out;
+   if (links.empty())
+      return out;
+   // read with the shell's own shortcut object, on a thread of its own (COM is set up per thread)
+   std::thread([&] {
+      const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+      IShellLinkW* link = nullptr;
+      if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, reinterpret_cast<void**>(&link))) && link)
+      {
+         IPersistFile* file = nullptr;
+         if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&file))) && file)
+         {
+            for (const fs::path& l : links)
+            {
+               wchar_t target[MAX_PATH * 2] {};
+               if (SUCCEEDED(file->Load(l.c_str(), STGM_READ)) && SUCCEEDED(link->GetPath(target, static_cast<int>(std::size(target)), nullptr, 0)) && *target)
+                  out.emplace_back(target);
+            }
+            file->Release();
+         }
+         link->Release();
+      }
+      if (SUCCEEDED(init))
+         CoUninitialize();
+   }).join();
+   return out;
+}
+
 bool spawn(const std::vector<std::string>& argv, bool wait, int* exit_code, std::string& error, const fs::path& log, bool hidden)
 {
    if (argv.empty())
@@ -301,10 +367,15 @@ void lib_close(void* lib)
 
 bool http_available() { return true; }
 
-bool http_get(const std::string& url, const std::string& user_agent, std::string& body, int& status, std::string& error)
+bool http_fetch(const std::string& url, const std::string& user_agent, const std::string& accept,
+   const std::function<bool(const char*, size_t)>& sink, int& status, std::string& error, Transfer* transfer, int timeout)
 {
    status = 0;
-   body.clear();
+   if (url.rfind("https://", 0) != 0)
+   {
+      error = "not an HTTPS address: " + url;
+      return false;
+   }
    std::wstring u = wide(url);
    URL_COMPONENTS c { sizeof(c) };
    wchar_t host[256] {}, path[2048] {};
@@ -312,9 +383,9 @@ bool http_get(const std::string& url, const std::string& user_agent, std::string
    c.dwHostNameLength = static_cast<DWORD>(std::size(host));
    c.lpszUrlPath = path;
    c.dwUrlPathLength = static_cast<DWORD>(std::size(path));
-   if (!WinHttpCrackUrl(u.c_str(), 0, 0, &c))
+   if (!WinHttpCrackUrl(u.c_str(), 0, 0, &c) || c.nScheme != INTERNET_SCHEME_HTTPS)
    {
-      error = "not a URL";
+      error = "not an HTTPS address: " + url;
       return false;
    }
    const HINTERNET session = WinHttpOpen(wide(user_agent).c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -323,35 +394,76 @@ bool http_get(const std::string& url, const std::string& user_agent, std::string
       error = last_error_text(GetLastError());
       return false;
    }
-   WinHttpSetTimeouts(session, 10000, 10000, 15000, 15000);
+   const int wait = (timeout > 0 ? timeout : 30) * 1000;
+   WinHttpSetTimeouts(session, 10000, 10000, 15000, wait);
+   // redirects (a release's file is served by GitHub's file host) are followed, never from HTTPS to HTTP
+   DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+   WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
    bool ok = false;
    if (const HINTERNET connect = WinHttpConnect(session, host, c.nPort, 0))
    {
-      if (const HINTERNET req = WinHttpOpenRequest(connect, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-             c.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0))
+      if (const HINTERNET req = WinHttpOpenRequest(connect, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE))
       {
          // no cookies, no credentials: the User-Agent and Accept headers are all that goes with it
          DWORD opt = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
          WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &opt, sizeof(opt));
-         const wchar_t* headers = L"Accept: application/vnd.github+json\r\n";
-         if (WinHttpSendRequest(req, headers, static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(req, nullptr))
+         const std::wstring headers = L"Accept: " + wide(accept) + L"\r\n";
+         if (WinHttpSendRequest(req, headers.c_str(), static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(req, nullptr))
          {
             DWORD code = 0, size = sizeof(code);
             WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
             status = static_cast<int>(code);
-            ok = true;
-            for (;;)
+            // where it ended up, after the redirects: HTTPS still
+            wchar_t final_url[4096] {};
+            DWORD len = sizeof(final_url);
+            const bool secure = WinHttpQueryOption(req, WINHTTP_OPTION_URL, final_url, &len) && std::wstring_view(final_url).rfind(L"https://", 0) == 0;
+            DWORD length = 0;
+            size = sizeof(length);
+            if (transfer && WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &length, &size, WINHTTP_NO_HEADER_INDEX))
+               transfer->total = length;
+            if (!secure)
+               error = "the answer did not come over HTTPS";
+            else
             {
-               DWORD avail = 0;
-               if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0)
-                  break;
-               std::string chunk(avail, '\0');
-               DWORD got = 0;
-               if (!WinHttpReadData(req, chunk.data(), avail, &got) || got == 0)
-                  break;
-               body.append(chunk.data(), got);
-               if (body.size() > (4 << 20))
-                  break;
+               ok = true;
+               std::string chunk;
+               for (;;)
+               {
+                  if (transfer && transfer->cancel)
+                  {
+                     error = "stopped";
+                     ok = false;
+                     break;
+                  }
+                  DWORD avail = 0;
+                  if (!WinHttpQueryDataAvailable(req, &avail))
+                  {
+                     error = last_error_text(GetLastError());
+                     ok = false;
+                     break;
+                  }
+                  if (avail == 0)
+                     break;
+                  chunk.resize(avail);
+                  DWORD got = 0;
+                  if (!WinHttpReadData(req, chunk.data(), avail, &got))
+                  {
+                     error = last_error_text(GetLastError());
+                     ok = false;
+                     break;
+                  }
+                  if (got == 0)
+                     break;
+                  if (transfer)
+                     transfer->got += got;
+                  if (!sink(chunk.data(), got))
+                  {
+                     if (error.empty())
+                        error = "stopped";
+                     ok = false;
+                     break;
+                  }
+               }
             }
          }
          else

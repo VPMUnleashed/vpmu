@@ -86,11 +86,35 @@ endif()
 set(_vpmu_embedded "${CMAKE_CURRENT_BINARY_DIR}/embedded.cpp")
 add_custom_command(OUTPUT "${_vpmu_embedded}"
    COMMAND ${CMAKE_COMMAND} -DOUT=${_vpmu_embedded}
-      "-DFILES=font_noto_sans=${_vpmu_font}|license_imgui=${VPMU_ROOT}/ext/imgui/LICENSE.txt|license_sdl3=${sdl3_SOURCE_DIR}/LICENSE.txt|license_noto_sans=${CMAKE_CURRENT_SOURCE_DIR}/licenses/NotoSans-OFL.txt"
+      "-DFILES=font_noto_sans=${_vpmu_font}|license_imgui=${VPMU_ROOT}/ext/imgui/LICENSE.txt|license_sdl3=${sdl3_SOURCE_DIR}/LICENSE.txt|license_noto_sans=${CMAKE_CURRENT_SOURCE_DIR}/licenses/NotoSans-OFL.txt|license_zlib=${VPMU_ROOT}/ext/zlib/LICENSE|license_lzma=${CMAKE_CURRENT_SOURCE_DIR}/licenses/LZMA-SDK.txt"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake"
    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake" "${_vpmu_font}" "${VPMU_ROOT}/ext/imgui/LICENSE.txt"
       "${sdl3_SOURCE_DIR}/LICENSE.txt" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/NotoSans-OFL.txt"
+      "${VPMU_ROOT}/ext/zlib/LICENSE" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/LZMA-SDK.txt"
    VERBATIM)
+
+# --- the ROM builder's decoders: zlib's inflate (Deflate, gzip) with its Deflate64 decoder (contrib/infback9), and
+# the LZMA SDK's 7z reader (LZMA, LZMA2), all in the repository (ext/zlib, ext/infback9, ext/lzma)
+set(_zlib "${VPMU_ROOT}/ext/zlib")
+set(_infback9 "${VPMU_ROOT}/ext/infback9")
+add_library(vpmu_zlib STATIC
+   ${_zlib}/adler32.c ${_zlib}/crc32.c ${_zlib}/inffast.c ${_zlib}/inflate.c ${_zlib}/inftrees.c ${_zlib}/zutil.c
+   ${_infback9}/infback9.c ${_infback9}/inftree9.c)
+target_include_directories(vpmu_zlib PUBLIC ${_zlib} ${_infback9})
+set(_lzma "${VPMU_ROOT}/ext/lzma")
+add_library(vpmu_lzma STATIC
+   ${_lzma}/7zArcIn.c ${_lzma}/7zBuf.c ${_lzma}/7zCrc.c ${_lzma}/7zCrcOpt.c ${_lzma}/7zDec.c ${_lzma}/7zStream.c
+   ${_lzma}/Alloc.c ${_lzma}/Bcj2.c ${_lzma}/Bra.c ${_lzma}/Bra86.c ${_lzma}/BraIA64.c ${_lzma}/CpuArch.c
+   ${_lzma}/Delta.c ${_lzma}/Lzma2Dec.c ${_lzma}/LzmaDec.c)
+target_include_directories(vpmu_lzma PUBLIC ${_lzma})
+if(MSVC)
+   target_compile_options(vpmu_zlib PRIVATE /W0)
+   target_compile_options(vpmu_lzma PRIVATE /W0)
+   target_compile_definitions(vpmu_zlib PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+   target_compile_options(vpmu_zlib PRIVATE -w)
+   target_compile_options(vpmu_lzma PRIVATE -w)
+endif()
 
 # --- Dear ImGui, with the SDL3 backends
 set(_imgui "${VPMU_ROOT}/ext/imgui")
@@ -105,7 +129,9 @@ target_link_libraries(vpmu_imgui PUBLIC SDL3::SDL3-static)
 # --- the app
 set(_vpmu_sources
    main.cpp app.h ui.cpp common.cpp common.h platform.h ini.cpp ini.h sha256.cpp sha256.h vpx.cpp vpx.h
-   library.cpp library.h checks.cpp checks.h update.cpp update.h "${_vpmu_embedded}")
+   library.cpp library.h checks.cpp checks.h update.cpp update.h "${_vpmu_embedded}"
+   rombuild/builder.h rombuild/internal.h rombuild/engine.cpp rombuild/machines.cpp rombuild/sets.h rombuild/sets.cpp
+   rombuild/sets_data.cpp rombuild/source.h rombuild/source.cpp rombuild/inflate64.cpp)
 if(WIN32)
    list(APPEND _vpmu_sources platform_win.cpp app.manifest)
 else()
@@ -117,8 +143,14 @@ endif()
 add_executable(vpmu_app WIN32 MACOSX_BUNDLE ${_vpmu_sources})
 target_include_directories(vpmu_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${VPMU_ROOT}/src/libpinmame)
 target_compile_definitions(vpmu_app PRIVATE VPMU_VERSION="${VPMU_VERSION}")
+# A test build only: the update is read from a folder (VPMU_UPDATE_FROM) instead of GitHub. Never on in a release
+option(VPMU_UPDATE_TEST "test build: VPMU_UPDATE_FROM names a folder that stands in for VPMU's latest release" OFF)
+if(VPMU_UPDATE_TEST)
+   target_compile_definitions(vpmu_app PRIVATE VPMU_UPDATE_TEST)
+   message(WARNING "VPMU_UPDATE_TEST is on: a test build, not for a release")
+endif()
 target_compile_features(vpmu_app PRIVATE cxx_std_20)
-target_link_libraries(vpmu_app PRIVATE vpmu_imgui SDL3::SDL3-static Threads::Threads)
+target_link_libraries(vpmu_app PRIVATE vpmu_imgui vpmu_zlib vpmu_lzma SDL3::SDL3-static Threads::Threads)
 set_target_properties(vpmu_app PROPERTIES
    CXX_STANDARD 20
    CXX_STANDARD_REQUIRED ON
@@ -131,7 +163,7 @@ if(MSVC)
 endif()
 if(WIN32)
    set_target_properties(vpmu_app PROPERTIES OUTPUT_NAME VPMU)
-   target_link_libraries(vpmu_app PRIVATE winhttp version advapi32 ole32 shell32)
+   target_link_libraries(vpmu_app PRIVATE winhttp version advapi32 ole32 shell32 uuid)
 elseif(APPLE)
    set_target_properties(vpmu_app PROPERTIES
       OUTPUT_NAME VPMU
@@ -146,4 +178,36 @@ elseif(APPLE)
 else()
    set_target_properties(vpmu_app PROPERTIES OUTPUT_NAME vpmu)
    target_link_libraries(vpmu_app PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+# --- tests of finding VPX, choosing it and the update (tests/app_tests.cpp: how to run them), on request only
+option(VPMU_APP_TESTS "build vpmu_app_tests" OFF)
+if(VPMU_APP_TESTS)
+   set(_vpmu_test_sources tests/app_tests.cpp common.cpp ini.cpp sha256.cpp vpx.cpp library.cpp checks.cpp update.cpp)
+   if(WIN32)
+      list(APPEND _vpmu_test_sources platform_win.cpp)
+   else()
+      list(APPEND _vpmu_test_sources platform_posix.cpp)
+      if(APPLE)
+         list(APPEND _vpmu_test_sources platform_mac.mm)
+      endif()
+   endif()
+   add_executable(vpmu_app_tests ${_vpmu_test_sources})
+   target_include_directories(vpmu_app_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${VPMU_ROOT}/src/libpinmame)
+   target_compile_definitions(vpmu_app_tests PRIVATE VPMU_VERSION="${VPMU_VERSION}" VPMU_UPDATE_TEST)
+   target_compile_features(vpmu_app_tests PRIVATE cxx_std_20)
+   target_link_libraries(vpmu_app_tests PRIVATE Threads::Threads)
+   set_target_properties(vpmu_app_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>)
+   if(MSVC)
+      target_compile_options(vpmu_app_tests PRIVATE /utf-8 /W3)
+      target_compile_definitions(vpmu_app_tests PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+   endif()
+   if(WIN32)
+      target_link_libraries(vpmu_app_tests PRIVATE winhttp version advapi32 ole32 shell32 uuid)
+   elseif(APPLE)
+      target_compile_options(vpmu_app_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+      target_link_libraries(vpmu_app_tests PRIVATE "-framework Foundation")
+   else()
+      target_link_libraries(vpmu_app_tests PRIVATE ${CMAKE_DL_LIBS})
+   endif()
 endif()

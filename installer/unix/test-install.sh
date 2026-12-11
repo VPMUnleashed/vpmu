@@ -4,20 +4,24 @@
 # restore of what was there before, and the refusals; the app, its menu entry, the hash list and the kept package
 # the app repairs from. Nothing outside <work> is touched.
 #
-#   sh test-install.sh <new linux-x64 package> <old linux-x64 package> <new macos-arm64 package> <work folder> [<app>]
+#   sh test-install.sh <new linux-x64 package> <old linux-x64 package> <new macos-arm64 package> <work folder> [<app>
+#      [<test app>]]
 #
 # The packages are unpacked VPMU packages; install.sh is taken from beside this script, not from them. <app> is the
 # Linux app as built (vpmu): it goes into the new package, and its checks, repair and ini fix are tested against
-# the setup's; without it a stand-in script is installed and those checks are skipped.
+# the setup's; without it a stand-in script is installed and those checks are skipped. <test app> is the app built
+# with -DVPMU_UPDATE_TEST=ON: its update is tested, from a release in a folder that holds the new package.
 set -eu
-[ $# -eq 4 ] || [ $# -eq 5 ] || { sed -n '2,11p' "$0"; exit 2; }
+[ $# -ge 4 ] && [ $# -le 6 ] || { sed -n '2,14p' "$0"; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 NEW=$(cd "$1" && pwd)
 OLD=$(cd "$2" && pwd)
 MAC=$(cd "$3" && pwd)
 W=$4
 APP=''
-if [ $# -eq 5 ]; then APP=$(cd "$(dirname "$5")" && pwd)/${5##*/}; fi
+if [ $# -ge 5 ]; then APP=$(cd "$(dirname "$5")" && pwd)/${5##*/}; fi
+TESTAPP=''
+if [ $# -eq 6 ]; then TESTAPP=$(cd "$(dirname "$6")" && pwd)/${6##*/}; fi
 if [ -d "$W" ] && [ -n "$(ls -A "$W")" ] && [ ! -f "$W/.vpmu-setup-test" ]; then
 	echo "$W is not empty and was not made by this script" >&2
 	exit 2
@@ -42,6 +46,7 @@ has_files_of() { # every file of $1 is in $2, the same
 }
 same() { cmp -s "$1" "$2"; }
 absent() { [ ! -e "$1" ]; }
+fails() { ! "$@"; }
 # the hash list lists a package's plugin files and scripts, each with its hash
 sums_of() { (cd "$1" && sha256sum plugins/vpmu/* scripts/spike2.vbs scripts/cgc.vbs) | sort; }
 same_sums() { [ "$(sums_of "$1")" = "$(sort "$2")" ]; }
@@ -307,6 +312,43 @@ wait "$P" 2>/dev/null || true
 check $C 'no leftover copies' sh -c "! ls -a '$U/vpmu-setup' '$U/plugins/vpmu' | grep -q vpmu-new"
 check $C 'uninstall exit 0' run "$H" "$U/vpmu-setup/install.sh" --uninstall
 check $C 'another program'\''s vpmu.desktop still there' same "$W/$C/desktop0" "$D"
+
+# 10. The app's update, by a test build of the app: a release in a folder stands in for GitHub's, with the new
+#     package as its file for Linux. A file whose SHA-256 is not the one SHA256SUMS.txt lists is refused and nothing
+#     runs; the listed one is unpacked and its install.sh updates the older install, for the same VPX
+if [ -n "$TESTAPP" ]; then
+	C=app-update
+	ini_text - '' >"$W/ini0"
+	H=$(new_home $C "$W/ini0")
+	U=$H/.local/share/VPinballX/10.9
+	check $C 'old install exit 0' run "$H" "$W/pkg-old/install.sh" --yes
+	TAG=v9.9.9
+	case $(uname -m) in aarch64 | arm64) SYS=linux-aarch64 ;; *) SYS=linux-x64 ;; esac
+	NAME=VPMU-$TAG-$SYS.tar.gz
+	R=$W/$C/release
+	T=$W/$C/tmp
+	mkdir -p "$R" "$T" "$W/$C/unpacked"
+	cp -r "$W/pkg-new" "$W/$C/unpacked/VPMU-$TAG-$SYS"
+	tar -czf "$R/$NAME" -C "$W/$C/unpacked" "VPMU-$TAG-$SYS"
+	B=https://github.com/VPMUnleashed/vpmu/releases/download/$TAG
+	printf '{"tag_name":"%s","assets":[{"name":"%s","size":%s,"browser_download_url":"%s/%s"},{"name":"SHA256SUMS.txt","size":200,"browser_download_url":"%s/SHA256SUMS.txt"}]}' \
+		"$TAG" "$NAME" "$(wc -c <"$R/$NAME" | tr -d ' ')" "$B" "$NAME" "$B" >"$R/release.json"
+	update() { # the scratch VPX named: never this computer's own
+		HOME=$H XDG_DATA_HOME= XDG_CONFIG_HOME= TMPDIR=$T VPMU_UPDATE_FROM=$R VPMU_SETTINGS=$W/$C/settings.ini \
+			"$TESTAPP" --update --vpx-user "$U"
+	}
+	printf '%064d  %s\n' 0 "$NAME" >"$R/SHA256SUMS.txt"
+	check $C 'a file whose SHA-256 is not the listed one is refused' fails update
+	check $C 'and removed' absent "$T/VPMU-update/$NAME"
+	check $C 'still the old plugin' has_files_of "$OLD/plugins/vpmu" "$U/plugins/vpmu"
+	(cd "$R" && sha256sum "$NAME") >"$R/SHA256SUMS.txt"
+	check $C 'the listed file: unpacked, its install.sh run, exit 0' update
+	check $C 'the updated plugin files' has_files_of "$NEW/plugins/vpmu" "$U/plugins/vpmu"
+	check $C 'the app installed' same "$W/pkg-new/vpmu" "$U/vpmu-setup/vpmu"
+	check $C 'for the same VPX: its user folder' kept_is "$U/vpmu-setup/package" "$NEW"
+	check $C 'uninstall exit 0' run "$H" "$U/vpmu-setup/install.sh" --uninstall
+	check $C 'plugin folder removed' absent "$U/plugins/vpmu"
+fi
 
 echo
 echo "$((PASS + FAIL)) checks, $FAIL failed"

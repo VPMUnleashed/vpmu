@@ -5,12 +5,14 @@
 #include "app.h"
 
 #include "platform.h"
+#include "rombuild/builder.h"
 
 #include "imgui.h"
 
 #include <algorithm>
 #include <cfloat>
 #include <map>
+#include <mutex>
 
 namespace
 {
@@ -160,8 +162,41 @@ void Job::poll()
 
 // ---------- App ----------
 
+// Add a game's build, beside the window: the builder, and what it says (its log, its stage) for the window to show
+struct App::BuildRun
+{
+   rombuild::Builder builder;
+   bool folder = false;
+   std::mutex m;   // the log and the stage
+   std::string log, stage;
+   double fraction = -1.0;
+   // once it has ended
+   bool stopped = false;
+   std::string target, error, summary;
+};
+
+// What a dialog chose, until the window picks it up
+struct App::Picked
+{
+   std::mutex m;
+   bool has = false;
+   std::vector<std::string> paths;
+};
+
+// Download and install: the download and its check beside the window, then the installer. The stage is the
+// window's; the rest is written by the job and read once it has ended (transfer: while it runs)
+struct App::UpdateRun
+{
+   enum class Stage { Ask, Downloading, Installing, Done, Failed };
+   Stage stage = Stage::Ask;
+   plat::Transfer transfer;
+   fs::path file;
+   std::vector<std::string> cmd;
+   std::string error, result;
+};
+
 App::App(const Overrides& o)
-   : m_overrides(o)
+   : m_overrides(o), m_picked(std::make_shared<Picked>()), m_vpx_picked(std::make_shared<Picked>())
 {
    refresh();
 }
@@ -199,7 +234,9 @@ void App::refresh()
    m_checks = run_checks(m_vpx, m_lib_state);
    m_problems = problems(m_checks);
    if (m_lib.is_open())
-      m_lib.start_scan(m_vpx.pinmame);
+      m_lib.start_scan(m_vpx.pinmame, m_vpx.tables);
+   if (m_place >= 2 + static_cast<int>(m_vpx.tables.size()))
+      m_place = 0;
    m_rows_generation = ~0ull;
 }
 
@@ -233,11 +270,30 @@ void App::rebuild_groups()
          grp.ready++;
    }
    for (GameGroup& grp : m_groups)
+   {
       std::sort(grp.sets.begin(), grp.sets.end(), [this](size_t a, size_t b) {
          if (m_rows[a].title != m_rows[b].title)
             return natural_less(m_rows[b].title, m_rows[a].title);
          return natural_less(m_rows[b].name, m_rows[a].name);
       });
+      // the heading names the machine, not a version (its sets below name theirs): its sets' titles without their
+      // version when they agree (one model), else the game's name alone
+      std::string heading;
+      for (const size_t i : grp.sets)
+      {
+         const std::string t = machine_title(m_rows[i].title);
+         if (heading.empty())
+            heading = t;
+         else if (t != heading)
+         {
+            const size_t open = grp.title.rfind(" (");
+            heading = open == std::string::npos ? grp.title : grp.title.substr(0, open);
+            break;
+         }
+      }
+      if (!heading.empty())
+         grp.title = heading;
+   }
    std::sort(m_groups.begin(), m_groups.end(), [](const GameGroup& a, const GameGroup& b) { return natural_less(a.title, b.title); });
 }
 
@@ -246,6 +302,7 @@ void App::draw(float width, float height)
    m_builder.poll();
    m_repair.poll();
    m_update.poll();
+   m_download.poll();
    if (m_lib.generation() != m_rows_generation)
    {
       m_rows_generation = m_lib.generation();
@@ -297,18 +354,210 @@ void App::draw(float width, float height)
       ImGui::PopStyleColor();
    }
    draw_repair_popup();
+   draw_build_popups();
+   draw_vpx_popup();
+   draw_update_popup();
    ImGui::End();
+}
+
+// ---------- Visual Pinball X: the one in use, and choosing another ----------
+
+void App::draw_vpx_line()
+{
+   ImGui::TextUnformatted("Visual Pinball X:");
+   ImGui::SameLine();
+   if (m_vpx.app.empty())
+      ImGui::TextColored(red, "not found");
+   else
+   {
+      ImGui::TextUnformatted(u8(m_vpx.app).c_str());
+      if (const std::string from = vpx_from_text(m_vpx); !from.empty())
+         ImGui::SetItemTooltip("%s", from.c_str());
+      if (m_vpx.version_known())
+      {
+         ImGui::SameLine();
+         ImGui::TextDisabled("(%s)", m_vpx.version_text().c_str());
+      }
+      if (!m_vpx.app_problem.empty())
+      {
+         ImGui::SameLine();
+         ImGui::TextColored(red, "not usable: see the Check page");
+      }
+   }
+   if (m_vpx.app_from != VpxFrom::CommandLine)
+   {
+      ImGui::SameLine();
+      if (ImGui::SmallButton(m_vpx.app.empty() ? "Choose..." : "Change..."))
+         m_ask_vpx = true;
+   }
+}
+
+void App::use_vpx(const fs::path& dir)
+{
+   std::string error;
+   if (!choose_vpx(dir, error))
+   {
+      message("Not changed: " + error, true);
+      return;
+   }
+   refresh();
+   message(dir.empty() ? "VPMU finds Visual Pinball X itself again: " + (m_vpx.app.empty() ? std::string("none found") : u8(m_vpx.app)) + "."
+                       : "VPMU uses the Visual Pinball X in " + u8(dir) + " now: its checks, its games and VPMU's installs and updates are for it.");
+}
+
+void App::draw_vpx_popup()
+{
+   // the folder dialog's answer: the VPX in that folder joins the list, chosen
+   std::string picked;
+   {
+      std::lock_guard<std::mutex> lock(m_vpx_picked->m);
+      if (m_vpx_picked->has && !m_vpx_picked->paths.empty())
+         picked = m_vpx_picked->paths.front();
+      m_vpx_picked->has = false;
+   }
+   if (!picked.empty())
+   {
+      VpxInstall in;
+      std::string why;
+      if (vpx_in_folder(path_u8(picked), in, why))
+      {
+         m_vpx_error.clear();
+         m_vpx_selected = -1;
+         for (size_t i = 0; i < m_vpx_list.size(); i++)
+            if (iequals(u8(m_vpx_list[i].dir.lexically_normal()), u8(in.dir.lexically_normal())))
+               m_vpx_selected = static_cast<int>(i);
+         if (m_vpx_selected < 0)
+         {
+            m_vpx_list.push_back(in);
+            m_vpx_selected = static_cast<int>(m_vpx_list.size() - 1);
+         }
+      }
+      else
+         m_vpx_error = why;
+   }
+   if (m_ask_vpx)
+   {
+      m_ask_vpx = false;
+      m_vpx_error.clear();
+      m_vpx_list = m_vpx.installs.empty() ? find_vpx_installs() : m_vpx.installs;
+      m_vpx_selected = 0;
+      bool listed = m_vpx.app.empty();
+      for (size_t i = 0; i < m_vpx_list.size(); i++)
+         if (iequals(u8(m_vpx_list[i].dir.lexically_normal()), u8(m_vpx.app.lexically_normal())))
+         {
+            m_vpx_selected = static_cast<int>(i);
+            listed = true;
+         }
+      if (!listed)   // the one in use, chosen or named by the setup, though the search does not find it
+      {
+         VpxInstall in;
+         std::string why;
+         if (vpx_in_folder(m_vpx.app, in, why))
+         {
+            in.found_by = vpx_from_text(m_vpx);
+            m_vpx_list.insert(m_vpx_list.begin(), in);
+            m_vpx_selected = 0;
+         }
+      }
+      ImGui::OpenPopup("Visual Pinball X");
+   }
+   ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 40, 0));
+   if (!ImGui::BeginPopupModal("Visual Pinball X", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+      return;
+   ImGui::TextWrapped("The Visual Pinball X that VPMU checks, lists the games for, and installs and updates VPMU for. VPMU picks one "
+                      "itself: one VPMU runs in, the newest, and of those the one used last (it is running, or VPX's recent tables are "
+                      "in it). Choose another if that is not the one you play with.");
+   ImGui::Spacing();
+   if (m_vpx_list.empty())
+      ImGui::TextColored(amber, "No Visual Pinball X was found on this computer: choose its folder.");
+   for (size_t i = 0; i < m_vpx_list.size(); i++)
+   {
+      const VpxInstall& in = m_vpx_list[i];
+      ImGui::PushID(static_cast<int>(i));
+      const std::string label = u8(in.dir) + (in.version_text().empty() ? std::string() : "   (" + in.version_text() + ")");
+      ImGui::BeginDisabled(!in.problem.empty());
+      if (ImGui::RadioButton(label.c_str(), m_vpx_selected == static_cast<int>(i)))
+         m_vpx_selected = static_cast<int>(i);
+      ImGui::EndDisabled();
+      ImGui::Indent(ImGui::GetFrameHeight());
+      std::string how = in.found_by;
+      if (in.recency < 0 && how != "it is running")
+         how += "; it is running";
+      else if (in.recency == 0 && how.find("recent tables") == std::string::npos)
+         how += "; VPX's last table is in it";
+      else if (in.recency > 0 && in.recency < (1 << 30) && how.find("recent tables") == std::string::npos)
+         how += "; VPX's recent tables are in it";
+      if (!m_vpx.app.empty() && iequals(u8(in.dir.lexically_normal()), u8(m_vpx.app.lexically_normal())))
+         how += " (in use now)";
+      help_text(how.c_str());
+      if (!in.problem.empty())
+         ImGui::TextColored(red, "%s", in.problem.c_str());
+      ImGui::Unindent(ImGui::GetFrameHeight());
+      ImGui::PopID();
+   }
+   if (!m_vpx_error.empty())
+      ImGui::TextColored(red, "%s", m_vpx_error.c_str());
+   ImGui::Spacing();
+   const bool can_use = m_vpx_selected >= 0 && m_vpx_selected < static_cast<int>(m_vpx_list.size()) && m_vpx_list[m_vpx_selected].problem.empty();
+   ImGui::BeginDisabled(!can_use);
+   if (ImGui::Button("Use this one"))
+   {
+      use_vpx(m_vpx_list[m_vpx_selected].dir);
+      ImGui::CloseCurrentPopup();
+   }
+   ImGui::EndDisabled();
+   ImGui::SameLine();
+   if (ImGui::Button("Choose folder...") && m_picker)
+      m_picker(true, [box = m_vpx_picked](std::vector<std::string> paths) {
+         std::lock_guard<std::mutex> lock(box->m);
+         box->paths = std::move(paths);
+         box->has = true;
+      });
+   ImGui::SetItemTooltip("The folder that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe (Linux: VPinballX_BGFX; macOS: the folder with VPinballX.app)");
+   if (m_vpx.app_from == VpxFrom::Chosen)
+   {
+      ImGui::SameLine();
+      if (ImGui::Button("Let VPMU find it"))
+      {
+         use_vpx({});
+         ImGui::CloseCurrentPopup();
+      }
+      ImGui::SetItemTooltip("Forgets your choice: VPMU picks one itself again");
+   }
+   ImGui::SameLine();
+   if (ImGui::Button("Cancel"))
+      ImGui::CloseCurrentPopup();
+   ImGui::EndPopup();
 }
 
 // ---------- Games ----------
 
 void App::draw_games()
 {
+   if (m_adding)
+   {
+      draw_add_game();
+      return;
+   }
+   draw_vpx_line();
    const fs::path roms = m_vpx.pinmame.first_roms();
-   ImGui::TextUnformatted("roms folder:");
+   const int own = m_vpx.tables_with_roms();
+   if (own > 0)
+   {
+      ImGui::Text("ROMs with the tables: %d of your %d tables have their own (pinmame\\roms beside the table)", own,
+         static_cast<int>(m_vpx.tables.size()));
+      ImGui::SetItemTooltip("VPX 10.9 can keep a table's ROMs with it: VPMU then loads that table's sets from its own folder only.\n"
+                            "The tables without one load from the shared roms folder.");
+   }
+   ImGui::TextUnformatted(own > 0 ? "Shared roms folder:" : "roms folder:");
    ImGui::SameLine();
    if (roms.empty())
-      ImGui::TextColored(red, "none (see the Check page)");
+   {
+      if (own > 0)
+         ImGui::TextDisabled("none");
+      else
+         ImGui::TextColored(red, "none (see the Check page)");
+   }
    else
    {
       ImGui::TextUnformatted(u8(roms).c_str());
@@ -327,14 +576,11 @@ void App::draw_games()
    if (m_vpx.pinmame.rom_folders().size() > 1)
       help_text(("Visual PinMAME's rompath lists more folders: " + m_vpx.pinmame.roms + ". New sets go in the first one.").c_str());
 
-   if constexpr (plat::os == plat::Os::Windows)
-   {
-      ImGui::BeginDisabled(m_builder.busy() || roms.empty());
-      if (ImGui::Button(m_builder.busy() ? "The ROM Builder is open..." : "Add a game"))
-         add_game();
-      ImGui::EndDisabled();
-      ImGui::SameLine();
-   }
+   ImGui::BeginDisabled(roms.empty() && m_vpx.tables.empty() && !m_builder.busy());
+   if (ImGui::Button(m_builder.busy() ? "Building a set..." : "Add a game"))
+      m_adding = true;
+   ImGui::EndDisabled();
+   ImGui::SameLine();
    ImGui::BeginDisabled(!m_lib.is_open() || m_lib.scanning());
    if (ImGui::Button("Check the sets again"))
       refresh();
@@ -344,11 +590,9 @@ void App::draw_games()
    ImGui::SameLine();
    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
    ImGui::InputTextWithHint("##filter", "Find a game", m_filter, sizeof(m_filter));
-   if constexpr (plat::os == plat::Os::Windows)
-      help_text("Add a game: the ROM Builder makes a game's set from the game's software for your machine, which you obtain yourself.");
-   else
-      help_text("Add a game: the ROM Builder, which makes a game's set from the game's software for your machine (which you obtain yourself), "
-                "runs on Windows for now. Build the set there and copy it (<set>.zip) into the roms folder above.");
+   help_text(own > 0 && m_vpx.sets_with_tables()
+         ? "Add a game makes a game's set from the game's software for your machine, which you obtain yourself, into its table's folder."
+         : "Add a game makes a game's set from the game's software for your machine, which you obtain yourself, into the roms folder above.");
 
    if (!m_lib.is_open())
    {
@@ -374,12 +618,13 @@ void App::draw_games()
       have += grp.have;
    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable
       | ImGuiTableFlags_SizingStretchProp;
-   if (ImGui::BeginTable("sets", 4, flags, ImVec2(0, -ImGui::GetTextLineHeightWithSpacing() * 1.5f)))
+   if (ImGui::BeginTable("sets", 5, flags, ImVec2(0, -ImGui::GetTextLineHeightWithSpacing() * 1.5f)))
    {
       ImGui::TableSetupScrollFreeze(0, 1);
       ImGui::TableSetupColumn("Game", ImGuiTableColumnFlags_WidthStretch, 5.0f);
       ImGui::TableSetupColumn("Set", ImGuiTableColumnFlags_WidthStretch, 1.6f);
       ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+      ImGui::TableSetupColumn("Where", ImGuiTableColumnFlags_WidthStretch, 2.4f);
       ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Watch").x + ImGui::GetStyle().FramePadding.x * 4);
       ImGui::TableHeadersRow();
       for (size_t gi = 0; gi < m_groups.size(); gi++)
@@ -408,6 +653,7 @@ void App::draw_games()
             ImGui::TextColored(green, "%d ready", grp.ready);
          else if (grp.have)
             ImGui::TextColored(red, "ROMs wrong");
+         ImGui::TableNextColumn();
          if (open)
          {
             for (const size_t i : sets)
@@ -443,6 +689,18 @@ void App::draw_games()
                default: ImGui::TextDisabled("Checking"); break;
                }
                ImGui::TableNextColumn();
+               if (!g.places.empty())
+               {
+                  ImGui::TextUnformatted(g.where().c_str());
+                  if (ImGui::BeginItemTooltip())
+                  {
+                     for (const SetPlace& p : g.places)
+                        ImGui::BulletText("%s%s: %s", p.table.empty() ? "The shared roms folder" : ("The table " + p.table).c_str(),
+                           p.status == SetStatus::Ready ? "" : (" (" + std::to_string(p.wrong.size()) + " ROMs wrong)").c_str(), u8(p.roms).c_str());
+                     ImGui::EndTooltip();
+                  }
+               }
+               ImGui::TableNextColumn();
                if (plat::os == plat::Os::Windows && g.status == SetStatus::Ready)
                {
                   ImGui::PushID(static_cast<int>(i));
@@ -464,36 +722,394 @@ void App::draw_games()
       ImGui::TextDisabled("%d of %d games' sets shown", shown, static_cast<int>(m_rows.size()));
 }
 
-void App::add_game()
+// ---------- Add a game ----------
+
+namespace
 {
-   const fs::path here = plat::exe_path().parent_path();
-   const fs::path script = here / "rom-builder" / "Build-RomSet.ps1";
-   const fs::path roms = m_vpx.pinmame.first_roms();
-   if (!is_file(script))
+
+const char* const software_text =
+   "Makes the PinMAME ROM set from the game's software for your machine, which you obtain yourself. Stern: the SD-card image "
+   "(Spike 1: .iso.zip, .iso; Spike 2: .sdcard.raw.zip), a card dump (.bin, .img, .7z) or update package (.spk). FunHouse 2.0's set "
+   "takes three files, sdcard10.zip, pinball-fh2-10.code and pinball-fh2-1010_1.code: choose one, and the others are found beside it. "
+   "Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's "
+   "software, the card image in it, or a dump of the machine's eMMC. Nothing in them is changed. Choose the software, or drop it on "
+   "this window. Or a folder: a set is made from each game's software in it and its subfolders, one at a time; a set already in the "
+   "roms folder is kept, and a stopped build goes on where it left off.";
+
+// The software named in the box: one file or folder, or files separated by ';' (FunHouse 2.0's set takes three)
+std::vector<fs::path> software_of(const std::string& box)
+{
+   auto unquote = [](const std::string& s) {
+      std::string t = trim(s);
+      while (!t.empty() && t.front() == '"')
+         t.erase(0, 1);
+      while (!t.empty() && t.back() == '"')
+         t.pop_back();
+      return t;
+   };
+   std::vector<fs::path> list;
+   const std::string whole = unquote(box);
+   if (whole.empty())
+      return list;
+   if (::exists(path_u8(whole)))
    {
-      message("The ROM Builder is not beside VPMU (" + u8(script) + "): repair VPMU on the Check page.", true);
+      list.push_back(path_u8(whole));
+      return list;
+   }
+   for (const std::string& part : split(box, ';'))
+      if (const std::string one = unquote(part); !one.empty())
+         list.push_back(path_u8(one));
+   return list;
+}
+
+void set_box(char* box, size_t size, const std::vector<std::string>& paths)
+{
+   std::string text;
+   for (const std::string& p : paths)
+      text += (text.empty() ? "" : "; ") + p;
+   std::snprintf(box, size, "%s", text.c_str());
+}
+
+} // namespace
+
+void App::dropped(const std::string& path)
+{
+   if (m_builder.busy())
+      return;
+   m_drops.push_back(path);
+   set_box(m_software, sizeof(m_software), m_drops);
+   m_adding = true;
+}
+
+bool App::close_requested()
+{
+   // install.sh replacing VPMU: it ends on its own, and is not stopped half way
+   if (m_update_run && m_update_run->stage == UpdateRun::Stage::Installing)
+   {
+      m_ask_update = true;
+      return false;
+   }
+   if (!m_builder.busy() || !m_run)
+      return true;
+   if (!m_close_when_stopped)
+      m_ask_close = true;
+   return false;
+}
+
+void App::draw_add_game()
+{
+   const fs::path roms = m_vpx.pinmame.first_roms();
+   const bool running = m_builder.busy() && m_run;
+   {
+      std::lock_guard<std::mutex> lock(m_picked->m);
+      if (m_picked->has && !m_picked->paths.empty() && !running)
+         set_box(m_software, sizeof(m_software), m_picked->paths);
+      m_picked->has = false;
+   }
+   if (ImGui::Button("< Games"))
+      m_adding = false;   // a build goes on beside the list
+   ImGui::SameLine();
+   ImGui::TextUnformatted("Add a game");
+   help_text(software_text);
+   help_text("Stern Spike 1 sets are played by PinMAME (Visual PinMAME, or VPX's PinMAME plugin), not by VPMU: the list of games shows "
+             "VPMU's games only.");
+   ImGui::Spacing();
+
+   ImGui::BeginDisabled(running);
+   ImGui::AlignTextToFramePadding();
+   ImGui::TextUnformatted("Game software");
+   ImGui::SameLine();
+   const float picks = ImGui::CalcTextSize("Files...Folder...").x + ImGui::GetStyle().FramePadding.x * 4 + ImGui::GetStyle().ItemSpacing.x * 2;
+   ImGui::SetNextItemWidth(-picks);
+   ImGui::InputTextWithHint("##software", "a file, FunHouse 2.0's files (separated by ;), or a folder", m_software, sizeof(m_software));
+   ImGui::SameLine();
+   if (ImGui::Button("Files...") && m_picker)
+      m_picker(false, [box = m_picked](std::vector<std::string> paths) {
+         std::lock_guard<std::mutex> lock(box->m);
+         box->paths = std::move(paths);
+         box->has = true;
+      });
+   ImGui::SameLine();
+   if (ImGui::Button("Folder...") && m_picker)
+      m_picker(true, [box = m_picked](std::vector<std::string> paths) {
+         std::lock_guard<std::mutex> lock(box->m);
+         box->paths = std::move(paths);
+         box->has = true;
+      });
+   ImGui::EndDisabled();
+
+   // where the sets go: as the user's setup has it, or a folder they pick
+   ImGui::BeginDisabled(running);
+   ImGui::AlignTextToFramePadding();
+   ImGui::TextUnformatted("The sets go in");
+   ImGui::SameLine();
+   const bool with_tables = m_vpx.sets_with_tables();
+   auto place_label = [&](int i) -> std::string {
+      if (i == 0)
+         return with_tables ? "each game's table folder (as your tables keep their ROMs)"
+                            : (roms.empty() ? std::string("the roms folder: none (see the Check page)") : "the roms folder: " + u8(roms));
+      if (i == 1)
+         return "the shared roms folder: " + u8(roms);
+      const TableFolder& t = m_vpx.tables[static_cast<size_t>(i - 2)];
+      return "the roms folder of the table " + t.name() + (t.roms.empty() ? " (made for it)" : "");
+   };
+   ImGui::SetNextItemWidth(-FLT_MIN);
+   if (ImGui::BeginCombo("##place", place_label(m_place).c_str()))
+   {
+      for (int i = 0; i < 2 + static_cast<int>(m_vpx.tables.size()); i++)
+      {
+         if (i == 1 && (!with_tables || roms.empty()))
+            continue;   // the first choice is the shared folder already, or there is none
+         if (i == 2)
+            ImGui::Separator();
+         if (ImGui::Selectable(place_label(i).c_str(), m_place == i))
+            m_place = i;
+      }
+      ImGui::EndCombo();
+   }
+   ImGui::EndDisabled();
+   const BuildTarget target = build_target();
+   help_text(target.text.c_str());
+
+   if (!running)
+   {
+      ImGui::BeginDisabled(target.out.empty());
+      if (ImGui::Button("Build"))
+         build_clicked();
+      ImGui::EndDisabled();
+   }
+   else
+   {
+      ImGui::BeginDisabled(m_stopping);
+      const bool paused = m_run->builder.paused();
+      if (ImGui::Button(paused ? "Resume" : "Pause"))
+      {
+         m_run->builder.set_pause(!paused);
+         std::lock_guard<std::mutex> lock(m_run->m);
+         m_run->log += paused ? "Resumed.\n" : "Paused.\n";
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Stop"))
+         stop_build();
+      ImGui::EndDisabled();
+   }
+   if (!m_run)
+      return;
+
+   {
+      std::lock_guard<std::mutex> lock(m_run->m);
+      if (running)
+      {
+         std::string text = m_stopping ? "Stopping..." : (m_run->builder.paused() ? "Paused: " : "") + m_run->stage;
+         const float f = m_run->fraction < 0 || m_stopping ? -1.0f * static_cast<float>(ImGui::GetTime()) : static_cast<float>(m_run->fraction);
+         ImGui::ProgressBar(f, ImVec2(-FLT_MIN, 0), text.c_str());
+      }
+      else if (m_run->stopped)
+         ImGui::TextWrapped("%s", m_run->summary.empty() ? "Stopped." : m_run->summary.c_str());
+      else if (!m_run->error.empty())
+         ImGui::TextColored(red, "Not built.");
+      else
+         ImGui::TextColored(green, "%s", m_run->folder ? m_run->summary.c_str() : ("Done: " + u8(path_u8(m_run->target).filename())).c_str());
+      ImGui::BeginChild("log", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+      ImGui::TextUnformatted(m_run->log.data(), m_run->log.data() + m_run->log.size());
+      if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
+         ImGui::SetScrollHereY(1.0f);
+      ImGui::EndChild();
+   }
+}
+
+void App::build_clicked()
+{
+   const std::vector<fs::path> software = software_of(m_software);
+   const bool folder = software.size() == 1 && is_dir(software[0]);
+   const bool files = !software.empty() && std::all_of(software.begin(), software.end(), [](const fs::path& p) { return is_file(p); });
+   if (!folder && !files)
+   {
+      message("Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .7z) or .spk, one of "
+              "FunHouse 2.0's files, or a Chicago Gaming game's software or card image; or a folder that holds the software.", true);
       return;
    }
-   std::error_code ec;
-   fs::create_directories(roms, ec);
-   const fs::path ps = path_u8(plat::env("SystemRoot")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe";
-   const std::vector<std::string> cmd = { u8(ps), "-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File", u8(script), "-Gui", "-OutDir", u8(roms) };
-   auto result = std::make_shared<std::string>();
-   message("The ROM Builder is open: its sets go in " + u8(roms) + ". The list is checked again when it closes.");
+   // a folder's build that did not finish: go on with it, or start over
+   if (folder)
+   {
+      m_earlier = rombuild::Builder::earlier_run(software[0], build_target().out);
+      if (!m_earlier.empty())
+      {
+         m_ask_earlier = true;
+         return;
+      }
+   }
+   start_build(false);
+}
+
+// Where the sets go, by the choice in Add a game: as the user's setup has it (with the tables when most of them keep
+// their own ROMs, else the shared roms folder), the shared roms folder, or one table's own folder
+App::BuildTarget App::build_target() const
+{
+   BuildTarget t;
+   const fs::path roms = m_vpx.pinmame.first_roms();
+   const bool with_tables = m_vpx.sets_with_tables();
+   if (m_place >= 2 && m_place - 2 < static_cast<int>(m_vpx.tables.size()))
+   {
+      const TableFolder& tf = m_vpx.tables[static_cast<size_t>(m_place - 2)];
+      t.out = tf.roms.empty() ? tf.dir / "pinmame" / "roms" : tf.roms;
+      t.text = "Into " + u8(t.out) + ": the table " + tf.name() + " loads its sets from there only.";
+      return t;
+   }
+   if (m_place == 0 && with_tables)
+   {
+      // the output folder names the build (a folder's build keeps its record by it); a set no table has goes there
+      t.by_game = true;
+      t.out = roms.empty() ? m_vpx.tables.front().dir.parent_path() : roms;
+      t.text = "Each set goes in the roms folder of the table that has another version of its game (the same model first)";
+      t.text += roms.empty() ? "; a game no table has yet is not built: choose its table above." : "; a game no table has yet goes in the shared roms folder, " + u8(roms) + ".";
+      return t;
+   }
+   t.out = roms;
+   if (roms.empty())
+      t.text = "There is no roms folder: see the Check page.";
+   else
+      t.text = "Into " + u8(roms) + (m_vpx.tables_with_roms() > 0 ? ": the tables with a roms folder of their own do not load from there." : ".");
+   return t;
+}
+
+void App::start_build(bool go_on)
+{
+   const std::vector<fs::path> software = software_of(m_software);
+   const BuildTarget target = build_target();
+   const fs::path roms = target.out;
+   if (software.empty() || roms.empty())
+      return;
+   auto run = std::make_shared<BuildRun>();
+   run->folder = software.size() == 1 && is_dir(software[0]);
+   run->builder.continue_run = go_on;
+   BuildRun* r = run.get();   // the builder is the run's: what it is handed holds no reference to the run
+   run->builder.log = [r](const std::string& line) {
+      std::lock_guard<std::mutex> lock(r->m);
+      r->log += line;
+      r->log += '\n';
+   };
+   run->builder.progress = [r](const std::string& stage, double f) {
+      std::lock_guard<std::mutex> lock(r->m);
+      r->stage = stage + (f >= 0 && f < 1 ? " (" + std::to_string(static_cast<int>(f * 100)) + "%)" : "");
+      r->fraction = f;
+   };
+   // each set with its table: placed once the build knows which set it is (the games and tables as they are now)
+   if (target.by_game)
+      run->builder.place = [r, x = m_vpx, rows = m_rows](const std::string& set) {
+         std::string why;
+         fs::path p = place_set(x, rows, set, why);
+         if (p.empty())
+            throw rombuild::BuildError(set + ": " + why);
+         std::lock_guard<std::mutex> lock(r->m);
+         r->log += set + ".zip goes in " + why + ": " + u8(p) + "\n";
+         return p;
+      };
+   m_run = run;
+   m_stopping = false;
+   message("Building. " + target.text + " The list of games is checked again when it ends.");
    m_builder.start(
-      [cmd, result] {
-         int code = 0;
-         std::string error;
-         if (!plat::spawn(cmd, true, &code, error, {}, true))
-            *result = "The ROM Builder did not start: " + error;
+      [run, software, roms] {
+         try
+         {
+            run->target = run->builder.build(software, roms);
+         }
+         catch (const rombuild::Cancelled&)
+         {
+            run->stopped = true;
+         }
+         catch (const std::exception& e)
+         {
+            run->error = e.what();
+         }
+         std::lock_guard<std::mutex> lock(run->m);
+         run->summary = run->builder.summary;
+         if (run->stopped)
+            run->log += "Stopped.\n";
+         else if (!run->error.empty())
+            run->log += "ERROR: " + run->error + "\n";
       },
-      [this, result] {
-         if (result->empty())
-            message("The ROM Builder is closed: the sets are checked again.");
+      [this, run] {
+         m_stopping = false;
+         if (run->stopped)
+            message(run->summary.empty() ? "Stopped." : run->summary);
+         else if (!run->error.empty())
+            message("Not built: " + run->error, true);
+         else if (run->folder)
+            message(run->summary + " The list of games is checked again.");
          else
-            message(*result, true);
+            message("Built " + u8(path_u8(run->target).filename()) + ". The list of games is checked again.");
          refresh();
+         if (m_close_when_stopped)
+            m_quit = true;
       });
+}
+
+// Stop: the build in hand ends and its unfinished zip is deleted; a folder's build goes on from there when that folder
+// is built again
+void App::stop_build()
+{
+   if (!m_run || !m_builder.busy() || m_stopping)
+      return;
+   m_stopping = true;
+   m_run->builder.cancel();
+   m_run->builder.set_pause(false);
+}
+
+void App::draw_build_popups()
+{
+   const float wrap = ImGui::GetFontSize() * 30;
+   if (m_ask_earlier)
+   {
+      ImGui::OpenPopup("Go on with the earlier build?");
+      m_ask_earlier = false;
+   }
+   if (ImGui::BeginPopupModal("Go on with the earlier build?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+   {
+      ImGui::PushTextWrapPos(wrap);
+      ImGui::TextWrapped("A build of this folder into the roms folder did not finish: %s.", m_earlier.c_str());
+      help_text("Go on: the files it finished are not read again. Start over: every file is read; the sets already in the roms folder are "
+                "still kept.");
+      ImGui::PopTextWrapPos();
+      if (ImGui::Button("Go on where it left off"))
+      {
+         ImGui::CloseCurrentPopup();
+         start_build(true);
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Start over"))
+      {
+         ImGui::CloseCurrentPopup();
+         start_build(false);
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Cancel"))
+         ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+   }
+   if (m_ask_close)
+   {
+      ImGui::OpenPopup("Stop the build?");
+      m_ask_close = false;
+   }
+   if (ImGui::BeginPopupModal("Stop the build?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+   {
+      ImGui::PushTextWrapPos(wrap);
+      ImGui::TextWrapped("A set is being built. Stop it and close VPMU? A folder's build goes on where it left off when that folder is built again.");
+      ImGui::PopTextWrapPos();
+      if (ImGui::Button("Stop and close"))
+      {
+         ImGui::CloseCurrentPopup();
+         m_close_when_stopped = true;
+         stop_build();
+         if (!m_builder.busy())
+            m_quit = true;
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Keep building"))
+         ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+   }
 }
 
 void App::watch(const GameRow& g)
@@ -510,16 +1126,22 @@ void App::watch(const GameRow& g)
       message("vpmu_view.exe is not in " + u8(m_vpx.plugin()) + ": repair VPMU on the Check page.", true);
       return;
    }
-   std::vector<std::string> cmd = { u8(viewer), g.name, "--library", u8(m_lib.file()), "--vpm", u8(m_vpx.pinmame.vpm) };
-   if (!m_vpx.pinmame.roms.empty())
+   // the PinMAME folder the set is ready in, as the plugin uses it: a table's own (<table>/pinmame: its roms, its
+   // NVRAM), else the shared one with Visual PinMAME's folder settings
+   const SetPlace* at = g.ready_place();
+   std::vector<std::string> cmd = { u8(viewer), g.name, "--library", u8(m_lib.file()), "--vpm", u8(at && !at->table.empty() ? at->pinmame : m_vpx.pinmame.vpm) };
+   if (!at || at->table.empty())
    {
-      cmd.push_back("--roms");
-      cmd.push_back(m_vpx.pinmame.roms);
-   }
-   if (!m_vpx.pinmame.nvram.empty())
-   {
-      cmd.push_back("--nvram");
-      cmd.push_back(u8(m_vpx.pinmame.nvram_folder()));
+      if (!m_vpx.pinmame.roms.empty())
+      {
+         cmd.push_back("--roms");
+         cmd.push_back(m_vpx.pinmame.roms);
+      }
+      if (!m_vpx.pinmame.nvram.empty())
+      {
+         cmd.push_back("--nvram");
+         cmd.push_back(u8(m_vpx.pinmame.nvram_folder()));
+      }
    }
    std::string error;
    if (plat::spawn(cmd, false, nullptr, error, plat::temp_dir() / "vpmu-view.log", true))
@@ -592,8 +1214,13 @@ void App::fix(const std::string& id)
    }
    if (id == "download")
    {
-      open_url(releases_url);
-      message("VPMU's download page is open: run its setup (Windows) or install.sh (Linux, macOS) again.");
+      // the newest VPMU, downloaded and installed for this VPX: the update's window asks first
+      start_update_check(true);
+      return;
+   }
+   if (id == "choose-vpx")
+   {
+      m_ask_vpx = true;
       return;
    }
    std::string text;
@@ -685,6 +1312,230 @@ void App::start_repair()
       });
 }
 
+// ---------- Updates: the check, then the download and its install ----------
+
+void App::start_update_check(bool then_ask)
+{
+   if (m_update.busy())
+      return;
+   auto result = std::make_shared<UpdateResult>();
+   if (then_ask)
+      message("Asking GitHub for VPMU's latest release...");
+   m_update.start([result] { *result = check_for_update(); },
+      [this, result, then_ask] {
+         m_update_result = *result;
+         m_update_done = true;
+         if (result->no_http)
+         {
+            open_url(releases_url);
+            if (then_ask)
+               message(result->error + ": VPMU's releases page is open in your browser. Run its setup (Windows) or install.sh (Linux, macOS).", true);
+            return;
+         }
+         if (!then_ask)
+            return;
+         // asked from a check's fix: the latest release, newer or not (it puts VPMU's files back)
+         if (!result->ok)
+            message("The check did not work: " + result->error, true);
+         else if (result->asset.empty())
+            message("VPMU " + result->latest + "'s release has no VPMU for this system yet: see its page.", true);
+         else
+         {
+            message({});
+            ask_update();
+         }
+      });
+}
+
+// The update's window, from its start (unless one is downloading or installing)
+void App::ask_update()
+{
+   if (!m_download.busy())
+      m_update_run = std::make_shared<UpdateRun>();
+   m_ask_update = true;
+}
+
+void App::start_download()
+{
+   std::string running;
+   if (vpx_running(running))
+      return;
+   auto run = std::make_shared<UpdateRun>();
+   run->stage = UpdateRun::Stage::Downloading;
+   m_update_run = run;
+   const UpdateResult u = m_update_result;
+   const Vpx x = m_vpx;
+   m_download.start(
+      [run, u, x] {
+         if (!download_update(u, run->transfer, run->file, run->error))
+            return;
+         // Linux, macOS: the package is unpacked here, before VPMU's library is let go
+         run->cmd = update_command(x, run->file, true, run->error);
+      },
+      [this, run] {
+         if (run->cmd.empty())
+         {
+            run->stage = UpdateRun::Stage::Failed;
+            if (run->transfer.cancel)
+               run->error = "the download was stopped";
+            return;
+         }
+         install_update();
+      });
+}
+
+void App::install_update()
+{
+   const std::shared_ptr<UpdateRun> run = m_update_run;
+   std::error_code ec;
+   fs::remove(update_log(), ec);
+   std::string error;
+   if constexpr (plat::os == plat::Os::Windows)
+   {
+      // the setup waits for this app (its AppMutex), replaces it and opens it again: let it, and quit
+      plat::release_app_mutex();
+      if (plat::spawn(run->cmd, false, nullptr, error))
+         m_quit = true;
+      else
+      {
+         plat::hold_app_mutex();
+         run->stage = UpdateRun::Stage::Failed;
+         run->error = "the setup did not start: " + error;
+      }
+      return;
+   }
+   // install.sh replaces VPMU's library: let go of it first
+   m_lib.close();
+   run->stage = UpdateRun::Stage::Installing;
+   const std::vector<std::string> cmd = run->cmd;
+   auto ok = std::make_shared<bool>(false);
+   m_download.start(
+      [run, cmd, ok] {
+         int code = 0;
+         std::string why;
+         if (!plat::spawn(cmd, true, &code, why, update_log()))
+         {
+            run->error = "install.sh did not start: " + why;
+            return;
+         }
+         std::string text;
+         read_file(update_log(), text);
+         *ok = code == 0;
+         run->result = tail(text, 3);
+         if (!*ok)
+            run->error = "install.sh failed: " + run->result;
+      },
+      [this, run, ok] {
+         run->stage = *ok ? UpdateRun::Stage::Done : UpdateRun::Stage::Failed;
+         refresh();
+         m_ask_update = true;
+      });
+}
+
+void App::draw_update_popup()
+{
+   if (m_ask_update)
+   {
+      m_ask_update = false;
+      if (!m_update_run)
+         m_update_run = std::make_shared<UpdateRun>();
+      ImGui::OpenPopup("Update VPMU");
+   }
+   ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 36, 0));
+   if (!m_update_run || !ImGui::BeginPopupModal("Update VPMU", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+      return;
+   const UpdateResult& u = m_update_result;
+   UpdateRun& run = *m_update_run;
+   using Stage = UpdateRun::Stage;
+   switch (run.stage)
+   {
+   case Stage::Ask:
+   {
+      if (u.newer)
+         ImGui::TextColored(green, "VPMU %s is out (this is VPMU %s).", u.latest.c_str(), VPMU_VERSION);
+      else
+         ImGui::TextWrapped("VPMU %s is the newest: installing it again puts its files back as its release has them.", u.latest.c_str());
+      std::string size;
+      if (u.asset_size > 0)
+         size = " (" + std::to_string((u.asset_size + (1 << 19)) >> 20) + " MB)";
+      ImGui::TextWrapped("VPMU downloads %s%s from its release on GitHub, checks that its SHA-256 is the one the release lists, and "
+                         "installs it for the Visual Pinball X in %s.",
+         u.asset.c_str(), size.c_str(), m_vpx.app.empty() ? u8(m_vpx.user).c_str() : u8(m_vpx.app).c_str());
+      if constexpr (plat::os == plat::Os::Windows)
+         ImGui::TextWrapped("VPMU closes while its setup runs, and opens again when it is done.");
+      else
+         ImGui::TextWrapped("Its install.sh runs as it does from the package, for the same folders.");
+      if (ImGui::TextLink("What is new in it"))
+         open_url(u.url);
+      std::string running;
+      const bool vpx = vpx_running(running);
+      if (vpx)
+         ImGui::TextColored(red, "Close Visual Pinball X first: %s", running.c_str());
+      ImGui::Spacing();
+      ImGui::BeginDisabled(vpx || u.asset.empty() || m_download.busy());
+      if (ImGui::Button("Download and install"))
+         start_download();
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      if (ImGui::Button("Cancel"))
+         ImGui::CloseCurrentPopup();
+      break;
+   }
+   case Stage::Downloading:
+   {
+      const uint64_t got = run.transfer.got, total = run.transfer.total;
+      ImGui::Text("Downloading %s...", u.asset.c_str());
+      const float f = total > 0 ? static_cast<float>(static_cast<double>(got) / static_cast<double>(total)) : -1.0f * static_cast<float>(ImGui::GetTime());
+      const std::string text = std::to_string(got >> 20) + (total > 0 ? " of " + std::to_string((total + (1 << 19)) >> 20) : std::string()) + " MB";
+      ImGui::ProgressBar(f, ImVec2(-1, 0), text.c_str());
+      ImGui::BeginDisabled(run.transfer.cancel);
+      if (ImGui::Button(run.transfer.cancel ? "Stopping..." : "Stop"))
+         run.transfer.cancel = true;
+      ImGui::EndDisabled();
+      break;
+   }
+   case Stage::Installing:
+      ImGui::Text("Installing VPMU %s...", u.latest.c_str());
+      ImGui::ProgressBar(-1.0f * static_cast<float>(ImGui::GetTime()), ImVec2(-1, 0), "install.sh");
+      help_text("It ends on its own; VPMU's window stays open until it has.");
+      break;
+   case Stage::Done:
+      ImGui::TextColored(green, "VPMU %s is installed.", u.latest.c_str());
+      if (!run.result.empty())
+         help_text(run.result.c_str());
+      ImGui::TextWrapped("This window is still the VPMU it was: open the new one.");
+      if (ImGui::Button("Open the new VPMU"))
+      {
+         std::string why;
+         const std::string app = m_vpx.setup.get("app");
+         std::vector<std::string> cmd;
+         if constexpr (plat::os == plat::Os::MacOS)
+            cmd = { "/usr/bin/open", "-n", app.empty() ? u8(plat::home() / "Applications" / "VPMU.app") : app };
+         else
+            cmd = { app.empty() ? u8(plat::exe_path()) : app };
+         if (plat::spawn(cmd, false, nullptr, why))
+            m_quit = true;
+         else
+            message("The new VPMU did not start: " + why, true);
+         ImGui::CloseCurrentPopup();
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Close"))
+         ImGui::CloseCurrentPopup();
+      break;
+   case Stage::Failed:
+      ImGui::TextColored(red, "VPMU %s was not installed:", u.latest.c_str());
+      ImGui::TextWrapped("%s", run.error.c_str());
+      if (is_file(update_log()) && ImGui::TextLink("The installer's log"))
+         open_url(folder_url(update_log()));
+      ImGui::Spacing();
+      if (ImGui::Button("Close"))
+         ImGui::CloseCurrentPopup();
+      break;
+   }
+   ImGui::EndPopup();
+}
+
 // ---------- About ----------
 
 void App::draw_about()
@@ -695,19 +1546,11 @@ void App::draw_about()
    ImGui::Spacing();
    ImGui::BeginDisabled(m_update.busy());
    if (ImGui::Button(m_update.busy() ? "Checking..." : "Check for updates"))
-   {
-      auto result = std::make_shared<UpdateResult>();
-      m_update.start([result] { *result = check_for_update(); },
-         [this, result] {
-            m_update_result = *result;
-            m_update_done = true;
-            if (result->no_http)
-               open_url(releases_url);
-         });
-   }
+      start_update_check(false);
    ImGui::EndDisabled();
    ImGui::SameLine();
-   help_text("Asks GitHub for VPMU's latest release, once: nothing else is sent, and VPMU makes no other connection.");
+   help_text("Asks GitHub for VPMU's latest release, only when you click: nothing else is sent. VPMU downloads it only "
+             "when you click Download and install.");
    if (m_update_done)
    {
       const UpdateResult& u = m_update_result;
@@ -719,8 +1562,15 @@ void App::draw_about()
       {
          ImGui::TextColored(green, "VPMU %s is out.", u.latest.c_str());
          ImGui::SameLine();
+         ImGui::BeginDisabled(u.asset.empty() || m_download.busy());
+         if (ImGui::SmallButton("Download and install..."))
+            ask_update();
+         ImGui::EndDisabled();
+         ImGui::SameLine();
          if (ImGui::SmallButton("Open its page") && u.url.rfind("https://github.com/VPMUnleashed/vpmu/", 0) == 0)
             open_url(u.url);
+         if (u.asset.empty())
+            help_text("Its release has no VPMU for this system yet: see its page.");
       }
       else
          ImGui::TextUnformatted(("This is the newest VPMU (" + u.latest + ").").c_str());
@@ -757,4 +1607,8 @@ void App::draw_about()
       license_text("sdl3", license_sdl3, license_sdl3_size);
    if (ImGui::CollapsingHeader("Noto Sans font (SIL Open Font License 1.1)"))
       license_text("noto", license_noto_sans, license_noto_sans_size);
+   if (ImGui::CollapsingHeader("zlib, with its Deflate64 decoder (zlib licence)"))
+      license_text("zlib", license_zlib, license_zlib_size);
+   if (ImGui::CollapsingHeader("LZMA SDK (public domain)"))
+      license_text("lzma", license_lzma, license_lzma_size);
 }

@@ -28,7 +28,7 @@ and macOS `.tar.gz`s (`macos-arm64` for Apple silicon, `macos-x64` for Intel), b
 |---|---|
 | `plugins/vpmu` | the VPX plugin folder (below) |
 | `scripts` | the system scripts, `spike2.vbs` and `cgc.vbs` |
-| `rom-builder` | the ROM Builder (see "Making a ROM set") |
+| `rom-builder` | the standalone ROM Builder for Windows (`Build ROM set.cmd`): the same sets as the app's Add a game |
 | `source/vpx-plugin` | the plugin's source (GPLv3+) |
 | `VPMU.exe` (Windows), `vpmu` (Linux), `VPMU.app` (macOS) | the VPMU app (below) |
 | `install.sh` (Linux, macOS), `Install VPMU.command`, `Uninstall VPMU.command` (macOS) | the installer (below) |
@@ -162,11 +162,12 @@ board and, for the kit's classic mode, the original FunHouse L-9 on the kit's WP
 
 ## Making a ROM set
 
-You need the game's software for your machine, which you obtain yourself. On Windows, drop it on
-`rom-builder/Build ROM set.cmd`. The ROM Builder recognises the machine and code version, writes `<set>.zip` and
-checks every ROM against the set's CRCs ([rom-builder/README.md](rom-builder/README.md) has the details). Put the zip
-in PinMAME's `roms` folder (step 5 below says where). Given a folder, it makes a set from each game's software in
-it and its subfolders.
+You need the game's software for your machine, which you obtain yourself. Open the VPMU app, click **Add a game**
+and choose the software (a file, or a folder), or drop it on the app's window; on Windows, Linux and macOS alike. The
+app recognises the machine and code version, writes `<set>.zip` into the `roms` folder VPMU uses and checks every ROM
+against the set's CRCs; given a folder, it makes a set from each game's software in it and its subfolders. Without
+the window: `VPMU --build <file or folder> [--out <folder>]` ([src/vpmu-app/README.md](src/vpmu-app/README.md)).
+It also makes Stern SPIKE 1 sets, which PinMAME plays (Visual PinMAME, or VPX's own PinMAME plugin), not VPMU.
 
 A code version VPMU has no set for still gives a zip, named after the game's folder, but VPMU will not run it. Never
 share a set: it is the makers' software.
@@ -183,8 +184,8 @@ Start Visual Pinball X once and quit it first: VPX makes its settings folder on 
   says it cannot check the file, open System Settings > Privacy & Security and click "Open Anyway".
 
 The installers also install the VPMU app ("VPMU" in the Start menu or the applications menu; `VPMU.app` in your
-Applications folder on macOS). It shows the games VPMU runs and which of their ROM sets you have, adds one with the
-ROM Builder and watches one without VPX (Windows), checks the install with a fix for each problem it finds (Repair
+Applications folder on macOS). It shows the games VPMU runs and which of their ROM sets you have, makes a set from
+your machine's software (Add a game) and watches one without VPX (Windows), checks the install with a fix for each problem it finds (Repair
 puts VPMU's files back as the installer left them), and checks for a newer release when asked. It changes nothing
 until you click a fix.
 
@@ -258,7 +259,7 @@ What a table's script needs to run these machines on VPMU. The system scripts' h
 
 - **`LoadVPMALT`, not `LoadVPM`**, with `B2ScGameName` naming the backglass. With `LoadVPM`, B2S.Server is the
   controller, and it starts VPX's own PinMAME, which cannot run these machines.
-- **`cGameName`** is the set's name, as the ROM Builder gives it.
+- **`cGameName`** is the set's name, as Add a game gives it.
 - **A timer named `PinMAMETimer`**: core.vbs runs the emulation from it. Without it a SPIKE 2 game stops 10 ms in,
   with no picture.
 - **A timer named `PulseTimer`**: vpmTimer runs from it. Without it every `vpmTimer.PulseSw` is lost, so targets,

@@ -36,6 +36,8 @@ bool is_file(const fs::path& p);
 std::vector<fs::path> list_dir(const fs::path& dir, bool folders);
 // A file in a folder by name, letter case ignored as VPX looks; empty if none
 fs::path find_ci(const fs::path& dir, std::string_view name);
+// The same for a folder in it
+fs::path find_ci_dir(const fs::path& dir, std::string_view name);
 
 // "1.2.10" > "1.2.9"; non-numbers compare as 0
 int compare_versions(std::string_view a, std::string_view b);

@@ -4,17 +4,30 @@
 // everything right, and its fixes) and About (version, licences, Check for updates).
 //
 //    VPMU [--vpx-user <folder>] [--vpx-app <folder>]       the window
+//    VPMU <file|folder>...                                   the window, Add a game with them (dropped on the program)
 //    VPMU --report [--out <file>] [...]                      the Check page's report, with the games' sets
 //    VPMU --games [...]                                      the games and their sets' status, one a line
 //    VPMU --fix <enable|pinmame|roms|unquarantine|repair> [...]
+//    VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [...]
+//    VPMU --use-vpx <folder|auto>                            the Visual Pinball X VPMU uses from now on (auto: the one found)
+//    VPMU --check-update                                     asks GitHub for VPMU's latest release
+//    VPMU --update [...]                                     downloads it, checks it, and installs it for this VPX
 //    VPMU --version
 //
 // --vpx-user names VPX's user folder (the one holding VPinballX.ini) and --vpx-app its program folder, as the
-// installers take them; else both are found as the installers find them.
+// installers take them; else the VPX chosen with --use-vpx (or in the window) is used, else the one VPMU's setup
+// installed for, else the best one found on this computer.
+//
+// --build makes a game's set from the game's software (Add a game, without the window): one file, FunHouse 2.0's
+// files (a --build each), or a folder of them. The sets go in the --out folder, else as the user's setup has them:
+// each with its table when most tables keep their own ROMs (VPX 10.9's <table>/pinmame/roms), else the shared roms
+// folder; --continue goes on with a folder's build that did not finish. Its log on stdout; exit 0, 1 (a set not built), 2
+// (usage). Ctrl+C stops it.
 
 #include "app.h"
 
 #include "platform.h"
+#include "rombuild/builder.h"
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -23,8 +36,15 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#include <csignal>
 #include <cstdio>
 #include <cstring>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace
 {
@@ -32,16 +52,38 @@ namespace
 struct Options
 {
    Overrides where;
-   bool report = false, games = false, version = false, help = false;
-   std::string fix, out, bad;
+   bool report = false, games = false, version = false, help = false, go_on = false, check_update = false, update = false;
+   std::string fix, out, bad, use_vpx;
+   std::vector<std::string> build, software;
 };
 
 const char* const usage_text =
-   "usage: VPMU [--vpx-user <folder>] [--vpx-app <folder>]\n"
+   "usage: VPMU [--vpx-user <folder>] [--vpx-app <folder>] [<file|folder>...]\n"
    "       VPMU --report [--out <file>] [--vpx-user <folder>] [--vpx-app <folder>]\n"
    "       VPMU --games [--vpx-user <folder>] [--vpx-app <folder>]\n"
    "       VPMU --fix <enable|pinmame|roms|unquarantine|repair> [--vpx-user <folder>] [--vpx-app <folder>]\n"
+   "       VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [--vpx-user <folder>] [--vpx-app <folder>]\n"
+   "       VPMU --use-vpx <folder|auto>\n"
+   "       VPMU --check-update\n"
+   "       VPMU --update [--vpx-user <folder>] [--vpx-app <folder>]\n"
    "       VPMU --version\n";
+
+// Where a folder's build keeps its record while it runs (rombuild::Builder::records_dir)
+fs::path build_records()
+{
+   if constexpr (plat::os == plat::Os::Windows)
+   {
+      const fs::path local = plat::local_appdata();
+      return local.empty() ? fs::path() : local / "VPMU" / "runs";
+   }
+   else if constexpr (plat::os == plat::Os::MacOS)
+      return plat::home() / "Library" / "Application Support" / "VPMU" / "runs";
+   else
+   {
+      const std::string xdg = plat::env("XDG_DATA_HOME");
+      return (xdg.empty() ? plat::home() / ".local" / "share" : path_u8(xdg)) / "VPMU" / "runs";
+   }
+}
 
 Options parse(int argc, char** argv)
 {
@@ -58,6 +100,16 @@ Options parse(int argc, char** argv)
          o.out = argv[++i];
       else if (a == "--fix" && has_value)
          o.fix = argv[++i];
+      else if (a == "--build" && has_value)
+         o.build.push_back(argv[++i]);
+      else if (a == "--use-vpx" && has_value)
+         o.use_vpx = argv[++i];
+      else if (a == "--check-update")
+         o.check_update = true;
+      else if (a == "--update")
+         o.update = true;
+      else if (a == "--continue")
+         o.go_on = true;
       else if (a == "--report")
          o.report = true;
       else if (a == "--games")
@@ -68,6 +120,8 @@ Options parse(int argc, char** argv)
          o.help = true;
       else if (a.rfind("-psn_", 0) == 0) // macOS hands an app started from the Finder its process serial number
          continue;
+      else if (!a.empty() && a[0] != '-')  // software dropped on the program: the window, with Add a game open
+         o.software.push_back(a);
       else
          o.bad = a;
    }
@@ -91,19 +145,250 @@ LibraryState load(Library& lib, const Vpx& x)
    return s;
 }
 
+// --build: Ctrl+C stops the build where it next looks
+std::atomic<rombuild::Builder*> g_building { nullptr };
+
+extern "C" void stop_build(int)
+{
+   if (rombuild::Builder* b = g_building.load())
+      b->cancel();
+}
+
+bool stderr_is_console()
+{
+#ifdef _WIN32
+   return _isatty(_fileno(stderr)) != 0;
+#else
+   return isatty(fileno(stderr)) != 0;
+#endif
+}
+
+int build_command(const Options& o)
+{
+   // where the sets go: --out, else as the user's setup has it (Add a game's first choice): each with its table when
+   // most tables keep their own ROMs, else the shared roms folder
+   fs::path out = path_u8(o.out);
+   Vpx x;
+   std::vector<GameRow> games;
+   bool by_game = false;
+   if (o.out.empty())
+   {
+      x = locate_vpx(o.where);
+      out = x.pinmame.first_roms();
+      if (x.sets_with_tables())
+      {
+         by_game = true;
+         Library lib;
+         std::string error;
+         if (load(lib, x).loaded)
+            lib.games(x.pinmame, games, error);
+         if (out.empty())
+            out = x.tables.front().dir.parent_path();
+      }
+      if (out.empty())
+      {
+         std::fputs("VPMU: no roms folder for new sets (is Visual Pinball X set up for VPMU? see VPMU --report): name one with --out <folder>\n", stderr);
+         return 2;
+      }
+   }
+   std::vector<fs::path> inputs;
+   for (const std::string& b : o.build)
+      inputs.push_back(path_u8(b));
+   rombuild::Builder builder;
+   builder.continue_run = o.go_on;
+   if (by_game)
+      builder.place = [&x, &games](const std::string& set) {
+         std::string why;
+         fs::path p = place_set(x, games, set, why);
+         if (p.empty())
+            throw rombuild::BuildError(set + ": " + why);
+         print(set + ".zip goes in " + why + ": " + u8(p) + "\n");
+         return p;
+      };
+   // the stage and its progress on one line of the console, wiped before a line of the log
+   const bool console = stderr_is_console();
+   std::string shown, last;
+   auto wipe = [&shown] {
+      if (!shown.empty())
+         std::fprintf(stderr, "\r%s\r", std::string(shown.size(), ' ').c_str());
+      shown.clear();
+   };
+   builder.log = [&wipe](const std::string& line) {
+      wipe();
+      print(line + "\n");
+   };
+   builder.progress = [&](const std::string& stage, double f) {
+      if (!console)
+         return;
+      std::string text = stage + (f >= 0 && f < 1 ? " (" + std::to_string(static_cast<int>(f * 100)) + "%)" : "");
+      if (text.size() > 78)
+         text = text.substr(0, 78);
+      if (text == last)
+         return;
+      last = text;
+      wipe();
+      std::fputs(text.c_str(), stderr);
+      std::fflush(stderr);
+      shown = text;
+   };
+   g_building = &builder;
+   std::signal(SIGINT, stop_build);
+   int code = 0;
+   try
+   {
+      builder.build(inputs, out);
+      if (builder.failed > 0)
+         code = 1;   // a folder's build: a file gave no set
+      if (!builder.summary.empty())
+      {
+         wipe();
+         print(builder.summary + "\n");
+      }
+   }
+   catch (const rombuild::Cancelled&)
+   {
+      wipe();
+      print((builder.summary.empty() ? std::string("Stopped.") : builder.summary) + "\n");
+      code = 1;
+   }
+   catch (const std::exception& e)
+   {
+      wipe();
+      std::fprintf(stderr, "Not built: %s\n", e.what());
+      code = 1;
+   }
+   wipe();
+   std::signal(SIGINT, SIG_DFL);
+   g_building = nullptr;
+   return code;
+}
+
+// --use-vpx: the VPX VPMU uses from now on (the window's "Change..."), or auto: the one found
+int use_vpx_command(const Options& o)
+{
+   std::string error;
+   if (o.use_vpx == "auto")
+   {
+      if (!choose_vpx({}, error))
+      {
+         std::fprintf(stderr, "VPMU: %s\n", error.c_str());
+         return 1;
+      }
+      const Vpx x = locate_vpx({});
+      print("VPMU finds Visual Pinball X itself: " + (x.app.empty() ? std::string("none found") : u8(x.app) + " (" + vpx_from_text(x) + ")") + "\n");
+      return 0;
+   }
+   VpxInstall in;
+   if (!vpx_in_folder(path_u8(o.use_vpx), in, error))
+   {
+      std::fprintf(stderr, "VPMU: not used: %s\n", error.c_str());
+      return 1;
+   }
+   if (!choose_vpx(in.dir, error))
+   {
+      std::fprintf(stderr, "VPMU: %s\n", error.c_str());
+      return 1;
+   }
+   print("VPMU uses the Visual Pinball X in " + u8(in.dir) + (in.version_text().empty() ? std::string() : " (" + in.version_text() + ")") + "\n");
+   return 0;
+}
+
+// --check-update, --update: the window's "Check for updates" and "Download and install", without the window
+int update_command_line(const Options& o)
+{
+   const UpdateResult u = check_for_update();
+   if (!u.ok)
+   {
+      std::fprintf(stderr, "VPMU: the check did not work: %s\n", u.error.c_str());
+      return 1;
+   }
+   if (!u.newer)
+   {
+      print("This is the newest VPMU (" + u.latest + ").\n");
+      return 0;
+   }
+   print("VPMU " + u.latest + " is out: " + u.url + "\n");
+   if (o.check_update)
+      return 0;
+   if (u.asset.empty())
+   {
+      std::fprintf(stderr, "VPMU: its release has no VPMU for this system, or no SHA256SUMS.txt\n");
+      return 1;
+   }
+   std::string running;
+   if (vpx_running(running))
+   {
+      std::fprintf(stderr, "VPMU: Visual Pinball X is running (%s): close it first, its files are in use\n", running.c_str());
+      return 1;
+   }
+   const Vpx x = locate_vpx(o.where);
+   plat::Transfer t;
+   fs::path file;
+   std::string error;
+   print("Downloading " + u.asset + "...\n");
+   if (!download_update(u, t, file, error))
+   {
+      std::fprintf(stderr, "VPMU: not installed: %s\n", error.c_str());
+      return 1;
+   }
+   print(u.asset + " downloaded; its SHA-256 is the one its release lists\n");
+   const std::vector<std::string> cmd = update_command(x, file, false, error);
+   if (cmd.empty())
+   {
+      std::fprintf(stderr, "VPMU: not installed: %s\n", error.c_str());
+      return 1;
+   }
+   int code = 0;
+   std::error_code ec;
+   fs::remove(update_log(), ec);
+   // Windows: the setup replaces this program, so it is started and this one ends (its log says when it is done)
+   if (!plat::spawn(cmd, plat::os != plat::Os::Windows, &code, error, plat::os == plat::Os::Windows ? fs::path() : update_log()))
+   {
+      std::fprintf(stderr, "VPMU: the installer did not start: %s\n", error.c_str());
+      return 1;
+   }
+   if constexpr (plat::os == plat::Os::Windows)
+   {
+      print("VPMU's setup is installing VPMU " + u.latest + " (its log: " + u8(update_log()) + ")\n");
+      return 0;
+   }
+   std::string log;
+   read_file(update_log(), log);
+   print(log);
+   print(code == 0 ? "VPMU " + u.latest + " is installed\n" : "the installer failed (its log: " + u8(update_log()) + ")\n");
+   return code == 0 ? 0 : 1;
+}
+
 int command_line(const Options& o)
 {
-   if (!o.bad.empty() || o.help)
+   const std::string bad = !o.bad.empty() ? o.bad : o.software.empty() ? std::string() : o.software.front();
+   if (!bad.empty() || o.help)
    {
-      if (!o.bad.empty())
-         std::fprintf(stderr, "VPMU: what is %s?\n", o.bad.c_str());
+      if (!bad.empty())
+         std::fprintf(stderr, "VPMU: what is %s?%s\n", bad.c_str(), o.software.empty() || !o.bad.empty() ? "" : " (--build <file> builds one)");
       std::fputs(usage_text, o.help ? stdout : stderr);
       return o.help ? 0 : 2;
    }
    if (o.version)
    {
+#ifdef VPMU_UPDATE_TEST
+      print(std::string("VPMU ") + VPMU_VERSION + " (a test build: VPMU_UPDATE_FROM stands in for GitHub)\n");
+#else
       print(std::string("VPMU ") + VPMU_VERSION + "\n");
+#endif
       return 0;
+   }
+   if (!o.build.empty())
+      return build_command(o);
+   if (!o.use_vpx.empty())
+      return use_vpx_command(o);
+   if (o.check_update || o.update)
+      return update_command_line(o);
+   if (o.go_on)
+   {
+      std::fputs("VPMU: --continue goes with --build\n", stderr);
+      std::fputs(usage_text, stderr);
+      return 2;
    }
    const Vpx x = locate_vpx(o.where);
    if (!o.fix.empty())
@@ -140,7 +425,7 @@ int command_line(const Options& o)
    const LibraryState ls = load(lib, x);
    std::vector<GameRow> rows;
    std::string error;
-   const bool scanned = ls.loaded && lib.scan(x.pinmame, rows, error);
+   const bool scanned = ls.loaded && lib.scan(x.pinmame, x.tables, rows, error);
    if (o.games)
    {
       if (!ls.loaded)
@@ -151,7 +436,8 @@ int command_line(const Options& o)
       std::string s;
       for (const GameRow& g : rows)
       {
-         s += g.name + "\t" + (g.status == SetStatus::Wrong ? std::to_string(g.wrong.size()) + " ROMs wrong" : status_text(g)) + "\t" + g.title + "\n";
+         s += g.name + "\t" + (g.status == SetStatus::Wrong ? std::to_string(g.wrong.size()) + " ROMs wrong" : status_text(g)) + "\t" + g.title
+            + (g.places.empty() ? std::string() : "\t" + g.where()) + "\n";
          for (const std::string& w : g.wrong)
             s += "\t" + w + "\n";
       }
@@ -217,7 +503,7 @@ int window(const Options& o)
    IMGUI_CHECKVERSION();
    ImGui::CreateContext();
    ImGuiIO& io = ImGui::GetIO();
-   io.IniFilename = nullptr;   // VPMU writes no files of its own
+   io.IniFilename = nullptr;   // no window layout is kept: VPMU's one setting, the VPX chosen, is in settings_file()
    io.LogFilename = nullptr;
    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
    setup_style(scale);
@@ -231,6 +517,32 @@ int window(const Options& o)
    {
       App app(o.where);
       app.set_open_url([](const std::string& url) { SDL_OpenURL(url.c_str()); });
+      // Add a game's Files... and Folder...: the system's dialogs, which answer on a thread of their own
+      app.set_picker([win](bool folder, std::function<void(std::vector<std::string>)> done) {
+         using Done = std::function<void(std::vector<std::string>)>;
+         auto* answer = new Done(std::move(done));
+         const SDL_DialogFileCallback picked = [](void* userdata, const char* const* list, int) {
+            Done* f = static_cast<Done*>(userdata);
+            std::vector<std::string> paths;
+            for (; list && *list; list++)
+               paths.emplace_back(*list);
+            (*f)(std::move(paths));
+            delete f;
+         };
+         if (folder)
+            SDL_ShowOpenFolderDialog(picked, answer, win, nullptr, false);
+         else
+         {
+            static const SDL_DialogFileFilter filters[] = { { "The game's software", "zip;7z;iso;spk;bin;img;raw;code" }, { "All files", "*" } };
+            SDL_ShowOpenFileDialog(picked, answer, win, filters, 2, nullptr, true);
+         }
+      });
+      if (!o.software.empty())   // dropped on the program, as on the window
+      {
+         app.drop_begin();
+         for (const std::string& s : o.software)
+            app.dropped(s);
+      }
       bool done = false;
       while (!done && !app.wants_quit())
       {
@@ -241,7 +553,11 @@ int window(const Options& o)
          {
             ImGui_ImplSDL3_ProcessEvent(&e);
             if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(win)))
-               done = true;
+               done = app.close_requested();   // a set being built: asks first
+            if (e.type == SDL_EVENT_DROP_BEGIN)
+               app.drop_begin();
+            if (e.type == SDL_EVENT_DROP_FILE && e.drop.data)
+               app.dropped(e.drop.data);
             if (e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
             {
                const float s = SDL_GetWindowDisplayScale(win);
@@ -280,7 +596,9 @@ int window(const Options& o)
 int main(int argc, char** argv)
 {
    const Options o = parse(argc, argv);
-   if (o.report || o.games || o.version || o.help || !o.fix.empty() || !o.bad.empty())
+   rombuild::Builder::records_dir = build_records();
+   if (o.report || o.games || o.version || o.help || !o.fix.empty() || !o.bad.empty() || !o.build.empty() || o.go_on || !o.use_vpx.empty()
+      || o.check_update || o.update)
    {
       plat::attach_console();
       return command_line(o);

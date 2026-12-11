@@ -14,10 +14,12 @@ README.md's "Installing in Visual Pinball X", checked, and can undo them:
 
 1. Find Visual Pinball X: its user folder (`%APPDATA%\VPinballX\<version>`, `~/.local/share/VPinballX/<version>`,
    `~/Library/Application Support/VPinballX/<version>`: the newest 10.8 or later that has a `VPinballX.ini`) and its
-   program folder. On Windows the program folder comes from the last install, the `.vpx` file association, Visual
-   PinMAME's registration, or the usual folders, the newest VPX of them; the setup's own page shows it and can change
-   it. On Linux and macOS it is looked for on `PATH`, in the home folder, `/opt` and `/Applications`, or given
-   with `--vpx-app`.
+   program folder. On Windows the setup finds the program folder as the app does (`src/vpmu-app/README.md`, "Which
+   Visual Pinball X"): the one chosen in the app, else the last install's, else the best one found (a running VPX,
+   VPX's recent tables, shortcuts, the `.vpx` file association, Visual PinMAME's registration, the usual folders on
+   every fixed drive; the newest, then the one used last); the setup's own page shows it and can change it. On
+   Linux and macOS it is looked for on `PATH`, in the home folder, `/opt` and `/Applications`, or given with
+   `--vpx-app`.
 2. Put `plugins/vpmu` and the system scripts where VPX loads them. VPX loads the first plugin with id `VPMU` it finds,
    in its program folder first, and takes a system script from its program folder (root, `user`, `scripts`,
    `tables`) before the user folder (root, `user`, `scripts`). So a VPMU or a `spike2.vbs`/`cgc.vbs` that is already
@@ -64,11 +66,16 @@ quits: the setup replaces it, then opens it again), Linux and macOS `sh <kept>/i
 library in use keeps its old copy). A repair from the kept copy does not copy it onto itself, and leaves the app as
 it is (the kept package has none). `installed.txt` also names `vpx=` (VPX's program folder), `app=` and `desktop=`.
 
+The app's update (Download and install) runs a newer release the same way, once its SHA-256 is the one the release
+lists: Windows its setup, with the same arguments and `/DIR=` VPMU's folder; Linux and macOS the package unpacked
+and its `install.sh`, for the same VPX folders.
+
 ## Windows details
 
 - Command line, besides Inno Setup's own (`/SILENT`, `/VERYSILENT`, `/DIR=`, `/LOG=`, ...): `/VPXAPP=<folder>`, VPX's
   program folder, and `/VPXUSER=<folder>`, its user folder (given alone: no program folder is looked for);
-  `/REOPEN=1` opens the app when done (the app's repairs).
+  `/REOPEN=1` opens the app when done (the app's repairs and updates); `/DETECTVPX=<file>` writes the VPX folder the
+  setup finds (`vpx=<folder>`) and quits, installing nothing (its `/LOG=` lists every VPX found).
 - `AppMutex=VPMUnleashed.VPMU.App`: the app holds it while its window is open, so the setup and the uninstaller ask
   for the app to be closed first.
 - The setup is not signed (owner, 2026-12-08). SmartScreen says "Windows protected your PC" for a while after each
@@ -92,11 +99,14 @@ it installs the rest, as before.
 
 ## Testing
 
-Both suites build scratch VPX folders of their own and never look at the PC's own VPX or settings.
+Both suites build scratch VPX folders of their own and never look at the PC's own VPX or settings (the app's choice
+of VPX too: `VPMU_SETTINGS`), except `-ExpectVpx`, which only reads.
 
     pwsh -File windows/Test-Setup.ps1 -Setup <new setup.exe> -OldSetup <older setup.exe> -Package <new package> `
-         -OldPackage <older package> -VpxExe <any 64-bit VPinballX*.exe> -Work <empty folder>
-    sh unix/test-install.sh <new linux-x64 package> <older linux-x64 package> <new macos-arm64 package> <empty folder> [<built vpmu>]
+         -OldPackage <older package> -VpxExe <any 64-bit VPinballX*.exe> -Work <empty folder> `
+         [-TestApp <VPMU.exe built with VPMU_UPDATE_TEST>] [-ExpectVpx <the VPX folder this PC's search must find>]
+    sh unix/test-install.sh <new linux-x64 package> <older linux-x64 package> <new macos-arm64 package> <empty folder> \
+         [<built vpmu> [<vpmu built with VPMU_UPDATE_TEST>]]
 
 Cases: a fresh install; over an older VPMU installed by hand in the user folder (with the user's `memmaps`) and in
 VPX's program folder (`Spike2.vbs` in another letter case); a setup upgrade (and on Windows a repair); uninstall
@@ -106,12 +116,18 @@ a 32-bit or older VPX, an ini beside VPX (its older layout). The app: installed,
 package has them; its `--report` finds the files as installed, a damaged or missing one, and its `--fix repair`
 puts it back from the kept copy; its `--fix enable` makes the same `VPinballX.ini` bytes as the installer in each
 ini case; the setup refuses while the app is open (Windows); an update while the app runs, and another program's
-`vpmu.desktop` (Linux). `Test-Setup.ps1` adds and removes a VPMU entry in Settings > Apps while it runs.
+`vpmu.desktop` (Linux). With a test build of the app, its update: from a release in a folder whose file is the new
+setup or package, a file whose SHA-256 is not the listed one refused and removed, the listed one installed over the
+older setup's VPMU for the same VPX (the scratch VPX named: never the PC's own). `Test-Setup.ps1` adds and removes a
+VPMU entry in Settings > Apps while it runs, and stops at once while any Visual Pinball X runs (the app's settings fixes
+and its update wait for VPX to close: its versions share one settings file).
 `test-install.sh` runs the macOS paths on Linux (`VPMU_TEST_OS=macos`); without a built `vpmu` it installs a
 stand-in and skips the app's own checks.
 
 2026-12-08, v1.2.2 over v1.2.1: Windows 11, 92 checks; Linux (WSL Debian 13 and Ubuntu 24.04), 57 checks each with
 dash + mawk, bash `--posix` + BusyBox awk, dash + gawk. 2026-12-09, with the app (a 1.2.2 package with the app
 added): Windows 11, 123 checks; Linux (WSL Ubuntu 24.04, the built `vpmu`), 92 checks each with the same three.
+2026-12-10, with the app's update (a test build) and the setup's VPX search: Windows 11, 141 checks; Linux (WSL
+Ubuntu 24.04), 102 checks each with the same three.
 Not yet run: a real VPX loading the installed plugin, and macOS's own `sh` and `awk` (the Mac app is built only by
 CI).

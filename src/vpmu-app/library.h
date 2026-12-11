@@ -5,6 +5,7 @@
 #pragma once
 
 #include "common.h"
+#include "vpx.h"
 
 #include <atomic>
 #include <cstdint>
@@ -12,17 +13,37 @@
 #include <mutex>
 #include <thread>
 
-struct PinmameFolders;
-
 enum class SetStatus { Unknown, Ready, Missing, Wrong };
+
+// Where a set is: a table's own roms folder (VPX 10.9's layout), or the shared roms folder
+struct SetPlace
+{
+   std::string table;               // the table folder's name; empty: the shared roms folder
+   fs::path roms;                   // the folder the set is in
+   fs::path pinmame;                // the PinMAME folder the plugin uses there (a table's: <table>/pinmame)
+   SetStatus status = SetStatus::Unknown;
+   std::vector<std::string> wrong;  // "<file>: <what is wrong>"
+};
 
 struct GameRow
 {
    std::string name, clone_of, title, year, maker;
-   SetStatus status = SetStatus::Unknown;
+   SetStatus status = SetStatus::Unknown;   // Ready if it is ready somewhere, else ROMs wrong if it is somewhere
    int roms = 0;                    // ROM files in the set
-   std::vector<std::string> wrong;  // "<file>: <what is wrong>"
+   std::vector<std::string> wrong;  // "<file>: <what is wrong>" (the first place it is wrong in)
+   std::vector<SetPlace> places;    // where it is: the tables' own roms folders holding it, then the shared one
+   std::string where() const;       // the tables' names and "roms folder", for a list
+   const SetPlace* ready_place() const;
 };
+
+// A game's name and model without the version: "Iron Maiden (Limited Edition 1.17.0)" -> "Iron Maiden (Limited
+// Edition)"; a title without one as it is
+std::string machine_title(const std::string& title);
+
+// Where Add a game puts a set, by the user's setup. Sets kept with the tables (Vpx::sets_with_tables): the roms folder
+// of the table that holds another version of the same game (the same model first: LE, Pro, ...); if no table does,
+// the shared roms folder. Otherwise the shared roms folder. Empty if there is none; why says where and why, or why not
+fs::path place_set(const Vpx& x, const std::vector<GameRow>& games, const std::string& set, std::string& why);
 
 class Library
 {
@@ -37,8 +58,9 @@ public:
    bool is_open() const { return m_lib != nullptr; }
    const fs::path& file() const { return m_file; }
 
-   // Lists the games and checks every set on a worker thread; rows() has what is done so far
-   void start_scan(const PinmameFolders& f);
+   // Lists the games and checks every set on a worker thread, where the plugin would load it: each table's own roms
+   // folder (the sets in it), then the shared roms folder; rows() has what is done so far
+   void start_scan(const PinmameFolders& f, const std::vector<TableFolder>& tables);
    bool scanning() const { return m_running.load(); }
    void progress(int& done, int& total) const { done = m_done.load(); total = m_total.load(); }
    std::vector<GameRow> rows() const;
@@ -46,13 +68,18 @@ public:
    std::string scan_error() const;
 
    // The same, here and now (the command line)
-   bool scan(const PinmameFolders& f, std::vector<GameRow>& out, std::string& error);
+   bool scan(const PinmameFolders& f, const std::vector<TableFolder>& tables, std::vector<GameRow>& out, std::string& error);
+   // The games alone, their sets not checked
+   bool games(const PinmameFolders& f, std::vector<GameRow>& out, std::string& error);
 
 private:
    struct Api;
    bool configure(const PinmameFolders& f, std::string& error);
    void run_scan(bool publish, std::vector<GameRow>* out);
    void wait();
+
+   PinmameFolders m_shared;
+   std::vector<TableFolder> m_tables;
 
    void* m_lib = nullptr;
    fs::path m_file;

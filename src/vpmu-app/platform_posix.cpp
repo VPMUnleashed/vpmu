@@ -158,6 +158,75 @@ std::vector<std::string> running_vpx()
    return out;
 }
 
+std::vector<fs::path> fixed_drives() { return {}; }
+
+std::vector<fs::path> shortcut_targets()
+{
+   std::vector<fs::path> out;
+#ifndef __APPLE__
+   // the applications menus' entries whose file or name mentions pinball or VPX: the program their Exec starts
+   std::vector<fs::path> dirs;
+   const std::string xdg = env("XDG_DATA_HOME");
+   dirs.push_back((xdg.empty() ? home() / ".local" / "share" : path_u8(xdg)) / "applications");
+   for (const std::string& d : split(env("XDG_DATA_DIRS").empty() ? std::string("/usr/local/share:/usr/share") : env("XDG_DATA_DIRS"), ':'))
+      if (!d.empty())
+         dirs.push_back(path_u8(d) / "applications");
+   dirs.push_back(home() / "Desktop");
+   for (const fs::path& dir : dirs)
+      for (const fs::path& f : list_dir(dir, false))
+      {
+         const std::string n = lower(u8(f.filename()));
+         if (n.size() < 8 || n.substr(n.size() - 8) != ".desktop")
+            continue;
+         std::string text;
+         if (!read_file(f, text) || text.size() > 65536)
+            continue;
+         std::string name, exec;
+         for (std::string line : split(text, '\n'))
+         {
+            if (!line.empty() && line.back() == '\r')
+               line.pop_back();
+            if (line.rfind("Name=", 0) == 0 && name.empty())
+               name = lower(line.substr(5));
+            else if (line.rfind("Exec=", 0) == 0 && exec.empty())
+               exec = trim(line.substr(5));
+         }
+         const bool mentions = n.find("pinball") != std::string::npos || n.find("vpx") != std::string::npos
+            || name.find("pinball") != std::string::npos || name.find("vpx") != std::string::npos;
+         if (!mentions || exec.empty())
+            continue;
+         // the first word of Exec (quoted or not), past "env VAR=value ..."
+         std::vector<std::string> words;
+         std::string w;
+         bool quoted = false;
+         for (size_t i = 0; i < exec.size(); i++)
+         {
+            const char ch = exec[i];
+            if (ch == '"')
+               quoted = !quoted;
+            else if (ch == '\\' && quoted && i + 1 < exec.size())
+               w += exec[++i];
+            else if (ch == ' ' && !quoted)
+            {
+               if (!w.empty())
+                  words.push_back(w);
+               w.clear();
+            }
+            else
+               w += ch;
+         }
+         if (!w.empty())
+            words.push_back(w);
+         size_t k = 0;
+         if (k < words.size() && (words[k] == "env" || words[k] == "/usr/bin/env"))
+            for (k++; k < words.size() && words[k].find('=') != std::string::npos; k++) {}
+         if (k < words.size() && !words[k].empty() && words[k][0] == '/')
+            out.push_back(path_u8(words[k]));
+      }
+#endif
+   return out;
+}
+
 bool spawn(const std::vector<std::string>& argv, bool wait, int* exit_code, std::string& error, const fs::path& log, bool)
 {
    if (argv.empty())
@@ -328,27 +397,62 @@ const Curl& curl()
    return c;
 }
 
-size_t on_data(char* data, size_t size, size_t n, void* user)
-{
-   std::string* body = static_cast<std::string*>(user);
-   if (body->size() > (4u << 20))
-      return 0;
-   body->append(data, size * n);
-   return size * n;
-}
-
 // libcurl's option numbers (stable across its versions)
 constexpr int CURLOPT_WRITEDATA = 10001, CURLOPT_URL = 10002, CURLOPT_USERAGENT = 10018, CURLOPT_HTTPHEADER = 10023,
               CURLOPT_WRITEFUNCTION = 20011, CURLOPT_FOLLOWLOCATION = 52, CURLOPT_TIMEOUT = 13, CURLOPT_NOSIGNAL = 99,
-              CURLINFO_RESPONSE_CODE = 0x200002;
+              CURLOPT_CONNECTTIMEOUT = 78, CURLOPT_LOW_SPEED_LIMIT = 19, CURLOPT_LOW_SPEED_TIME = 20, CURLOPT_MAXREDIRS = 68,
+              CURLOPT_PROTOCOLS = 181, CURLOPT_REDIR_PROTOCOLS = 182, CURLINFO_RESPONSE_CODE = 0x200002,
+              CURLINFO_CONTENT_LENGTH_DOWNLOAD_T = 0x60000F;
+constexpr long CURLPROTO_HTTPS = 1 << 1;
+
+struct Fetch
+{
+   const Curl* c = nullptr;
+   void* handle = nullptr;
+   const std::function<bool(const char*, size_t)>* sink = nullptr;
+   Transfer* transfer = nullptr;
+   bool stopped = false;
+};
+
+size_t on_data(char* data, size_t size, size_t n, void* user)
+{
+   Fetch* f = static_cast<Fetch*>(user);
+   const size_t bytes = size * n;
+   if (f->transfer)
+   {
+      if (f->transfer->cancel)
+      {
+         f->stopped = true;
+         return 0;
+      }
+      if (f->transfer->total == 0)
+      {
+         int64_t length = -1;
+         if (f->c->easy_getinfo(f->handle, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &length) == 0 && length > 0)
+            f->transfer->total = static_cast<uint64_t>(length);
+      }
+      f->transfer->got += bytes;
+   }
+   if (!(*f->sink)(data, bytes))
+   {
+      f->stopped = true;
+      return 0;
+   }
+   return bytes;
+}
 } // namespace
 
 bool http_available() { return curl().ok; }
 
-bool http_get(const std::string& url, const std::string& user_agent, std::string& body, int& status, std::string& error)
+bool http_fetch(const std::string& url, const std::string& user_agent, const std::string& accept,
+   const std::function<bool(const char*, size_t)>& sink, int& status, std::string& error, Transfer* transfer, int timeout)
 {
    status = 0;
-   body.clear();
+   if (url.rfind("https://", 0) != 0)
+   {
+      error = "not an HTTPS address: " + url;
+      return false;
+   }
    const Curl& c = curl();
    if (!c.ok)
    {
@@ -361,21 +465,31 @@ bool http_get(const std::string& url, const std::string& user_agent, std::string
       error = "libcurl did not start";
       return false;
    }
-   void* headers = c.slist_append(nullptr, "Accept: application/vnd.github+json");
+   const std::string accept_line = "Accept: " + accept;
+   void* headers = c.slist_append(nullptr, accept_line.c_str());
+   Fetch f { &c, h, &sink, transfer };
    c.easy_setopt(h, CURLOPT_URL, url.c_str());
    c.easy_setopt(h, CURLOPT_USERAGENT, user_agent.c_str());
    c.easy_setopt(h, CURLOPT_HTTPHEADER, headers);
    c.easy_setopt(h, CURLOPT_WRITEFUNCTION, &on_data);
-   c.easy_setopt(h, CURLOPT_WRITEDATA, &body);
+   c.easy_setopt(h, CURLOPT_WRITEDATA, &f);
+   // HTTPS only, redirects too (a release's file is served by GitHub's file host)
+   c.easy_setopt(h, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
+   c.easy_setopt(h, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS);
    c.easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
-   c.easy_setopt(h, CURLOPT_TIMEOUT, 20L);
+   c.easy_setopt(h, CURLOPT_MAXREDIRS, 5L);
+   c.easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 15L);
+   if (timeout > 0)
+      c.easy_setopt(h, CURLOPT_TIMEOUT, static_cast<long>(timeout));
+   c.easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
+   c.easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 30L);
    c.easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
    const int rc = c.easy_perform(h);
    long code = 0;
    c.easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
    status = static_cast<int>(code);
    if (rc != 0)
-      error = c.easy_strerror(rc);
+      error = f.stopped ? std::string("stopped") : std::string(c.easy_strerror(rc));
    c.easy_cleanup(h);
    c.slist_free_all(headers);
    return rc == 0;

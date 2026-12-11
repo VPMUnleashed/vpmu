@@ -1,0 +1,490 @@
+// license:BSD-3-Clause
+
+// VPMU app: tests of finding Visual Pinball X, choosing it, its tables and where Add a game puts a set, and the
+// update's download and checks, on scratch folders.
+// Built with -DVPMU_APP_TESTS=ON (a test build: it reads a release from a folder). It changes nothing outside
+// VPMU_TEST_DIR, which it needs:
+//    VPMU_TEST_DIR       an empty scratch folder
+//    VPMU_TEST_VPX_NEW   Windows: a 64-bit VPinballX*64.exe, 10.8.1 or newer
+//    VPMU_TEST_VPX_OLD   Windows: one of an older version than VPMU_TEST_VPX_NEW, 10.8.1 or newer
+//    VPMU_TEST_NOT_VPX   Windows: any 64-bit program older than 10.8 by its version (stands in for an old VPX)
+//    VPMU_TEST_NETWORK   1: also asks GitHub for the latest release and downloads its file for this system (nothing
+//                        is installed)
+#include "common.h"
+#include "library.h"
+#include "platform.h"
+#include "sha256.h"
+#include "update.h"
+#include "vpx.h"
+
+#include <cstdio>
+#include <cstdlib>
+
+namespace
+{
+
+int failures = 0, passes = 0;
+
+void check(bool ok, const std::string& what)
+{
+   std::printf("%s %s\n", ok ? "ok  " : "FAIL", what.c_str());
+   (ok ? passes : failures)++;
+}
+
+void set_env(const char* name, const std::string& value)
+{
+#ifdef _WIN32
+   _putenv_s(name, value.c_str());
+#else
+   if (value.empty())
+      unsetenv(name);
+   else
+      setenv(name, value.c_str(), 1);
+#endif
+}
+
+// the condition first, then its text (which may show what the condition's call returned)
+#define CHECK(cond, text) do { const bool ok_ = (cond); check(ok_, text); } while (0)
+
+bool contains(const std::string& s, const std::string& what) { return s.find(what) != std::string::npos; }
+
+std::string order(const std::vector<VpxInstall>& list)
+{
+   std::string s;
+   for (const VpxInstall& in : list)
+      s += (s.empty() ? "" : " ") + u8(in.dir.filename());
+   return s;
+}
+
+void copy_to(const fs::path& from, const fs::path& to)
+{
+   std::error_code ec;
+   fs::create_directories(to.parent_path(), ec);
+   fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+   if (ec)
+   {
+      std::printf("FAIL could not copy %s: %s\n", u8(from).c_str(), ec.message().c_str());
+      std::exit(2);
+   }
+}
+
+void mkdir(const fs::path& p)
+{
+   std::error_code ec;
+   fs::create_directories(p, ec);
+}
+
+// A VPX of each kind in root: new1, new2 (the newest version), old (an older one), x32 (32-bit only), tooold (older
+// than 10.8.1), empty (none)
+void make_vpx_folders(const fs::path& root)
+{
+#ifdef _WIN32
+   const fs::path fresh = path_u8(plat::env("VPMU_TEST_VPX_NEW")), old = path_u8(plat::env("VPMU_TEST_VPX_OLD")),
+      not_vpx = path_u8(plat::env("VPMU_TEST_NOT_VPX"));
+   if (!is_file(fresh) || !is_file(old) || !is_file(not_vpx))
+   {
+      std::printf("FAIL VPMU_TEST_VPX_NEW, VPMU_TEST_VPX_OLD and VPMU_TEST_NOT_VPX must name programs\n");
+      std::exit(2);
+   }
+   copy_to(fresh, root / "new1" / "VPinballX_BGFX64.exe");
+   copy_to(fresh, root / "new2" / "VPinballX_BGFX64.exe");
+   copy_to(old, root / "old" / "VPinballX64.exe");
+   copy_to(old, root / "x32" / "VPinballX.exe");
+   copy_to(not_vpx, root / "tooold" / "VPinballX64.exe");
+#else
+   // Linux: the ELF class says 64- or 32-bit; there is no version to read
+   const std::string elf64("\x7f" "ELF\x02\x01\x01", 7), elf32("\x7f" "ELF\x01\x01\x01", 7);
+   for (const char* d : { "new1", "new2", "old" })
+   {
+      mkdir(root / d);
+      write_file(root / d / "VPinballX_BGFX", elf64);
+   }
+   mkdir(root / "x32");
+   write_file(root / "x32" / "VPinballX_BGFX", elf32);
+#endif
+   mkdir(root / "empty");
+   mkdir(root / "new2" / "Tables" / "Williams");
+   write_file(root / "new2" / "Tables" / "Williams" / "a table.vpx", "x");
+}
+
+void test_finding(const fs::path& root)
+{
+   const fs::path vpx = root / "vpx";
+   make_vpx_folders(vpx);
+   VpxClues c;
+   for (const char* d : { "empty", "x32", "tooold", "old", "new1", "new2" })
+      c.places.push_back({ vpx / d, "a usual folder for it" });
+
+   std::vector<VpxInstall> l = find_vpx_installs(c);
+#ifdef _WIN32
+   CHECK(order(l) == "new1 new2 old tooold x32", "the newest first, then in the order found; too old and 32-bit last: " + order(l));
+   CHECK(l.size() == 5 && contains(l[3].problem, "10.8.1") && contains(l[4].problem, "32-bit"), "32-bit and too old say why");
+   CHECK(l.size() == 5 && l[0].version_text() == l[1].version_text() && l[0].version_text() != l[2].version_text(), "versions read: " + (l.empty() ? std::string() : l[0].version_text()));
+#else
+   CHECK(order(l) == "old new1 new2 x32", "usable ones in the order found, 32-bit last: " + order(l));
+#endif
+
+   // the one used last wins a tie of versions: VPX's last table is in new2 (two folders down)
+   c.recent = { vpx / "new2" / "Tables" / "Williams" / "a table.vpx" };
+   l = find_vpx_installs(c);
+#ifdef _WIN32
+   CHECK(order(l) == "new2 new1 old tooold x32", "the one VPX's recent tables are in first, of the newest: " + order(l));
+#else
+   CHECK(order(l) == "new2 old new1 x32", "the one VPX's recent tables are in first: " + order(l));
+#endif
+   CHECK(!l.empty() && l[0].recency == 0, "its recency is the last table's");
+
+   // a running VPX wins over the recent tables
+   c.running = { vpx / "new1" / "VPinballX_BGFX64.exe" };
+#ifndef _WIN32
+   c.running = { vpx / "new1" / "VPinballX_BGFX" };
+#endif
+   l = find_vpx_installs(c);
+   CHECK(!l.empty() && u8(l[0].dir.filename()) == "new1" && l[0].recency < 0, "a running VPX first: " + order(l));
+
+#ifdef _WIN32
+   // an older version is not picked for being used last
+   c.running.clear();
+   c.recent = { vpx / "old" / "x.vpx" };
+   l = find_vpx_installs(c);
+   CHECK(order(l) == "new1 new2 old tooold x32", "the newest is first even when an older one was used last: " + order(l));
+#endif
+
+   // a folder found twice is listed once
+   c = {};
+   c.places = { { vpx / "new1", "a" }, { vpx / "NEW1", "b" }, { vpx / "new1" / ".", "c" } };
+   l = find_vpx_installs(c);
+#ifdef _WIN32
+   CHECK(l.size() == 1, "one folder written three ways is one: " + order(l));
+#else
+   CHECK(l.size() == 1 || l.size() == 2, "one folder written two ways is one: " + order(l));
+#endif
+
+   // choosing a folder: the folder, a folder in it or one it is in
+   VpxInstall in;
+   std::string why;
+   CHECK(vpx_in_folder(vpx / "new2", in, why) && in.dir == (vpx / "new2").lexically_normal(), "a VPX folder is taken");
+   CHECK(vpx_in_folder(vpx / "new2" / "Tables" / "Williams", in, why) && u8(in.dir.filename()) == "new2", "a folder in it (its tables) gives the VPX it is in");
+   CHECK(!vpx_in_folder(vpx / "empty", in, why) && contains(why, "no Visual Pinball X"), "a folder with none is refused: " + why);
+   CHECK(!vpx_in_folder(vpx / "x32", in, why) && contains(why, "32-bit"), "a 32-bit VPX is refused: " + why);
+   CHECK(!vpx_in_folder(vpx / "missing", in, why) && contains(why, "not a folder"), "a missing folder is refused");
+#ifdef _WIN32
+   CHECK(!vpx_in_folder(vpx / "tooold", in, why) && contains(why, "10.8.1"), "a VPX older than 10.8.1 is refused: " + why);
+#endif
+}
+
+void test_choice(const fs::path& root)
+{
+   const fs::path vpx = root / "vpx";
+   set_env("VPMU_SETTINGS", u8(root / "settings" / "settings.ini"));
+   CHECK(settings_file() == root / "settings" / "settings.ini", "VPMU_SETTINGS names the settings file");
+   CHECK(chosen_vpx().empty(), "nothing is chosen at first");
+   std::string error;
+   CHECK(choose_vpx(vpx / "new2", error) && chosen_vpx() == vpx / "new2", "a choice is kept");
+   std::string text;
+   read_file(settings_file(), text);
+   CHECK(contains(text, "vpx-app="), "in the settings file: " + text);
+
+   // it is the one used, and says so
+   Vpx x = locate_vpx({});
+   CHECK(x.app == vpx / "new2" && x.app_from == VpxFrom::Chosen, "the chosen VPX is used: " + u8(x.app));
+   CHECK(vpx_from_text(x) == "you chose it", "and why: " + vpx_from_text(x));
+
+   // one named on the command line comes first, and the computer is not searched
+   Overrides o;
+   o.app = vpx / "new1";
+   x = locate_vpx(o);
+   CHECK(x.app == vpx / "new1" && x.app_from == VpxFrom::CommandLine && x.installs.empty(), "--vpx-app comes first");
+
+   // a chosen folder that is gone: another is found, and that is said
+   CHECK(choose_vpx(vpx / "gone", error), "a folder can be chosen and then go");
+   x = locate_vpx({});
+   CHECK(x.app != vpx / "gone" && contains(x.app_why, "not there now"), "a chosen folder that is gone is said: " + x.app_why);
+
+   CHECK(choose_vpx({}, error) && chosen_vpx().empty(), "the choice is forgotten");
+}
+
+std::string json_asset(const std::string& tag, const std::string& name, uint64_t size, const std::string& digest, const std::string& url)
+{
+   return "{\"url\":\"https://api.github.com/x\",\"name\":\"" + name + "\",\"label\":null,\"size\":" + std::to_string(size)
+      + (digest.empty() ? std::string() : ",\"digest\":\"sha256:" + digest + "\"") + ",\"browser_download_url\":\""
+      + (url.empty() ? "https://github.com/VPMUnleashed/vpmu/releases/download/" + tag + "/" + name : url) + "\"}";
+}
+
+// A release in a folder, as GitHub's API answers and serves it: release.json, its file for this system and
+// SHA256SUMS.txt
+struct FakeRelease
+{
+   fs::path dir;
+   std::string tag = "v9.9.9", body = "the package", sums_hash, digest, url, sums_name;
+   bool with_sums = true;
+
+   void write() const
+   {
+      std::error_code ec;
+      fs::remove_all(dir, ec);
+      mkdir(dir);
+      const std::string name = update_asset_name(tag);
+      const std::string hash = sha256_of(body);
+      write_file(dir / name, body);
+      write_file(dir / "SHA256SUMS.txt", std::string(64, '0') + "  other.zip\r\n"
+         + (sums_hash.empty() ? hash : sums_hash) + "  " + (sums_name.empty() ? name : sums_name) + "\r\n");
+      std::string assets = json_asset(tag, name, body.size(), digest == "-" ? std::string() : digest.empty() ? hash : digest, url);
+      if (with_sums)
+         assets += "," + json_asset(tag, "SHA256SUMS.txt", 100, {}, {});
+      write_file(dir / "release.json", "{\"url\":\"x\",\"html_url\":\"https://github.com/VPMUnleashed/vpmu/releases/tag/" + tag
+         + "\",\"tag_name\":\"" + tag + "\",\"name\":\"VPMU " + tag + "\",\"assets\":[" + assets + "]}");
+   }
+   static std::string sha256_of(const std::string& s) { return sha256_hex(s); }
+};
+
+void test_update_text()
+{
+   CHECK(json_string("{\"tag_name\": \"v1.2.3\"}", "tag_name") == "v1.2.3", "json_string reads a value");
+   CHECK(json_string("{\"a\":\"x\\\"y\\u0041\"}", "a") == "x\"yA", "json_string undoes escapes");
+   CHECK(json_string("{\"a\":1}", "a").empty(), "json_string: not a string");
+   const std::string h(64, 'a');
+   CHECK(listed_hash(h + "  VPMU-v1.zip\n", "VPMU-v1.zip") == h, "listed_hash: two spaces");
+   CHECK(listed_hash(h + " *VPMU-v1.zip\r\n", "VPMU-v1.zip") == h, "listed_hash: binary mark and CRLF");
+   CHECK(listed_hash(h + "  VPMU-v1.zip.sig\n", "VPMU-v1.zip").empty(), "listed_hash: only the whole name");
+   CHECK(listed_hash(std::string(63, 'a') + "  x\n", "x").empty(), "listed_hash: a short hash is not one");
+   const std::string a = update_asset_name("v1.2.3");
+   if constexpr (plat::os == plat::Os::Windows)
+      CHECK(a == "VPMU-v1.2.3-windows-x64-setup.exe", "the file for this system: " + a);
+   else if constexpr (plat::os == plat::Os::Linux)
+      CHECK(a == "VPMU-v1.2.3-linux-x64.tar.gz" || a == "VPMU-v1.2.3-linux-aarch64.tar.gz", "the file for this system: " + a);
+}
+
+void test_update(const fs::path& root)
+{
+   set_env("VPMU_UPDATE_VERSION", "");
+   FakeRelease r;
+   r.dir = root / "release";
+   r.write();
+   set_env("VPMU_UPDATE_FROM", u8(r.dir));
+
+   UpdateResult u = check_for_update();
+   CHECK(u.ok && u.newer && u.latest == "9.9.9" && u.tag == "v9.9.9", "a newer release is seen: " + u.latest + " " + u.error);
+   CHECK(u.asset == update_asset_name("v9.9.9") && u.asset_size == r.body.size(), "its file for this system: " + u.asset);
+   CHECK(u.asset_digest == FakeRelease::sha256_of(r.body), "GitHub's SHA-256 of it is read");
+   CHECK(u.url == "https://github.com/VPMUnleashed/vpmu/releases/tag/v9.9.9", "its page: " + u.url);
+
+   plat::Transfer t;
+   fs::path file;
+   std::string error;
+   CHECK(download_update(u, t, file, error), "it downloads and its SHA-256 is the listed one: " + error);
+   std::string got;
+   CHECK(read_file(file, got) && got == r.body && file.parent_path() == update_dir(), "the file is in the update folder");
+
+   // the same version: no update
+   set_env("VPMU_UPDATE_VERSION", "9.9.9");
+   u = check_for_update();
+   CHECK(u.ok && !u.newer, "the same version is not newer");
+   set_env("VPMU_UPDATE_VERSION", "");
+
+   // a file that is not the one the release lists: removed, and nothing is run
+   r.sums_hash = std::string(64, 'b');
+   r.digest = "-";
+   r.write();
+   u = check_for_update();
+   CHECK(!download_update(u, t, file, error) && contains(error, "is not the file its release lists") && !is_file(file), "a wrong SHA-256 is refused and the file removed: " + error);
+
+   // GitHub's record and the list disagree
+   r.sums_hash.clear();
+   r.digest = std::string(64, 'c');
+   r.write();
+   u = check_for_update();
+   CHECK(!download_update(u, t, file, error) && contains(error, "do not agree"), "GitHub's SHA-256 and the list must agree: " + error);
+
+   // the list does not name it
+   r.digest.clear();
+   r.sums_name = "something-else.zip";
+   r.write();
+   u = check_for_update();
+   CHECK(!download_update(u, t, file, error) && contains(error, "does not list"), "a file the list does not name is refused: " + error);
+   r.sums_name.clear();
+
+   // a file served from anywhere but the release's own address is not offered
+   r.url = "https://example.com/" + update_asset_name(r.tag);
+   r.write();
+   u = check_for_update();
+   CHECK(u.ok && u.newer && u.asset.empty(), "a file from another address is not offered");
+   CHECK(!download_update(u, t, file, error), "and can not be downloaded");
+   r.url.clear();
+
+   // no SHA256SUMS.txt in the release: not offered
+   r.with_sums = false;
+   r.write();
+   u = check_for_update();
+   CHECK(u.ok && u.asset.empty(), "a release without SHA256SUMS.txt is not offered");
+   r.with_sums = true;
+
+   // a tag that is not a plain name
+   r.tag = "../../x";
+   r.write();
+   u = check_for_update();
+   CHECK(!u.ok, "a tag that is not a plain name is refused: " + u.error);
+   r.tag = "v9.9.9";
+
+   // how it is installed, for the VPX in use
+   r.write();
+   u = check_for_update();
+   CHECK(download_update(u, t, file, error), "downloads again");
+   Vpx x;
+   x.app = root / "vpx" / "new2";
+   x.user = root / "user";
+   if constexpr (plat::os == plat::Os::Windows)
+   {
+      std::vector<std::string> cmd = update_command(x, file, true, error);
+      const std::string all = cmd.empty() ? std::string() : [&] { std::string s; for (auto& a : cmd) s += a + " "; return s; }();
+      CHECK(!cmd.empty() && cmd[0] == u8(file), "the setup runs: " + all);
+      CHECK(contains(all, "/VPXAPP=" + u8(x.app)) && contains(all, "/VPXUSER=" + u8(x.user)), "for the same VPX");
+      CHECK(contains(all, "/SILENT") && contains(all, "/REOPEN=1") && !contains(all, "/VERYSILENT"), "from the window: its progress shows, VPMU opens again");
+      CHECK(!contains(all, "/DIR="), "no /DIR when VPMU is not where its setup put it");
+      cmd = update_command(x, file, false, error);
+      std::string all2;
+      for (auto& a : cmd)
+         all2 += a + " ";
+      CHECK(contains(all2, "/VERYSILENT") && contains(all2, "/SUPPRESSMSGBOXES") && !contains(all2, "/REOPEN"), "from the command line: nothing shows");
+   }
+   else
+   {
+      // a package as the release has it: one folder with install.sh
+      const fs::path pkg = root / "pkg";
+      const std::string top = "VPMU-v9.9.9-test";
+      mkdir(pkg / top);
+      write_file(pkg / top / "install.sh", "#!/bin/sh\nexit 0\n");
+      int code = 0;
+      std::string why;
+      const fs::path tgz = r.dir / update_asset_name(r.tag);
+      plat::spawn({ "tar", "-czf", u8(tgz), "-C", u8(pkg), top }, true, &code, why);
+      std::string data;
+      read_file(tgz, data);
+      r.body = data;
+      r.write();
+      write_file(tgz, data);
+      u = check_for_update();
+      error.clear();
+      CHECK(download_update(u, t, file, error), "a package downloads: " + error);
+      const std::vector<std::string> cmd = update_command(x, file, true, error);
+      std::string all;
+      for (auto& a : cmd)
+         all += a + " ";
+      CHECK(cmd.size() >= 3 && cmd[0] == "/bin/sh" && contains(cmd[1], top + "/install.sh") && cmd[2] == "--yes", "install.sh from the unpacked package runs: " + all + error);
+      CHECK(contains(all, "--vpx-app " + u8(x.app)) && contains(all, "--vpx-user " + u8(x.user)), "for the same VPX");
+   }
+   set_env("VPMU_UPDATE_FROM", "");
+}
+
+void test_network()
+{
+   UpdateResult u = check_for_update();
+   CHECK(u.ok && !u.latest.empty(), "GitHub answers: VPMU " + u.latest + " " + u.error);
+   CHECK(!u.asset.empty(), "its release has a file for this system: " + u.asset);
+   plat::Transfer t;
+   fs::path file;
+   std::string error;
+   const bool ok = download_update(u, t, file, error);
+   CHECK(ok && t.got == u.asset_size, "it downloads from GitHub and its SHA-256 is the listed one (" + std::to_string(t.got >> 20) + " MB) " + error);
+   std::error_code ec;
+   fs::remove_all(update_dir(), ec);
+}
+
+} // namespace
+
+// VPX 10.9's layout, a folder per table with its own pinmame/roms: the tables found, and where Add a game puts a set
+void test_tables(const fs::path& root)
+{
+   const fs::path app = root / "tables-vpx", t = app / "Tables";
+   auto table = [&](const fs::path& dir, std::vector<std::string> sets, bool vpx = true) {
+      mkdir(dir);
+      if (vpx)
+         write_file(dir / (u8(dir.filename()) + ".vpx"), "table");
+      for (const std::string& s : sets)
+      {
+         mkdir(dir / "PinMAME" / "Roms");   // VPX and the plugin look for pinmame/roms with any letter case
+         write_file(dir / "PinMAME" / "Roms" / (s + ".zip"), "set");
+      }
+   };
+   table(t / "Iron Maiden (Stern)", { "iron_118h" });
+   table(t / "Black Knight LE", { "bksor_119h" });
+   table(t / "Black Knight Pro", { "bksor_119" });
+   table(t / "Stern" / "Ghostbusters", { "gbust_117h" });   // a folder down, and a set the library does not list
+   table(t / "Venom", {});                                   // no roms folder of its own
+   table(t / "not a table", { "x_100" }, false);              // no .vpx: not a table
+   write_file(t / "Iron Maiden (Stern)" / "PinMAME" / "Roms" / "readme.txt", "not a set");
+
+   const std::vector<TableFolder> found = find_tables(app, {}, {});
+   std::string names;
+   for (const TableFolder& f : found)
+      names += (names.empty() ? "" : ", ") + f.name() + (f.roms.empty() ? "" : " (" + std::to_string(f.sets.size()) + ")");
+   CHECK(names == "Black Knight LE (1), Black Knight Pro (1), Ghostbusters (1), Iron Maiden (Stern) (1), Venom", "the tables found: " + names);
+   CHECK(!found.empty() && found[3].has("IRON_118H"), "a table's sets, letter case ignored");
+
+   Vpx x;
+   x.tables = found;
+   CHECK(x.tables_with_roms() == 4 && x.sets_with_tables(), "4 of 5 tables keep their sets with them: they go with the tables");
+   auto row = [](const char* name, const char* parent, const char* title) {
+      GameRow g;
+      g.name = name;
+      g.clone_of = parent;
+      g.title = title;
+      return g;
+   };
+   const std::vector<GameRow> games = {
+      row("iron_118h", "", "Iron Maiden (Limited Edition 1.18.0)"), row("iron_117h", "iron_118h", "Iron Maiden (Limited Edition 1.17.0)"),
+      row("iron_118", "iron_118h", "Iron Maiden (Pro 1.18.0)"), row("bksor_119h", "", "Black Knight (Limited Edition 1.19.0)"),
+      row("bksor_120h", "bksor_119h", "Black Knight (Limited Edition 1.20.0)"), row("bksor_120", "bksor_119h", "Black Knight (Pro 1.20.0)"),
+      row("bksor_119", "bksor_119h", "Black Knight (Pro 1.19.0)"), row("venom_100h", "", "Venom (Limited Edition 1.00.0)"),
+   };
+   std::string why;
+   fs::path p = place_set(x, games, "iron_117h", why);
+   CHECK(p == found[3].roms, "iron_117h goes with the Iron Maiden table: " + why);
+   p = place_set(x, games, "iron_118", why);
+   CHECK(p == found[3].roms, "a Pro set with the game's only table (an LE's): " + why);
+   p = place_set(x, games, "bksor_120", why);
+   CHECK(p == found[1].roms, "a Pro set with the Pro table: " + why);
+   p = place_set(x, games, "bksor_120h", why);
+   CHECK(p == found[0].roms, "an LE set with the LE table: " + why);
+   p = place_set(x, games, "gbust_118h", why);
+   CHECK(p == found[2].roms, "a set the library does not list, by its name: " + why);
+   p = place_set(x, games, "venom_100h", why);
+   CHECK(p.empty() && contains(why, "no table of yours has Venom (Limited Edition) yet"), "no table has the game, and no shared folder: " + why);
+   x.pinmame.vpm = root / "tables-vpm";
+   p = place_set(x, games, "venom_100h", why);
+   CHECK(p == root / "tables-vpm" / "roms", "no table has the game: the shared roms folder: " + why);
+   x.tables.resize(1);   // the tables with their own: 1 of 2
+   x.tables.push_back(found[4]);
+   x.tables.push_back(found[4]);
+   CHECK(!x.sets_with_tables(), "1 of 3 tables keeps its sets with it: the shared folder is the setup");
+   p = place_set(x, games, "bksor_120h", why);
+   CHECK(p == root / "tables-vpm" / "roms", "then every set goes in the shared roms folder: " + why);
+   CHECK(machine_title("Cactus Canyon (Chicago Gaming remake, 1.15 Saloon)") == "Cactus Canyon (Chicago Gaming remake)", "a title without its version");
+}
+
+int main()
+{
+   const std::string dir = plat::env("VPMU_TEST_DIR");
+   if (dir.empty())
+   {
+      std::printf("VPMU_TEST_DIR must name an empty scratch folder\n");
+      return 2;
+   }
+   const fs::path root = path_u8(dir);
+   std::error_code ec;
+   fs::create_directories(root, ec);
+   // the update's downloads go to the scratch folder too
+   set_env("TMP", u8(root / "tmp"));
+   set_env("TEMP", u8(root / "tmp"));
+   set_env("TMPDIR", u8(root / "tmp"));
+   mkdir(root / "tmp");
+   test_finding(root);
+   test_choice(root);
+   test_tables(root);
+   test_update_text();
+   test_update(root);
+   if (plat::env("VPMU_TEST_NETWORK") == "1")
+      test_network();
+   std::printf("%d passed, %d failed\n", passes, failures);
+   return failures == 0 ? 0 : 1;
+}

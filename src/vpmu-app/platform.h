@@ -5,6 +5,7 @@
 
 #include "common.h"
 
+#include <atomic>
 #include <functional>
 
 namespace plat
@@ -37,6 +38,11 @@ bool file_version(const fs::path& exe, int v[4]);
 
 // Running Visual Pinball X processes (their exe, or their name when the path can not be read)
 std::vector<std::string> running_vpx();
+// Windows: the roots of the fixed drives (C:\, D:\, ...); elsewhere none
+std::vector<fs::path> fixed_drives();
+// The programs that shortcuts start, for the shortcuts whose name mentions pinball or VPX. Windows: the .lnk files
+// on the desktops and in the Start menus; Linux: the applications menus' .desktop entries (their Exec); macOS: none
+std::vector<fs::path> shortcut_targets();
 
 // Starts a program (argv[0] its path). wait: returns when it ends, with its exit code; else it runs on its own.
 // log: its output (stdout and stderr) goes to that file. hidden (Windows): no console window for it.
@@ -47,8 +53,17 @@ void* lib_open(const fs::path& file, std::string& error);
 void* lib_sym(void* lib, const char* name);
 void lib_close(void* lib);
 
-// One HTTPS GET (the update check): only the User-Agent and Accept headers go with it
-bool http_get(const std::string& url, const std::string& user_agent, std::string& body, int& status, std::string& error);
+// A download's progress, and its stop, shared with the thread that runs it
+struct Transfer
+{
+   std::atomic<uint64_t> got { 0 }, total { 0 };   // total: 0 while not known
+   std::atomic<bool> cancel { false };
+};
+// One HTTPS GET (the update check and the update's download), redirects followed to HTTPS only; the body goes to
+// `sink` as it arrives (false from it stops the transfer). Only the User-Agent and Accept headers go with it: no
+// cookies, no credentials. timeout: seconds for all of it; 0: none, but it stops when nothing arrives for 30 s
+bool http_fetch(const std::string& url, const std::string& user_agent, const std::string& accept,
+   const std::function<bool(const char*, size_t)>& sink, int& status, std::string& error, Transfer* transfer = nullptr, int timeout = 0);
 bool http_available();             // Linux: libcurl was found; Windows and macOS: always
 
 // The H.264 decoder the library uses for the games' video clips (Windows: Media Foundation's; Linux: FFmpeg's

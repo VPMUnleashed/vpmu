@@ -34,12 +34,39 @@ struct PinmameFolders
    fs::path nvram_folder() const;
 };
 
+// A table of VPX's (a folder holding a .vpx). VPX 10.9's layout keeps a table's PinMAME files with it,
+// <table folder>/pinmame/roms: VPMU's plugin then loads that table's sets from there and from nowhere else
+struct TableFolder
+{
+   fs::path dir;                   // the folder holding the table's .vpx
+   fs::path roms;                  // its pinmame/roms; empty if it has none
+   std::vector<std::string> sets;  // the sets in roms: <set>.zip, <set>.7z or a <set> folder (lower case)
+   std::string name() const { return u8(dir.filename()); }
+   bool has(const std::string& set) const;
+};
+
 struct Script
 {
    std::string name;               // spike2.vbs, cgc.vbs
    fs::path found;                 // the copy VPX finds first (empty: none)
    fs::path installed;             // the one the installer put in
 };
+
+// A Visual Pinball X found on this computer
+struct VpxInstall
+{
+   fs::path dir;                   // its program folder (macOS: VPinballX.app)
+   fs::path exe;                   // Windows: its newest 64-bit VPinballX*.exe
+   int version[4] {};              // major, minor, build, revision; 0 if not known
+   std::string problem;            // why VPMU can not run in it (32-bit, too old, no VPX); empty if it can
+   int recency = 1 << 30;          // -1: it is running; 0, 1, ...: VPX's recent tables are in it (0 the last one); else not used lately
+   std::string found_by;           // how it was found, for the list and the report
+
+   std::string version_text() const;   // "10.9.0", empty if not known
+};
+
+// Where the app's VPX comes from
+enum class VpxFrom { None, CommandLine, Chosen, Setup, Found };
 
 struct Vpx
 {
@@ -50,6 +77,9 @@ struct Vpx
    int version[3] {};              // major, minor, revision; 0.0.0 if not known
    std::string app_problem;        // why that folder is not a VPX VPMU runs in (32-bit, too old, ...)
    bool app_given = false;         // from the command line
+   VpxFrom app_from = VpxFrom::None;
+   std::string app_why;            // why this one (Found: what made it the one; Chosen: the remembered choice is gone, ...)
+   std::vector<VpxInstall> installs;   // every VPX found on this computer, the one VPMU would pick first
 
    fs::path user;                  // VPX's user folder (%APPDATA%\VPinballX\<10.x>, ...)
    fs::path ini;                   // its VPinballX.ini; empty if VPX was never started
@@ -63,10 +93,15 @@ struct Vpx
    std::string vpmu_pinmame;       // [Plugin.VPMU] PinMAMEPath
    std::string vpx_pinmame;        // [Plugin.PinMAME] PinMAMEPath (VPX's own PinMAME plugin)
    PinmameFolders pinmame;
+   // VPX's tables: in its Tables folder and in the folders and tables its settings name (a few levels down)
+   std::vector<TableFolder> tables;
 
    std::vector<Script> scripts;
 
    fs::path plugin() const { return plugins.empty() ? fs::path() : plugins.front(); }
+   // The user keeps the sets with the tables (VPX 10.9's layout): most tables found have a roms folder of their own
+   bool sets_with_tables() const;
+   int tables_with_roms() const;
    std::string version_text() const;
    bool version_known() const { return version[0] > 0; }
 };
@@ -78,6 +113,35 @@ struct Overrides
 };
 
 Vpx locate_vpx(const Overrides& o);
+// Why the app uses that VPX, in words ("you chose it", "found: VPX's last table is in it", ...)
+std::string vpx_from_text(const Vpx& x);
+// VPX's tables (Vpx::tables): under the program folder's and user folder's Tables, and the folders and tables named
+// by its settings (VPinballX.ini's recent tables, LoadDir, TableFolders); a folder holding a .vpx is a table's and is
+// not looked into further
+std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, const fs::path& ini);
+
+// Every Visual Pinball X on this computer, the best first: one VPMU runs in, the newest, then the one used last (it
+// is running, or VPX's recent tables are in it). Windows: the .vpx file association, Visual PinMAME, shortcuts on
+// the desktop and in the Start menu, a running VPX, VPX's recent tables (its VPinballX.ini) and the usual folders
+// on every fixed drive; Linux: the PATH, the applications menu, the home folder and /opt; macOS: the Applications
+// folders; and on both a running VPX and VPX's recent tables
+std::vector<VpxInstall> find_vpx_installs();
+// What that search is given, so that a test can give its own
+struct VpxClues
+{
+   std::vector<std::pair<fs::path, std::string>> places;   // folders VPX may be in (and their subfolders), how found
+   std::vector<fs::path> running;                          // running VPX programs
+   std::vector<fs::path> recent;                           // VPX's recent tables and folders, the last one first
+};
+VpxClues vpx_clues();
+std::vector<VpxInstall> find_vpx_installs(const VpxClues& clues);
+// A folder the user names as VPX's: the VPX in it (macOS: the VPinballX*.app it is or holds), else false and why
+bool vpx_in_folder(const fs::path& dir, VpxInstall& found, std::string& why);
+
+// The VPX folder the user chose in the app (remembered for this user, in settings_file()); empty if none
+fs::path chosen_vpx();
+bool choose_vpx(const fs::path& dir, std::string& error);   // an empty dir forgets the choice
+fs::path settings_file();          // %LOCALAPPDATA%\VPMU\settings.ini, ~/.config/VPMU/settings.ini, ~/Library/Application Support/VPMU/settings.ini
 
 const char* library_key();         // plugin.cfg's key for this system: windows.x64, linux.x64, macos.arm64, ...
 const char* library_file();        // vpmu64.dll, libvpmu.so, libvpmu.dylib

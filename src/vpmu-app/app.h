@@ -23,8 +23,12 @@ extern const unsigned char license_sdl3[];
 extern const size_t license_sdl3_size;
 extern const unsigned char license_noto_sans[];
 extern const size_t license_noto_sans_size;
+extern const unsigned char license_zlib[];
+extern const size_t license_zlib_size;
+extern const unsigned char license_lzma[];
+extern const size_t license_lzma_size;
 
-// Something that runs beside the window (the ROM Builder, a repair, the update check): its end is picked up by the
+// Something that runs beside the window (a set's build, a repair, the update check): its end is picked up by the
 // next frame. The work touches only what it was given: a job still running when the app quits is left to end alone
 class Job
 {
@@ -62,13 +66,47 @@ public:
    void open_url(const std::string& url);
    void set_open_url(std::function<void(const std::string&)> f) { m_open_url = std::move(f); }
 
+   // Add a game: the system's dialogs that choose the software (folder: a folder, else files); `done` gets the
+   // paths, none when the dialog was cancelled, and may run on another thread
+   using Picker = std::function<void(bool folder, std::function<void(std::vector<std::string>)> done)>;
+   void set_picker(Picker p) { m_picker = std::move(p); }
+   // Files or a folder dropped on the window: the software for Add a game
+   void drop_begin() { m_drops.clear(); }
+   void dropped(const std::string& path);
+   // The window's close: true when it may close now; a set being built asks first
+   bool close_requested();
+
 private:
+   struct BuildRun;
+   struct Picked;
+   struct UpdateRun;
+
+   void draw_vpx_line();
+   void draw_vpx_popup();
+   void use_vpx(const fs::path& dir);
+   void draw_update_popup();
+   void start_update_check(bool then_ask);
+   void ask_update();
+   void start_download();
+   void install_update();
    void draw_games();
+   void draw_add_game();
+   void draw_build_popups();
    void draw_check();
    void draw_about();
    void draw_repair_popup();
    void rebuild_groups();
-   void add_game();
+   void build_clicked();
+   // Where Add a game's sets go: the output folder, and each set's own when they go with their tables
+   struct BuildTarget
+   {
+      fs::path out;
+      bool by_game = false;
+      std::string text;
+   };
+   BuildTarget build_target() const;
+   void start_build(bool go_on);
+   void stop_build();
    void watch(const GameRow& g);
    void start_repair();
    void fix(const std::string& id);
@@ -88,9 +126,31 @@ private:
    bool m_only_mine = true;
    char m_filter[64] = {};
 
-   Job m_builder, m_repair, m_update;
+   // Add a game: its view, the software chosen, the build running (or last run) and its questions
+   bool m_adding = false;
+   char m_software[4096] = {};
+   std::vector<std::string> m_drops;
+   std::shared_ptr<Picked> m_picked;
+   Picker m_picker;
+   std::shared_ptr<BuildRun> m_run;
+   bool m_stopping = false, m_ask_earlier = false, m_ask_close = false, m_close_when_stopped = false;
+   std::string m_earlier;
+   // where the sets go: 0 as the user's setup has it (with their tables, or the roms folder), 1 the shared roms folder,
+   // 2 + i the table m_vpx.tables[i]'s own roms folder
+   int m_place = 0;
+
+   // Visual Pinball X: the one in use, and the "Change..." window's list (found when it opens) and folder dialog
+   bool m_ask_vpx = false;
+   std::vector<VpxInstall> m_vpx_list;
+   int m_vpx_selected = 0;
+   std::string m_vpx_error;
+   std::shared_ptr<Picked> m_vpx_picked;
+
+   Job m_builder, m_repair, m_update, m_download;
    UpdateResult m_update_result;
    bool m_update_done = false;
+   bool m_ask_update = false;
+   std::shared_ptr<UpdateRun> m_update_run;
 
    std::string m_message;
    bool m_message_error = false;

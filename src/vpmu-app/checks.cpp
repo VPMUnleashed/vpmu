@@ -106,13 +106,14 @@ bool has_kept_copy(const Vpx& x)
       return is_file(x.setup.kept / "install.sh");
 }
 
-// The fix for files that are missing or wrong: a repair from the installer's copy, else VPMU's download
+// The fix for files that are missing or wrong: a repair from the installer's copy, else the latest release installed
+// (downloaded and checked by the app: the update's window)
 void add_repair(std::vector<Check>& out, const Vpx& x, const char* id, Level l, const char* title, std::string text)
 {
    if (has_kept_copy(x))
       add(out, id, l, title, std::move(text), "repair", "Repair VPMU");
    else
-      add(out, id, l, title, std::move(text), "download", "Download VPMU");
+      add(out, id, l, title, std::move(text), "download", "Install VPMU...");
 }
 
 } // namespace
@@ -142,24 +143,30 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
    if (vpx_running(running))
       add(out, "running", Level::Info, "Visual Pinball X is running", running + ": the fixes that change its settings wait until it is closed");
 
-   // Visual Pinball X
+   // Visual Pinball X: which one, and why that one; another can be chosen (not one the command line names)
+   const bool can_choose = x.app_from != VpxFrom::CommandLine;
+   const char* choose = can_choose ? "choose-vpx" : "";
+   const char* choose_label = can_choose ? (x.app.empty() ? "Choose..." : "Change...") : "";
+   const std::string from = vpx_from_text(x);
    if (!x.app.empty() && !x.app_problem.empty())
-      add(out, "vpx", Level::Problem, "Visual Pinball X", P(x.app) + ": " + x.app_problem);
+      add(out, "vpx", Level::Problem, "Visual Pinball X", P(x.app) + ": " + x.app_problem + (from.empty() ? "" : " (" + from + ")"), choose, choose_label);
    else if (!x.app.empty())
    {
       std::string t = "Visual Pinball X";
       if (plat::os == plat::Os::Windows || plat::os == plat::Os::MacOS)
          t += x.version_known() ? " " + x.version_text() : "";
-      t += " in " + P(x.app);
+      t += " in " + P(x.app) + (from.empty() ? "" : " (" + from + ")");
       if (plat::os == plat::Os::MacOS && x.version_known() && (x.version[0] < 10 || (x.version[0] == 10 && (x.version[1] < 8 || (x.version[1] == 8 && x.version[2] < 1)))))
-         add(out, "vpx", Level::Problem, "Visual Pinball X", t + ": VPMU needs 10.8.1 or newer");
+         add(out, "vpx", Level::Problem, "Visual Pinball X", t + ": VPMU needs 10.8.1 or newer", choose, choose_label);
       else
-         add(out, "vpx", Level::Ok, "Visual Pinball X", t);
+         add(out, "vpx", x.app_why.rfind("the folder you chose", 0) == 0 ? Level::Warn : Level::Ok, "Visual Pinball X", t, choose, choose_label);
    }
    else if (plat::os == plat::Os::Windows)
-      add(out, "vpx", Level::Warn, "Visual Pinball X", "its program folder was not found (VPMU works without it: only the copies in it are not checked)");
+      add(out, "vpx", Level::Warn, "Visual Pinball X", "its program folder was not found (VPMU works without it: only the copies in it are not checked)"
+         + (x.app_why.empty() ? std::string() : ". " + x.app_why), choose, choose_label);
    else
-      add(out, "vpx", Level::Info, "Visual Pinball X", "its program folder was not found: only its settings folder is checked");
+      add(out, "vpx", Level::Info, "Visual Pinball X", "its program folder was not found: only its settings folder is checked"
+         + (x.app_why.empty() ? std::string() : ". " + x.app_why), choose, choose_label);
 
    // its settings
    if (x.ini.empty())
@@ -189,8 +196,13 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
             "VPX loads VPMU " + (v.empty() ? std::string("(no version)") : v) + " from " + P(x.plugin()) + ": this app is VPMU " + want);
    }
 
-   // the files the installer put in, by its hash list
-   if (x.setup.file.empty() || !is_file(x.setup.hashes))
+   // the files the installer put in, by its hash list: when it installed them for this VPX (the user may have chosen
+   // another one in the app)
+   const std::string setup_vpx = x.setup.get("vpx");
+   const bool setup_here = setup_vpx.empty() || x.app.empty() || same_path(path_u8(setup_vpx), x.app);
+   if (!setup_here)
+      add(out, "files", Level::Info, "VPMU's files", "not checked: VPMU's setup installed VPMU for the Visual Pinball X in " + setup_vpx + ", not this one");
+   else if (x.setup.file.empty() || !is_file(x.setup.hashes))
       add(out, "files", Level::Info, "VPMU's files", x.setup.file.empty() ? "not checked: VPMU was not installed by its setup here"
                                                                             : "not checked: the setup left no list of its files");
    else
@@ -216,7 +228,7 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
 
    // another copy VPX loads before the setup's
    const std::string setup_plugin = x.setup.get("plugin");
-   if (!setup_plugin.empty() && !x.plugins.empty() && !same_path(path_u8(setup_plugin), x.plugin()))
+   if (setup_here && !setup_plugin.empty() && !x.plugins.empty() && !same_path(path_u8(setup_plugin), x.plugin()))
       add_repair(out, x, "shadow", Level::Problem, "Other VPMU copies",
          "VPX loads the copy in " + P(x.plugin()) + " first, not the one the setup installed in " + setup_plugin);
    else if (x.plugins.size() > 1)
@@ -250,12 +262,20 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
    else
       add(out, "pinmame", Level::Ok, "PinMAME folder", P(x.pinmame.vpm) + " (" + x.pinmame.from + ")");
 
-   // the roms folder
+   // the roms folders: the tables' own (VPX 10.9's layout), and the shared one
    const fs::path roms = x.pinmame.first_roms();
+   const int own = x.tables_with_roms();
+   if (own > 0)
+      add(out, "table-roms", Level::Ok, "Tables' own roms folders",
+         std::to_string(own) + " of " + std::to_string(x.tables.size()) + " tables found have one (<table>/pinmame/roms): VPMU loads "
+            + (own == 1 ? "that table's" : "those tables'") + " sets from there only"
+            + (x.sets_with_tables() ? "; Add a game puts a set with its table" : ""));
    if (!roms.empty())
    {
       if (is_dir(roms))
-         add(out, "roms", Level::Ok, "roms folder", P(roms));
+         add(out, "roms", Level::Ok, own > 0 ? "Shared roms folder" : "roms folder", P(roms));
+      else if (x.sets_with_tables())
+         add(out, "roms", Level::Info, "Shared roms folder", P(roms) + " is not there: the tables without a roms folder of their own have no sets", "roms", "Make it");
       else
          add(out, "roms", Level::Problem, "roms folder", P(roms) + " is not there", "roms", "Make it");
    }
@@ -480,6 +500,12 @@ std::string make_report(const Vpx& x, const std::vector<Check>& checks, const st
    r += "Visual Pinball X: " + (x.app.empty() ? std::string("(program folder not found)") : P(x.app));
    if (x.version_known())
       r += " (" + x.version_text() + ")";
+   if (const std::string from = vpx_from_text(x); !from.empty())
+      r += "; " + from;
+   for (const VpxInstall& in : x.installs)
+      if (!same_path(in.dir, x.app))
+         r += "\nAlso found: " + P(in.dir) + (in.version_text().empty() ? std::string() : " (" + in.version_text() + ")") + "; " + in.found_by
+            + (in.problem.empty() ? std::string() : "; " + in.problem);
    r += "\nSettings: " + (x.ini.empty() ? std::string("(none)") : P(x.ini)) + "\n";
    r += "VPMU plugin: " + (x.plugins.empty() ? std::string("(none)") : P(x.plugin()) + " (" + plugin_version(x.plugin()) + ")") + "\n";
    r += "Installed by: " + (x.setup.file.empty() ? std::string("(not by its setup)") : P(x.setup.file) + " (VPMU " + x.setup.get("version") + ")") + "\n";
@@ -498,10 +524,10 @@ std::string make_report(const Vpx& x, const std::vector<Check>& checks, const st
          + " with ROMs wrong, " + std::to_string(missing) + " missing\n";
       for (const GameRow& g : *games)
          if (g.status == SetStatus::Ready)
-            r += "  " + g.name + ": ready\n";
+            r += "  " + g.name + ": ready (" + g.where() + ")\n";
       for (const GameRow& g : *games)
          if (g.status == SetStatus::Wrong)
-            r += "  " + g.name + ": " + join(g.wrong, "; ") + "\n";
+            r += "  " + g.name + ": " + join(g.wrong, "; ") + " (" + g.where() + ")\n";
    }
    return anonymize(r);
 }

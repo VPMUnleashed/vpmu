@@ -12,6 +12,13 @@
   its end. While it runs, Settings > Apps lists VPMU (the setup's uninstall entry, per user).
   Files are compared by SHA-256; VPinballX.ini byte for byte against the expected text.
 
+  The app's own choice of VPX (its settings file) is a scratch one too (VPMU_SETTINGS).
+
+  -TestApp adds the app's update: a VPMU.exe built with -DVPMU_UPDATE_TEST=ON reads a release from a folder, whose
+  setup is -Setup, and updates the older setup's VPMU with it. The app refuses to update while any Visual Pinball X
+  runs, so that case needs none running. -ExpectVpx runs the setup's own search for this PC's VPX (/DETECTVPX: it
+  reads only, and installs nothing) and checks that it finds that folder.
+
 .EXAMPLE
   pwsh -File Test-Setup.ps1 -Setup VPMU-v1.2.2-windows-x64-setup.exe -OldSetup VPMU-v1.2.1-windows-x64-setup.exe `
        -Package VPMU-v1.2.2-windows-x64 -OldPackage VPMU-v1.2.1-windows-x64 -VpxExe <VPX>\VPinballX_BGFX64.exe -Work <scratch>
@@ -22,7 +29,9 @@ param(
   [Parameter(Mandatory)] [string]$Package,     # the unpacked package $Setup was built from (with VPMU.exe)
   [Parameter(Mandatory)] [string]$OldPackage,  # the unpacked older package (also the "installed by hand" VPMU)
   [Parameter(Mandatory)] [string]$VpxExe,      # a 64-bit VPinballX*.exe, 10.8.1 or newer: only its version is read
-  [Parameter(Mandatory)] [string]$Work         # an empty folder, or one this script made before (emptied first)
+  [Parameter(Mandatory)] [string]$Work,        # an empty folder, or one this script made before (emptied first)
+  [string]$TestApp = '',                       # optional: a test build of VPMU.exe (VPMU_UPDATE_TEST), for the update
+  [string]$ExpectVpx = ''                      # optional: the VPX folder the setup must find on this PC
 )
 $ErrorActionPreference = 'Stop'
 $UninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{346FABBE-4FB7-43BF-B145-3C9D53E00803}_is1'
@@ -32,6 +41,10 @@ $Results = [Collections.Generic.List[object]]::new()
 foreach ($p in $Setup, $OldSetup, $Package, $OldPackage, $VpxExe) { if (-not (Test-Path -LiteralPath $p)) { throw "missing: $p" } }
 $Setup, $OldSetup, $Package, $OldPackage, $VpxExe = ($Setup, $OldSetup, $Package, $OldPackage, $VpxExe | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
 if (Test-Path $UninstKey) { throw "VPMU is installed by a setup on this PC ($((Get-ItemProperty $UninstKey).InstallLocation)): uninstall it first; the tests share its uninstall entry" }
+# The app's settings fixes and its update wait while any Visual Pinball X runs (VPX's versions share one settings
+# file), the PC's own too: its checks would fail for that alone
+$vpxOpen = @(Get-Process -Name 'VPinballX*' -ErrorAction SilentlyContinue)
+if ($vpxOpen.Count) { throw "Visual Pinball X is running ($($vpxOpen.Path -join ', ')): close it, then run the tests" }
 $Work = [IO.Path]::GetFullPath($Work)
 foreach ($real in $env:APPDATA, $env:LOCALAPPDATA, (Split-Path $VpxExe)) {
   if ($Work.StartsWith($real, [StringComparison]::OrdinalIgnoreCase)) { throw "-Work must not be inside $real" }
@@ -44,6 +57,8 @@ if (Test-Path -LiteralPath $Work) {
 }
 New-Item -ItemType Directory -Force $Work | Out-Null
 Set-Content -LiteralPath "$Work\.vpmu-setup-test" 'Made by Test-Setup.ps1; emptied at its next run.'
+# the app's choice of VPX: never the PC's own (a choice made there would send the app's repairs to that VPX)
+$env:VPMU_SETTINGS = Join-Path $Work 'vpmu-settings.ini'
 
 function Check([string]$Case, [string]$What, [bool]$Ok, [string]$Detail = '') {
   $Results.Add([pscustomobject]@{ Case = $Case; Check = $What; Ok = $Ok; Detail = $Detail })
@@ -370,6 +385,73 @@ Check $c 'uninstall finished' (Invoke-Uninstall $c)
 Check $c 'the app, the hash list and the kept setup removed' (-not (Test-Path "$c\programs\VPMU"))
 Test-AppUntouched $c $app0
 Test-Clean $c
+
+# 11. The app's update, by a test build of the app: a release in a folder stands in for GitHub's, with this setup as
+#     its file for Windows. A file whose SHA-256 is not the one SHA256SUMS.txt lists is refused and nothing runs; the
+#     listed one is run, and updates the older setup's VPMU in its folder, for the same VPX
+if ($TestApp) {
+  $ini0 = Get-IniText $null ''
+  $c = New-Case 'app-update' $ini0
+  $app0 = Get-Tree "$c\app"
+  Check $c 'old setup exit code 0' ((Invoke-Setup $OldSetup $c) -eq 0)
+  $exe = "$c\programs\VPMU\VPMU.exe"
+  Copy-Item -LiteralPath $TestApp $exe -Force
+  $tag = 'v' + (Get-Content "$Package\plugins\vpmu\plugin.cfg" | Select-String 'version' | ForEach-Object { ($_ -split '"')[1] })
+  $name = "VPMU-$tag-windows-x64-setup.exe"
+  $rel = "$c\release"
+  New-Item -ItemType Directory $rel | Out-Null
+  Copy-Item -LiteralPath $Setup "$rel\$name"
+  $base = "https://github.com/VPMUnleashed/vpmu/releases/download/$tag"
+  function Write-Release([string]$Hash) {
+    $json = '{"tag_name":"' + $tag + '","assets":[{"name":"' + $name + '","size":' + (Get-Item "$rel\$name").Length +
+      ',"browser_download_url":"' + "$base/$name" + '"},{"name":"SHA256SUMS.txt","size":200,"browser_download_url":"' + "$base/SHA256SUMS.txt" + '"}]}'
+    [IO.File]::WriteAllText("$rel\release.json", $json, $Utf8)
+    [IO.File]::WriteAllText("$rel\SHA256SUMS.txt", "$Hash  $name`n", $Utf8)
+  }
+  $env:VPMU_UPDATE_FROM = $rel
+  $env:VPMU_UPDATE_VERSION = '0.0.1'   # the test build is older than any release
+  # the scratch VPX named, and the setup's state beside the app (so its setup gets /DIR= of this case): never the
+  # PC's own VPX or VPMU folder
+  $where = @('--vpx-app', "$c\app", '--vpx-user', "$c\user")
+  $stateHere = Test-Path -LiteralPath "$c\programs\VPMU\vpmu-setup.ini"
+  Check $c 'the older setup''s state is beside the app' $stateHere
+  try {
+    if (-not $stateHere -or $vpxNow.Count) { throw 'the update is not run' }
+    Write-Release ('0' * 64)
+    $r = Invoke-App $exe (@('--update') + $where)
+    Check $c "a file whose SHA-256 is not the listed one is refused (exit code $($r.Code))" (($r.Code -ne 0) -and $r.Text -match 'is not the file its release lists') $r.Text
+    Check $c 'and removed' (-not (Test-Path (Join-Path ([IO.Path]::GetTempPath()) "VPMU-update\$name")))
+    Test-Plugin $c "$c\user\plugins\vpmu" $OldPlugin 'still the old plugin'
+    Write-Release (Get-FileHash "$rel\$name").Hash.ToLower()
+    $log = Join-Path ([IO.Path]::GetTempPath()) 'vpmu-update.log'
+    Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
+    $r = Invoke-App $exe (@('--update') + $where)
+    Check $c 'the listed file is run: the release''s setup starts' (($r.Code -eq 0) -and $r.Text -match 'is installing') $r.Text
+    for ($t = 0; $t -lt 240 -and -not ((Test-Path $log) -and (Get-Content $log -Raw) -match 'Log closed'); $t++) { Start-Sleep -Milliseconds 500 }
+    Start-Sleep -Milliseconds 500
+    Check $c 'the update finished (its log closed)' ((Test-Path $log) -and (Get-Content $log -Raw) -match 'Log closed')
+    Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'updated plugin'
+    Test-SetupApp $c
+    Check $c 'for the same VPX' ((Get-Content "$c\programs\VPMU\vpmu-setup.ini" -Encoding utf8) -contains "vpx=$c\app")
+  } catch {
+    Check $c 'the update ran' $false "$_"
+  } finally {
+    Remove-Item Env:VPMU_UPDATE_FROM, Env:VPMU_UPDATE_VERSION -ErrorAction SilentlyContinue
+  }
+  Check $c 'uninstall finished' (Invoke-Uninstall $c)
+  Test-AppUntouched $c $app0
+  Test-Clean $c
+}
+
+# 12. The setup's own search for this PC's Visual Pinball X (/DETECTVPX: reads only, installs nothing)
+if ($ExpectVpx) {
+  $c = Join-Path $Work 'detect-vpx'
+  New-Item -ItemType Directory -Force $c | Out-Null
+  $p = Start-Process -FilePath $Setup -ArgumentList "/DETECTVPX=`"$c\vpx.txt`"", "/LOG=`"$c\setup.log`"" -Wait -PassThru
+  $found = if (Test-Path "$c\vpx.txt") { (@(Get-Content "$c\vpx.txt" -Encoding utf8) -match '^vpx=' | Select-Object -First 1) -replace '^vpx=', '' } else { '' }
+  Check $c "the setup finds $ExpectVpx" ($found -eq $ExpectVpx) "found: $found"
+  Check $c 'and installs nothing' (($p.ExitCode -ne 0) -and -not (Test-Path $UninstKey))
+}
 
 $failed = @($Results | Where-Object { -not $_.Ok })
 ''

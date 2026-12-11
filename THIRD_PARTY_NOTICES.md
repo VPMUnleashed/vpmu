@@ -34,8 +34,10 @@ such a binary on must pass on these notices with it.
   It is a separate program that loads the library; nothing of it is linked into the library.
 - **The VPMU app** (`src/vpmu-app`; `VPMU.exe`, `vpmu`, `VPMU.app` in the VPMU workflow's packages): a separate program
   that loads the library at run time; nothing of it is linked into the library. It compiles in Dear ImGui (`ext/imgui`;
-  MIT, Omar Cornut), SDL3 (zlib licence, Sam Lantinga; downloaded when the app is configured, checked by its SHA-512)
-  and the Noto Sans font (SIL Open Font License 1.1, the Noto Project Authors). Their licences are below and on the
+  MIT, Omar Cornut), SDL3 (zlib licence, Sam Lantinga; downloaded when the app is configured, checked by its SHA-512),
+  the Noto Sans font (SIL Open Font License 1.1, the Noto Project Authors), and for its ROM builder zlib's inflate
+  with its Deflate64 decoder, `contrib/infback9` (`ext/zlib`, `ext/infback9`; zlib licence, Jean-loup Gailly and Mark
+  Adler), and the LZMA SDK's 7z reader (`ext/lzma`; public domain, Igor Pavlov). Their licences are below and on the
   app's About page.
 
 ## Findings credited, no code taken
@@ -406,6 +408,44 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+```
+
+## zlib (zlib), in the VPMU app
+
+```
+Copyright notice:
+
+ (C) 1995-2026 Jean-loup Gailly and Mark Adler
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+  Jean-loup Gailly        Mark Adler
+  jloup@gzip.org          madler@alumni.caltech.edu
+```
+
+## LZMA SDK (public domain), in the VPMU app
+
+```
+LZMA SDK 23.01 (the 7z reader and the LZMA and LZMA2 decoders), by Igor Pavlov
+
+LZMA SDK is written and placed in the public domain by Igor Pavlov.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute the original LZMA SDK code, either in
+source code form or as a compiled binary, for any purpose, commercial or non-commercial, and by any means.
 ```
 
 ## Pinball Asset Decryptor (MIT)

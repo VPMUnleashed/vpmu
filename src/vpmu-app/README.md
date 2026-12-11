@@ -2,36 +2,93 @@
 
 What a player opens: one window, three pages, on Windows, Linux and macOS (Dear ImGui on SDL3, one program file).
 
-- **Games**: the games VPMU runs (from the library, `PinmameGetGames`), grouped by title, newest set first, each
-  set's status in the roms folder VPMU uses (ready, missing, ROMs wrong: `PinmameIsGameRomsetAvailable` and
-  `PinmameAuditGameRom`). "Only the ones I have", a filter, and the roms folder with an Open button. **Add a game**
-  (Windows): the ROM Builder (`rom-builder/Build-RomSet.ps1 -Gui -OutDir <roms folder>`); the sets are checked again
-  when it closes. **Watch** (Windows): `vpmu_view.exe <set>`, the game on its own without VPX. Both are refused
-  while VPX runs (shared NVRAM).
-- **Check**: each check with its fix; the tab shows how many need a look. VPX found (64-bit, 10.8.1 or newer), its
-  settings, the VPMU copy VPX loads first (and others it does not), the files the installer put in (by its hash
-  list), `[Plugin.VPMU] Enable = 1`, VPMU's and VPX's PinMAME folders, the roms folder, the scripts VPX finds
-  first, ANGLE (Windows, macOS), OpenGL ES (Linux), the H.264 decoder (Windows, Linux), the download mark (macOS),
-  and the library loading. Fixes: Turn VPMU on (the installers' byte-exact ini edit, a copy kept first), Use VPX's
-  PinMAME folder, Make the roms folder, Remove the mark, Repair VPMU (from the installer's kept copy), Download.
-  **Copy report**: all of it as text, paths as `%APPDATA%`, `~` and the like, no user name.
-- **About**: the version, links, the licences, and **Check for updates**: one request to GitHub's latest-release API
-  when clicked (User-Agent `VPMU/<version>`), nothing else; the app makes no other connection.
+- **Games**: the Visual Pinball X in use, with **Change...**; the games VPMU runs (from the library,
+  `PinmameGetGames`), grouped by machine (the heading without a version: its sets have them), newest set first, each
+  set's status where the plugin loads it (ready, missing, ROMs wrong: `PinmameIsGameRomsetAvailable` and
+  `PinmameAuditGameRom`, with the set's own files there: a clone whose parent alone is there is missing) and Where:
+  VPX 10.9 can keep a table's ROMs with it, `<table folder>/pinmame/roms`, and the plugin then loads that table's sets
+  from there only; the others load from the shared roms folder. The tables are found under VPX's `Tables` folders and
+  the folders and tables its settings name (`TableFolders`, `LoadDir`, the recent tables). "Only the ones I have"
+  (missing sets hidden), a filter, and the roms folders. **Add a game**:
+  the app's ROM builder (`rombuild/`) makes a game's set from the game's software for the player's machine, which
+  they obtain themselves, where the user's setup keeps sets: when most tables found have a roms folder of their own,
+  each set goes in the one of the table that has another version of its game (the same model first: LE, Pro, ...;
+  `place_set` in `library.cpp`), else, or when no table has the game, in the shared roms folder; or in a folder
+  chosen (the shared one, or one table's, made if needed). Files or a folder chosen (the system's dialogs, a path, or
+  dropped on the window), the build's stage, progress and log, Pause and Stop; the sets are checked again when it
+  ends. **Watch** (Windows): `vpmu_view.exe <set>` with the PinMAME folder the set is ready in, the game on its own
+  without VPX, refused while VPX runs (shared NVRAM).
 
-Where things are: found as the plugin and the installers find them (`vpx.cpp`); the installers' state file and
-hash list say what they put where (`installer/README.md`, "The VPMU app"). The library is loaded at run time from
-the plugin folder VPX loads, so the app and the plugin it checks are one release (its version is `plugin.cfg`'s).
+The ROM builder reads the software where it lies, without a temporary copy, in a few forward passes: a card image
+(as it is, or the largest file of a zip or a .7z), its partitions and file systems (ext2/3/4, FAT's root, an eMMC
+image that is a file on the card), a Stern .spk package, FunHouse 2.0's .code packages (gzipped tar). It writes
+`<set>.zip` (stored, ZIP64 when a set needs it) and checks every file against the set's CRCs (`rombuild/sets_data.cpp`,
+the sets PinMAME knows: Stern Spike 1 and Spike 2, Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes,
+FunHouse 2.0). Given a folder, it makes a set from each game's software in it and its subfolders, one at a time,
+keeps the sets already where they go, and a stopped folder's build goes on where it left off (its record, while it
+runs: `%LOCALAPPDATA%\VPMU\runs`, `~/.local/share/VPMU/runs`, `~/Library/Application Support/VPMU/runs`). Stern Spike
+1 sets are played by PinMAME (Visual PinMAME, or VPX's PinMAME plugin), not by VPMU; the app builds them and says so.
+Decoders: zlib (`ext/zlib`; Deflate, gzip), zlib's `contrib/infback9` (`ext/infback9`; Deflate64, on a thread of
+its own that feeds the reader) and the LZMA SDK's 7z reader (`ext/lzma`; LZMA, LZMA2).
+- **Check**: each check with its fix; the tab shows how many need a look. VPX found (64-bit, 10.8.1 or newer, and why
+  that one; Change...), its settings, the VPMU copy VPX loads first (and others it does not), the files the installer
+  put in (by its hash list, when it installed for this VPX), `[Plugin.VPMU] Enable = 1`, VPMU's and VPX's PinMAME
+  folders, the tables' own roms folders and the shared one, the scripts VPX finds first, ANGLE (Windows, macOS), OpenGL ES (Linux), the H.264
+  decoder (Windows, Linux), the download mark (macOS), and the library loading. Fixes: Turn VPMU on (the installers'
+  byte-exact ini edit, a copy kept first), Use VPX's PinMAME folder, Make the roms folder, Remove the mark, Repair
+  VPMU (from the installer's kept copy), else Install VPMU (the latest release, newer or not: as About's Download and
+  install). **Copy report**: all of it as text, paths as
+  `%APPDATA%`, `~` and the like, no user name; it lists the other VPX installs found too.
+- **About**: the version, links, the licences, **Check for updates** and **Download and install** (below).
+
+**Which Visual Pinball X** (`vpx.cpp`): `--vpx-app` if given; else the one the user chose (Change...: the installs
+found, or Choose folder..., the system's folder dialog; the folder, a folder in it or one it is in must hold a 64-bit
+VPX, 10.8.1 or newer; kept in `%LOCALAPPDATA%\VPMU\settings.ini`, `~/.config/VPMU/settings.ini`, `~/Library/
+Application Support/VPMU/settings.ini` as `vpx-app=`, and "Let VPMU find it" forgets it); else the one VPMU's setup
+installed for; else the best one found. Found from: a running VPX, VPX's own recent tables and folders
+(`VPinballX.ini`: `[Frontend] LastTable`, `TableFolders`, `[RecentDir] TableFileName0-9`, `LoadDir`; the VPX met
+going up from each), the shortcuts that start it (Windows: desktop and Start menu; Linux: `.desktop` entries),
+the `.vpx` file association, Visual PinMAME's folder, the usual folder names (`Visual Pinball`, `Virtual Pinball`,
+`VPinball`, ...) on every fixed drive and their subfolders, Program Files; Linux: `PATH`, home, `/opt`; macOS:
+`/Applications`. Ranked: one VPMU runs in, then the newest (major.minor.revision), then the one used last (running,
+then the most recent table), then as found. The setup's own search is the same (`installer/windows/VPMU.iss`).
+Everything the app checks, lists and installs or repairs is for that VPX. The installers' state file and hash list
+say what they put where (`installer/README.md`, "The VPMU app"). The library is loaded at run time from the plugin
+folder VPX loads, so the app and the plugin it checks are one release (its version is `plugin.cfg`'s).
+
+**Updates** (`update.cpp`), only when clicked (no check at start): one request to GitHub's latest-release API for
+VPMUnleashed/vpmu (User-Agent `VPMU/<version>`, nothing else). Download and install fetches that release's file for
+this system (`VPMU-<tag>-windows-x64-setup.exe`, `-linux-x64.tar.gz`, `-linux-aarch64.tar.gz`, `-macos-arm64.tar.gz`,
+`-macos-x64.tar.gz`) and its `SHA256SUMS.txt`, from `https://github.com/VPMUnleashed/vpmu/releases/download/<tag>/`
+only (a file the release's record places anywhere else is not offered; HTTPS only, redirects included), into
+`<temp>/VPMU-update`. Its SHA-256 must be the one `SHA256SUMS.txt` lists, and the one GitHub's record gives when it
+gives one; else it is removed and nothing runs. Not while VPX runs. Windows: the setup runs for the same VPX folders
+and VPMU's folder (`/SILENT /REOPEN=1 /VPXUSER= /VPXAPP= [/DIR=]`, log `<temp>/vpmu-update.log`); the app lets go of
+its mutex and quits, the setup replaces it and opens it again. Linux, macOS: the package is unpacked (`tar`) and its
+`install.sh --yes --vpx-user ... [--vpx-app ...]` runs; then "Open the new VPMU". Without libcurl (Linux) the
+releases page opens instead.
 
 ## Command line
 
     VPMU [--vpx-user <folder>] [--vpx-app <folder>]       the window
+    VPMU <file|folder>...                                 the window, Add a game with them (dropped on the program)
     VPMU --report [--out <file>] [...]                    the Check page's report, with the games' sets
     VPMU --games [...]                                    the games and their sets' status, one a line
     VPMU --fix <enable|pinmame|roms|unquarantine|repair> [...]
+    VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [...]
+    VPMU --use-vpx <folder|auto>                          Change...: the VPX used from now on (auto: the one found)
+    VPMU --check-update                                   Check for updates
+    VPMU --update [...]                                   Download and install (nothing shows; Windows: the setup's log)
     VPMU --version
 
-`--vpx-user` and `--vpx-app` are VPX's user and program folders, as the installers take them. The command line opens
-no window; the installers' tests use it (`installer/windows/Test-Setup.ps1`, `installer/unix/test-install.sh`).
+`--vpx-user` and `--vpx-app` are VPX's user and program folders, as the installers take them (with either, the
+computer's own VPX is not looked for). The command line opens no window; the installers' tests use it
+(`installer/windows/Test-Setup.ps1`, `installer/unix/test-install.sh`).
+`--build` is Add a game without the window: one file, FunHouse 2.0's files (a `--build` each), or a folder; the sets
+go in `--out`, else as Add a game's first choice puts them (with their tables, or the shared roms folder; the log
+says where and why); `--continue` goes on with a folder's build that did not finish. `--games` adds where each set
+is (the tables' names, "roms folder").
+Its log on stdout; exit 0, 1 (a set not built), 2 (usage); Ctrl+C stops it.
 
 ## Building
 
@@ -39,5 +96,10 @@ no window; the installers' tests use it (`installer/windows/Test-Setup.ps1`, `in
 font are downloaded at configure time, each pinned by its SHA-512; Linux needs the X11, Wayland, EGL and OpenGL
 headers it lists. Output: `build-app/Release/VPMU.exe`, `vpmu` or `VPMU.app`. Dear ImGui is in `ext/imgui`.
 
-Not yet: an icon (no image files in the tree yet), Watch and Add a game on Linux and macOS (the ROM Builder's engine
-runs under PowerShell 7 there, its window does not), the Tables page.
+Tests, in a build of their own (never a release's): `-DVPMU_APP_TESTS=ON` builds `vpmu_app_tests` (`tests/
+app_tests.cpp`: finding VPX, choosing it, its tables and where Add a game puts a set, the update's download and
+checks, on scratch folders; its header says how
+to run it), and `-DVPMU_UPDATE_TEST=ON` makes the app read a release from the folder `VPMU_UPDATE_FROM` names instead
+of GitHub (`--version` says so), for the installers' update tests. Both are off by default.
+
+Not yet: an icon (no image files in the tree yet), Watch on Linux and macOS, the Tables page.

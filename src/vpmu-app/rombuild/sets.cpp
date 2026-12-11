@@ -1,0 +1,158 @@
+// license:BSD-3-Clause
+
+// The ROM builder's recipes: where each machine keeps what its set is made of, and how its software is known
+
+#include "sets.h"
+
+#include <algorithm>
+
+namespace rombuild
+{
+
+bool ends_with_i(const std::string& s, const std::string& end)
+{
+   if (end.size() > s.size())
+      return false;
+   return std::equal(end.begin(), end.end(), s.end() - static_cast<std::ptrdiff_t>(end.size()), [](char a, char b) {
+      return (a >= 'A' && a <= 'Z' ? a + 32 : a) == (b >= 'A' && b <= 'Z' ? b + 32 : b);
+   });
+}
+
+bool begins_with_i(const std::string& s, const std::string& start)
+{
+   if (start.size() > s.size())
+      return false;
+   return std::equal(start.begin(), start.end(), s.begin(), [](char a, char b) {
+      return (a >= 'A' && a <= 'Z' ? a + 32 : a) == (b >= 'A' && b <= 'Z' ? b + 32 : b);
+   });
+}
+
+std::string file_name_of(const std::string& path)
+{
+   const size_t at = path.find_last_of("/\\");
+   return at == std::string::npos ? path : path.substr(at + 1);
+}
+
+// ---------- Stern Spike 2
+
+std::vector<KnownFile> spike2_roms(const Spike2Set& s)
+{
+   std::vector<KnownFile> all(s.own.begin(), s.own.end());
+   all.insert(all.end(), spike2_root.begin(), spike2_root.end());
+   return all;
+}
+
+std::vector<std::string> spike2_all_root_files()
+{
+   std::vector<std::string> names;
+   for (size_t i = 0; i < spike2_set_count; i++)
+      for (const KnownFile& f : spike2_roms(spike2_sets[i]))
+         if (std::string(f.name).rfind("root/", 0) == 0 && std::find(names.begin(), names.end(), f.name) == names.end())
+            names.push_back(f.name);
+   return names;
+}
+
+bool spike2_is_download(const std::string& path)
+{
+   return ends_with_i(path, ".sdcard.raw.zip") || ends_with_i(path, ".sdcard.raw");
+}
+
+// ---------- Chicago Gaming
+
+// Pulp Fiction (Chicago Gaming, 2020): the machine's files, each under root/ at its path on the BeagleBone, out of
+// the eMMC image the game's card (code 1.02) writes to it. The program, whose file system is the machine's, and the
+// folder of the sound banks: every .bnk there is in the set (the speech bank in use follows a setting), mapped, not
+// a ROM
+const CgcGame pulp_fiction = { "Pulp Fiction", "pulpf_102", "Pulp Fiction 1.02", "code 1.02", "emmc.img",
+   "/home/ubuntu/pin/pin", "/home/ubuntu/pin/data", ".bnk", "sound banks", false, {}, {}, {}, cgc_roms_pf };
+
+// Cactus Canyon (Chicago Gaming's remake, 2021; CGC's own engine, Z5), code 1.15: the program and its data folder,
+// every file in it and below it in the set (the big ones mapped, not ROMs), but Windows' desktop.ini
+const CgcGame cactus_canyon_115 = { "Cactus Canyon", "ccr_115", "Cactus Canyon 1.15 (Saloon)", "code 1.15", "emmc.img",
+   "/home/debian/pin/pin", "/home/debian/pin/ccdata", "", "data files", true, { "desktop.ini" }, {}, {}, cgc_roms_cc115 };
+
+// Cactus Canyon 1.1.7 ("1.1.7 SALOON", Lyman Sheats' Complete Upgrade; the same engine on Chicago Gaming's newer
+// Linux): the card keeps the eMMC image in its own root file system, not in a partition's root
+const CgcGame cactus_canyon_117 = { "Cactus Canyon", "ccr_117", "Cactus Canyon 1.1.7 (Saloon)", "code 1.1.7",
+   "/opt/pinstall/emmc.img", "/opt/pin/pin", "/opt/pin/ccdata", "", "data files", true, { "desktop.ini" }, {}, {},
+   cgc_roms_cc117 };
+
+// Chicago Gaming's remakes of Williams WPC-95 games run emumm, a WPC-95 emulator in which a 6809 runs the stock
+// Williams ROM. The game folder and /home/data (the operator's logo): every file, but the start-up scripts, the notes
+// the image was made with, MB's unused copies of the Monster Bash 1.0 ROM and a stray FRAM dump in MM's folder (the
+// machine keeps its FRAM on the cape)
+#define VPMU_WPC_REMAKE "emmc.img", "/home/debian/emumm/emumm", "/home/debian/emumm", "", "game files", true, \
+   { "desktop.ini", "xMB_G11.rom", "xxMB_G11.rom", "sam_fram.bin" }, { ".sh", ".txt", ".rom~" }, { "/home/data" }
+const CgcGame medieval_madness = { "Medieval Madness", "mmr_300", "Medieval Madness 3.0.0 (Chicago Gaming remake)", "code 3.0.0",
+   VPMU_WPC_REMAKE, cgc_roms_mm };
+const CgcGame attack_from_mars = { "Attack From Mars", "afmr_100", "Attack From Mars 1.0 (Chicago Gaming remake)", "code 1.0",
+   VPMU_WPC_REMAKE, cgc_roms_afm };
+const CgcGame monster_bash = { "Monster Bash", "mbr_103", "Monster Bash 1.0.3 B6 (Chicago Gaming remake)", "code 1.0.3 B6",
+   VPMU_WPC_REMAKE, cgc_roms_mb };
+#undef VPMU_WPC_REMAKE
+const CgcGame* const wpc_remakes[3] = { &medieval_madness, &attack_from_mars, &monster_bash };
+
+bool pulp_fiction_is_download(const std::string& name)
+{
+   return begins_with_i(file_name_of(name), "PulpFiction");
+}
+
+// code 1.15's, and code 1.01's, which has no set
+bool cactus_canyon_is_download(const std::string& name)
+{
+   const std::string n = file_name_of(name);
+   return begins_with_i(n, "cactus_canyon") || begins_with_i(n, "CactusCanyon");
+}
+
+const CgcGame* wpc_remake_for_download(const std::string& name)
+{
+   const std::string n = file_name_of(name);
+   if (begins_with_i(n, "MedievalMadness"))
+      return &medieval_madness;
+   if (begins_with_i(n, "AttackFromMars"))
+      return &attack_from_mars;
+   if (begins_with_i(n, "MonsterBash"))
+      return &monster_bash;
+   return nullptr;
+}
+
+// ---------- FunHouse 2.0
+
+namespace fh2
+{
+const char* const set = "fh2_11";
+const char* const title = "FunHouse 2.0: Rudy's Nightmare 1.1";
+const char* const card = "sdcard10.zip";
+const char* const game = "pinball-fh2-10.code";
+const char* const update = "pinball-fh2-1010_1.code";
+// The root file system's files the game reads, by its own trace: boot, attract and a game
+const std::vector<std::string> root_files = {
+   "/lib/ld-linux-armhf.so.3",
+   "/lib/libatomic.so.1", "/lib/libc.so.6", "/lib/libgcc_s.so.1", "/lib/libm.so.6",
+   "/usr/lib/libSDL2-2.0.so.0", "/usr/lib/libSDL2_gfx-1.0.so.0", "/usr/lib/libSDL2_image-2.0.so.0",
+   "/usr/lib/libSDL2_mixer-2.0.so.0", "/usr/lib/libSDL2_ttf-2.0.so.0",
+   "/usr/lib/libavcodec.so.58", "/usr/lib/libavformat.so.58", "/usr/lib/libavutil.so.56",
+   "/usr/lib/libswresample.so.3", "/usr/lib/libswscale.so.5",
+   "/usr/lib/libboost_atomic.so.1.79.0", "/usr/lib/libboost_chrono.so.1.79.0", "/usr/lib/libboost_filesystem.so.1.79.0",
+   "/usr/lib/libboost_system.so.1.79.0", "/usr/lib/libboost_thread.so.1.79.0",
+   "/usr/lib/libbcm_host.so", "/usr/lib/libmmal_core.so", "/usr/lib/libmmal_util.so", "/usr/lib/libmmal_vc_client.so",
+   "/usr/lib/libvchiq_arm.so", "/usr/lib/libvchostif.so", "/usr/lib/libvcos.so", "/usr/lib/libvcsm.so",
+   "/usr/lib/libbz2.so.1.0", "/usr/lib/libcrypto.so.1.1", "/usr/lib/libssl.so.1.1", "/usr/lib/libdrm.so.2",
+   "/usr/lib/libfreetype.so.6", "/usr/lib/libftdi1.so.2", "/usr/lib/libusb-1.0.so.0", "/usr/lib/libogg.so.0",
+   "/usr/lib/libpng16.so.16", "/usr/lib/libstdc++.so.6", "/usr/lib/libtheoradec.so.1", "/usr/lib/libtheoraenc.so.1",
+   "/usr/lib/libvorbis.so.0", "/usr/lib/libvorbisenc.so.2", "/usr/lib/libz.so.1",
+   "/opt/os.txt",
+};
+// In the full package: the sound packs (Rudy's Nightmare's, the 1990 game's) and the WPC emulation board's
+// firmware, an Intel HEX text that holds the 1990 game's ROM (PinMAME's funh_l9.rom)
+const std::vector<std::string> packs = { "update/Funhouse_20.pspack", "update/Funhouse_Original.pspack" };
+const char* const firmware = "update/fast/fh_e112_f201.hex";
+
+bool is_download(const std::string& path)
+{
+   const std::string name = file_name_of(path);
+   return ends_with_i(name, ".code") || (name.size() == std::string(card).size() && begins_with_i(name, card));
+}
+} // namespace fh2
+
+} // namespace rombuild
