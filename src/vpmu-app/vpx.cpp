@@ -79,48 +79,84 @@ const char* const usual_folders[] = { "Visual Pinball", "VisualPinball", "Virtua
    "vPinball\\VisualPinball", "vPinball\\Visual Pinball", "Games\\Visual Pinball", "Games\\VPinball", "Games\\Virtual Pinball",
    "Pinball\\Visual Pinball", "Pinball\\VPinball" };
 
-// The newest 64-bit VPinballX*.exe in a folder (VPMU is 64-bit only), as the setup picks it
-bool find_vpx_exe(const fs::path& dir, fs::path& exe, int v[4])
+constexpr unsigned pe_x86 = 0x014c, pe_x64 = 0x8664, pe_arm64 = 0xaa64;
+
+// The machine a Windows program is built for, from its PE header (pe_x86, pe_x64, pe_arm64, ...); 0 if the file is
+// not a Windows program
+unsigned pe_machine(const fs::path& file)
 {
-   bool found = false;
+   std::ifstream f(file, std::ios::binary);
+   unsigned char h[64];
+   if (!f.read(reinterpret_cast<char*>(h), sizeof(h)) || h[0] != 'M' || h[1] != 'Z')
+      return 0;
+   const unsigned long pe = h[0x3c] | (h[0x3d] << 8) | (h[0x3e] << 16) | (static_cast<unsigned long>(h[0x3f]) << 24);
+   unsigned char p[6];
+   if (pe < sizeof(h) || pe > (1ul << 20) || !f.seekg(static_cast<std::streamoff>(pe)) || !f.read(reinterpret_cast<char*>(p), sizeof(p))
+      || std::memcmp(p, "PE\0\0", 4) != 0)
+      return 0;
+   return p[4] | (p[5] << 8);
+}
+
+// The VPinballX*.exe programs in a folder. VPMU runs in a 64-bit (x64) one, whatever its name (a front-end may start
+// a renamed VPinballX.exe); the newest of those, and the others by kind, for a refusal that says what is there
+struct VpxExes
+{
+   fs::path exe;
+   int version[4] {};
+   std::vector<std::string> x86, arm64, no_version, other;
+};
+
+bool is_vpx_exe_name(const std::string& name)
+{
+   const std::string n = lower(name);
+   return n.rfind("vpinballx", 0) == 0 && n.size() > 4 && n.substr(n.size() - 4) == ".exe";
+}
+
+VpxExes vpx_exes(const fs::path& dir)
+{
+   VpxExes r;
    for (const fs::path& f : list_dir(dir, false))
    {
       const std::string name = u8(f.filename());
-      if (!starts_with_i(name, "VPinballX") || lower(name).size() < 4 || lower(name).substr(name.size() - 4) != ".exe"
-         || name.find("64") == std::string::npos)
+      if (!is_vpx_exe_name(name))
          continue;
+      const unsigned machine = pe_machine(f);
+      if (machine != pe_x64)
+      {
+         (machine == pe_x86 ? r.x86 : machine == pe_arm64 ? r.arm64 : r.other).push_back(name);
+         continue;
+      }
       int fv[4];
       if (!plat::file_version(f, fv))
+      {
+         r.no_version.push_back(name);
          continue;
-      bool newer = !found;
+      }
+      bool newer = r.exe.empty();
       for (int i = 0; i < 4 && !newer; i++)
       {
-         if (fv[i] != v[i])
+         if (fv[i] != r.version[i])
          {
-            newer = fv[i] > v[i];
+            newer = fv[i] > r.version[i];
             break;
          }
       }
       if (newer)
       {
-         exe = f;
+         r.exe = f;
          for (int i = 0; i < 4; i++)
-            v[i] = fv[i];
-         found = true;
+            r.version[i] = fv[i];
       }
    }
-   return found;
+   return r;
 }
 
-bool has_any_vpx_exe(const fs::path& dir)
+std::string names(const std::vector<std::string>& l)
 {
-   for (const fs::path& f : list_dir(dir, false))
-   {
-      const std::string name = lower(u8(f.filename()));
-      if (name.rfind("vpinballx", 0) == 0 && name.size() > 4 && name.substr(name.size() - 4) == ".exe")
-         return true;
-   }
-   return false;
+   std::string s;
+   for (size_t i = 0; i < l.size(); i++)
+      s += (i == 0 ? "" : i + 1 == l.size() ? " and " : ", ") + l[i];
+   return s;
 }
 
 // '"<VPX folder>\VPinballX.exe" -play "%1"' -> <VPX folder>\VPinballX.exe
@@ -173,18 +209,29 @@ bool vpx_at(const fs::path& dir, VpxInstall& in)
    in = {};
    in.dir = dir;
 #ifdef _WIN32
-   if (find_vpx_exe(dir, in.exe, in.version))
+   const VpxExes e = vpx_exes(dir);
+   if (!e.exe.empty())
    {
+      in.exe = e.exe;
+      for (int i = 0; i < 4; i++)
+         in.version[i] = e.version[i];
       if (too_old(in.version))
          in.problem = "it is Visual Pinball X " + in.version_text() + ": VPMU needs 10.8.1 or newer (older versions have no plugins)";
       return true;
    }
-   if (has_any_vpx_exe(dir))
-   {
-      in.problem = "it is the 32-bit Visual Pinball X: VPMU needs the 64-bit one (VPinballX_BGFX64.exe or VPinballX_GL64.exe)";
-      return true;
-   }
-   return false;
+   if (!e.x86.empty())
+      in.problem = names(e.x86) + (e.x86.size() > 1 ? " are" : " is") + " the 32-bit Visual Pinball X: VPMU needs the 64-bit one "
+         "(VPX's windows-x64 download: VPinballX_BGFX64.exe or VPinballX_GL64.exe)";
+   else if (!e.arm64.empty())
+      in.problem = names(e.arm64) + (e.arm64.size() > 1 ? " are" : " is") + " Visual Pinball X for ARM64: VPMU has only a 64-bit "
+         "x64 build (VPX's windows-x64 download runs on ARM64 Windows too)";
+   else if (!e.no_version.empty())
+      in.problem = "the version of " + names(e.no_version) + " can not be read: VPMU needs Visual Pinball X 10.8.1 or newer";
+   else if (!e.other.empty())
+      in.problem = names(e.other) + (e.other.size() > 1 ? " are not Windows programs" : " is not a Windows program") + " VPMU can run in";
+   else
+      return false;
+   return true;
 #else
    if constexpr (plat::os == plat::Os::MacOS)
    {
@@ -428,8 +475,16 @@ bool vpx_in_folder(const fs::path& dir0, VpxInstall& found, std::string& why)
       if (bad.dir.empty())
          bad = in;
    }
-   why = bad.dir.empty() ? "there is no Visual Pinball X in " + u8(dir)
-                         : u8(bad.dir) + ": " + bad.problem;
+   if (!bad.dir.empty())
+      why = u8(bad.dir) + ": " + bad.problem;
+   else if (is_file(dir / "VPinballX.ini"))
+      why = u8(dir) + " is Visual Pinball X's settings folder (it holds VPinballX.ini): choose the folder its program is in"
+#ifdef _WIN32
+         " (the one with VPinballX_BGFX64.exe)"
+#endif
+         ;
+   else
+      why = "there is no Visual Pinball X in " + u8(dir);
    return false;
 }
 
@@ -865,7 +920,9 @@ Vpx locate_vpx(const Overrides& o)
       x.app_plugins = app / "plugins";
       VpxInstall in;
       if (!vpx_at(app, in))
-         x.app_problem = "there is no Visual Pinball X in it";
+         x.app_problem = is_file(app / "VPinballX.ini")
+            ? "it is Visual Pinball X's settings folder (it holds VPinballX.ini), not the folder its program is in (the one with VPinballX_BGFX64.exe)"
+            : "there is no Visual Pinball X in it";
       else
       {
          x.exe = in.exe;

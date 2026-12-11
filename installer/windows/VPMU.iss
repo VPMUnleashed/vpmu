@@ -131,6 +131,10 @@ const
   PluginFileList = '{#PluginFiles}';
   HashListLines = '{#HashList}';
   ScriptCount = 2;
+  // the machine in a Windows program's PE header
+  PE_X86 = $014C;
+  PE_X64 = $8664;
+  PE_ARM64 = $AA64;
 
 var
   VpxPage: TInputDirWizardPage;
@@ -226,7 +230,42 @@ end;
 
 { ---------- finding Visual Pinball X ---------- }
 
-{ The newest 64-bit VPinballX*.exe in Dir (VPMU is 64-bit only); False if there is none }
+{ The machine a Windows program is built for, from its PE header (PE_X86, PE_X64, PE_ARM64, ...); 0 if the file is
+  not a Windows program. The program says it, not its name: a front-end may start a renamed VPinballX.exe }
+function PeMachine(FileName: String): Integer;
+var
+  S: TFileStream;
+  H: AnsiString;
+  Pe: Integer;
+begin
+  Result := 0;
+  try
+    S := TFileStream.Create(FileName, fmOpenRead or fmShareDenyNone);
+    try
+      SetLength(H, 64);
+      if S.Read(H, 64) < 64 then
+        Exit;
+      if (H[1] <> 'M') or (H[2] <> 'Z') then
+        Exit;
+      Pe := Ord(H[61]) or (Ord(H[62]) shl 8) or (Ord(H[63]) shl 16);
+      if (Ord(H[64]) <> 0) or (Pe < 64) or (Pe > 1048576) then
+        Exit;
+      S.Seek(Pe, soFromBeginning);
+      SetLength(H, 6);
+      if S.Read(H, 6) < 6 then
+        Exit;
+      if (H[1] <> 'P') or (H[2] <> 'E') or (H[3] <> #0) or (H[4] <> #0) then
+        Exit;
+      Result := Ord(H[5]) or (Ord(H[6]) shl 8);
+    finally
+      S.Free;
+    end;
+  except
+    Result := 0;
+  end;
+end;
+
+{ The newest 64-bit (x64) VPinballX*.exe in Dir with a version (VPMU is x64 only); False if there is none }
 function FindVpxExe(Dir: String; var Exe: String; var Major, Minor, Rev: Integer): Boolean;
 var
   F: TFindRec;
@@ -239,7 +278,7 @@ begin
   if FindFirst(AddBackslash(Dir) + 'VPinballX*.exe', F) then
   try
     repeat
-      if ((F.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and (Pos('64', F.Name) > 0) then
+      if ((F.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and (PeMachine(AddBackslash(Dir) + F.Name) = PE_X64) then
         if GetVersionNumbers(AddBackslash(Dir) + F.Name, MS, LS) then
         begin
           Ma := MS shr 16;
@@ -267,6 +306,50 @@ begin
   Result := FindFirst(AddBackslash(Dir) + 'VPinballX*.exe', F);
   if Result then
     FindClose(F);
+end;
+
+procedure AddName(var List: String; Name: String);
+begin
+  if List <> '' then
+    List := List + ', ';
+  List := List + Name;
+end;
+
+{ Why Dir is not a VPX VPMU runs in, when FindVpxExe found none: what is in it, by name; '' if no VPinballX*.exe }
+function VpxRefusal(Dir: String): String;
+var
+  F: TFindRec;
+  X86, Arm, NoVersion, Other: String;
+  M: Integer;
+begin
+  Result := '';
+  if FindFirst(AddBackslash(Dir) + 'VPinballX*.exe', F) then
+  try
+    repeat
+      if (F.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+      begin
+        M := PeMachine(AddBackslash(Dir) + F.Name);
+        if M = PE_X86 then
+          AddName(X86, F.Name)
+        else if M = PE_ARM64 then
+          AddName(Arm, F.Name)
+        else if M = PE_X64 then
+          AddName(NoVersion, F.Name)   // FindVpxExe passed it over: its version can not be read
+        else
+          AddName(Other, F.Name);
+      end;
+    until not FindNext(F);
+  finally
+    FindClose(F);
+  end;
+  if X86 <> '' then
+    Result := X86 + ': this is the 32-bit Visual Pinball X. VPMU needs the 64-bit one: VPX''s windows-x64 download (VPinballX_BGFX64.exe or VPinballX_GL64.exe).'
+  else if Arm <> '' then
+    Result := Arm + ': this is Visual Pinball X for ARM64. VPMU has only a 64-bit x64 build: use VPX''s windows-x64 download, which runs on ARM64 Windows too.'
+  else if NoVersion <> '' then
+    Result := 'The version of ' + NoVersion + ' cannot be read. VPMU needs Visual Pinball X 10.8.1 or newer: pick the folder that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe.'
+  else if Other <> '' then
+    Result := Other + ': not a Windows program VPMU can run in. Pick the folder that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe.';
 end;
 
 { A folder and its subfolders (one level), as places Visual Pinball X may be }
@@ -443,9 +526,11 @@ begin
   begin
     if not FindVpxExe(VpxDir, VpxExe, VpxMajor, VpxMinor, VpxRev) then
     begin
-      if HasAnyVpxExe(VpxDir) then
-        PlanError := 'This is the 32-bit Visual Pinball X. VPMU needs the 64-bit one (VPinballX_BGFX64.exe or VPinballX_GL64.exe).'
-      else
+      PlanError := VpxRefusal(VpxDir);
+      if (PlanError = '') and FileExists(AddBackslash(VpxDir) + 'VPinballX.ini') then
+        PlanError := 'This is Visual Pinball X''s settings folder (it holds VPinballX.ini), not its program folder. ' +
+          'Pick the folder Visual Pinball X runs from: the one that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe.'
+      else if PlanError = '' then
         PlanError := 'There is no Visual Pinball X in this folder. Pick the folder that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe.';
       Exit;
     end;
@@ -519,7 +604,7 @@ begin
     Result := PlanError;
     Exit;
   end;
-  Result := 'Visual Pinball X ' + VersionText(VpxMajor, VpxMinor, VpxRev);
+  Result := 'Visual Pinball X ' + VersionText(VpxMajor, VpxMinor, VpxRev) + ' (' + ExtractFileName(VpxExe) + ')';
   if VpxDir = '' then
     Result := 'Visual Pinball X (its program folder was not found: Setup can still install VPMU)';
   Result := Result + NewLine + Space + 'Settings: ' + IniPath + NewLine + NewLine +

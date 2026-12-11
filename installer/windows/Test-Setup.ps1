@@ -324,15 +324,39 @@ Check $c 'the log names the running VPX' ((Get-Content "$c\logs\setup-1.log" -Ra
 Check $c 'nothing installed, ini as it was' (-not (Test-Path "$c\user\plugins") -and ([IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8) -eq $ini0) -and -not (Test-Path $UninstKey))
 Test-AppUntouched $c $app0
 
-# 7. A 32-bit or a too old VPX: setup refuses
-foreach ($k in @(@{ Name = 'vpx-32-bit'; Exe = 'VPinballX_GL.exe'; Says = '32-bit' }, @{ Name = 'vpx-too-old'; Exe = 'VPinballX64.exe'; Says = '10.8.1 or newer' })) {
+# 7. A 32-bit, an ARM64 or a too old VPX, a 64-bit program without a version, or VPX's settings folder picked:
+# setup refuses, saying which. 32- or 64-bit is the program's own header, not its name.
+# PING.EXE has a 10.0 version resource: System32's is x64, SysWOW64's x86.
+$armHeader = [byte[]]::new(0x46); $armHeader[0] = 0x4D; $armHeader[1] = 0x5A; $armHeader[0x3C] = 0x40
+$armHeader[0x40] = 0x50; $armHeader[0x41] = 0x45; $armHeader[0x44] = 0x64; $armHeader[0x45] = 0xAA   # 'MZ' ... 'PE\0\0' ARM64
+$x64Header = $armHeader.Clone(); $x64Header[0x44] = 0x64; $x64Header[0x45] = 0x86                      # x64, no version
+foreach ($k in @(
+    @{ Name = 'vpx-32-bit'; Exe = 'VPinballX_GL.exe'; From = "$env:WINDIR\SysWOW64\PING.EXE"; Says = 'VPinballX_GL.exe: this is the 32-bit' },
+    @{ Name = 'vpx-arm64'; Exe = 'VPinballX_BGFX.exe'; Bytes = $armHeader; Says = 'VPinballX_BGFX.exe: this is Visual Pinball X for ARM64' },
+    @{ Name = 'vpx-no-version'; Exe = 'VPinballX_BGFX64.exe'; Bytes = $x64Header; Says = 'The version of VPinballX_BGFX64.exe cannot be read' },
+    @{ Name = 'vpx-too-old'; Exe = 'VPinballX64.exe'; From = "$env:WINDIR\System32\PING.EXE"; Says = '10.8.1 or newer' },
+    @{ Name = 'vpx-settings-folder'; Says = 'settings folder' })) {
   $c = New-Case $k.Name (Get-IniText $null '') -NoApp
-  New-Item -ItemType Directory "$c\app" | Out-Null
-  Copy-Item "$env:WINDIR\System32\PING.EXE" "$c\app\$($k.Exe)"   # a 10.0 version resource
-  $code = Invoke-Setup $Setup $c; Check $c "setup refuses (exit code $code)" ($code -ne 0)
+  $app = "$c\app"
+  if ($k.From) { New-Item -ItemType Directory $app | Out-Null; Copy-Item $k.From "$app\$($k.Exe)" }
+  elseif ($k.Bytes) { New-Item -ItemType Directory $app | Out-Null; [IO.File]::WriteAllBytes("$app\$($k.Exe)", $k.Bytes) }
+  else { $app = "$c\user" }   # the folder that holds VPinballX.ini
+  $code = Invoke-Setup $Setup $c -App $app; Check $c "setup refuses (exit code $code)" ($code -ne 0)
   Check $c "the log says: $($k.Says)" ((Get-Content "$c\logs\setup-1.log" -Raw) -match [regex]::Escape($k.Says))
   Check $c 'nothing installed' (-not (Test-Path "$c\user\plugins") -and -not (Test-Path $UninstKey))
 }
+
+# 7b. A 64-bit VPX renamed VPinballX.exe (as front-ends start it): setup takes it and installs
+$ini0 = Get-IniText $null $Pm
+$c = New-Case 'vpx-renamed' $ini0
+Rename-Item -LiteralPath "$c\app\$(Split-Path $VpxExe -Leaf)" 'VPinballX.exe'
+$app0 = Get-Tree "$c\app"
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
+Check $c 'its plan names VPinballX.exe' ((Get-Content "$c\logs\setup-1.log" -Raw) -match 'Visual Pinball X [0-9.]+ \(VPinballX\.exe\)')
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+Test-AppUntouched $c $app0
+Check $c 'uninstall finished' (Invoke-Uninstall $c)
+Test-Clean $c
 
 # 8. VPX's older layout: no ini in the user folder, VPinballX.ini beside VPinballX.exe: that one is edited
 $ini0 = Get-IniText @('Enable = ') ''

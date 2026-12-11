@@ -19,6 +19,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <tuple>
 
 namespace
 {
@@ -74,10 +75,26 @@ void mkdir(const fs::path& p)
    fs::create_directories(p, ec);
 }
 
+// Only a Windows program's header, for a machine (0x14c x86, 0x8664 x64, 0xaa64 ARM64): no version in it
+std::string pe_header(unsigned machine)
+{
+   std::string h(0x46, '\0');
+   h[0] = 'M';
+   h[1] = 'Z';
+   h[0x3c] = 0x40;
+   h.replace(0x40, 4, std::string("PE\0\0", 4));
+   h[0x44] = static_cast<char>(machine & 0xff);
+   h[0x45] = static_cast<char>(machine >> 8);
+   return h;
+}
+
 // A VPX of each kind in root: new1, new2 (the newest version), old (an older one), x32 (32-bit only), tooold (older
-// than 10.8.1), empty (none)
+// than 10.8.1), empty (none); Windows also: renamed (a 64-bit one named VPinballX.exe), arm64, noversion (a 64-bit
+// program without a version); settings (VPX's settings folder: a VPinballX.ini, no program)
 void make_vpx_folders(const fs::path& root)
 {
+   mkdir(root / "settings");
+   write_file(root / "settings" / "VPinballX.ini", "[Standalone]\r\n");
 #ifdef _WIN32
    const fs::path fresh = path_u8(plat::env("VPMU_TEST_VPX_NEW")), old = path_u8(plat::env("VPMU_TEST_VPX_OLD")),
       not_vpx = path_u8(plat::env("VPMU_TEST_NOT_VPX"));
@@ -89,8 +106,14 @@ void make_vpx_folders(const fs::path& root)
    copy_to(fresh, root / "new1" / "VPinballX_BGFX64.exe");
    copy_to(fresh, root / "new2" / "VPinballX_BGFX64.exe");
    copy_to(old, root / "old" / "VPinballX64.exe");
-   copy_to(old, root / "x32" / "VPinballX.exe");
    copy_to(not_vpx, root / "tooold" / "VPinballX64.exe");
+   copy_to(fresh, root / "renamed" / "VPinballX.exe");
+   for (const auto& [dir, name, machine] : { std::tuple { "x32", "VPinballX_GL.exe", 0x14cu }, std::tuple { "arm64", "VPinballX_BGFX.exe", 0xaa64u },
+           std::tuple { "noversion", "VPinballX_BGFX64.exe", 0x8664u } })
+   {
+      mkdir(root / dir);
+      write_file(root / dir / name, pe_header(machine));
+   }
 #else
    // Linux: the ELF class says 64- or 32-bit; there is no version to read
    const std::string elf64("\x7f" "ELF\x02\x01\x01", 7), elf32("\x7f" "ELF\x01\x01\x01", 7);
@@ -170,7 +193,15 @@ void test_finding(const fs::path& root)
    CHECK(!vpx_in_folder(vpx / "missing", in, why) && contains(why, "not a folder"), "a missing folder is refused");
 #ifdef _WIN32
    CHECK(!vpx_in_folder(vpx / "tooold", in, why) && contains(why, "10.8.1"), "a VPX older than 10.8.1 is refused: " + why);
+   // the program's own header says 64- or 32-bit, not its name
+   CHECK(vpx_in_folder(vpx / "renamed", in, why) && u8(in.exe.filename()) == "VPinballX.exe" && in.problem.empty(),
+      "a 64-bit VPX renamed VPinballX.exe is taken: " + u8(in.exe.filename()) + " " + in.version_text() + why);
+   CHECK(!vpx_in_folder(vpx / "x32", in, why) && contains(why, "VPinballX_GL.exe is the 32-bit"), "the 32-bit program is named: " + why);
+   CHECK(!vpx_in_folder(vpx / "arm64", in, why) && contains(why, "VPinballX_BGFX.exe is Visual Pinball X for ARM64"), "an ARM64 VPX is refused: " + why);
+   CHECK(!vpx_in_folder(vpx / "noversion", in, why) && contains(why, "version of VPinballX_BGFX64.exe can not be read"),
+      "a 64-bit program without a version is refused: " + why);
 #endif
+   CHECK(!vpx_in_folder(vpx / "settings", in, why) && contains(why, "settings folder"), "VPX's settings folder is refused, saying so: " + why);
 }
 
 void test_choice(const fs::path& root)

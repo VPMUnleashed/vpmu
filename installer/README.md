@@ -80,9 +80,12 @@ and its `install.sh`, for the same VPX folders.
   for the app to be closed first.
 - The setup is not signed (owner, 2026-12-08). SmartScreen says "Windows protected your PC" for a while after each
   release: "More info", then "Run anyway". The packages' `SHA256SUMS.txt` lists the setup.
-- VPX 10.8.1 or newer, 64-bit (`VPinballX_BGFX64.exe`, `VPinballX_GL64.exe`, `VPinballX64.exe`); older or 32-bit
-  VPX is refused. A VPX program folder the user cannot write (`Program Files`) is fine unless a VPMU or a system
-  script is already there; then the setup says so.
+- VPX 10.8.1 or newer, 64-bit (x64): any `VPinballX*.exe` whose own header says x64, whatever its name
+  (`VPinballX_BGFX64.exe`, `VPinballX_GL64.exe`, or a copy renamed `VPinballX.exe` for a front-end). Older, 32-bit
+  and ARM64 VPX are refused, naming the program found, as is a program whose version cannot be read and VPX's
+  settings folder picked instead of its program folder. The app judges a folder the same way. A VPX program folder
+  the user cannot write (`Program Files`) is fine unless a VPMU or a system script is already there; then the setup
+  says so.
 
 ## Building
 
@@ -112,7 +115,8 @@ Cases: a fresh install; over an older VPMU installed by hand in the user folder 
 VPX's program folder (`Spike2.vbs` in another letter case); a setup upgrade (and on Windows a repair); uninstall
 after each, with everything that was there before back byte for byte; `VPinballX.ini` compared byte for byte (UTF-8
 with non-ASCII text, CRLF and LF); and the refusals: VPX never started, VPX running, a package for another machine,
-a 32-bit or older VPX, an ini beside VPX (its older layout). The app: installed, its hash list and kept copy as the
+a 32-bit, ARM64 or older VPX, a 64-bit program without a version, VPX's settings folder picked, an ini beside VPX
+(its older layout); and a 64-bit VPX renamed `VPinballX.exe`, which is installed for. The app: installed, its hash list and kept copy as the
 package has them; its `--report` finds the files as installed, a damaged or missing one, and its `--fix repair`
 puts it back from the kept copy; its `--fix enable` makes the same `VPinballX.ini` bytes as the installer in each
 ini case; the setup refuses while the app is open (Windows); an update while the app runs, and another program's
@@ -128,6 +132,7 @@ stand-in and skips the app's own checks.
 dash + mawk, bash `--posix` + BusyBox awk, dash + gawk. 2026-12-09, with the app (a 1.2.2 package with the app
 added): Windows 11, 123 checks; Linux (WSL Ubuntu 24.04, the built `vpmu`), 92 checks each with the same three.
 2026-12-10, with the app's update (a test build) and the setup's VPX search: Windows 11, 141 checks; Linux (WSL
-Ubuntu 24.04), 102 checks each with the same three.
+Ubuntu 24.04), 102 checks each with the same three. 2026-12-11, 64-bit judged by the program's header (a 1.2.4
+package with the new app): Windows 11, 157 checks (the setup's update and its search of this PC included).
 Not yet run: a real VPX loading the installed plugin, and macOS's own `sh` and `awk` (the Mac app is built only by
 CI).
