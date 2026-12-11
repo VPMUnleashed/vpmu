@@ -16,8 +16,9 @@ What a player opens: one window, three pages, on Windows, Linux and macOS (Dear 
   `place_set` in `library.cpp`), else, or when no table has the game, in the shared roms folder; or in a folder
   chosen (the shared one, or one table's, made if needed). Files or a folder chosen (the system's dialogs, a path, or
   dropped on the window), the build's stage, progress and log, Pause and Stop; the sets are checked again when it
-  ends. **Watch** (Windows): `vpmu_view.exe <set>` with the PinMAME folder the set is ready in, the game on its own
-  without VPX, refused while VPX runs (shared NVRAM).
+  ends. **Watch** (Windows): `vpmu_view.exe <set>` with the PinMAME folder the set is ready in and VPX's VPMU library,
+  the game on its own without VPX, refused while VPX runs (shared NVRAM). The viewer beside the app (the package and
+  the setup put it there), else the plugin folder's (VPMU 1.2.6 and older).
 
 The ROM builder reads the software where it lies, without a temporary copy, in a few forward passes: a card image
 (as it is, or the largest file of a zip or a .7z), its partitions and file systems (ext2/3/4, FAT's root, an eMMC

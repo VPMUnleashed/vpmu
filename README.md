@@ -31,6 +31,7 @@ and macOS `.tar.gz`s (`macos-arm64` for Apple silicon, `macos-x64` for Intel), b
 | `rom-builder` | the standalone ROM Builder for Windows (`Build ROM set.cmd`): the same sets as the app's Add a game |
 | `source/vpx-plugin` | the plugin's source (GPLv3+) |
 | `VPMU.exe` (Windows), `vpmu` (Linux), `VPMU.app` (macOS) | the VPMU app (below) |
+| `vpmu_view.exe` (Windows) | the viewer: a game without VPX (see "Watching a game without VPX") |
 | `install.sh` (Linux, macOS), `Install VPMU.command`, `Uninstall VPMU.command` (macOS) | the installer (below) |
 | `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` | this file and the licences |
 
@@ -42,7 +43,6 @@ The plugin folder:
 | the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` | `plugin-vpmu.dylib` |
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` | `plugin.cfg` |
 | ANGLE, which draws the SPIKE 2 games' screens, and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` (OpenGL ES on Direct3D 11) | none: the system's EGL and OpenGL ES | `libEGL.dylib`, `libGLESv2.dylib`, `ANGLE-NOTICES.txt` (OpenGL ES on Metal) |
-| the viewer: a game without VPX (see "Watching a game without VPX") | `vpmu_view.exe` | | |
 
 It needs Visual Pinball X 10.8.1 or 10.9 (10.9 is 10.8.1's new name): VPX 10.8 and older have no plugins. Tested
 on Windows and on Linux x64 (VPX standalone). The Linux packages need glibc 2.38 or newer (Debian 13, Ubuntu 24.04
@@ -177,8 +177,10 @@ share a set: it is the makers' software.
 Start Visual Pinball X once and quit it first: VPX makes its settings folder on its first start. Then:
 
 - Windows: run `VPMU-<version>-windows-x64-setup.exe`. It finds VPX, shows where each file goes and turns VPMU on.
-  It is not signed, so Windows may say "Windows protected your PC": click "More info", then "Run anyway". To remove
-  VPMU: Settings > Apps > VPMU (a VPMU you had copied in by hand comes back).
+  It asks where the VPMU app, its ROM Builder and its viewer go (your Programs folder, or any folder you pick, such
+  as one beside VPX); the plugin and its scripts go where VPX loads them. Updates keep that folder. It is not
+  signed, so Windows may say "Windows protected your PC": click "More info", then "Run anyway". To remove VPMU:
+  Settings > Apps > VPMU (a VPMU you had copied in by hand comes back).
 - Linux: unpack the package and run `sh install.sh` in its folder; `sh install.sh --uninstall` removes VPMU.
 - macOS: unpack the package and double-click `Install VPMU.command` (or run `sh install.sh` in Terminal). If macOS
   says it cannot check the file, open System Settings > Privacy & Security and click "Open Anyway".
@@ -233,17 +235,19 @@ Good to know:
 ## Watching a game without VPX
 
 `vpmu_view.exe` (Windows) runs a game by itself: its displays in a window of their own, its sound, and VPX's keys for
-the cabinet's buttons. In a command prompt in `plugins\vpmu`, give it a set's name:
+the cabinet's buttons. The VPMU app's Watch button starts it for a game whose set is ready. By hand: in a command
+prompt in VPMU's folder (where `VPMU.exe` and `vpmu_view.exe` are), give it a set's name:
 
 ```
 vpmu_view venom_107h
 ```
 
-It uses the `vpmu64.dll` beside it and finds the PinMAME folder as the plugin does in VPX (`[Plugin.VPMU]`
-`PinMAMEPath` in `VPinballX.ini`, else Visual PinMAME's settings), so it runs the sets your tables run and keeps
-their NVRAM in the same place: don't run it while VPX plays the same game. A `vpmu_view.ini` beside it can name other
-folders instead (`library=`, `vpm=` for the PinMAME folder, `roms=` with several folders separated by `;`,
-`nvram=`), and the same options work on the command line (`--library`, `--vpm`, `--roms`, `--nvram`).
+It uses VPMU's library (the `vpmu64.dll` in `plugins\vpmu` below it in the unpacked package, else the plugin folder
+VPMU's setup installed, else the one in your VPX folder) and finds the PinMAME folder as the plugin does in VPX
+(`[Plugin.VPMU]` `PinMAMEPath` in `VPinballX.ini`, else Visual PinMAME's settings), so it runs the sets your tables
+run and keeps their NVRAM in the same place: don't run it while VPX plays the same game. A `vpmu_view.ini` beside
+it can name other folders instead (`library=`, `vpm=` for the PinMAME folder, `roms=` with several folders separated
+by `;`, `nvram=`), and the same options work on the command line (`--library`, `--vpm`, `--roms`, `--nvram`).
 
 Keys: 5 4 3 6 the coin slots, 1 START, left and right Shift the flippers, Space the action button, 7 8 9 0 the
 service buttons, End opens and shuts the coin door, M mutes, F11 full screen. Esc quits, and the game saves its NVRAM.

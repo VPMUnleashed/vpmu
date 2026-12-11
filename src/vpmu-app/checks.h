@@ -40,6 +40,10 @@ std::vector<std::string> repair_command(const Vpx& x, bool from_window);
 fs::path repair_log();
 bool vpx_running(std::string& which);
 
+// The viewer (vpmu_view.exe, Windows): beside the app (app_dir), where the setup and the package put it; else in the
+// plugin folder VPX loads, where VPMU 1.2.6 and older put it. Empty if neither has it
+fs::path viewer_path(const Vpx& x, const fs::path& app_dir);
+
 // All of it as text, paths written as %APPDATA%, ~ and the like: no user name in it
 std::string make_report(const Vpx& x, const std::vector<Check>& checks, const std::vector<GameRow>* games);
 std::string anonymize(std::string text);

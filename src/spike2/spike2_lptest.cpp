@@ -509,23 +509,53 @@ void visual_pinmame_folders(folders &f)
 	f.hiscore = registry_string(HKEY_CURRENT_USER, globals, "hiscore_directory", 0);
 }
 
-// VPX's own settings, as the VPMU plugin reads them in VPX: [Plugin.VPMU] PinMAMEPath in the newest
-// %APPDATA%\VPinballX\<version>\VPinballX.ini, else the pinmame folder beside it (VPX's preferences)
-void vpx_folders(folders &f)
+// VPX's user folders, %APPDATA%\VPinballX\<version>, the newest first (10.10 before 10.9 before 10.8)
+std::vector<std::filesystem::path> vpx_user_dirs()
 {
+	std::vector<std::filesystem::path> out;
 	const char *appdata = std::getenv("APPDATA");
-	if (!appdata || !*appdata) return;
+	if (!appdata || !*appdata) return out;
 	std::error_code ec;
 	std::vector<std::pair<std::vector<int>, std::filesystem::path>> versions;
 	for (const auto &e : std::filesystem::directory_iterator(std::filesystem::path(appdata) / "VPinballX", ec)) {
 		if (!e.is_directory(ec)) continue;
-		std::vector<int> v; // 10.9 before 10.8, 10.10 before 10.9
+		std::vector<int> v;
 		std::stringstream parts(e.path().filename().string());
 		for (std::string p; std::getline(parts, p, '.');) v.push_back(std::isdigit(uint8_t(p.empty() ? 'x' : p[0])) ? std::atoi(p.c_str()) : -1);
 		versions.emplace_back(v, e.path());
 	}
 	std::sort(versions.begin(), versions.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
-	for (const auto &[v, dir] : versions) {
+	for (const auto &[v, dir] : versions) out.push_back(dir);
+	return out;
+}
+
+// The VPMU library when none is beside the exe: the viewer beside the VPMU app (the package's top folder, or VPMU's
+// folder as its setup made it). The package's plugins\vpmu below it, the plugin folder the setup's state file there
+// names (plugin=), else the newest VPX user folder's plugins\vpmu
+std::string library_near(const std::string &here)
+{
+	const std::string package = here + "\\plugins\\vpmu\\vpmu64.dll";
+	if (is_file(package)) return package;
+	std::ifstream state(here + "\\vpmu-setup.ini");
+	for (std::string line; std::getline(state, line);) {
+		line = trim(line);
+		if (line.rfind("plugin=", 0) != 0) continue;
+		const std::string dll = line.substr(7) + "\\vpmu64.dll";
+		if (is_file(dll)) return dll;
+	}
+	for (const std::filesystem::path &dir : vpx_user_dirs()) {
+		const std::string dll = (dir / "plugins" / "vpmu" / "vpmu64.dll").string();
+		if (is_file(dll)) return dll;
+	}
+	return {};
+}
+
+// VPX's own settings, as the VPMU plugin reads them in VPX: [Plugin.VPMU] PinMAMEPath in the newest
+// %APPDATA%\VPinballX\<version>\VPinballX.ini, else the pinmame folder beside it (VPX's preferences)
+void vpx_folders(folders &f)
+{
+	std::error_code ec;
+	for (const std::filesystem::path &dir : vpx_user_dirs()) {
 		const std::filesystem::path ini = dir / "VPinballX.ini";
 		std::ifstream in(ini);
 		if (!in) continue;
@@ -590,7 +620,10 @@ int main(int argc, char **argv)
 		                     "       [--press <s>:<switch>[:<ms>]]... [--window] [--mute] [--background] [--flippers <L>:<R>[:<UL>:<UR>]]\n"
 		                     "       [--launch <switch>] [--door <switch>] [--service <Select switch>] [--pulse <ms>]\n"
 		                     "Folders not given come from %s.ini beside the exe (library=, vpm=, roms=, nvram=, env=NAME=VALUE),\n"
-		                     "then from VPX's setting for the VPMU plugin ([Plugin.VPMU] PinMAMEPath), then from Visual PinMAME's.\n", self, self, self);
+		                     "then from VPX's setting for the VPMU plugin ([Plugin.VPMU] PinMAMEPath), then from Visual PinMAME's.\n"
+		                     "The library: vpmu64.dll beside the exe, else VPMU's plugin (plugins\\vpmu below the exe, the folder\n"
+		                     "VPMU's setup names in vpmu-setup.ini beside the exe, the newest %%APPDATA%%\\VPinballX\\<version>\\plugins\\vpmu).\n",
+		                     self, self, self);
 		return 2;
 	}
 	for (size_t i = 0; i + 1 < options.size(); i++) { // the folder options: taken out here, the rest below
@@ -615,6 +648,7 @@ int main(int argc, char **argv)
 		const std::string here = dir_of(exe_path());
 		for (const char *name : { "vpmu64.dll", "pinmame64.dll" })
 			if (where.library.empty() && is_file(here + "\\" + name)) where.library = here + "\\" + name;
+		if (where.library.empty()) where.library = library_near(here);
 		// then VPX's own setting for the plugin, then Visual PinMAME's; its folder settings only with
 		// its own folder: never another PinMAME folder's NVRAM sent to Visual PinMAME's
 		if (where.vpm.empty()) vpx_folders(where);

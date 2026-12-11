@@ -233,8 +233,9 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then files="plugin.cfg plugin-vpmu64.dll vpmu64.dll"; else files="plugin.cfg plugin-vpmu.so libvpmu.so"; fi
           for f in $files; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
           if [ "$RUNNER_OS" = Windows ]; then
-            cp _deps/angle/libEGL.dll _deps/angle/libGLESv2.dll _deps/angle/ANGLE-NOTICES.txt build-view/Release/vpmu_view.exe \
-               "$pkg/plugins/vpmu/"
+            cp _deps/angle/libEGL.dll _deps/angle/libGLESv2.dll _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"
+            # the viewer beside the app (whose Watch starts it with the plugin's library), not in the plugin folder
+            cp build-view/Release/vpmu_view.exe "$pkg/"
           fi
           cp scripts/spike2/spike2.vbs scripts/cgc/cgc.vbs "$pkg/scripts/"
           cp rom-builder/* "$pkg/rom-builder/"

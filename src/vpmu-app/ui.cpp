@@ -1120,10 +1120,11 @@ void App::watch(const GameRow& g)
       message("Visual Pinball X is running: close it first (a game and VPX would share its NVRAM).", true);
       return;
    }
-   const fs::path viewer = m_vpx.plugin() / "vpmu_view.exe";
-   if (!is_file(viewer))
+   const fs::path here = plat::exe_path().parent_path();
+   const fs::path viewer = viewer_path(m_vpx, here);
+   if (viewer.empty())
    {
-      message("vpmu_view.exe is not in " + u8(m_vpx.plugin()) + ": repair VPMU on the Check page.", true);
+      message("vpmu_view.exe is not beside VPMU.exe in " + u8(here) + ": repair VPMU on the Check page.", true);
       return;
    }
    // the PinMAME folder the set is ready in, as the plugin uses it: a table's own (<table>/pinmame: its roms, its

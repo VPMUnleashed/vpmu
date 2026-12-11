@@ -1,7 +1,7 @@
 // license:BSD-3-Clause
 
-// VPMU app: tests of finding Visual Pinball X, choosing it, its tables and where Add a game puts a set, and the
-// update's download and checks, on scratch folders.
+// VPMU app: tests of finding Visual Pinball X, choosing it, its tables and where Add a game puts a set, the viewer
+// Watch starts, and the update's download and checks, on scratch folders.
 // Built with -DVPMU_APP_TESTS=ON (a test build: it reads a release from a folder). It changes nothing outside
 // VPMU_TEST_DIR, which it needs:
 //    VPMU_TEST_DIR       an empty scratch folder
@@ -10,6 +10,7 @@
 //    VPMU_TEST_NOT_VPX   Windows: any 64-bit program older than 10.8 by its version (stands in for an old VPX)
 //    VPMU_TEST_NETWORK   1: also asks GitHub for the latest release and downloads its file for this system (nothing
 //                        is installed)
+#include "checks.h"
 #include "common.h"
 #include "library.h"
 #include "platform.h"
@@ -499,6 +500,24 @@ void test_tables(const fs::path& root)
    CHECK(machine_title("Cactus Canyon (Chicago Gaming remake, 1.15 Saloon)") == "Cactus Canyon (Chicago Gaming remake)", "a title without its version");
 }
 
+// The viewer Watch starts: the one beside the app (the setup's and the package's place), else the plugin folder's
+// (VPMU 1.2.6 and older)
+void test_viewer(const fs::path& root)
+{
+   const fs::path app = root / "viewer" / "VPMU", plugin = root / "viewer" / "plugins" / "vpmu";
+   mkdir(app);
+   mkdir(plugin);
+   Vpx x;
+   x.plugins = { plugin };
+   CHECK(viewer_path(x, app).empty(), "no viewer: none found");
+   write_file(plugin / "vpmu_view.exe", "x");
+   CHECK(viewer_path(x, app) == plugin / "vpmu_view.exe", "an older VPMU's, in the plugin folder");
+   write_file(app / "vpmu_view.exe", "x");
+   CHECK(viewer_path(x, app) == app / "vpmu_view.exe", "the one beside the app first");
+   x.plugins.clear();
+   CHECK(viewer_path(x, app) == app / "vpmu_view.exe", "beside the app, with no plugin folder found");
+}
+
 int main()
 {
    const std::string dir = plat::env("VPMU_TEST_DIR");
@@ -518,6 +537,7 @@ int main()
    test_finding(root);
    test_choice(root);
    test_tables(root);
+   test_viewer(root);
    test_update_text();
    test_update(root);
    if (plat::env("VPMU_TEST_NETWORK") == "1")

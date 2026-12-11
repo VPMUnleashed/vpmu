@@ -1374,8 +1374,11 @@ libpinmame build expects.)
     plugin looks in VPX: VPX's own setting for it (`[Plugin.VPMU] PinMAMEPath` in the newest
     `%APPDATA%\VPinballX\<version>\VPinballX.ini`, else the `pinmame` folder there), then Visual
     PinMAME's (its install folder, its ROM and NVRAM folder settings); the library from `vpmu64.dll`
-    (or `pinmame64.dll`) beside the exe when none is named. The VPMU package puts `vpmu_view.exe` in
-    `plugins\vpmu` beside the library, so from there it runs any set the VPX tables do.
+    (or `pinmame64.dll`) beside the exe when none is named, else VPMU's plugin: `plugins\vpmu` below
+    the exe (the unpacked package), the plugin folder VPMU's setup names in `vpmu-setup.ini` beside the
+    exe, the newest `%APPDATA%\VPinballX\<version>\plugins\vpmu`. The VPMU package (from 1.2.7) puts
+    `vpmu_view.exe` beside `VPMU.exe`, whose Watch starts it with `--library` and the set's folders;
+    so it runs any set the VPX tables do.
     Sets are read where they are (`--roms` may list several folders, first found wins); NVRAM goes to
     the PinMAME folder's `nvram` (or `--nvram`), the same one the tables use unless told otherwise. The
     old `vpmu_view <library> <vpm path> <set>` still works.

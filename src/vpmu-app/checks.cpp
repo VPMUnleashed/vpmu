@@ -62,9 +62,11 @@ std::vector<HashEntry> read_hashes(const fs::path& file)
 }
 
 // Where the installer put a file of its hash list: plugins/vpmu/<file> in its plugin folder, scripts/<name> where its
-// state file says
+// state file says, a name alone (vpmu_view.exe) in VPMU's own folder, beside its state file
 fs::path hashed_target(const Vpx& x, const std::string& rel)
 {
+   if (rel.find('/') == std::string::npos)
+      return x.setup.file.empty() ? fs::path() : x.setup.file.parent_path() / path_u8(rel);
    if (rel.rfind("plugins/vpmu/", 0) == 0)
    {
       const std::string s = x.setup.get("plugin");
@@ -134,6 +136,14 @@ bool vpx_running(std::string& which)
    const std::vector<std::string> r = plat::running_vpx();
    which = join(r, ", ");
    return !r.empty();
+}
+
+fs::path viewer_path(const Vpx& x, const fs::path& app_dir)
+{
+   for (const fs::path& dir : { app_dir, x.plugin() })
+      if (!dir.empty() && is_file(dir / "vpmu_view.exe"))
+         return dir / "vpmu_view.exe";
+   return {};
 }
 
 std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)

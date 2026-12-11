@@ -1,8 +1,9 @@
 <#
 .SYNOPSIS
   Tests VPMU's Windows setup against scratch Visual Pinball X folders: install, upgrade over a hand-installed and
-  a setup-installed older VPMU, repair, uninstall and the restore of what was there before, and the refusals; the
-  VPMU app it installs (VPMU.exe), the hash list and the copy of the setup the app repairs from, and the app's own
+  a setup-installed older VPMU, repair, uninstall and the restore of what was there before, and the refusals; VPMU's
+  own folder as the user picks it; the VPMU app it installs (VPMU.exe) and the viewer beside it (vpmu_view.exe, which
+  older VPMU had in the plugin folder), the hash list and the copy of the setup the app repairs from, and the app's own
   checks, repair and "Turn VPMU on" against the setup's (the same ini bytes).
 
 .DESCRIPTION
@@ -116,21 +117,25 @@ function Test-AppFix([string]$Case, [string]$Ini0, [string]$Expected) {
     ($copies.Count -eq 1) -and ([IO.File]::ReadAllText($copies[0].FullName, $Utf8) -eq $Ini0)
   Check $Case 'the app''s "Turn VPMU on": the same bytes as the setup''s' $ok ($r.Text + "`ngot:`n" + $Utf8.GetString($got))
 }
-# The hash list the setup writes: each plugin file and script with its SHA-256, as sha256sum lists them
+# The hash list the setup writes: each plugin file and script, and the viewer, with its SHA-256, as sha256sum lists them
 function Get-HashList([string]$Pkg) {
   $l = @(Get-ChildItem "$Pkg\plugins\vpmu" -File | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLower())  plugins/vpmu/$($_.Name)" })
   $l += foreach ($s in 'spike2.vbs', 'cgc.vbs') { "$((Get-FileHash "$Pkg\scripts\$s").Hash.ToLower())  scripts/$s" }
+  $l += "$((Get-FileHash "$Pkg\vpmu_view.exe").Hash.ToLower())  vpmu_view.exe"
   ($l | Sort-Object) -join "`n"
 }
-function Test-SetupApp([string]$Case) {
-  $p = "$Case\programs\VPMU"
+function Test-SetupApp([string]$Case, [string]$Dir = "$Case\programs\VPMU") {
+  $p = $Dir
   Check $Case 'VPMU.exe installed, the package''s' ((Get-FileHash "$p\VPMU.exe").Hash -eq (Get-FileHash "$Package\VPMU.exe").Hash)
+  Check $Case 'the viewer installed beside it, the package''s' ((Test-Path "$p\vpmu_view.exe") -and (Get-FileHash "$p\vpmu_view.exe").Hash -eq (Get-FileHash "$Package\vpmu_view.exe").Hash)
   Check $Case 'this setup kept for repairs (setup\VPMU-setup.exe)' ((Test-Path "$p\setup\VPMU-setup.exe") -and (Get-FileHash "$p\setup\VPMU-setup.exe").Hash -eq $SetupHash)
   $list = if (Test-Path "$p\vpmu-files.sha256") { ((Get-Content "$p\vpmu-files.sha256") | Where-Object { $_ } | Sort-Object) -join "`n" } else { '' }
-  Check $Case 'vpmu-files.sha256: each plugin file and script with its hash' ($list -eq $PackageHashes) $list
+  Check $Case 'vpmu-files.sha256: each plugin file and script, and the viewer, with its hash' ($list -eq $PackageHashes) $list
 }
 
 if (-not (Test-Path -LiteralPath "$Package\VPMU.exe")) { throw "the package has no VPMU.exe: $Package" }
+if (-not (Test-Path -LiteralPath "$Package\vpmu_view.exe")) { throw "the package has no vpmu_view.exe beside VPMU.exe: $Package" }
+if (-not (Test-Path -LiteralPath "$OldPackage\plugins\vpmu\vpmu_view.exe")) { throw "the older package has no viewer in its plugin folder (the layout moved from): $OldPackage" }
 $SetupHash = (Get-FileHash $Setup).Hash
 $PackageHashes = Get-HashList $Package
 $NewPlugin = Get-Tree "$Package\plugins\vpmu"
@@ -152,18 +157,19 @@ function New-Case([string]$Name, $Ini, [switch]$NoApp) {
   $c
 }
 
-function Invoke-Setup([string]$Exe, [string]$Case, [switch]$NoApp, [string]$App = '') {
+function Invoke-Setup([string]$Exe, [string]$Case, [switch]$NoApp, [string]$App = '', [string]$Dir = '') {
   $n = @(Get-ChildItem "$Case\logs" -Filter 'setup-*.log' -ErrorAction SilentlyContinue).Count + 1
   if (-not $App) { $App = "$Case\app" }
-  $a = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$Case\programs\VPMU`"", "/LOG=`"$Case\logs\setup-$n.log`"",
+  if (-not $Dir) { $Dir = "$Case\programs\VPMU" }
+  $a = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$Dir`"", "/LOG=`"$Case\logs\setup-$n.log`"",
     "/VPXUSER=`"$Case\user`"")
   if (-not $NoApp) { $a += "/VPXAPP=`"$App`"" }
   $p = Start-Process -FilePath $Exe -ArgumentList $a -Wait -PassThru
   $p.ExitCode
 }
 
-function Invoke-Uninstall([string]$Case) {
-  $u = "$Case\programs\VPMU\unins000.exe"
+function Invoke-Uninstall([string]$Case, [string]$Dir = "$Case\programs\VPMU") {
+  $u = "$Dir\unins000.exe"
   if (-not (Test-Path -LiteralPath $u)) { return $false }
   $n = @(Get-ChildItem "$Case\logs" -Filter 'uninstall-*.log' -ErrorAction SilentlyContinue).Count + 1
   Start-Process -FilePath $u -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$Case\logs\uninstall-$n.log`"" -Wait | Out-Null
@@ -193,9 +199,9 @@ function Test-Script([string]$Case, [string]$Path, [hashtable]$Want, [string]$Na
   $ok = (Test-Path -LiteralPath $Path) -and ((Get-FileHash -LiteralPath $Path).Hash -eq $Want[(Split-Path $Path -Leaf)])
   Check $Case "$Name $($Path.Substring($Case.Length + 1))" $ok
 }
-function Test-Clean([string]$Case) {
+function Test-Clean([string]$Case, [string]$Dir = "$Case\programs\VPMU") {
   Check $Case 'uninstall entry gone' (-not (Test-Path $UninstKey))
-  Check $Case 'VPMU folder gone' (-not (Test-Path -LiteralPath "$Case\programs\VPMU"))
+  Check $Case 'VPMU folder gone' (-not (Test-Path -LiteralPath $Dir))
 }
 
 $Pm = '\\nas\VPinMAME-ü'   # a PinMAME folder name with non-ASCII text, copied into [Plugin.VPMU]
@@ -212,7 +218,8 @@ Test-IniIs $c "$c\user\VPinballX.ini" ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`
 $copies = @(Get-ChildItem "$c\user" -Filter 'VPinballX.ini.before-vpmu-*')
 Check $c 'a copy of VPinballX.ini kept, as it was' (($copies.Count -eq 1) -and ([IO.File]::ReadAllText($copies[0].FullName, $Utf8) -eq $ini0))
 Test-AppUntouched $c $app0
-foreach ($f in 'rom-builder\Build ROM set.cmd', 'rom-builder\Build-RomSet.ps1', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'source\vpx-plugin\plugin.cfg', 'vpmu-setup.ini', 'unins000.exe') {
+Check $c 'no viewer in the plugin folder (it is beside the app)' (-not (Test-Path "$c\user\plugins\vpmu\vpmu_view.exe"))
+foreach ($f in 'vpmu_view.exe', 'rom-builder\Build ROM set.cmd', 'rom-builder\Build-RomSet.ps1', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'source\vpx-plugin\plugin.cfg', 'vpmu-setup.ini', 'unins000.exe') {
   Check $c "installed $f" (Test-Path -LiteralPath "$c\programs\VPMU\$f")
 }
 Test-SetupApp $c
@@ -240,6 +247,8 @@ $before = Get-Tree "$c\user\plugins\vpmu"
 $app0 = Get-Tree "$c\app"
 Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
 Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+Check $c '1.2.1''s viewer taken out of the plugin folder (kept with 1.2.1''s files below)' (-not (Test-Path "$c\user\plugins\vpmu\vpmu_view.exe"))
+Test-SetupApp $c
 Check $c 'the user''s memmaps kept' ((Get-Tree "$c\user\plugins\vpmu\memmaps")['index.json'] -eq $before['memmaps\index.json'])
 foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
 Test-Plugin $c "$c\programs\VPMU\backup\before-setup\plugin" $OldPlugin 'old plugin kept'
@@ -267,6 +276,7 @@ $Hand = @{ 'cgc.vbs' = (Get-FileHash "$c\user\scripts\cgc.vbs").Hash }
 $app0 = Get-Tree "$c\app"
 Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
 Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'new plugin'
+Check $c '1.2.1''s viewer taken out of the plugin folder' (-not (Test-Path "$c\app\plugins\vpmu\vpmu_view.exe"))
 Check $c 'no second copy in the user folder' (-not (Test-Path "$c\user\plugins\vpmu"))
 Test-Script $c "$c\app\scripts\spike2.vbs" $NewScripts 'new script'
 Test-Script $c "$c\user\scripts\cgc.vbs" $NewScripts 'new script'
@@ -287,8 +297,10 @@ Check $c 'old setup exit code 0' ((Invoke-Setup $OldSetup $c) -eq 0)
 Test-Plugin $c "$c\user\plugins\vpmu" $OldPlugin 'old plugin'
 Test-IniIs $c "$c\user\VPinballX.ini" ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`r`n")
 $ini1 = [IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8)
+Check $c 'the old setup put its viewer in the plugin folder' (Test-Path "$c\user\plugins\vpmu\vpmu_view.exe")
 Check $c 'new setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
 Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+Check $c 'the old viewer taken out of the plugin folder: it holds only the package''s files' (@(Get-ChildItem "$c\user\plugins\vpmu").Count -eq $NewPlugin.Count)
 foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
 Check $c 'VPinballX.ini unchanged by the upgrade (VPMU already on), no second copy' (([IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8) -eq $ini1) -and @(Get-ChildItem "$c\user" -Filter 'VPinballX.ini.before-vpmu-*').Count -eq 1)
 Check $c 'no backup of the older setup''s files' (-not (Test-Path "$c\programs\VPMU\backup\before-setup\plugin"))
@@ -377,6 +389,43 @@ foreach ($k in @(@{ Name = 'vpx-standalone'; Changelog = $true; Plan = 'Visual P
   Test-Clean $c
 }
 
+# 7d. VPMU's own folder (the app, the viewer, the ROM Builder) is the user's pick: a folder in VPX's program folder
+# installs, and uninstalling leaves that program folder as it was. VPX's program folder itself, a plugin folder, or one
+# Setup cannot write in without administrator rights (here: writing denied to this user): refused, nothing installed
+$ini0 = Get-IniText $null $Pm
+$c = New-Case 'appdir-beside-vpx' $ini0
+$app0 = Get-Tree "$c\app"
+$dir = "$c\app\VPMU é"
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c -Dir $dir) -eq 0)
+Test-SetupApp $c $dir
+Check $c 'the ROM Builder there too' (Test-Path -LiteralPath "$dir\rom-builder\Build ROM set.cmd")
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin, where VPX loads it'
+foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
+Test-ReportHas $c "$dir\VPMU.exe" '[ok] files:' 'app --report: the files as the setup installed them'
+Check $c 'uninstall finished' (Invoke-Uninstall $c $dir)
+Test-AppUntouched $c $app0
+Test-Clean $c $dir
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+foreach ($k in @(@{ Name = 'appdir-vpx-folder'; Dir = 'app'; Says = 'is Visual Pinball X''s program folder' },
+    @{ Name = 'appdir-plugin-folder'; Dir = 'app\plugins\pinmame'; Says = 'is a plugin''s folder' },
+    @{ Name = 'appdir-no-write'; Dir = 'locked\VPMU'; Says = 'Setup cannot write in' })) {
+  $c = New-Case $k.Name (Get-IniText $null $Pm)
+  $app0 = Get-Tree "$c\app"
+  $dir = "$c\$($k.Dir)"
+  if ($k.Name -eq 'appdir-no-write') {
+    New-Item -ItemType Directory "$c\locked" | Out-Null
+    icacls "$c\locked" /deny "*${sid}:(OI)(CI)(W)" | Out-Null
+  }
+  try {
+    $code = Invoke-Setup $Setup $c -Dir $dir; Check $c "setup refuses (exit code $code)" ($code -ne 0)
+  } finally {
+    if ($k.Name -eq 'appdir-no-write') { icacls "$c\locked" /remove:d "*$sid" | Out-Null }
+  }
+  Check $c "the log says: $($k.Says)" ((Get-Content "$c\logs\setup-1.log" -Raw) -match [regex]::Escape($k.Says))
+  Check $c 'nothing installed' (-not (Test-Path "$c\user\plugins") -and -not (Test-Path "$dir\unins000.exe") -and -not (Test-Path "$dir\VPMU.exe") -and -not (Test-Path $UninstKey))
+  Test-AppUntouched $c $app0
+}
+
 # 8. VPX's older layout: no ini in the user folder, VPinballX.ini beside VPinballX.exe: that one is edited
 $ini0 = Get-IniText @('Enable = ') ''
 $c = New-Case 'ini-beside-vpx' $null
@@ -412,8 +461,10 @@ Test-ReportHas $c $exe '[ok] enable:' 'app --report: VPMU turned on'
 Test-ReportHas $c $exe '[ok] pinmame:' 'app --report: VPMU''s and VPX''s PinMAME folder agree'
 Test-ReportHas $c $exe '[ok] roms:' 'app --report: the roms folder'
 Test-ReportHas $c $exe '[ok] library:' 'app --report: VPMU''s library loads'
-Remove-Item "$c\user\plugins\vpmu\libEGL.dll"
+Remove-Item "$c\user\plugins\vpmu\libEGL.dll", "$c\programs\VPMU\vpmu_view.exe"
 Test-ReportHas $c $exe '[problem] files: VPMU''s files: plugins/vpmu/libEGL.dll is missing' 'app --report: the file gone found'
+$r = Invoke-App $exe @('--report')
+Check $c 'app --report: the viewer gone found too (beside the app)' ($r.Text -match 'vpmu_view\.exe is missing') $r.Text
 $log = Join-Path ([IO.Path]::GetTempPath()) 'vpmu-repair.log'
 $r = Invoke-App $exe @('--fix', 'repair')
 Check $c 'app --fix repair starts the kept setup' ($r.Code -eq 0) $r.Text
@@ -421,6 +472,7 @@ for ($t = 0; $t -lt 240 -and -not ((Test-Path $log) -and (Get-Content $log -Raw)
 Start-Sleep -Milliseconds 500
 Check $c 'the repair finished (its log closed)' ((Test-Path $log) -and (Get-Content $log -Raw) -match 'Log closed')
 Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'repaired plugin'
+Check $c 'the viewer repaired' ((Test-Path "$c\programs\VPMU\vpmu_view.exe") -and (Get-FileHash "$c\programs\VPMU\vpmu_view.exe").Hash -eq (Get-FileHash "$Package\vpmu_view.exe").Hash)
 Check $c 'the kept setup as it was (not copied onto itself)' ((Get-FileHash "$c\programs\VPMU\setup\VPMU-setup.exe").Hash -eq $SetupHash)
 Test-ReportHas $c $exe '[ok] files:' 'app --report after the repair: the files as installed'
 Test-IniIs $c "$c\user\VPinballX.ini" ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`r`nPinMAMEPath = $c\pinmame`r`n")

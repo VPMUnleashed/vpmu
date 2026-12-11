@@ -38,8 +38,8 @@ They never:
   the installers stop and say "start Visual Pinball X once, then run this again".
 - run while VPX is running (it would write its ini back over the change).
 - touch VPX's own `plugins/pinmame`, a `memmaps` folder or any other file of the user's in `plugins/vpmu`, or files
-  outside the VPX folders and their own (Windows: `{autopf}\VPMU`, the per-user Programs folder, with the app, the
-  ROM Builder, the plugin's source, README and licences, and its Start menu entries; Linux: `vpmu.desktop` in
+  outside the VPX folders and their own (Windows: VPMU's folder, with the app, the viewer, the ROM Builder, the
+  plugin's source, README and licences, and its Start menu entries; Linux: `vpmu.desktop` in
   `~/.local/share/applications`; macOS: `~/Applications/VPMU.app`). Another program's `vpmu.desktop` or `VPMU.app`
   is left as it is, and the app is then not added there.
 - take a package for another machine: Linux x64 and ARM64 share the library's name, so the Linux and macOS installer
@@ -55,11 +55,21 @@ Both install the VPMU app (`src/vpmu-app`) and leave what it checks VPMU's files
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | the app | `{app}\VPMU.exe`, Start menu "VPMU", "Open VPMU" on the last page | `<user>/vpmu-setup/vpmu`, and `vpmu.desktop` (applications menu) | `~/Applications/VPMU.app` (download mark removed) |
+| the viewer (Watch) | `{app}\vpmu_view.exe` | none: Windows only | none |
 | hash list | `{app}\vpmu-files.sha256` | `<user>/vpmu-setup/files.sha256` | the same |
 | kept for repairs | the setup itself: `{app}\setup\VPMU-setup.exe` | the package's `plugins/vpmu`, `scripts` and `install.sh`: `<user>/vpmu-setup/package` | the same |
 
-The hash list is `sha256sum`'s format, one line per installed file: `<sha256>  plugins/vpmu/<file>` and
-`scripts/spike2.vbs`, `scripts/cgc.vbs` (the state file says where each went). The app's Repair runs the kept copy:
+`{app}` is VPMU's folder, which the user picks on the setup's first install (default `{autopf}\VPMU`, the per-user
+Programs folder; a folder beside VPX, or in its program folder, is fine). Updates and repairs keep it: to move it,
+uninstall and install again. Refused: VPX's program folder itself, its settings folder, a plugin folder, and a
+folder the setup cannot write in without administrator rights, which it does not ask for (`Program Files`). Only
+the plugin and the scripts go where VPX loads them (above).
+
+The hash list is `sha256sum`'s format, one line per installed file: `<sha256>  plugins/vpmu/<file>`,
+`scripts/spike2.vbs`, `scripts/cgc.vbs` (the state file says where each went) and, on Windows, `vpmu_view.exe` (in
+`{app}`). The app's Watch starts the viewer beside the app, else the one in the plugin folder, where VPMU 1.2.6 and
+older had it; the setup takes that older copy out of the plugin folder (kept with the files before the first
+setup, so uninstalling puts it back). The app's Repair runs the kept copy:
 Windows `VPMU-setup.exe /SILENT /NORESTART /REOPEN=1 /VPXUSER=... /VPXAPP=...` (the app lets go of its mutex and
 quits: the setup replaces it, then opens it again), Linux and macOS `sh <kept>/install.sh --yes --vpx-user ...
 [--vpx-app ...]` (the app closes the library first; install.sh renames new copies onto the files, so a program or
@@ -92,7 +102,8 @@ and its `install.sh`, for the same VPX folders.
 ## Building
 
 Windows: Inno Setup 6.7 or newer (the `windows-2025-vs2026` runner has it), from an unpacked Windows package with
-`VPMU.exe` in its top folder (the setup refuses to build without it; its hash list is made when it is built):
+`VPMU.exe` and `vpmu_view.exe` in its top folder (the setup refuses to build without them, or with the viewer still
+in `plugins\vpmu`, the older layout; its hash list is made when it is built):
 
     iscc /DSrc=<package folder> [/DAppVersion=1.2.3] [/DOutputDir=<folder>] [/DOutputName=<name>] VPMU.iss
 
@@ -118,8 +129,11 @@ VPX's program folder (`Spike2.vbs` in another letter case); a setup upgrade (and
 after each, with everything that was there before back byte for byte; `VPinballX.ini` compared byte for byte (UTF-8
 with non-ASCII text, CRLF and LF); and the refusals: VPX never started, VPX running, a package for another machine,
 a 32-bit, ARM64 or older VPX, VPX's settings folder picked, an ini beside VPX (its older layout); and installed for:
-a 64-bit VPX renamed `VPinballX.exe`, VPX's standalone player with and without its `docs\Changelog.txt`. The app: installed, its hash list and kept copy as the
-package has them; its `--report` finds the files as installed, a damaged or missing one, and its `--fix repair`
+a 64-bit VPX renamed `VPinballX.exe`, VPX's standalone player with and without its `docs\Changelog.txt`. VPMU's
+folder: one in VPX's program folder (with non-ASCII text) installs and uninstalls cleanly; VPX's program folder
+itself, a plugin folder and a folder this user may not write in are refused. The viewer: beside the app, an older
+VPMU's copy taken out of the plugin folder (and put back with that VPMU). The app: installed, its hash list and kept
+copy as the package has them; its `--report` finds the files as installed, a damaged or missing one, and its `--fix repair`
 puts it back from the kept copy; its `--fix enable` makes the same `VPinballX.ini` bytes as the installer in each
 ini case; the setup refuses while the app is open (Windows); an update while the app runs, and another program's
 `vpmu.desktop` (Linux). With a test build of the app, its update: from a release in a folder whose file is the new
@@ -136,6 +150,8 @@ added): Windows 11, 123 checks; Linux (WSL Ubuntu 24.04, the built `vpmu`), 92 c
 2026-12-10, with the app's update (a test build) and the setup's VPX search: Windows 11, 141 checks; Linux (WSL
 Ubuntu 24.04), 102 checks each with the same three. 2026-12-11, 64-bit judged by the program's header (a 1.2.4
 package with the new app): Windows 11, 157 checks (the setup's update and its search of this PC included). 2026-12-11,
-VPX's standalone player taken (a 1.2.5 package with the new app): Windows 11, 168 checks.
+VPX's standalone player taken (a 1.2.5 package with the new app): Windows 11, 168 checks. 2026-12-11, VPMU's folder
+picked and the viewer beside the app (a 1.2.6 package laid out as 1.2.7's, with the new app and viewer): Windows 11,
+209 checks; the app tests, Windows 75, Linux (WSL) 64.
 Not yet run: a real VPX loading the installed plugin, and macOS's own `sh` and `awk` (the Mac app is built only by
 CI).
