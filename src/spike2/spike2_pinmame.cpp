@@ -12,6 +12,7 @@
 #include "spike2_linux.h"
 #include "spike2_memory.h"
 #include "spike2_set.h"
+#include "spike2_tv_stills.h"
 
 #include <cctype>
 #include <chrono>
@@ -222,8 +223,11 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 	return 1;
 }
 
+static void tv_forget(void);
+
 void spike2_pinmame_stop(void)
 {
+	tv_forget();
 	const std::lock_guard<std::mutex> lock(g_machine_lock);
 	g_machine.reset();
 }
@@ -417,25 +421,41 @@ int spike2_pinmame_tv(unsigned *still, unsigned *level)
 
 // Villain Vision's pictures: the stills the board holds are not on the card, so they come from a folder
 // beside the set, <number>.ppm each (binary PPM, P6, maxval 255, any size: scaled to the display), read
-// once and kept. A still the folder lacks shows black, and the log names it once
+// ahead on a thread of their own (spike2_tv_stills.h). A still the folder lacks shows black, and the log
+// names it once
 static std::string g_tv_folder;
 static unsigned g_tv_width = 0, g_tv_height = 0;
-static std::map<uint32_t, std::vector<uint8_t>> g_tv_stills; // number -> RGB at the display's size, empty: none
+// not destroyed with the library: its thread ends in spike2_pinmame_stop()
+static spike2_tv_stills *g_tv_stills = nullptr;
+static std::shared_ptr<const spike2_tv_stills::picture> g_tv_shown; // what the screen shows
+static std::set<uint32_t> g_tv_reported;                            // stills the log has named
+
+static void tv_forget(void)
+{
+	delete g_tv_stills;
+	g_tv_stills = nullptr;
+	g_tv_shown.reset();
+	g_tv_reported.clear();
+}
 
 void spike2_pinmame_set_tv(const char *folder, unsigned width, unsigned height)
 {
+	tv_forget(); // its thread reads what follows
 	g_tv_folder = folder ? folder : "";
 	g_tv_width = width;
 	g_tv_height = height;
-	g_tv_stills.clear();
 }
 
-static std::vector<uint8_t> tv_load(uint32_t still)
+// on the stills' own thread
+static spike2_tv_stills::picture tv_load(uint32_t still)
 {
-	std::vector<uint8_t> out;
+	spike2_tv_stills::picture out;
 	const std::string path = g_tv_folder + "/" + std::to_string(still) + ".ppm";
 	std::FILE *f = std::fopen(path.c_str(), "rb");
-	if (!f) return out;
+	if (!f) {
+		out.problem = "no picture for still " + std::to_string(still) + " in " + g_tv_folder;
+		return out;
+	}
 	std::vector<uint8_t> file;
 	uint8_t buf[65536];
 	for (size_t n; (n = std::fread(buf, 1, sizeof(buf), f)) > 0;) file.insert(file.end(), buf, buf + n);
@@ -454,29 +474,35 @@ static std::vector<uint8_t> tv_load(uint32_t still)
 	at++;
 	const unsigned w = v[0], h = v[1];
 	if (file.size() < 2 || file[0] != 'P' || file[1] != '6' || !w || !h || v[2] != 255 || file.size() < at + size_t(w) * h * 3) {
-		if (g_log_sink) g_log_sink(("villain vision: " + path + " is not a binary PPM (P6, maxval 255)").c_str());
+		out.problem = path + " is not a binary PPM (P6, maxval 255)";
 		return out;
 	}
-	out.resize(size_t(g_tv_width) * g_tv_height * 3);
+	out.rgb.resize(size_t(g_tv_width) * g_tv_height * 3);
 	for (unsigned y = 0; y < g_tv_height; y++)
 		for (unsigned x = 0; x < g_tv_width; x++) {
 			const uint8_t *p = file.data() + at + (size_t(y * h / g_tv_height) * w + x * w / g_tv_width) * 3;
-			std::memcpy(out.data() + (size_t(y) * g_tv_width + x) * 3, p, 3);
+			std::memcpy(out.rgb.data() + (size_t(y) * g_tv_width + x) * 3, p, 3);
 		}
 	return out;
 }
 
 unsigned spike2_pinmame_tv_picture(unsigned char *rgba)
 {
-	unsigned still = 0, level = 0;
-	if (!rgba || !g_tv_width || !g_tv_height || !spike2_pinmame_tv(&still, &level) || !level) return 0;
-	auto it = g_tv_stills.find(still);
-	if (it == g_tv_stills.end()) {
-		it = g_tv_stills.emplace(still, tv_load(still)).first;
-		if (it->second.empty() && g_log_sink) g_log_sink(("villain vision: no picture for still " + std::to_string(still) + " in " + g_tv_folder).c_str());
+	const spike2_devices *d = devices();
+	uint32_t still = 0, last = 0;
+	uint8_t level = 0;
+	if (!rgba || !g_tv_width || !g_tv_height || !d || !d->tv_at(now_ns(), still, level, &last)) return 0;
+	// asked for while the screen is dark too: the game sets the next still before it fades in
+	if (!g_tv_stills) g_tv_stills = new spike2_tv_stills(tv_load);
+	if (auto now = g_tv_stills->get(still, last)) {
+		g_tv_shown = now;
+		if (!now->problem.empty() && g_tv_reported.insert(still).second && g_log_sink)
+			g_log_sink(("villain vision: " + now->problem).c_str());
 	}
-	if (it->second.empty()) return 0;
-	const uint8_t *src = it->second.data();
+	else if (!level) g_tv_shown.reset(); // not the still before it, faded in
+	// a still not read yet: the one before it stays for a frame or two
+	if (!level || !g_tv_shown || g_tv_shown->rgb.empty()) return 0;
+	const uint8_t *src = g_tv_shown->rgb.data();
 	for (size_t i = 0, n = size_t(g_tv_width) * g_tv_height; i < n; i++, src += 3, rgba += 4) {
 		rgba[0] = uint8_t(src[0] * level / 255);
 		rgba[1] = uint8_t(src[1] * level / 255);

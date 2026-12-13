@@ -47,8 +47,8 @@ The sources credit two projects for facts about the hardware they found first; n
 (compared against their sources).
 
 - **Pinball Asset Decryptor (PAD)**, https://github.com/davidvanderburgh/pinball-asset-decryptor, MIT,
-  Copyright (c) 2026 David Vanderburgh: Batman 66's Villain Vision speed, verbs and poll, the cabinet record's form,
-  which card pictures are which TV stills. Its MIT notice is reproduced below as a courtesy.
+  Copyright (c) 2026 David Vanderburgh: Batman 66's Villain Vision speed, verbs and poll, the cabinet record's form.
+  Its MIT notice is reproduced below as a courtesy.
 - **Spike-Pi** (a project no longer developed): the factory-config plaintext nonce and the AC-line IIO files.
 
 ---

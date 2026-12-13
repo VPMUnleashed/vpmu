@@ -47,7 +47,7 @@ The plugin folder:
 It needs Visual Pinball X 10.8.1 or 10.9 (10.9 is 10.8.1's new name): VPX 10.8 and older have no plugins. Tested
 on Windows and on Linux x64 (VPX standalone). The Linux packages need glibc 2.38 or newer (Debian 13, Ubuntu 24.04
 and later; on a Raspberry Pi, Raspberry Pi OS based on Debian 13). The macOS packages need macOS 14 or newer, as
-VPX does; they are new and not yet tested on a Mac.
+VPX does; the plugin has been tested on Apple silicon (an M1 Pro), not yet on an Intel Mac.
 
 ## Supported machines
 
@@ -229,7 +229,7 @@ Good to know:
   libavcodec (`libavcodec.so.58` or newer): VPX standalone's own copy, so there is nothing to install; otherwise the
   system's. Debian, SteamOS and Batocera have it; Ubuntu 24.04: `sudo apt install libavcodec60`; Arch:
   `sudo pacman -S ffmpeg`; Fedora and openSUSE need the full FFmpeg (RPM Fusion's, Packman's). On macOS it is
-  the FFmpeg (libavcodec) that comes with VPX, so there is nothing to install; this is new and not yet tested on a Mac.
+  the FFmpeg (libavcodec) that comes with VPX, so there is nothing to install.
 - The games have no network here: their online features are not emulated.
 
 ## Watching a game without VPX

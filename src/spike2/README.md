@@ -1177,19 +1177,17 @@ libpinmame build expects.)
   Until 2026-11-16 ours took the code as ms (28% slow), `98 02` as stop, and answered the poll with
   zeros. Attract shows 2 (the Game Over card),
   54 (the logo), 720, 591, 601, 1605, 1736, 2066 for ~5.2 s each, fading between them; a game holds
-  54. `spike2_tv.h` plays the stills, `spike2_devices::tv_command` keeps them and the brightness (a
-  fade over 250 ms); harness `--tv` prints the still as it changes; the driver (`SPIKE2_INIT_TV`, machine
+  54. `spike2_tv.h` plays the stills, `spike2_devices::tv_command` keeps them and the brightness (`80
+  [level][time]`: a fade over time x 16 ms, the game's 0f = 240 ms, from the board's own program,
+  2026-12-13); harness `--tv` prints the still as it changes; the driver (`SPIKE2_INIT_TV`, machine
   driver `spike2_tv`) makes it PinMAME's display 1, 320x240, below the LCD. The stills are not on
   the card (they live in the board's flash), so the picture comes from a folder beside the set,
   `bm66_114h_tv`, one binary PPM (P6, maxval 255, any size: scaled) per still, `<number>.ppm`; a
-  still the folder lacks shows black and the log names it once. A stand-in bank keyed to these
-  numbers can fill it. Four of them the card has too, in the LCD's clips (240x180, scene.assets/
-  137.asset): 591 the Batmobile, 601 the Gotham City sign, 2359 the Joker, 3026 Catwoman;
-  `scripts/spike2/b66_tv_card.py --harness <spike2boot.exe> --set <set> --tv <bm66_114h_tv>` puts
-  Stern's own pictures in their place (decoded as the game's shader does: BT.601, studio range), each
-  stand-in kept as `<number>.standin.ppm`; the logo, 54, stays the stand-in (the card's own is a
-  texture inside an LCD scene). Which card pictures: found by PAD (Pinball Asset Decryptor, MIT,
-  Copyright (c) 2026 David Vanderburgh), lcdstills.py:77-100 at e161080e; confirmed by eye.
+  still the folder lacks shows black and the log names it once. `spike2_tv_stills.h` reads them
+  ahead on a thread of their own (a run's next 16; 64 kept, 15 MB): the board's full set is 3,325
+  stills, 0-3324, 766 MB, and a hard disk can take over 300 ms for one. The pictures are the
+  board's own, read from its flash chips: Stern's art, so they are in no package and not in this
+  repository. They go straight in the folder, unpacked; no other set of pictures is used.
   lptest: display 1 follows attract and a game's start still for still.
   **The cabinet's identity record** (EEPROM 0x50 bytes 0-51; the program's reader 0x2b4f58, our
   analysis 2026-11-16): a seed word and twelve words, each a byte times the next number of an LCG on
