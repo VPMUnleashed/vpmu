@@ -20,7 +20,7 @@ constexpr uint64_t RESERVATION = 1ull << 32;
 
 #if !defined(_WIN32)
 // The host's memory page: 4 KiB on x64, 16 KiB on a Raspberry Pi 5's kernel and on Apple silicon, 64 KiB on some ARM64
-// kernels. mprotect and madvise take whole host pages, so a guest page (4 KiB) is made accessible with the rest of its
+// kernels. mprotect and mmap take whole host pages, so a guest page (4 KiB) is made accessible with the rest of its
 // host page, and a host page goes back only once none of the guest pages in it is mapped (decommit)
 size_t host_page()
 {
@@ -33,6 +33,16 @@ bool host_rw(uint8_t *p, size_t bytes)
 {
 	const uintptr_t mask = host_page() - 1, from = uintptr_t(p) & ~mask, to = (uintptr_t(p) + bytes + mask) & ~mask;
 	return mprotect(reinterpret_cast<void *>(from), to - from, PROT_READ | PROT_WRITE) == 0;
+}
+
+// Whole host pages as the reservation began: zero and inaccessible, their memory back with the host. A new mapping in
+// their place gives that everywhere. madvise(MADV_DONTNEED) does only on Linux: on macOS the old bytes stay, and the
+// game's C library, which takes new pages for zero, finds them in its heap and aborts
+void host_drop(uint8_t *p, size_t bytes)
+{
+	if (!bytes) return;
+	if (mmap(p, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED) return;
+	if (host_rw(p, bytes)) std::memset(p, 0, bytes); // refused: zero at least
 }
 #endif
 }
@@ -84,6 +94,10 @@ bool spike2_memory::commit(uint32_t first_page, uint32_t count, uint8_t prot)
 void spike2_memory::decommit(uint32_t first_page, uint32_t count)
 {
 	const std::lock_guard<std::recursive_mutex> lock(m_shared_lock);
+#if !defined(_WIN32)
+	uint8_t *drop = nullptr; // host pages to give back, those side by side in one go
+	size_t drop_bytes = 0;
+#endif
 	for (uint32_t i = 0; i < count; i++) {
 		const uint32_t page = first_page + i;
 		const uint8_t was = m_flags[page];
@@ -102,11 +116,18 @@ void spike2_memory::decommit(uint32_t first_page, uint32_t count)
 		for (uint32_t j = first; j < first + per && !in_use; j++) in_use = (m_flags[j] & MAPPED) != 0;
 		if (!in_use) {
 			uint8_t *h = m_base + (uint64_t(first) << PAGE_BITS);
-			madvise(h, host_page(), MADV_DONTNEED);
-			mprotect(h, host_page(), PROT_NONE);
+			if (h != drop + drop_bytes) {
+				host_drop(drop, drop_bytes);
+				drop = h;
+				drop_bytes = 0;
+			}
+			drop_bytes += host_page();
 		} else if (!(was & LAZY)) std::memset(p, 0, PAGE_SIZE);
 #endif
 	}
+#if !defined(_WIN32)
+	host_drop(drop, drop_bytes);
+#endif
 }
 
 bool spike2_memory::fill(uint32_t first_page, uint32_t last_page)

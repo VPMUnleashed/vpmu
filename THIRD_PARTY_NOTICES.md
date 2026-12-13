@@ -21,8 +21,9 @@ such a binary on must pass on these notices with it.
 
 - **The system's H.264 decoder**: the SPIKE 2 games' video clips are H.264, and no H.264 decoder is compiled in or
   linked. At run time the library uses the one the system has: Windows' own (Media Foundation's H.264 decoder; an
-  "N" edition of Windows needs Microsoft's Media Feature Pack) or, on Linux, FFmpeg's libavcodec, opened at run time
-  (VPX standalone's own copy first, else the system's). Neither is part of this repository or of a build.
+  "N" edition of Windows needs Microsoft's Media Feature Pack) or, on Linux and macOS, FFmpeg's libavcodec, opened at
+  run time (the copy that comes with VPX first, else the system's; on macOS, Homebrew's). Neither is part of this
+  repository or of a build.
 - **ANGLE** (`libEGL.dll`, `libGLESv2.dll`; BSD-3-Clause, Google and others): the Spike 2 library loads it at run
   time on Windows to draw the games' OpenGL ES screens. It is not part of this repository or compiled into the
   library. The VPMU workflow's Windows package ships its DLLs, built from ANGLE's sources with vcpkg's `angle` port,

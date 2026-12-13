@@ -115,8 +115,9 @@ emulated at the system-call level.
   Foundation is missing. Linux: FFmpeg's libavcodec through dlopen (libavcodec.so.58 to .66, FFmpeg 4
   to 9): one the process has already (VPX standalone links its own, beside its program), else one
   beside the program, else the system's newest; its own `h264` decoder, else the `libopenh264`
-  wrapper. Nothing of FFmpeg is needed to build: the few AVPacket/AVFrame fields used are read at
-  their offsets, the packet's checked against `av_new_packet()` when the library opens, each
+  wrapper. macOS: the same, through VPX's own libavcodec (`libavcodec.<major>.dylib` in its bundle's
+  `Contents/Frameworks`), else Homebrew's. Nothing of FFmpeg is needed to build: the few
+  AVPacket/AVFrame fields used are read at their offsets, the packet's checked against `av_new_packet()` when the library opens, each
   frame's size and format checked as it comes. A Baseline clip (most; Batman 66's are High profile,
   and some of Godzilla's, Jurassic Park's and Deadpool's Main or High) is decoded with low delay,
   each picture out as it is decoded; a Main or High one holds its B pictures back until the stream's

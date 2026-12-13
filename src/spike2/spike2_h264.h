@@ -9,7 +9,8 @@
 //             Windows; mfplat.dll is loaded at run time, so the library also loads where it is
 //             missing (an "N" edition without the Media Feature Pack)
 //   Linux     FFmpeg's libavcodec, loaded with dlopen: one the process already has (VPX standalone's
-//             own, beside its program), else the system's (libavcodec.so.58 to .63: FFmpeg 4 to 9)
+//             own, beside its program), else the system's (libavcodec.so.58 to .66: FFmpeg 4 to 9)
+//   macOS     the same: VPX's own libavcodec, in its bundle's Frameworks, else Homebrew's
 //
 // Without one the clips play without pictures - the game runs on, its timing unchanged - and the
 // log says why, once (spike2_h264::available()).

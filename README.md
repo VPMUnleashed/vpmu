@@ -228,8 +228,8 @@ Good to know:
   (Media Foundation's; only an "N" edition lacks it: install Microsoft's Media Feature Pack). On Linux it is FFmpeg's
   libavcodec (`libavcodec.so.58` or newer): VPX standalone's own copy, so there is nothing to install; otherwise the
   system's. Debian, SteamOS and Batocera have it; Ubuntu 24.04: `sudo apt install libavcodec60`; Arch:
-  `sudo pacman -S ffmpeg`; Fedora and openSUSE need the full FFmpeg (RPM Fusion's, Packman's). On macOS the clips
-  do not play yet.
+  `sudo pacman -S ffmpeg`; Fedora and openSUSE need the full FFmpeg (RPM Fusion's, Packman's). On macOS it is
+  the FFmpeg (libavcodec) that comes with VPX, so there is nothing to install; this is new and not yet tested on a Mac.
 - The games have no network here: their online features are not emulated.
 
 ## Watching a game without VPX

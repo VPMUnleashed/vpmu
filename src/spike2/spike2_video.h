@@ -6,9 +6,10 @@
 // Constrained Baseline, some Main or High (and, in a few, AAC audio). On the board the game plays
 // them through gstreamer (filesrc ! qtdemux ! queue ! vpudec ! fakesink) and the i.MX6's VPU decodes
 // them; here the host does both: a QuickTime demuxer for the video track's samples, and the
-// operating system's own H.264 decoder for the pictures (spike2_h264.h: Windows' Media Foundation, Linux's libavcodec; none is
-// compiled in), which come out as I420 - the format the game asks vpudec for and maps as a
-// GL_VIV_I420 texture. Without a decoder a clip plays without pictures, on time.
+// operating system's own H.264 decoder for the pictures (spike2_h264.h: Windows' Media Foundation,
+// FFmpeg's libavcodec on Linux and macOS; none is compiled in), which come out as I420 - the format
+// the game asks vpudec for and maps as a GL_VIV_I420 texture. Without a decoder a clip plays without
+// pictures, on time.
 
 #pragma once
 

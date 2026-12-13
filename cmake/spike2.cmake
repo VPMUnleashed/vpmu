@@ -9,7 +9,7 @@
 #  beside the PinMAME library (or the directory SPIKE2_ANGLE names); nothing of
 #  it is linked. Its video clips' H.264 pictures come from the system's own
 #  decoder (src/spike2/spike2_h264.h: Media Foundation on Windows, libavcodec
-#  on Linux), loaded at run time as well: none is compiled in or linked.
+#  on Linux and macOS), loaded at run time as well: none is compiled in or linked.
 #
 #  Like Spike 1's (cmake/spike1.cmake) the subsystem is its own OBJECT library,
 #  built with its own settings (C++20, RTTI). It shares Spike 1's filesystem
@@ -115,7 +115,7 @@ function(pinmame_enable_spike2 target)
    # CMakeLists does) or the keyword one (libpinmame's), and the two cannot be mixed on one target
    set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES dynarmic)
    # the system's H.264 decoder (src/spike2/spike2_h264.cpp), found at run time: COM's
-   # CoCreateInstance on Windows (Media Foundation itself is loaded then), dlopen on Linux
+   # CoCreateInstance on Windows (Media Foundation itself is loaded then), dlopen on Linux and macOS
    if(WIN32)
       set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ole32)
    elseif(CMAKE_DL_LIBS)

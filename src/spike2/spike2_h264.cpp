@@ -412,29 +412,35 @@ std::unique_ptr<spike2_h264> system_create(bool low_delay)
 
 } // anonymous namespace
 
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
 
 // ----------------------------------------------------------------------------------------------------
-// Linux: FFmpeg's libavcodec, opened with dlopen. Nothing of FFmpeg is needed to build: its
+// Linux and macOS: FFmpeg's libavcodec, opened with dlopen. Nothing of FFmpeg is needed to build: its
 // functions are looked up by name, and the few fields read and written - the start of AVPacket and
 // AVFrame, which no FFmpeg from 4 (2018) to 9 has changed - by their offsets on a 64-bit system.
 // The packet's are checked against av_new_packet() when the library is opened, the frame's on each
 // picture (its size and format must make sense).
 //
-// Which libavcodec: one the process has loaded already (VPX standalone links its own, beside its
-// program), else one beside the program, else the system's newest. Its H.264 decoder is FFmpeg's
-// own ("h264"), else the OpenH264 wrapper ("libopenh264", e.g. Fedora's libavcodec-free with
-// Cisco's openh264 package).
+// Which libavcodec: one the process has loaded already (VPX standalone links its own: beside its
+// program on Linux, in its bundle's Frameworks on macOS), else one in those places, else the
+// system's newest (macOS has none of its own: Homebrew's). Its H.264 decoder is FFmpeg's own
+// ("h264"), else the OpenH264 wrapper ("libopenh264", e.g. Fedora's libavcodec-free with Cisco's
+// openh264 package).
 
+#include <cerrno>
 #include <dlfcn.h>
-#include <link.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#else
+#include <link.h>
+#endif
 
 namespace {
 
 constexpr int OLDEST_MAJOR = 58, NEWEST_MAJOR = 66;  // libavcodec 58 = FFmpeg 4.0, 63 = FFmpeg 9
 constexpr int64_t NO_PTS = INT64_MIN;                // AV_NOPTS_VALUE
-constexpr int ERROR_AGAIN = -11;                     // AVERROR(EAGAIN) on Linux
+constexpr int ERROR_AGAIN = -EAGAIN;                 // AVERROR(EAGAIN): -11 on Linux, -35 on macOS
 
 // AVPacket: buf, pts, dts, data, size
 constexpr size_t PKT_BUF = 0, PKT_PTS = 8, PKT_DTS = 16, PKT_DATA = 24, PKT_SIZE = 32;
@@ -475,6 +481,44 @@ template <typename F> bool sym(void *lib, const char *name, F &out)
 	return out != nullptr;
 }
 
+#if defined(__APPLE__)
+
+// The libavcodec files to try, in order
+std::vector<std::string> candidates()
+{
+	std::vector<std::string> out;
+	auto add_from = [&out](const std::string &folder) {
+		for (int major = NEWEST_MAJOR; major >= OLDEST_MAJOR; major--) {
+			const std::string path = folder + "/libavcodec." + std::to_string(major) + ".dylib";
+			if (access(path.c_str(), F_OK) == 0) out.push_back(path);
+		}
+	};
+	// loaded already
+	for (uint32_t i = 0, n = _dyld_image_count(); i < n; i++) {
+		const char *name = _dyld_get_image_name(i);
+		const char *base = name ? std::strrchr(name, '/') : nullptr;
+		if (base && std::strncmp(base + 1, "libavcodec.", 11) == 0) out.push_back(name);
+	}
+	// in the program's bundle (VPX keeps its FFmpeg there), or beside the program
+	char exe[4096];
+	uint32_t size = sizeof(exe);
+	if (_NSGetExecutablePath(exe, &size) == 0) {
+		if (char *slash = std::strrchr(exe, '/')) {
+			*slash = 0;
+			add_from(std::string(exe) + "/../Frameworks");
+			add_from(exe);
+		}
+	}
+	// Homebrew's: on Apple silicon, on Intel
+	add_from("/opt/homebrew/lib");
+	add_from("/usr/local/lib");
+	return out;
+}
+
+const char *const NONE_FOUND = "no FFmpeg libavcodec (libavcodec.58.dylib to .66) in the program's bundle or from Homebrew";
+
+#else
+
 // The libavcodec files to try, in order
 std::vector<std::string> candidates()
 {
@@ -504,6 +548,10 @@ std::vector<std::string> candidates()
 	out.push_back("libavcodec.so");
 	return out;
 }
+
+const char *const NONE_FOUND = "no FFmpeg libavcodec (libavcodec.so.58 to .66) on this system: install your distribution's FFmpeg libraries";
+
+#endif
 
 // Takes one libavcodec, if it has all this needs and an H.264 decoder; else why not
 bool try_library(av_system &s, void *lib, std::string &why)
@@ -569,7 +617,7 @@ const av_system &av()
 			dlclose(lib);
 		}
 		s.what = tried.empty()
-			? "no FFmpeg libavcodec (libavcodec.so.58 to .66) on this system: install your distribution's FFmpeg libraries"
+			? NONE_FOUND
 			: "no usable FFmpeg libavcodec (" + tried + "): install FFmpeg libraries with H.264";
 	});
 	return s;
@@ -718,7 +766,7 @@ namespace {
 
 bool system_available(std::string &what)
 {
-	what = "no H.264 decoder on this system (Windows' and Linux's are used)";
+	what = "no H.264 decoder on this system (Windows', Linux's and macOS's are used)";
 	return false;
 }
 
