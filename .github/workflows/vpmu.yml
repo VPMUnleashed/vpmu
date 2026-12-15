@@ -74,6 +74,15 @@ jobs:
           v="$(printf '%s' "$v" | tr -c 'A-Za-z0-9._-' '_')"
           echo "name=VPMU-$v-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
 
+      - name: Packages from Ubuntu's archive only
+        if: runner.os == 'Linux'
+        run: |
+          # the runner's image lists Microsoft's archive too, which the build needs nothing from: when it does not
+          # answer, apt-get update fails and nothing gets installed
+          for f in /etc/apt/sources.list.d/*; do
+            if grep -q 'packages\.microsoft\.com' "$f"; then echo "not used: $f"; sudo rm -f "$f"; fi
+          done
+
       - name: dynarmic
         run: |
           git init -q _deps/dynarmic
@@ -144,7 +153,8 @@ jobs:
             cmake -S . -B build -G "Visual Studio 18 2026" -A x64 "$@"
           elif [ "${{ matrix.arch }}" = aarch64 ]; then
             # ARM64: GCC 14's aarch64 cross compiler (glibc 2.39, as Ubuntu 24.04 has it)
-            sudo apt-get update -q && sudo apt-get install -y -q ninja-build g++-14-aarch64-linux-gnu
+            sudo apt-get update -q
+            sudo apt-get install -y -q ninja-build g++-14-aarch64-linux-gnu
             tc="$RUNNER_TEMP/aarch64.cmake"
             printf '%s\n' 'set(CMAKE_SYSTEM_NAME Linux)' 'set(CMAKE_SYSTEM_PROCESSOR aarch64)' \
               'set(CMAKE_C_COMPILER aarch64-linux-gnu-gcc-14)' 'set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++-14)' \
@@ -214,7 +224,8 @@ jobs:
             cmake --build build-app
             file build-app/Release/vpmu
           else
-            sudo apt-get update -q && sudo apt-get install -y -q $dev
+            sudo apt-get update -q
+            sudo apt-get install -y -q $dev
             CC=gcc-14 CXX=g++-14 cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release
             cmake --build build-app
             build-app/Release/vpmu --version
