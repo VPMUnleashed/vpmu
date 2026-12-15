@@ -1,6 +1,6 @@
 // license:BSD-3-Clause
 
-// PinMAME Chicago Gaming subsystem - FunHouse 2.0's PinSound XL board. See cgc_fh2_sound.h
+// PinMAME Chicago Gaming subsystem - the 2.0 kits' PinSound XL board. See cgc_fh2_sound.h
 
 #include "cgc_fh2_sound.h"
 #include "cgc_pinsound.h"
@@ -21,11 +21,59 @@ int category_of(const std::string &name)
 	for (int c = 0; c < 4; c++) if (name == NAMES[c]) return c;
 	return -1;
 }
+
+uint32_t le(const uint8_t *p, int bytes)
+{
+	uint32_t v = 0;
+	for (int i = 0; i < bytes; i++) v |= uint32_t(p[i]) << (8 * i);
+	return v;
+}
 }
 
 cgc_fh2_sound::~cgc_fh2_sound()
 {
 	for (auto &v : m_voices) cgc_ogg_close(v.dec);
+}
+
+// A config.pinsound into p: the mix, the name, and what its members' ids are keyed with. False when it
+// does not open
+bool cgc_fh2_sound::read_config(pack &p, const std::vector<uint8_t> &box, std::string &checksum, int &version, std::vector<std::pair<unsigned, unsigned>> *stops)
+{
+	const std::string config = cgc_pinsound_config(box.data(), box.size());
+	if (config.empty()) return false;
+	for (int c = 0; c < CATEGORIES; c++) { p.gain[c] = c == JINGLE ? -1 : 10; p.duck[c] = 100; }
+	for (size_t at = 0; at < config.size(); ) {
+		size_t bar = config.find('|', at);
+		if (bar == std::string::npos) bar = config.size();
+		const std::string item = config.substr(at, bar - at);
+		at = bar + 1;
+		const size_t s1 = item.find(' '), s2 = s1 == std::string::npos ? s1 : item.find(' ', s1 + 1);
+		if (s1 == std::string::npos) continue;
+		const std::string word = item.substr(0, s1), rest = item.substr(s1 + 1);
+		if (word == "checksum_version") version = std::atoi(rest.c_str());
+		else if (word == "checksum") checksum = rest;
+		else if (word == "pspack_id") p.id = rest;
+		else if (word == "engine") p.engine = rest;
+		else if (s2 != std::string::npos && (word == "gain" || word == "ducking" || word == "max")) {
+			const int c = category_of(item.substr(s1 + 1, s2 - s1 - 1)), n = std::atoi(item.c_str() + s2 + 1);
+			if (c < 0) continue;
+			if (word == "gain") p.gain[c] = std::max(0, std::min(20, n));
+			else if (word == "ducking") p.duck[c] = std::max(0, std::min(100, n));
+			else if (n > 0) p.max[c] = unsigned(n);
+		} else if (stops && s2 != std::string::npos && item.compare(s1 + 1, s2 - s1 - 1, "stop") == 0) // <cue> stop <cue>
+			stops->push_back({ unsigned(std::strtoul(word.c_str(), nullptr, 10)), unsigned(std::strtoul(item.c_str() + s2 + 1, nullptr, 10)) });
+	}
+	if (p.gain[JINGLE] < 0) p.gain[JINGLE] = p.gain[VOICE];
+	p.duck[MUSIC] = 100;
+	p.max[MUSIC] = 1;
+	return true;
+}
+
+void cgc_fh2_sound::add_pack(pack &&p, bool play)
+{
+	std::lock_guard<std::mutex> lock(m_lock);
+	m_packs.push_back(std::move(p));
+	if (play || m_current < 0 || (!m_packs[size_t(m_current)].engine.empty() && m_packs.back().engine.empty())) m_current = int(m_packs.size()) - 1;
 }
 
 bool cgc_fh2_sound::open_pack(const uint8_t *data, size_t size, std::string &why)
@@ -75,37 +123,13 @@ bool cgc_fh2_sound::open_pack(const uint8_t *data, size_t size, std::string &why
 	std::string checksum;
 	int version = 0;
 	bool configured = false;
+	std::vector<std::pair<unsigned, unsigned>> stops;
 	for (const auto &e : entries) {
 		if (e.type != 1 || e.path != "/config.pinsound") continue;
 		std::vector<uint8_t> box(data + base + e.off, data + base + e.off + e.len);
 		for (auto &b : box) b ^= key;
-		const std::string config = cgc_pinsound_config(box.data(), box.size());
-		if (config.empty()) break;
+		if (!read_config(p, box, checksum, version, &stops)) break;
 		configured = true;
-		for (int c = 0; c < CATEGORIES; c++) { p.gain[c] = c == JINGLE ? -1 : 10; p.duck[c] = 100; }
-		for (size_t at = 0; at < config.size(); ) {
-			size_t bar = config.find('|', at);
-			if (bar == std::string::npos) bar = config.size();
-			const std::string item = config.substr(at, bar - at);
-			at = bar + 1;
-			const size_t s1 = item.find(' '), s2 = s1 == std::string::npos ? s1 : item.find(' ', s1 + 1);
-			if (s1 == std::string::npos) continue;
-			const std::string word = item.substr(0, s1), rest = item.substr(s1 + 1);
-			if (word == "checksum_version") version = std::atoi(rest.c_str());
-			else if (word == "checksum") checksum = rest;
-			else if (word == "pspack_id") p.id = rest;
-			else if (word == "engine") p.engine = rest;
-			else if (s2 != std::string::npos && (word == "gain" || word == "ducking" || word == "max")) {
-				const int c = category_of(item.substr(s1 + 1, s2 - s1 - 1)), n = std::atoi(item.c_str() + s2 + 1);
-				if (c < 0) continue;
-				if (word == "gain") p.gain[c] = std::max(0, std::min(20, n));
-				else if (word == "ducking") p.duck[c] = std::max(0, std::min(100, n));
-				else if (n > 0) p.max[c] = unsigned(n);
-			}
-		}
-		if (p.gain[JINGLE] < 0) p.gain[JINGLE] = p.gain[VOICE];
-		p.duck[MUSIC] = 100;
-		p.max[MUSIC] = 1;
 	}
 	const cgc_pinsound_ids ids(checksum, version);
 	size_t members = 0, previews = 0;
@@ -116,26 +140,114 @@ bool cgc_fh2_sound::open_pack(const uint8_t *data, size_t size, std::string &why
 		if (e.type != 1) { previews += e.type == 2; continue; }
 		const uint32_t id = ids.instruction(e.addr);
 		if (!id || id >= 0x10000) continue;
-		const int cat = category_of(e.path.substr(1, slash - 1));
+		const std::string kind = e.path.substr(1, slash - 1);
+		const int cat = category_of(kind);
 		cue &c = p.cues[id];
-		c.cat = cat < 0 ? SFX : category(cat);
+		c.once = kind == "single";
+		c.cat = c.once ? MUSIC : cat < 0 ? SFX : category(cat);
 		c.takes.push_back({ uint32_t(base + e.off), uint32_t(e.len), true, e.path });
 		members++;
 	}
 	if (p.cues.empty()) { why = configured ? "none of its members reads as an instruction" : "its config does not open"; return false; }
+	for (const auto &s : stops) {
+		const auto it = p.cues.find(s.first);
+		if (it != p.cues.end()) it->second.stops.push_back(s.second);
+	}
 	note("pack " + p.name + (p.id.empty() ? "" : " (" + p.id + ")") + (p.engine.empty() ? "" : ", engine " + p.engine) + ": " +
 		std::to_string(p.cues.size()) + " cues, " + std::to_string(members) + " takes, " + std::to_string(previews) + " previews left alone" +
 		(configured ? "" : "; its config does not open: the kit's mix"));
-	std::lock_guard<std::mutex> lock(m_lock);
-	m_packs.push_back(std::move(p));
-	if (m_current < 0 || (!m_packs[size_t(m_current)].engine.empty() && m_packs.back().engine.empty())) m_current = int(m_packs.size()) - 1;
+	add_pack(std::move(p), false);
 	return true;
+}
+
+bool cgc_fh2_sound::open_folder(const std::string &name, const std::vector<folder_file> &files, std::string &why)
+{
+	pack p;
+	p.name = name;
+	for (int c = 0; c < CATEGORIES; c++) { p.gain[c] = 10; p.duck[c] = 100; }
+	p.max[JINGLE] = 1;
+	size_t members = 0;
+	for (const auto &f : files) {
+		if (f.path == "/config.pinsound") {
+			const uint8_t *data = f.resolve ? f.resolve(f.data) : f.data;
+			std::string checksum;
+			int version = 0;
+			if (!data || !read_config(p, std::vector<uint8_t>(data, data + f.size), checksum, version)) note(name + ": its config does not open");
+			continue;
+		}
+		// /<category>/<cue>-<name>/<file>.wav
+		const size_t slash = f.path.find('/', 1);
+		if (f.path.empty() || f.path[0] != '/' || slash == std::string::npos || f.path.find('/', slash + 1) == std::string::npos) continue;
+		if (f.path.size() < 4 || f.path.compare(f.path.size() - 4, 4, ".wav") != 0) continue;
+		const int cat = category_of(f.path.substr(1, slash - 1));
+		const unsigned long id = std::strtoul(f.path.c_str() + slash + 1, nullptr, 10);
+		if (cat < 0 || !id || id >= 0x10000) continue;
+		member m;
+		m.size = uint32_t(f.size);
+		m.path = f.path;
+		m.wav = f.data;
+		m.resolve = f.resolve;
+		cue &c = p.cues[unsigned(id)];
+		c.cat = category(cat);
+		c.takes.push_back(std::move(m));
+		members++;
+	}
+	if (p.cues.empty()) { why = "no WAVs in it"; return false; }
+	for (auto &c : p.cues) std::sort(c.second.takes.begin(), c.second.takes.end(), [](const member &a, const member &b) { return a.path < b.path; });
+	note("folder " + p.name + (p.id.empty() ? "" : " (" + p.id + ")") + ": " + std::to_string(p.cues.size()) + " cues, " + std::to_string(members) + " takes");
+	// the kit's own: its game never names it, while it loads the Original game's pack by its id, a pack
+	// that names no engine either
+	add_pack(std::move(p), true);
+	return true;
+}
+
+bool cgc_fh2_sound::wav::open(const uint8_t *data, size_t size, int &rate)
+{
+	if (!data || size < 12 || std::memcmp(data, "RIFF", 4) != 0 || std::memcmp(data + 8, "WAVE", 4) != 0) return false;
+	for (size_t at = 12; at + 8 <= size; ) {
+		const uint8_t *chunk = data + at;
+		const size_t left = size - at - 8, length = std::min<size_t>(le(chunk + 4, 4), left);
+		if (!std::memcmp(chunk, "fmt ", 4) && length >= 16) {
+			uint32_t format = le(chunk + 8, 2);
+			if (format == 0xfffe && length >= 26) format = le(chunk + 8 + 24, 2); // extensible: its subformat
+			channels = le(chunk + 10, 2);
+			rate = int(le(chunk + 12, 4));
+			bytes = le(chunk + 22, 2) / 8;
+			if (format != 1 || channels < 1 || channels > 2 || (bytes != 2 && bytes != 3) || rate < 8000 || rate > 192000) return false;
+		} else if (!std::memcmp(chunk, "data", 4)) {
+			if (!channels) return false;
+			pcm = chunk + 8;
+			frames = length / (size_t(channels) * bytes);
+			return frames > 0;
+		}
+		at += 8 + length + (length & 1);
+	}
+	return false;
+}
+
+int cgc_fh2_sound::wav::read(int16_t *stereo, int want)
+{
+	const int n = int(std::min<size_t>(size_t(want), frames - at));
+	const uint8_t *p = pcm + at * channels * bytes + (bytes - 2); // a 24-bit sample's upper two bytes
+	for (int i = 0; i < n; i++)
+		for (unsigned c = 0; c < 2; c++)
+			stereo[2 * i + c] = int16_t(le(p + (size_t(i) * channels + (channels == 2 ? c : 0)) * bytes, 2));
+	at += size_t(n);
+	return n;
 }
 
 void cgc_fh2_sound::stop(int cat)
 {
 	for (auto it = m_voices.begin(); it != m_voices.end(); ) {
 		if (cat < 0 || it->cat == cat) { cgc_ogg_close(it->dec); it = m_voices.erase(it); }
+		else ++it;
+	}
+}
+
+void cgc_fh2_sound::stop_cues(unsigned from, unsigned to)
+{
+	for (auto it = m_voices.begin(); it != m_voices.end(); ) {
+		if (it->id >= from && it->id <= to) { cgc_ogg_close(it->dec); it = m_voices.erase(it); }
 		else ++it;
 	}
 }
@@ -152,14 +264,18 @@ bool cgc_fh2_sound::start(unsigned id)
 	v.cat = c.cat;
 	v.id = id;
 	v.gain = p.gain[c.cat];
-	v.loop = c.cat == MUSIC;
-	v.ogg.assign(p.data + m.offset, p.data + m.offset + m.size);
-	if (m.masked) for (auto &b : v.ogg) b ^= p.key;
+	v.loop = c.cat == MUSIC && !c.once;
 	int channels = 0, rate = 0;
-	v.dec = cgc_ogg_open(v.ogg.data(), int(v.ogg.size()), &channels, &rate);
-	if (!v.dec || rate <= 0) { if (m_bad++ < 10) note("cue " + std::to_string(id) + ": " + m.path + " does not decode"); cgc_ogg_close(v.dec); return false; }
+	if (m.wav) v.file.open(m.resolve ? m.resolve(m.wav) : m.wav, m.size, rate);
+	else {
+		v.ogg.assign(p.data + m.offset, p.data + m.offset + m.size);
+		if (m.masked) for (auto &b : v.ogg) b ^= p.key;
+		v.dec = cgc_ogg_open(v.ogg.data(), int(v.ogg.size()), &channels, &rate);
+	}
+	if ((!v.dec && !v.file.pcm) || rate <= 0) { if (m_bad++ < 10) note("cue " + std::to_string(id) + ": " + m.path + " does not decode"); cgc_ogg_close(v.dec); return false; }
 	v.rate = rate;
 	v.started = ++m_serial;
+	if (m_s11) for (const unsigned s : c.stops) stop_cues(s, s);
 	// a category's limit: the oldest of it gives way (the music bed is one)
 	size_t n = 0;
 	for (const auto &o : m_voices) if (o.cat == v.cat) n++;
@@ -190,10 +306,11 @@ void cgc_fh2_sound::command(const std::string &raw)
 		else if (line == "#STOPVOICE") stop(VOICE);
 		else if (line == "#STOPJINGLE") stop(JINGLE);
 		else if (line.rfind("#XLVOL", 0) == 0) m_volume = std::max(0, std::min(99, std::atoi(line.c_str() + 6)));
-		else if (line == "#SETXL" || line == "#SETWPC89") { // which board the daemon is: whose instructions it plays
+		else if (line == "#SETXL" || line == "#SETWPC89" || line == "#SETSYS11AB") { // which board the daemon is: whose instructions it plays
 			m_wpc89 = line == "#SETWPC89";
+			m_s11 = line == "#SETSYS11AB";
 			m_wpc_state = 0;
-			note(m_wpc89 ? "the classic game's sound bus (WPC89)" : "the game's cues (XL)");
+			note(m_wpc89 ? "the classic game's sound bus (WPC89)" : m_s11 ? "the Original game's sound buses (SYS11AB)" : "the game's cues (XL)");
 		}
 		else if (line.rfind("#LOADPACK", 0) == 0) { // by its pspack_id
 			size_t a = 9;
@@ -234,10 +351,20 @@ void cgc_fh2_sound::wpc(uint8_t b)
 	else start(b);
 }
 
+void cgc_fh2_sound::s11(int board, uint8_t b)
+{
+	std::lock_guard<std::mutex> lock(m_lock);
+	m_bus++;
+	if (!m_s11) return;
+	const unsigned base = board ? 0x100u : 0u;
+	if (b == 0x00 || (board && b == 0x20)) stop_cues(base, base + 0xff);
+	else start(base | b);
+}
+
 // Enough decoded frames for `frames` more of output at the voice's rate: false once it has ended
 bool cgc_fh2_sound::fill(voice &v, size_t frames)
 {
-	const uint64_t step = (uint64_t(v.rate) << 16) / RATE;
+	const uint64_t step = (uint64_t(v.rate) << 16) / m_rate;
 	const size_t need = size_t((uint64_t(v.pos) + step * frames) >> 16) + 2;
 	if (v.have >= need || v.done) return v.have > size_t(v.pos >> 16);
 	// drop what is behind, keeping the frame before the position (the interpolation's left side)
@@ -250,9 +377,12 @@ bool cgc_fh2_sound::fill(voice &v, size_t frames)
 	const size_t want = need - keep_from + 1024;
 	if (v.buf.size() < want * 2) v.buf.resize(want * 2);
 	while (v.have < want && !v.done) {
-		const int got = cgc_ogg_read(v.dec, v.buf.data() + 2 * v.have, int(std::min<size_t>(want - v.have, 4096)));
+		int16_t *to = v.buf.data() + 2 * v.have;
+		const int room = int(std::min<size_t>(want - v.have, 4096));
+		const int got = v.dec ? cgc_ogg_read(v.dec, to, room) : v.file.read(to, room);
 		if (got > 0) { v.have += size_t(got); continue; }
-		if (v.loop && cgc_ogg_rewind(v.dec)) continue;
+		if (v.loop && v.dec && cgc_ogg_rewind(v.dec)) continue;
+		if (v.loop && !v.dec) { v.file.at = 0; continue; } // never empty: open() saw to that
 		v.done = true;
 	}
 	return v.have > size_t(v.pos >> 16);
@@ -268,9 +398,11 @@ void cgc_fh2_sound::mix(int16_t *dst, size_t frames)
 		const double level = (m_wpc89 ? m_wpc_volume * WPC_VOLUME : std::min(99, m_volume)) / VOLUME_FULL;
 		for (auto it = m_voices.begin(); it != m_voices.end(); ) {
 			voice &v = *it;
-			const double gain = level * v.gain / 20.0 * (v.cat == MUSIC ? duck / 100.0 : 1.0);
+			// the Original pack's voices are louder than unity: capped with the volume in, as the daemon does
+			const double own = m_s11 ? std::min(1.0, level * v.gain / m_unity) : level * std::min(v.gain, m_unity) / double(m_unity);
+			const double gain = own * (v.cat == MUSIC ? duck / 100.0 : 1.0);
 			const int32_t g = int32_t(gain * 65536.0);
-			const uint32_t step = uint32_t((uint64_t(v.rate) << 16) / RATE);
+			const uint32_t step = uint32_t((uint64_t(v.rate) << 16) / m_rate);
 			fill(v, frames);
 			size_t i = 0;
 			for (; i < frames; i++) {
@@ -302,7 +434,7 @@ std::string cgc_fh2_sound::summary() const
 	if (m_current < 0) s += "no pack";
 	else s += m_packs[size_t(m_current)].name + ", " + std::to_string(m_packs[size_t(m_current)].cues.size()) + " cues";
 	s += ", " + std::to_string(m_plays) + " played, " + std::to_string(m_unknown) + " not in the pack, " + std::to_string(m_bad) + " not decoded, ";
-	s += m_wpc89 ? "WPC89, " + std::to_string(m_bus) + " bus bytes, volume " + std::to_string(m_wpc_volume) : "volume " + std::to_string(m_volume);
+	s += m_wpc89 ? "WPC89, " + std::to_string(m_bus) + " bus bytes, volume " + std::to_string(m_wpc_volume) : (m_s11 ? "SYS11AB, " + std::to_string(m_bus) + " bus bytes, volume " : "volume ") + std::to_string(m_volume);
 	s += ", sounding:";
 	for (const auto &v : m_voices) s += " " + std::to_string(v.id) + "(" + NAMES[v.cat] + ")";
 	return s;

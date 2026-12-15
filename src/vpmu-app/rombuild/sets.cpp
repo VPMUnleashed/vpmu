@@ -116,17 +116,28 @@ const CgcGame* wpc_remake_for_download(const std::string& name)
    return nullptr;
 }
 
-// ---------- FunHouse 2.0
+// ---------- Pedretti's 2.0 kits
 
-namespace fh2
-{
-const char* const set = "fh2_11";
-const char* const title = "FunHouse 2.0: Rudy's Nightmare 1.1";
-const char* const card = "sdcard10.zip";
-const char* const game = "pinball-fh2-10.code";
-const char* const update = "pinball-fh2-1010_1.code";
-// The root file system's files the game reads, by its own trace: boot, attract and a game
-const std::vector<std::string> root_files = {
+// The 1990 game's ROM is PinMAME's funh_l9.rom
+const PedrettiKit fun_house = { "FunHouse 2.0", "fh2_11", "FunHouse 2.0: Rudy's Nightmare 1.1",
+   "code 1.1: pinball-fh2-10.code with pinball-fh2-1010_1.code over it", "sdcard10.zip",
+   { "pinball-fh2-10.code", "pinball-fh2-1010_1.code" }, "", { "update/Funhouse_20.pspack", "update/Funhouse_Original.pspack" },
+   "update/fast/fh_e112_f201.hex", 0x2f2c8, 0x40000, 0xc8f90ff8,
+   "The 1990 game's ROM (FunHouse L-9) is in the WPC emulation board's firmware: both games will play.",
+   "The packages hold no WPC emulation board firmware with the 1990 game's ROM in it: the set will play Rudy's Nightmare only.", fh2_roms };
+
+// Its sounds are a folder of WAV files. The 1990 game's ROMs are PinMAME's whir_u26.l3 (twice: its socket takes 32 KB)
+// and whir_u27.l3, one after the other
+const PedrettiKit whirlwind = { "Whirlwind: Total Chaos", "whirltc_070", "Whirlwind: Total Chaos 0.70",
+   "code 0.70: pinball-ww-070.code", "sdcard11.zip", { "pinball-ww-070.code" }, "pinball-ww",
+   { "update/audio/Whirlwind_20/", "update/Whirlwind_Original.pspack" }, "update/_fast/ww_e125_f215_test.hex", 0x5910c, 0x10000, 0xbbda0865,
+   "The 1990 game's ROMs (Whirlwind L-3) are in the System 11B emulation board's firmware: both games will play.",
+   "The package holds no System 11B emulation board firmware with the 1990 game's ROMs in it: the set will play Total Chaos only.", ww_roms };
+
+const PedrettiKit* const pedretti_kits[2] = { &whirlwind, &fun_house };
+
+// The root file system's files the games read, by their own trace: boot, attract and a game
+const std::vector<std::string> pedretti_root_files = {
    "/lib/ld-linux-armhf.so.3",
    "/lib/libatomic.so.1", "/lib/libc.so.6", "/lib/libgcc_s.so.1", "/lib/libm.so.6",
    "/usr/lib/libSDL2-2.0.so.0", "/usr/lib/libSDL2_gfx-1.0.so.0", "/usr/lib/libSDL2_image-2.0.so.0",
@@ -143,16 +154,53 @@ const std::vector<std::string> root_files = {
    "/usr/lib/libvorbis.so.0", "/usr/lib/libvorbisenc.so.2", "/usr/lib/libz.so.1",
    "/opt/os.txt",
 };
-// In the full package: the sound packs (Rudy's Nightmare's, the 1990 game's) and the WPC emulation board's
-// firmware, an Intel HEX text that holds the 1990 game's ROM (PinMAME's funh_l9.rom)
-const std::vector<std::string> packs = { "update/Funhouse_20.pspack", "update/Funhouse_Original.pspack" };
-const char* const firmware = "update/fast/fh_e112_f201.hex";
 
-bool is_download(const std::string& path)
+bool pedretti_sound_in(const std::string& sound, const std::string& member)
 {
-   const std::string name = file_name_of(path);
-   return ends_with_i(name, ".code") || (name.size() == std::string(card).size() && begins_with_i(name, card));
+   return sound.back() == '/' ? member.rfind(sound, 0) == 0 : member == sound;
 }
-} // namespace fh2
+
+// The program and its assets at /opt as the machine's run.sh installs them, the sounds at /mnt, where the machine
+// keeps them (its USB stick), and the firmware at its package path
+std::string PedrettiKit::guest_of(const std::string& member) const
+{
+   if (member.rfind("update/pinball/", 0) == 0)
+      return "/opt/" + member.substr(15);
+   for (const std::string& sound : sounds)
+      if (pedretti_sound_in(sound, member))
+         return "/mnt/" + member.substr(7);
+   return member == firmware ? "/" + member : "";
+}
+
+bool pedretti_is_package(const std::string& name)
+{
+   return ends_with_i(name, ".code");
+}
+
+const PedrettiKit* pedretti_kit_of_package(const std::string& name)
+{
+   for (const PedrettiKit* kit : pedretti_kits)
+      if (begins_with_i(name, kit->package_start))
+         return kit;
+   return nullptr;
+}
+
+const PedrettiKit* pedretti_kit_with(const std::string& name)
+{
+   auto is = [&name](const std::string& published) { return name.size() == published.size() && begins_with_i(name, published); };
+   for (const PedrettiKit* kit : pedretti_kits)
+      if (is(kit->card) || std::any_of(kit->packages.begin(), kit->packages.end(), is))
+         return kit;
+   return nullptr;
+}
+
+// ---------- Tales of the Arabian Nights (Pedretti's remake)
+
+namespace totan
+{
+const char* const set = "totanr_0992";
+const char* const title = "Tales of the Arabian Nights (Pedretti remake, 0.9.92)";
+const char* const version = "0.9.92";
+} // namespace totan
 
 } // namespace rombuild

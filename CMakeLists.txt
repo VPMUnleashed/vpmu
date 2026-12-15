@@ -1,5 +1,5 @@
 # VPMU: this tree builds VPMU only, vpmu64.dll and its VPX plugin (target vpmu_plugin; see README.md).
-# Spike 2 and Chicago Gaming (FunHouse 2.0 included) are on; the rest of PinMAME is not in this tree.
+# Spike 2 and Chicago Gaming (Pedretti Gaming included) are on; the rest of PinMAME is not in this tree.
 cmake_minimum_required(VERSION 3.25)
 option(PINMAME_SPIKE2 "Build the Stern Spike 2 subsystem (src/spike2)" ON)
 option(PINMAME_CGC "Build the Chicago Gaming subsystem (src/cgc)" ON)

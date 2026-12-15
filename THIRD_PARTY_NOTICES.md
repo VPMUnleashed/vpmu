@@ -8,7 +8,7 @@ such a binary on must pass on these notices with it.
 
 | Component | In the build | Source | Licence |
 |---|---|---|---|
-| dynarmic | the ARMv7 (A32) dynamic recompiler that runs the games' CPU: VPMUnleashed's fork of azahar-emu's dynarmic (no Boost; the two fixes in `src/spike2/dynarmic` committed); statically linked into the library (SPIKE 2 and Chicago Gaming share it) | https://github.com/VPMUnleashed/dynarmic at 9b0083fe71 | 0BSD |
+| dynarmic | the dynamic recompiler that runs the games' CPU (ARMv7 and, for Tales of the Arabian Nights, ARMv8: A32 and A64): VPMUnleashed's fork of azahar-emu's dynarmic (no Boost; the two fixes in `src/spike2/dynarmic` committed); statically linked into the library (SPIKE 2 and Chicago Gaming share it) | https://github.com/VPMUnleashed/dynarmic at 9b0083fe71 | 0BSD |
 | {fmt} | formatting library, bundled with dynarmic and linked with it | dynarmic's externals/fmt | MIT |
 | mcl | dynarmic's support library, linked with it | dynarmic's externals/mcl | MIT |
 | robin-map | hash map, header only, compiled into dynarmic | dynarmic's externals/robin-map | MIT |

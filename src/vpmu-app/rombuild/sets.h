@@ -81,23 +81,52 @@ bool cactus_canyon_is_download(const std::string& name);
 const CgcGame* wpc_remake_for_download(const std::string& name);   // nullptr for any other
 extern const std::span<const KnownFile> cgc_roms_pf, cgc_roms_cc115, cgc_roms_cc117, cgc_roms_mm, cgc_roms_afm, cgc_roms_mb;
 
-// FunHouse 2.0 / Rudy's Nightmare, Pedretti's kit for the 1990 machine: its set is put together from three files,
-// the kit's factory SD card image and two game packages
-namespace fh2
+// Pedretti's 2.0 kits for two 1990 machines, FunHouse 2.0 (Rudy's Nightmare) and Whirlwind: Total Chaos: one program
+// on the same Raspberry Pi 4, so their sets are put together alike, from the kit's factory SD card image and the
+// game's packages (.code)
+struct PedrettiKit
+{
+   const char* name;
+   const char* set;
+   const char* title;
+   const char* code;                    // the code version the set is, and its packages
+   const char* card;                    // the kit's files, by their names: the card image,
+   std::vector<std::string> packages;   // and the packages, the full one first
+   const char* package_start;           // how a package of this game starts; "" for any other
+   // In the full package: the sounds, each a pack or a folder ('/' at its end), the kit's own first, and the
+   // emulation board's firmware, an Intel HEX text that holds the 1990 game's ROMs
+   std::vector<std::string> sounds;
+   const char* firmware;
+   // That game's ROM, where the set plays it: where it is in the image the firmware loads, its size and its CRC
+   int classic_at, classic_size;
+   uint32_t classic_crc;
+   const char* classic;                 // what the end says of the 1990 game: the set plays it,
+   const char* no_classic;              // and it does not
+   std::span<const KnownFile> roms;     // the driver's ROMs: the program, the dynamic linker
+
+   // Where a package's file is on the machine, "" when the set has no use for it
+   std::string guest_of(const std::string& member) const;
+};
+extern const PedrettiKit fun_house, whirlwind;
+extern const PedrettiKit* const pedretti_kits[2];
+extern const std::vector<std::string> pedretti_root_files;   // the root file system's files the games read
+bool pedretti_sound_in(const std::string& sound, const std::string& member);   // the pack itself, or in the folder
+bool pedretti_is_package(const std::string& name);
+const PedrettiKit* pedretti_kit_of_package(const std::string& name);   // by its name: any .code is a kit's
+const PedrettiKit* pedretti_kit_with(const std::string& name);         // a file of exactly this name; nullptr for none
+extern const std::span<const KnownFile> fh2_roms, ww_roms;   // src/wpc/cgcfh2.c's and cgcww.c's ROMs
+
+// Tales of the Arabian Nights, Pedretti's remake of the 1996 game (a Raspberry Pi in the machine): its set is the
+// files the game loads, out of the root file system of the machine's SD card image
+namespace totan
 {
 extern const char* const set;
 extern const char* const title;
-extern const char* const card;
-extern const char* const game;
-extern const char* const update;
-extern const std::vector<std::string> root_files;   // the root file system's files the game reads
-extern const std::vector<std::string> packs;        // in the full package: the sound packs
-extern const char* const firmware;                  // the WPC emulation board's firmware (Intel HEX)
-constexpr int classic_at = 0x2f2c8, classic_size = 0x40000;   // the 1990 game's ROM in the firmware's image
-constexpr uint32_t classic_crc = 0xc8f90ff8;
-bool is_download(const std::string& path);           // a package, or the card image under its published name
-} // namespace fh2
-extern const std::span<const KnownFile> fh2_roms;   // src/wpc/cgcfh2.c's ROMs: the program, the dynamic linker
+extern const char* const version;   // the game's version the set plays
+} // namespace totan
+// The set's files by their paths on the machine, as the game's version has them: src/wpc/cgctotan.c's ROMs (the
+// program, its data, the dynamic linker and the libraries) and the two sound data files the driver maps from the set
+extern const std::span<const KnownFile> totan_files;
 
 // What a name ends with / starts with, ASCII letter case ignored
 bool ends_with_i(const std::string& s, const std::string& end);

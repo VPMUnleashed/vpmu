@@ -18,8 +18,8 @@
 // installers take them; else the VPX chosen with --use-vpx (or in the window) is used, else the one VPMU's setup
 // installed for, else the best one found on this computer.
 //
-// --build makes a game's set from the game's software (Add a game, without the window): one file, FunHouse 2.0's
-// files (a --build each), or a folder of them. The sets go in the --out folder, else as the user's setup has them:
+// --build makes a game's set from the game's software (Add a game, without the window): one file, a Pedretti
+// kit's files (a --build each), or a folder of them. The sets go in the --out folder, else as the user's setup has them:
 // each with its table when most tables keep their own ROMs (VPX 10.9's <table>/pinmame/roms), else the shared roms
 // folder; --continue goes on with a folder's build that did not finish. Its log on stdout; exit 0, 1 (a set not built), 2
 // (usage). Ctrl+C stops it.

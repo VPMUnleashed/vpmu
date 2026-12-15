@@ -17,7 +17,9 @@
 #include "cgc_linux.h"
 #include "cgc_memory.h"
 #include "cgc_set.h"
+#include "cgc_totan.h"
 #include "cgc_wpc.h"
+#include "cgc_s11b.h"
 #include "cgc_wpc89.h"
 
 #include <zlib.h>
@@ -51,17 +53,44 @@ struct machine
 	// FunHouse 2.0's WPC emulation board, which plays the 1990 game (FunHouse L-9) while the program
 	// has it switched on
 	cgc_wpc89 classic;
+	cgc_s11b classic11;                // and Whirlwind's, a System 11B one (Whirlwind L-3)
+	enum start_button { START_IDLE, START_HELD, START_PRESS, START_LEFT };
+	start_button classic11_start = START_IDLE; // its START button, which the board keeps (classic11_start)
+	bool classic11_key = false;        // and whether it is down
+	struct
+	{
+		uint8_t held = 0, asked = 0, now = 0;                // the buttons that are down, the presses to come, the one at work
+		enum { IDLE, SET, PRESS, GAP } step = IDLE;
+		bool start = false, hold = false;                    // it presses START, not Advance; for as long as it is held
+		uint64_t since = 0;
+	} classic11_door;                  // its coin door's buttons (classic11_service)
 	uint32_t classic_frames = 0;       // its display refreshes handed to the program
 	int classic_mirror = -1;           // lamp column 7 as the program was last told
 	uint64_t classic_start_ns = 0;     // since when START is held with no game on, + 1 (0: it is not)
 	bool classic_asked_out = false;    // the leave event went
 	bool classic_told = false;         // "no ROM" is on the display
 	uint64_t classic_sounds = 0;
+	cgc_fh2::kit kit = cgc_fh2::kit::FUNHOUSE;
+	bool classic_start = true;         // Whirlwind: START as of the last look, with "no ROM" up
 	bool restart = false;              // the program ran its restart script
 	~machine() { os.devices().set_title(nullptr); }
 };
 
+// Tales of the Arabian Nights' machine: the one 64-bit program, on classes of its own
+struct totan_machine
+{
+	totan_machine() : cpu(memory), os(cpu, memory), board(memory) {}
+	cgc_set set; // first: its mappings outlive the machine that reads them
+	cgc_a64_memory memory;
+	cgc_a64_cpu cpu;
+	cgc_a64_linux os;
+	cgc_totan board;
+	uint64_t flippers = 0; // where the program keeps "flippers enabled", 0 when it is not known
+	int64_t cycles = 0;    // PinMAME's, not run yet: the Pi's clock is faster
+};
+
 std::unique_ptr<machine> g_machine;
+std::unique_ptr<totan_machine> g_totan; // at most one of the two
 std::mutex g_machine_lock; // the machine coming and going (start, stop) against a memory read on another thread
 bool g_log_all = false;
 void (*g_log_sink)(const char *line);
@@ -77,12 +106,26 @@ void copy_text(const std::string &s, char *dst, unsigned size)
 // door. The trough's optos (1-4) are left to the host: open while a ball blocks them
 const int pf_rest[] = { 0, 5, 6, 7, 8, 9, 10, 28, 32, 33, 34, 35, 67 };
 
+constexpr int WW_START = 3; // Whirlwind's START, by roster number
+
 // ---- FunHouse 2.0's classic game
 // The kit's WPC emulation board keeps the Williams ROM inside its firmware, which the kit's package
 // ships as Intel HEX (update/fast/fh_e112_f201.hex, loaded at 0x60000000): 256 KB at 0x2F2C8, byte
 // for byte PinMAME's funh_l9.rom. The board's battery RAM is a file among the program's own
 const char *const CLASSIC_RAM = "/tmp/pinsound/fh_l9.ram";
 constexpr uint32_t CLASSIC_ROM_SIZE = 0x40000, CLASSIC_ROM_CRC = 0xc8f90ff8, CLASSIC_ROM_AT = 0x2f2c8;
+
+// ---- Whirlwind's
+// The same board with a System 11B machine's program in its firmware (update/_fast/ww_e125_f215_test.hex):
+// Whirlwind L-3's two game ROMs, byte for byte PinMAME's whir_u26.l3 and whir_u27.l3, and two of its
+// music board's three, whir_u4.l1 and whir_u19.l1: its program and its tunes. The third is speech
+const char *const CLASSIC11_RAM = "/tmp/pinsound/ww_l3.ram";
+constexpr uint32_t U26_AT = 0x5910c, U26_CRC = 0x066b8fec, U27_AT = 0x6110c, U27_CRC = 0x47fc033d;
+constexpr uint32_t U4_AT = 0x4910c, U4_CRC = 0x29952d84, U19_AT = 0x5110c, U19_CRC = 0xc63f6fe9;
+constexpr int WW_MUX = 12, WW_MUX_SWITCH = 2; // the A/C select relay's solenoid, and the switch on its contacts
+constexpr uint64_t SECOND_NS = 1000000000;
+constexpr size_t WW_SERVICE = 0x00a5;         // L-3: not 0 while its service menus are up (set at 0xe3be)
+enum door_button : uint8_t { DOOR_BACK = 1, DOOR_DOWN = 2, DOOR_UP = 4, DOOR_ENTER = 8 };
 
 // The bytes an Intel HEX text loads, from its first data record's address on
 std::vector<uint8_t> hex_image(const uint8_t *text, size_t size)
@@ -140,10 +183,168 @@ bool classic_rom_in(const std::vector<uint8_t> &image, std::vector<uint8_t> &rom
 	return true;
 }
 
+bool classic11_load(const std::vector<uint8_t> &image, cgc_s11b &board)
+{
+	auto is_rom = [&](size_t at, size_t size, uint32_t crc) { return at + size <= image.size() && uint32_t(crc32(0L, image.data() + at, uInt(size))) == crc; };
+	if (is_rom(U4_AT, cgc_s11cs::ROM_SIZE, U4_CRC) && is_rom(U19_AT, cgc_s11cs::ROM_SIZE, U19_CRC))
+		board.load_music(image.data() + U4_AT, image.data() + U19_AT, nullptr);
+	return is_rom(U26_AT, cgc_s11b::U26_SIZE, U26_CRC) && is_rom(U27_AT, cgc_s11b::U27_SIZE, U27_CRC) &&
+		board.load(image.data() + U26_AT, cgc_s11b::U26_SIZE, image.data() + U27_AT, cgc_s11b::U27_SIZE, WW_MUX, WW_MUX_SWITCH);
+}
+
 void classic_save(machine &m)
 {
+	if (m.classic11.on()) {
+		if (auto f = m.os.vfs().open_write(CLASSIC11_RAM, true)) f->assign(m.classic11.ram(), m.classic11.ram() + cgc_s11b::RAM_SIZE);
+	}
 	if (!m.classic.on()) return;
 	if (auto f = m.os.vfs().open_write(CLASSIC_RAM, true)) f->assign(m.classic.ram(), m.classic.ram() + cgc_wpc89::RAM_SIZE);
+}
+
+// The program is up, which takes it 1.2 seconds from its power, and in its service menus
+bool classic11_menu(const cgc_s11b &board)
+{
+	return board.now_ns() > 2 * SECOND_NS && board.ram()[WW_SERVICE] != 0;
+}
+
+void classic11_power(machine &m, const std::vector<uint8_t> &ram)
+{
+	m.classic11.set_cabinet(0);
+	m.classic11.power_on(ram.data(), ram.size());
+	m.classic_frames = 0;
+	m.classic_mirror = -1;
+	m.classic11_start = machine::START_IDLE;
+	m.classic11_door = {};
+}
+
+// The coin door's four buttons, as FunHouse 2.0's 1990 game has them: back, down, up and enter. This
+// machine's own door has two, Advance and an Up/Down switch that stays as set and that nothing on the
+// display tells of: from the attract mode Advance opens the tests with it up, and the audits with it
+// down; in a menu it steps on with it down; with it up it steps back, or in a test stops the running
+// on and steps by hand. START changes a setting, a lamp or a tune, up or down as the switch is. The
+// menus have no way out but past the last adjustment, where the program starts over: here the machine
+// is switched off and on, its battery RAM kept.
+//   enter  opens the audits and adjustments; in a menu the next value, lamp or tune (START: the one
+//          before)
+//   up     the next line, or the next test
+//   down   opens the tests; the line before, or in a test its next digit, sound or coil, by hand
+//   back   leaves the menu
+void classic11_service(machine &m)
+{
+	constexpr uint64_t SET_NS = 30000000, PRESS_NS = 80000000, GAP_NS = 40000000;
+	cgc_s11b &board = m.classic11;
+	auto &door = m.classic11_door;
+	using steps = decltype(machine::classic11_door); // a case label through `door` is no constant to clang
+	const uint64_t now = board.now_ns(), since = now - door.since;
+	auto to = [&](auto step) { door.step = step; door.since = now; };
+	switch (door.step) {
+	case steps::IDLE: {
+		if (!door.asked || now <= 2 * SECOND_NS) break; // a press before the program is up waits for it
+		const uint8_t button = uint8_t(door.asked & (~door.asked + 1u));
+		door.asked &= uint8_t(~button);
+		const bool menu = classic11_menu(board);
+		if (button == DOOR_BACK && menu) {
+			const std::vector<uint8_t> ram(board.ram(), board.ram() + cgc_s11b::RAM_SIZE);
+			if (board.on_sound) { board.on_sound(0, 0x00); board.on_sound(1, 0x00); } // a test's tune
+			classic11_power(m, ram);
+			break;
+		}
+		if (!menu && button != DOOR_ENTER && button != DOOR_DOWN) break;
+		door.now = button;
+		door.start = menu && button == DOOR_ENTER;
+		door.hold = menu;
+		board.set_cabinet(button == DOOR_DOWN ? 0 : cgc_s11b::UP_DOWN);
+		to(door.SET);
+		break;
+	}
+	case steps::SET:
+		if (since < SET_NS) break;
+		if (door.start) board.set_switch(WW_START, true);
+		else board.set_cabinet(uint8_t((door.now == DOOR_DOWN ? 0 : cgc_s11b::UP_DOWN) | cgc_s11b::ADVANCE));
+		to(door.PRESS);
+		break;
+	case steps::PRESS:
+		if (since < PRESS_NS || (door.hold && (door.held & door.now))) break;
+		if (door.start) board.set_switch(WW_START, false);
+		else board.set_cabinet(door.now == DOOR_DOWN ? 0 : cgc_s11b::UP_DOWN);
+		to(door.GAP);
+		break;
+	case steps::GAP:
+		if (since >= GAP_NS) to(door.IDLE);
+		break;
+	}
+}
+
+// The board keeps START to itself while it is held (its firmware, 0x60039c3c and 0x6003a7cc): let go
+// within 3.84 seconds (4001 of its 960 us ticks), the game gets a press; held longer, it gets none,
+// and the program goes back to the select screen - with credits, on free play or in a game too
+void classic11_start(machine &m)
+{
+	constexpr uint64_t LEAVE_NS = 4001 * 960000ull, PRESS_NS = 50000000;
+	cgc_s11b &board = m.classic11;
+	const uint64_t now = board.now_ns(), since = now - m.classic_start_ns;
+	auto to = [&](machine::start_button s) { m.classic11_start = s; m.classic_start_ns = now; };
+	switch (m.classic11_start) {
+	case machine::START_IDLE:
+		if (!m.classic11_key) break;
+		if (classic11_menu(board)) board.set_cabinet(0); // the setting's value before
+		to(machine::START_HELD);
+		break;
+	case machine::START_HELD:
+		if (!m.classic11_key) { board.set_switch(WW_START, true); to(machine::START_PRESS); }
+		else if (since >= LEAVE_NS) { to(machine::START_LEFT); m.fh2->emu_event(0x30, 0x00, 0x00, 0x00); }
+		break;
+	case machine::START_PRESS:
+		if (since >= PRESS_NS) { board.set_switch(WW_START, false); to(machine::START_IDLE); }
+		break;
+	case machine::START_LEFT:
+		if (!m.classic11_key) to(machine::START_IDLE);
+		break;
+	}
+}
+
+// Whirlwind's board, the same way
+void classic11_tick(machine &m, uint64_t ns)
+{
+	cgc_fh2 &fh2 = *m.fh2;
+	cgc_s11b &board = m.classic11;
+	if (!board.loaded()) { // a set without the board's firmware: the display says so, and START goes back
+		const bool start = fh2.switch_closed(WW_START);
+		if (!m.classic_told) {
+			m.classic_told = true;
+			uint16_t masks[32];
+			cgc_fh2::emu_text("ORIGINAL ROM IS", "NOT IN THIS SET", masks);
+			fh2.emu_display(masks);
+		} else if (start && !m.classic_start && !m.classic_asked_out) {
+			m.classic_asked_out = true;
+			fh2.emu_event(0x30, 0x00, 0x00, 0x00);
+		}
+		m.classic_start = start;
+		return;
+	}
+	if (!board.on()) {
+		std::vector<uint8_t> ram;
+		m.os.read_file(CLASSIC11_RAM, ram);
+		const bool kept = ram.size() == cgc_s11b::RAM_SIZE;
+		if (!kept) {
+			// a new machine writes its factory settings, says FACTORY SETTING and waits to be switched
+			// off and on: done here
+			const auto sound = std::move(board.on_sound);
+			board.on_sound = nullptr;
+			board.power_on();
+			board.run(4 * SECOND_NS);
+			ram.assign(board.ram(), board.ram() + cgc_s11b::RAM_SIZE);
+			board.on_sound = sound;
+		}
+		classic11_power(m, ram);
+		if (g_log_sink) g_log_sink(kept ? "the Original game's board is on, with its battery RAM" : "the Original game's board is on: a new machine, with its factory settings");
+	}
+	board.run(ns);
+	if (board.frames() != m.classic_frames) { m.classic_frames = board.frames(); fh2.emu_display(board.display()); }
+	const int panel = board.lamp_column(0); // 2-8: the backbox's lit panels, which the LCD shows
+	if (panel != m.classic_mirror) { m.classic_mirror = panel; fh2.emu_event(0x2b, 0x00, 0x00, uint8_t(panel)); }
+	classic11_start(m);
+	classic11_service(m);
 }
 
 // After the program ran for ns: the board runs as long while it is switched on, and tells the
@@ -152,9 +353,10 @@ void classic_tick(machine &m, uint64_t ns)
 {
 	cgc_fh2 &fh2 = *m.fh2;
 	if (!fh2.emulation_on()) {
-		if (m.classic.on()) { classic_save(m); m.classic.power_off(); }
+		if (m.classic.on() || m.classic11.on()) { classic_save(m); m.classic.power_off(); m.classic11.power_off(); }
 		return;
 	}
+	if (m.kit == cgc_fh2::kit::WHIRLWIND) { classic11_tick(m, ns); return; }
 	if (!m.classic.loaded()) { // a set from before the classic game: its ROM is not there
 		if (!m.classic_told) {
 			m.classic_told = true;
@@ -188,9 +390,10 @@ void classic_tick(machine &m, uint64_t ns)
 	} else m.classic_start_ns = 0;
 }
 
-// what FunHouse 2.0 was started with, for its restart
+// what the 2.0 kit's program was started with, for its restart
 std::vector<cgc_file> g_fh2_files;
 std::string g_fh2_set;
+cgc_fh2::kit g_fh2_kit;
 
 } // anonymous namespace
 
@@ -206,17 +409,25 @@ void cgc_pinmame_stop(void)
 	const std::lock_guard<std::mutex> lock(g_machine_lock);
 	if (g_machine && g_machine->cc && g_log_all) std::fprintf(stderr, "[cc] %s\n", g_machine->cc->summary().c_str());
 	if (g_machine && g_machine->wpc && g_log_all) std::fprintf(stderr, "[wpc] %s\n", g_machine->wpc->summary().c_str());
+	if (g_totan && g_log_all) std::fprintf(stderr, "[totan] %s\n", g_totan->board.summary().c_str());
 	g_machine.reset();
+	g_totan.reset();
 }
 
 unsigned cgc_pinmame_read_memory(unsigned address, unsigned char *buffer, unsigned size)
 {
 	const std::lock_guard<std::mutex> lock(g_machine_lock);
+	if (g_totan) return buffer && size && g_totan->memory.read_shared(address, buffer, size) ? size : 0;
 	return buffer && size && g_machine && g_machine->memory.read_shared(address, buffer, size) ? size : 0;
 }
 
 int cgc_pinmame_running(char *reason, unsigned reason_size)
 {
+	if (g_totan) {
+		if (g_totan->os.state() == cgc_a64_linux::status::running) return 1;
+		copy_text(g_totan->os.stop_reason(), reason, reason_size);
+		return 0;
+	}
 	if (!g_machine) { copy_text("not started", reason, reason_size); return 0; }
 	if (g_machine->os.state() == cgc_linux::status::running) return 1;
 	copy_text(g_machine->os.stop_reason(), reason, reason_size);
@@ -446,7 +657,8 @@ unsigned pf_pinmame_audio(short *dst, unsigned frames)
 namespace {
 
 // The set's files: the ones PinMAME loaded as ROMs, then the rest mapped from the set itself
-bool add_set_files(machine &m, cgc_linux::config &cfg, const cgc_file *files, unsigned count, const char *set, std::string &error)
+extern "C++" template <typename M, typename C> // a machine and its operating system's configuration
+bool add_set_files(M &m, C &cfg, const cgc_file *files, unsigned count, const char *set, std::string &error)
 {
 	std::set<std::string> loaded;
 	for (unsigned i = 0; i < count; i++)
@@ -752,9 +964,11 @@ unsigned wpc_pinmame_audio(short *dst, unsigned frames)
 
 } // extern "C"
 
-// ---------------------------------------------------------------- FunHouse 2.0
+// ---------------------------------------------------------------- FunHouse 2.0, Whirlwind: Total Chaos
 
 namespace {
+const char *const PI4_TEMPERATURE = "45000\n"; // thousandths of a degree
+
 // the Pi 4 (BCM2711, Cortex-A72) under its 32-bit 5.10 kernel, as /proc/cpuinfo has it
 std::string pi4_cpuinfo(int cpus)
 {
@@ -765,18 +979,18 @@ std::string pi4_cpuinfo(int cpus)
 			"CPU implementer\t: 0x41\nCPU architecture: 7\nCPU variant\t: 0x0\nCPU part\t: 0xd08\nCPU revision\t: 3\n\n";
 	return s + "Hardware\t: BCM2711\nRevision\t: c03111\nSerial\t\t: 100000000000000\nModel\t\t: Raspberry Pi 4 Model B Rev 1.1\n";
 }
-} // anonymous namespace
 
-extern "C" {
-
-int fh2_pinmame_start(const cgc_file *files, unsigned count, const char *set,
-                      const unsigned char *nv, unsigned nv_size, char *error, unsigned error_size)
+// Pedretti's kits run the same program on the same boards: one start for both
+int kit_start(cgc_fh2::kit kit, const cgc_file *files, unsigned count, const char *set,
+              const unsigned char *nv, unsigned nv_size, char *error, unsigned error_size)
 {
+	const bool whirlwind = kit == cgc_fh2::kit::WHIRLWIND;
 	{
 		const std::lock_guard<std::mutex> lock(g_machine_lock);
 		g_machine.reset();
 	}
 	g_log_all = std::getenv("CGC_LOG") != nullptr;
+	g_fh2_kit = kit;
 	{ // kept for the program's restart (it leaves the classic game that way)
 		const std::vector<cgc_file> kept(files, files + (files ? count : 0));
 		const std::string kept_set = set ? set : "";
@@ -786,6 +1000,7 @@ int fh2_pinmame_start(const cgc_file *files, unsigned count, const char *set,
 		set = g_fh2_set.c_str();
 	}
 	auto m = std::make_unique<machine>(true); // ARMv8-A AArch32
+	m->kit = kit;
 	if (!m->memory.ok()) { copy_text("the host would not reserve the guest's 4 GB address space", error, error_size); return 0; }
 
 	cgc_linux::config cfg;
@@ -793,8 +1008,13 @@ int fh2_pinmame_start(const cgc_file *files, unsigned count, const char *set,
 	if (!add_set_files(*m, cfg, files, count, set, reason)) { copy_text(reason, error, error_size); return 0; }
 	// the classic game: the Williams ROM out of the emulation board's firmware, as the kit ships it
 	for (const auto &f : cfg.files) {
-		if (f.path.rfind("/update/fast/", 0) != 0 || f.path.size() < 5 || f.path.compare(f.path.size() - 4, 4, ".hex") != 0) continue;
+		if (f.path.rfind(whirlwind ? "/update/_fast/" : "/update/fast/", 0) != 0 || f.path.size() < 5 || f.path.compare(f.path.size() - 4, 4, ".hex") != 0) continue;
 		const uint8_t *data = f.resolve ? f.resolve(f.data) : f.data;
+		if (whirlwind) {
+			if (!data || !classic11_load(hex_image(data, f.size), m->classic11)) continue; // the FAST board's own firmware is there too
+			if (g_log_sink) g_log_sink(("the Original game: Whirlwind L-3, from " + f.path).c_str());
+			break;
+		}
 		std::vector<uint8_t> rom;
 		if (data && classic_rom_in(hex_image(data, f.size), rom) && m->classic.load(rom.data(), rom.size())) {
 			if (g_log_sink) g_log_sink(("the classic game: FunHouse L-9, from " + f.path).c_str());
@@ -802,7 +1022,8 @@ int fh2_pinmame_start(const cgc_file *files, unsigned count, const char *set,
 		}
 		if (g_log_sink) g_log_sink(("no FunHouse L-9 ROM in " + f.path).c_str());
 	}
-	if (!m->classic.loaded() && g_log_sink) g_log_sink("the set has no classic game (update/fast/*.hex): Original on the select screen will say so");
+	if (!(whirlwind ? m->classic11.loaded() : m->classic.loaded()) && g_log_sink)
+		g_log_sink(whirlwind ? "the set has no Original game (update/_fast/ww_*.hex): the select screen's Original will say so" : "the set has no classic game (update/fast/*.hex): Original on the select screen will say so");
 	// run.sh: rsync pinball/* to /opt, then cd /opt/ && ./pinterface. No display server: SDL's dummy
 	// video driver, and no SDL audio (the sound is PinSound's)
 	cfg.executable = "/opt/pinterface";
@@ -843,31 +1064,35 @@ int fh2_pinmame_start(const cgc_file *files, unsigned count, const char *set,
 	m->hle_library = m->hle.build("libcgc_fh2.so");
 	cfg.files.push_back({ "/usr/lib/libcgc_fh2.so", m->hle_library.data(), m->hle_library.size() });
 	cfg.environment.push_back("LD_PRELOAD=/usr/lib/libcgc_fh2.so");
+	// Whirlwind's reads the processor's temperature on every pass
+	if (whirlwind) cfg.files.push_back({ "/sys/class/thermal/thermal_zone0/temp", reinterpret_cast<const uint8_t *>(PI4_TEMPERATURE), std::strlen(PI4_TEMPERATURE) });
 	cfg.hle = [raw](uint32_t comment) { return raw->hle.dispatch(comment, raw->cpu, raw->memory); };
 	cfg.census = std::getenv("CGC_CENSUS") != nullptr;
-	cfg.log = [](const std::string &line) {
+	cfg.log = [whirlwind](const std::string &line) {
 		const bool stop = line.rfind("stop:", 0) == 0;
-		if (g_log_all || stop) std::fprintf(stderr, "[fh2] %s\n", line.c_str());
+		if (g_log_all || stop) std::fprintf(stderr, "[%s] %s\n", whirlwind ? "ww" : "fh2", line.c_str());
 		const bool start = line.rfind("start:", 0) == 0;
 		if (g_log_sink && (g_log_all || stop || start)) g_log_sink(line.c_str());
 	};
 
-	// the FAST board answers ID: with one of the serials the program allowlists: the first it carries
+	// the FAST board answers ID: with one of the serials the program allowlists: the first it carries.
+	// Whirlwind's carries none, and takes any
 	std::string identity;
 	for (const auto &f : cfg.files)
 		if (f.path == cfg.executable) {
 			const uint8_t *data = f.resolve ? f.resolve(f.data) : f.data;
 			if (data) identity = cgc_fh2::identity_in(data, f.size);
 		}
+	if (whirlwind) identity = cgc_fh2::plain_identity();
 	if (identity.empty()) { copy_text("no FAST board identity in " + cfg.executable, error, error_size); return 0; }
-	m->fh2 = std::make_unique<cgc_fh2>(m->memory);
+	m->fh2 = std::make_unique<cgc_fh2>(m->memory, kit);
 	m->fh2->set_identity(identity);
 	m->fh2->set_log(cfg.log);
 	m->video->log = cfg.log;
 	// the sound packs, on the USB stick at /mnt as on the machine: the kit's own and the classic
 	// game's. The cues the game names reach the board, and so do the bytes the classic ROM writes
 	// to its sound board (the board plays them once the game has made it a WPC89 one)
-	m->sound = std::make_unique<cgc_fh2_sound>();
+	m->sound = whirlwind ? std::make_unique<cgc_fh2_sound>(WW_AUDIO_RATE, 10) : std::make_unique<cgc_fh2_sound>(FH2_AUDIO_RATE);
 	m->sound->log = cfg.log;
 	for (const auto &f : cfg.files) {
 		if (f.path.rfind("/mnt/", 0) != 0 || f.path.size() < 12 || f.path.compare(f.path.size() - 7, 7, ".pspack") != 0) continue;
@@ -876,12 +1101,25 @@ int fh2_pinmame_start(const cgc_file *files, unsigned count, const char *set,
 		if (data && m->sound->open_pack(data, f.size, why)) continue;
 		if (g_log_sink) g_log_sink(("sound pack " + f.path + ": " + why).c_str());
 	}
+	if (whirlwind) { // Total Chaos's sounds, a folder of WAVs beside the Original game's pack
+		const std::string folder = "/mnt/audio/Whirlwind_20";
+		std::vector<cgc_fh2_sound::folder_file> wavs;
+		for (const auto &f : cfg.files)
+			if (f.path.rfind(folder + "/", 0) == 0) wavs.push_back({ f.path.substr(folder.size()), f.data, f.size, f.resolve });
+		std::string why;
+		if (!m->sound->open_folder("Whirlwind_20", wavs, why) && g_log_sink) g_log_sink(("no sound: " + folder + ": " + why).c_str());
+	}
 	cgc_fh2_sound *sound = m->sound.get();
 	m->fh2->on_sound = [sound](const std::string &line) { sound->command(line); };
 	m->classic.on_sound = [raw, sound](uint8_t command) {
 		if (g_log_all && raw->classic_sounds < 400) std::fprintf(stderr, "[fh2] classic sound %02x\n", command);
 		raw->classic_sounds++;
 		sound->wpc(command);
+	};
+	m->classic11.on_sound = [raw, sound](int bus, uint8_t command) {
+		if (g_log_all && raw->classic_sounds < 400) std::fprintf(stderr, "[ww] original sound %d %02x\n", bus, command);
+		raw->classic_sounds++;
+		sound->s11(bus, command);
 	};
 	m->os.devices().set_title(m->fh2.get());
 
@@ -900,10 +1138,30 @@ int fh2_pinmame_start(const cgc_file *files, unsigned count, const char *set,
 	// its parent. A new machine has the game's own defaults, the kit's: the game-select screen
 	// (adjustment 45, ENABLE 1.0, on) and Original picked on it
 	cgc_vfs &vfs = g_machine->os.vfs();
-	if (nv && nv_size && !vfs.load(nv, nv_size) && g_log_sink) g_log_sink("the NVRAM is not FunHouse 2.0's: a new machine");
+	if (nv && nv_size && !vfs.load(nv, nv_size) && g_log_sink) g_log_sink("the NVRAM is not this game's: a new machine");
 	vfs.make_directory("/tmp/pinsound");
 	vfs.make_directory("/tmp/pinsound/eeprom");
 	return 1;
+}
+} // anonymous namespace
+
+extern "C" {
+
+int fh2_pinmame_start(const cgc_file *files, unsigned count, const char *set,
+                      const unsigned char *nv, unsigned nv_size, char *error, unsigned error_size)
+{
+	return kit_start(cgc_fh2::kit::FUNHOUSE, files, count, set, nv, nv_size, error, error_size);
+}
+
+int ww_pinmame_start(const cgc_file *files, unsigned count, const char *set,
+                     const unsigned char *nv, unsigned nv_size, char *error, unsigned error_size)
+{
+	return kit_start(cgc_fh2::kit::WHIRLWIND, files, count, set, nv, nv_size, error, error_size);
+}
+
+int ww_pinmame_aux(void)
+{
+	return g_machine && g_machine->fh2 ? g_machine->fh2->aux() : 0;
 }
 
 int fh2_pinmame_run(int cycles)
@@ -923,12 +1181,52 @@ int fh2_pinmame_run(int cycles)
 		const std::string set = g_fh2_set;
 		char error[256] = "";
 		if (g_log_sink) g_log_sink("the program restarts");
-		if (fh2_pinmame_start(files.empty() ? nullptr : files.data(), unsigned(files.size()), set.c_str(), nv.data(), unsigned(nv.size()), error, sizeof(error))) {
+		if (kit_start(g_fh2_kit, files.empty() ? nullptr : files.data(), unsigned(files.size()), set.c_str(), nv.data(), unsigned(nv.size()), error, sizeof(error))) {
 			for (int r = 1; r <= FH2_SWITCHES; r++)
 				if (closed[size_t(r)]) g_machine->fh2->set_switch(r, true, 0);
 		} else if (g_log_sink) g_log_sink(error);
 	}
 	return cycles;
+}
+
+int ww_pinmame_classic(void)
+{
+	return g_machine && g_machine->classic11.on() ? 1 : 0;
+}
+
+void ww_pinmame_classic_switch(int no, int closed)
+{
+	if (!g_machine) return;
+	if (no == WW_START) g_machine->classic11_key = closed != 0; // the board passes it on (classic11_start)
+	else g_machine->classic11.set_switch(no, closed != 0);
+}
+
+void ww_pinmame_classic_door(int buttons)
+{
+	if (!g_machine) return;
+	auto &door = g_machine->classic11_door;
+	door.asked |= uint8_t(buttons & ~door.held);
+	door.held = uint8_t(buttons);
+}
+
+int ww_pinmame_classic_solenoid(int no)
+{
+	return g_machine && g_machine->classic11.on() && g_machine->classic11.solenoid(no) ? 1 : 0;
+}
+
+int ww_pinmame_classic_lamps(int column)
+{
+	return g_machine && g_machine->classic11.on() ? g_machine->classic11.lamp_column(column) : 0;
+}
+
+// The program's state, an int in its game_states object (pinterface 0.70: 0x3079c4 in a program loaded
+// at 0x400000). 1 is the service menu
+int ww_pinmame_in_menu(void)
+{
+	constexpr unsigned AT = 0x7079c4, SERVICE = 1;
+	unsigned char b[4];
+	if (cgc_pinmame_read_memory(AT, b, sizeof(b)) != sizeof(b)) return 0;
+	return (unsigned(b[0]) | unsigned(b[1]) << 8 | unsigned(b[2]) << 16 | unsigned(b[3]) << 24) == SERVICE ? 1 : 0;
 }
 
 int fh2_pinmame_classic(void)
@@ -992,6 +1290,11 @@ int fh2_pinmame_driver(int n)
 	return g_machine->fh2->driver_on(n, g_machine->os.now_ns()) || pulsed ? 1 : 0;
 }
 
+int fh2_pinmame_driver_held(int n)
+{
+	return g_machine && g_machine->fh2 && g_machine->fh2->driver_held(n) ? 1 : 0;
+}
+
 int fh2_pinmame_lamp(int n)
 {
 	return g_machine && g_machine->fh2 && g_machine->fh2->lamp_on(n) ? 1 : 0;
@@ -1026,6 +1329,158 @@ unsigned fh2_pinmame_display(int display, unsigned char *rgba, unsigned *width, 
 			rgba[4 * i] = uint8_t(p >> 16); rgba[4 * i + 1] = uint8_t(p >> 8); rgba[4 * i + 2] = uint8_t(p); rgba[4 * i + 3] = 255;
 		}
 	return unsigned(frames);
+}
+
+// ---------------------------------------------------------------- Tales of the Arabian Nights
+
+namespace {
+
+const char *const TOTAN_PROGRAM = "/home/pi/pp/pp";
+// What the program keeps from one start to the next. Its logs, which it also writes, stay out
+const char *const TOTAN_KEPT[] = { "/home/pi/pp/BIOS.bin", "/home/pi/pp/fram.bin" };
+
+// A variable of the program by name, from its own symbol table; 0 when it has none of that name
+uint64_t program_symbol(const uint8_t *elf, size_t size, const char *name)
+{
+	auto get = [&](uint64_t at, int bytes) {
+		uint64_t v = 0;
+		if (at > size || size - at < uint64_t(bytes)) return v;
+		for (int i = 0; i < bytes; i++) v |= uint64_t(elf[at + uint64_t(i)]) << (8 * i);
+		return v;
+	};
+	if (!elf || size < 64 || std::memcmp(elf, "\177ELF\2\1", 6) != 0) return 0;
+	const uint64_t sections = get(0x28, 8), entry = get(0x3a, 2), count = get(0x3c, 2), length = std::strlen(name) + 1;
+	for (uint64_t i = 0; i < count; i++) {
+		const uint64_t sh = sections + i * entry;
+		if (get(sh + 4, 4) != 2) continue; // SHT_SYMTAB
+		const uint64_t at = get(sh + 0x18, 8), bytes = get(sh + 0x20, 8), names = get(sections + get(sh + 0x28, 4) * entry + 0x18, 8);
+		for (uint64_t k = 0; k + 24 <= bytes && at + k + 24 <= size; k += 24) {
+			const uint64_t n = names + get(at + k, 4);
+			if (n < size && size - n >= length && !std::memcmp(elf + n, name, length)) return get(at + k + 8, 8);
+		}
+	}
+	return 0;
+}
+
+} // anonymous namespace
+
+int totan_pinmame_start(const cgc_file *files, unsigned count, const char *set,
+                        const unsigned char *nv, unsigned nv_size, char *error, unsigned error_size)
+{
+	cgc_pinmame_stop();
+	g_log_all = std::getenv("CGC_LOG") != nullptr;
+	auto m = std::make_unique<totan_machine>();
+	if (!m->memory.ok()) { copy_text("the host would not reserve the guest's address space", error, error_size); return 0; }
+	auto log = [](const std::string &line) {
+		const bool stop = line.rfind("stop:", 0) == 0;
+		if (g_log_all || stop) std::fprintf(stderr, "[totan] %s\n", line.c_str());
+		const bool start = line.rfind("start:", 0) == 0;
+		if (g_log_sink && (g_log_all || stop || start)) g_log_sink(line.c_str());
+	};
+	m->board.set_log(log);
+	m->board.start();
+	cgc_a64_linux::config cfg;
+	m->board.configure(cfg);
+	cfg.log = log;
+	std::string reason;
+	if (!add_set_files(*m, cfg, files, count, set, reason)) { copy_text(reason, error, error_size); return 0; }
+	for (const auto &f : cfg.files)
+		if (f.path == TOTAN_PROGRAM) {
+			// sys_flippers_on() and _off(): a byte of the Williams system's own variables
+			const uint64_t sys = program_symbol(f.resolve ? f.resolve(f.data) : f.data, f.size, "sys");
+			if (sys) m->flippers = cgc_a64_memory::PROGRAM_BASE + sys + 0x6a;
+		}
+	{
+		const std::lock_guard<std::mutex> lock(g_machine_lock);
+		g_totan = std::move(m);
+	}
+	if (!g_totan->os.start(cfg, reason)) {
+		if (g_log_sink) g_log_sink(("the game program does not start: " + reason).c_str());
+		copy_text(reason, error, error_size);
+		const std::lock_guard<std::mutex> lock(g_machine_lock);
+		g_totan.reset();
+		return 0;
+	}
+	if (nv && nv_size && !g_totan->os.vfs().load(nv, nv_size) && g_log_sink) g_log_sink("the NVRAM is not this game's: a new machine");
+	return 1;
+}
+
+int totan_pinmame_run(int cycles)
+{
+	if (!g_totan || g_totan->os.state() != cgc_a64_linux::status::running) return cycles;
+	// the Pi 4's 1.5 GHz (cgc_a64_linux::config::clock_hz): three cycles to two of PinMAME's
+	g_totan->cycles += int64_t(cycles) * 3;
+	const int64_t run = g_totan->cycles / 2;
+	g_totan->cycles -= run * 2;
+	g_totan->os.run(run);
+	return cycles;
+}
+
+unsigned totan_pinmame_nvram(unsigned char *dst, unsigned capacity)
+{
+	if (!g_totan) return 0;
+	cgc_vfs kept;
+	kept.add_directory("/home/pi/pp");
+	for (const char *path : TOTAN_KEPT) {
+		cgc_vfs::source file;
+		if (!g_totan->os.vfs().open(path, file) || !file.written) continue;
+		if (const auto copy = kept.open_write(path, true)) *copy = *file.written;
+	}
+	if (kept.written_empty()) return 0;
+	const std::vector<uint8_t> block = kept.save();
+	if (dst && block.size() <= capacity) std::memcpy(dst, block.data(), block.size());
+	return unsigned(block.size());
+}
+
+void totan_pinmame_set_switch(int id, int closed)
+{
+	if (g_totan) g_totan->board.set_switch(id, closed != 0);
+}
+
+int totan_pinmame_switch_closed(int id)
+{
+	return g_totan && g_totan->board.switch_closed(id) ? 1 : 0;
+}
+
+unsigned totan_pinmame_driver(int n)
+{
+	if (!g_totan || g_totan->os.now_ns() > g_totan->board.last_packet_ns() + 100000000) return 0;
+	return g_totan->board.driver_history(n);
+}
+
+unsigned totan_pinmame_led(int n)
+{
+	return g_totan ? g_totan->board.led(n) : 0;
+}
+
+int totan_pinmame_shaker(void)
+{
+	return g_totan ? g_totan->board.shaker() : 0;
+}
+
+int totan_pinmame_flippers(void)
+{
+	uint8_t on = 0;
+	return g_totan && g_totan->flippers && g_totan->memory.read(g_totan->flippers, &on, 1) && on ? 1 : 0;
+}
+
+unsigned totan_pinmame_display(unsigned char *rgba)
+{
+	if (!g_totan) return 0;
+	cgc_a64_drm &panel = g_totan->board.display();
+	const unsigned shown = unsigned(panel.shown());
+	if (!rgba || !shown) return shown;
+	static std::vector<uint8_t> picture;
+	uint32_t w = 0, h = 0;
+	// the program's picture is nine lines taller than the panel it shows it on
+	if (!panel.frame(picture, w, h) || w != TOTAN_LCD_W || h < TOTAN_LCD_H) return 0;
+	std::memcpy(rgba, picture.data(), size_t(TOTAN_LCD_W) * TOTAN_LCD_H * 4);
+	return shown;
+}
+
+unsigned totan_pinmame_audio(short *dst, unsigned frames)
+{
+	return g_totan ? unsigned(g_totan->board.sound().take(dst, frames)) : 0;
 }
 
 } // extern "C"

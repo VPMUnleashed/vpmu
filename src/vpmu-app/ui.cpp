@@ -730,13 +730,14 @@ namespace
 const char* const software_text =
    "Makes the PinMAME ROM set from the game's software for your machine, which you obtain yourself. Stern: the SD-card image "
    "(Spike 1: .iso.zip, .iso; Spike 2: .sdcard.raw.zip), a card dump (.bin, .img, .7z) or update package (.spk). FunHouse 2.0's set "
-   "takes three files, sdcard10.zip, pinball-fh2-10.code and pinball-fh2-1010_1.code: choose one, and the others are found beside it. "
+   "takes three files, sdcard10.zip, pinball-fh2-10.code and pinball-fh2-1010_1.code, and Whirlwind: Total Chaos's two, sdcard11.zip and "
+   "pinball-ww-070.code: choose one, and the others are found beside it. "
    "Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's "
    "software, the card image in it, or a dump of the machine's eMMC. Nothing in them is changed. Choose the software, or drop it on "
    "this window. Or a folder: a set is made from each game's software in it and its subfolders, one at a time; a set already in the "
    "roms folder is kept, and a stopped build goes on where it left off.";
 
-// The software named in the box: one file or folder, or files separated by ';' (FunHouse 2.0's set takes three)
+// The software named in the box: one file or folder, or files separated by ';' (a Pedretti kit's set takes two or three)
 std::vector<fs::path> software_of(const std::string& box)
 {
    auto unquote = [](const std::string& s) {
@@ -821,7 +822,7 @@ void App::draw_add_game()
    ImGui::SameLine();
    const float picks = ImGui::CalcTextSize("Files...Folder...").x + ImGui::GetStyle().FramePadding.x * 4 + ImGui::GetStyle().ItemSpacing.x * 2;
    ImGui::SetNextItemWidth(-picks);
-   ImGui::InputTextWithHint("##software", "a file, FunHouse 2.0's files (separated by ;), or a folder", m_software, sizeof(m_software));
+   ImGui::InputTextWithHint("##software", "a file, a kit's files (separated by ;), or a folder", m_software, sizeof(m_software));
    ImGui::SameLine();
    if (ImGui::Button("Files...") && m_picker)
       m_picker(false, [box = m_picked](std::vector<std::string> paths) {
@@ -926,7 +927,8 @@ void App::build_clicked()
    if (!folder && !files)
    {
       message("Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .7z) or .spk, one of "
-              "FunHouse 2.0's files, or a Chicago Gaming game's software or card image; or a folder that holds the software.", true);
+              "FunHouse 2.0's or Whirlwind: Total Chaos's files, or a Chicago Gaming game's software or card image; or a folder that holds "
+              "the software.", true);
       return;
    }
    // a folder's build that did not finish: go on with it, or start over
@@ -1542,7 +1544,7 @@ void App::draw_update_popup()
 void App::draw_about()
 {
    ImGui::Text("VPMU %s", VPMU_VERSION);
-   ImGui::TextWrapped("VPMUnleashed's PinMAME for the systems it adds (Stern SPIKE 2, Chicago Gaming, Pedretti's FunHouse 2.0), "
+   ImGui::TextWrapped("VPMUnleashed's PinMAME for the systems it adds (Stern SPIKE 2, Chicago Gaming, Pedretti Gaming), "
                       "a plugin for Visual Pinball X beside VPX's own PinMAME.");
    ImGui::Spacing();
    ImGui::BeginDisabled(m_update.busy());

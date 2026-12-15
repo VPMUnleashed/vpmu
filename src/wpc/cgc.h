@@ -8,8 +8,8 @@
    show nothing */
 
 extern int cgccpu_ICount;
-/* the running title's: runs the game program for `cycles` (cgcpf.c, cgccc.c, cgcfh2.c set it at
-   machine init) */
+/* the running title's: runs the game program for `cycles` (cgcpf.c, cgccc.c, cgcfh2.c, cgcww.c, cgctotan.c
+   set it at machine init) */
 extern int (*cgc_title_run)(int cycles);
 
 void cgccpu_init(void);

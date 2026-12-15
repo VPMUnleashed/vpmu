@@ -1,8 +1,9 @@
 <#
 .SYNOPSIS
   Builds a PinMAME ROM set from the game's software for your machine: Stern Spike 1, Stern Spike 2,
-  FunHouse 2.0 (Pedretti), or Chicago Gaming's Pulp Fiction, Cactus Canyon, Medieval Madness,
-  Attack From Mars or Monster Bash. You obtain the software yourself; nothing in it is changed.
+  FunHouse 2.0, Whirlwind: Total Chaos or Tales of the Arabian Nights (Pedretti), or Chicago
+  Gaming's Pulp Fiction, Cactus Canyon, Medieval Madness, Attack From Mars or Monster Bash. You
+  obtain the software yourself; nothing in it is changed.
 
 .DESCRIPTION
   Each Spike 1 code version comes as an SD-card image, <title>-<version>.iso.zip, or for some
@@ -45,6 +46,13 @@
   program and the dynamic linker are checked against the set's CRCs, and the firmware for that
   ROM. The card image and the packages are read as they are: no temporary copy.
 
+  Whirlwind: Total Chaos (Pedretti's second kit; set whirltc_070) is built the same way from two
+  files: the kit's factory SD card image, sdcard11.zip, and the 0.70 game package,
+  pinball-ww-070.code. Name one of them and the other is looked for beside it under that name. From
+  the card come the same libraries; from the package update/pinball/* at /opt, the kit's sounds, a
+  folder of WAV files, at /mnt/audio, the 1990 game's sound pack at /mnt, and the emulation board's
+  firmware. The set plays Total Chaos; the 1990 game is PinMAME's whirl_l3.
+
   Pulp Fiction (Chicago Gaming; set pulpf_102) is built from the game's software for the machine,
   code 1.02: an SD card image (often in a .7z) that holds the machine's eMMC image as a file,
   emmc.img, with the game's root file system (ext4) in it. The set is the program, its PRU
@@ -81,15 +89,23 @@
   files and the Williams ROM as ROMs, and every file in the game folder (art, sounds, logos) and in
   /home/data, but the start-up scripts and notes.
 
-  Which machine a file is for, its name says first: FunHouse 2.0's by their names, a Spike 2 card
-  is a .sdcard.raw.zip (or the .sdcard.raw inside it), a Chicago Gaming game by the game's name, on
-  the file or on the card image inside a .7z; anything else is taken for Spike 1's. A Spike 2 card
-  under another name is known by its game folder, and an image that holds no Spike 1 game (an eMMC
-  dump, or Chicago Gaming's software under another name) is looked through for Pulp Fiction's,
-  then Cactus Canyon's (1.15's, then 1.1.7's), then the WPC remakes'.
+  Tales of the Arabian Nights (Pedretti's remake of the 1996 game; set totanr_0992, the game's
+  version 0.9.92) is built from the machine's SD card image (a Raspberry Pi's), or the zip it comes
+  in. The set is the files the game loads, each under root/ at its path on the machine, from the
+  card's root file system (ext4): the program and its data in /home/pi/pp, the dynamic linker and
+  the libraries, their links followed. Nothing else of the card is read. Every file is checked
+  against the set's sizes and CRCs. The image is read where it lies: no temporary copy.
+
+  Which machine a file is for, its name says first: FunHouse 2.0's and Whirlwind: Total Chaos's by
+  their names, a Spike 2 card is a .sdcard.raw.zip (or the .sdcard.raw inside it), a Chicago
+  Gaming game by the game's name, on the file or on the card image inside a .7z; anything else is
+  taken for Spike 1's. A Spike 2 card under another name is known by its game folder, and an image
+  that holds no Spike 1 game (an eMMC dump, Chicago Gaming's software under another name, or Tales
+  of the Arabian Nights' card) is looked through for Pulp Fiction's, then Cactus Canyon's (1.15's,
+  then 1.1.7's), then the WPC remakes', then Tales of the Arabian Nights'.
 
   Without -Image it opens a window. Start it with "Build ROM set.cmd", or drop the game's software
-  (the .iso.zip, card dump, .spk, .sdcard.raw.zip, .7z or card image - or FunHouse 2.0's files)
+  (the .iso.zip, card dump, .spk, .sdcard.raw.zip, .7z or card image - or a Pedretti kit's files)
   onto that file or onto the window. The window can pause a build (Pause, Resume) and stop it.
 
   Given a folder instead, it builds a set from each game's software in the folder and its
@@ -97,19 +113,22 @@
   and .raw files that are whole card or eMMC images (they start with a partition table, which a
   partition image or a game's own image.bin does not); each .7z whose largest file is such an
   image, and each .zip whose largest file is a .img, .iso or .raw card image (Cactus Canyon
-  1.1.7's software; not a set's zip); and FunHouse 2.0's files, once for a folder. A set already
-  in the output folder is kept, so the same game found twice is built once and a stopped run can be started again; a code
-  version PinMAME has no set for yet is passed over. The end lists what each file gave. Until it
-  ends, it keeps a record of the files it has finished (in %LOCALAPPDATA%\PinMAME ROM set
+  1.1.7's software, Tales of the Arabian Nights' card; not a set's zip); and FunHouse 2.0's and
+  Whirlwind: Total Chaos's files, each game's once for a folder. A set already in the output folder
+  is kept, so the same game found twice is built once and a stopped run can be started again; a
+  code version PinMAME has no set for yet is passed over. The end lists what each file gave. Until
+  it ends, it keeps a record of the files it has finished (in %LOCALAPPDATA%\PinMAME ROM set
   builder\runs), so that a stopped build can go on where it left off: -Continue, or Yes when the
   window asks.
 
 .PARAMETER Image
   Stern's .iso.zip, the .iso inside it, a raw dump of a card (.bin or .img, as Spider-Man's, or a
   .7z holding one, as Avengers The Pin's), or Stern's .spk. For Spike 2, Stern's .sdcard.raw.zip
-  or the .sdcard.raw inside it. For FunHouse 2.0, any of its three files, or all of them
-  separated by ';'. For Pulp Fiction, Cactus Canyon and the WPC remakes, the game's software for
-  the machine (a .7z, which needs 7-Zip), the card image in it, or a dump of the machine's eMMC.
+  or the .sdcard.raw inside it. For FunHouse 2.0, any of its three files, or all of them separated
+  by ';'; for Whirlwind: Total Chaos, either of its two. For Tales of the Arabian Nights, the
+  machine's SD card image, or the zip it comes in. For Pulp Fiction, Cactus Canyon and the WPC
+  remakes, the game's software for the machine (a .7z, which needs 7-Zip), the card image in it,
+  or a dump of the machine's eMMC.
   Or a folder: the sets of all the game's software in it and its subfolders (see above).
 
 .PARAMETER OutDir
@@ -1058,15 +1077,30 @@ namespace PinmameRomSet
 		};
 	}
 
-	// FunHouse 2.0 / Rudy's Nightmare, Pedretti's kit for the 1990 machine: its set is put together
-	// from three files, the kit's factory SD card image and two game packages
-	public static class FunHouse2
+	// Pedretti's 2.0 kits for two 1990 machines, FunHouse 2.0 (Rudy's Nightmare) and Whirlwind: Total
+	// Chaos: one program on the same Raspberry Pi 4, so their sets are put together alike, from the
+	// kit's factory SD card image and the game's packages (.code)
+	public class PedrettiKit
 	{
-		public const string Set = "fh2_11", Title = "FunHouse 2.0: Rudy's Nightmare 1.1";
-		// The three files, by their names
-		public const string Card = "sdcard10.zip";
-		public const string Game = "pinball-fh2-10.code", Update = "pinball-fh2-1010_1.code";
-		// The root file system's files the game reads, by its own trace: boot, attract and a game
+		public string Name, Set, Title, Code; // Code: the code version the set is, and its packages
+		// The kit's files, by their names: the card image, and the packages, the full one first
+		public string Card;
+		public string[] Packages;
+		public string PackageStart;           // how a package of this game starts; null: any other
+		// In the full package: the sounds, each a pack or a folder ('/' at its end), the kit's own
+		// first, and the emulation board's firmware, an Intel HEX text that holds the 1990 game's ROMs
+		public string[] Sounds;
+		public string Firmware;
+		// That game's ROM, where the set plays it: where it is in the image the firmware loads, its
+		// size and its CRC
+		public int ClassicAt, ClassicSize;
+		public uint ClassicCrc;
+		// What the end says of the 1990 game: when the set plays it, and when it does not
+		public string Classic, NoClassic;
+		// The driver's ROMs: the program and the dynamic linker
+		public KnownFile[] Roms;
+
+		// The root file system's files the games read, by their own trace: boot, attract and a game
 		public static readonly string[] RootFiles = {
 			"/lib/ld-linux-armhf.so.3",
 			"/lib/libatomic.so.1", "/lib/libc.so.6", "/lib/libgcc_s.so.1", "/lib/libm.so.6",
@@ -1084,22 +1118,97 @@ namespace PinmameRomSet
 			"/usr/lib/libvorbis.so.0", "/usr/lib/libvorbisenc.so.2", "/usr/lib/libz.so.1",
 			"/opt/os.txt",
 		};
-		// In the full package: the sound packs (Rudy's Nightmare's, the 1990 game's) and the WPC
-		// emulation board's firmware, an Intel HEX text that holds the 1990 game's ROM - where in
-		// the image it loads, its size and its CRC (PinMAME's funh_l9.rom)
-		public static readonly string[] Packs = { "update/Funhouse_20.pspack", "update/Funhouse_Original.pspack" };
-		public const string Firmware = "update/fast/fh_e112_f201.hex";
-		public const int ClassicAt = 0x2f2c8, ClassicSize = 0x40000;
-		public const uint ClassicCrc = 0xc8f90ff8;
-		// src/wpc/cgcfh2.c's ROMs: the program and the dynamic linker
-		public static readonly KnownFile[] Roms = { new KnownFile("/opt/pinterface", 0x003309d0, 0x76d204cf), new KnownFile("/lib/ld-linux-armhf.so.3", 0x0002c83c, 0x5886e281) };
 
-		// One of its downloads: a package, or the card image under its published name
-		public static bool IsDownload(string path)
+		// src/wpc/cgcfh2.c. The 1990 game's ROM is PinMAME's funh_l9.rom
+		public static readonly PedrettiKit FunHouse = new PedrettiKit {
+			Name = "FunHouse 2.0", Set = "fh2_11", Title = "FunHouse 2.0: Rudy's Nightmare 1.1",
+			Code = "code 1.1: pinball-fh2-10.code with pinball-fh2-1010_1.code over it",
+			Card = "sdcard10.zip", Packages = new[] { "pinball-fh2-10.code", "pinball-fh2-1010_1.code" },
+			Sounds = new[] { "update/Funhouse_20.pspack", "update/Funhouse_Original.pspack" },
+			Firmware = "update/fast/fh_e112_f201.hex", ClassicAt = 0x2f2c8, ClassicSize = 0x40000, ClassicCrc = 0xc8f90ff8,
+			Classic = "The 1990 game's ROM (FunHouse L-9) is in the WPC emulation board's firmware: both games will play.",
+			NoClassic = "The packages hold no WPC emulation board firmware with the 1990 game's ROM in it: the set will play Rudy's Nightmare only.",
+			Roms = new[] { new KnownFile("/opt/pinterface", 0x003309d0, 0x76d204cf), new KnownFile("/lib/ld-linux-armhf.so.3", 0x0002c83c, 0x5886e281) } };
+
+		// src/wpc/cgcww.c. Its sounds are a folder of WAV files. The 1990 game's ROMs are PinMAME's
+		// whir_u26.l3 (twice: its socket takes 32 KB) and whir_u27.l3, one after the other
+		public static readonly PedrettiKit Whirlwind = new PedrettiKit {
+			Name = "Whirlwind: Total Chaos", Set = "whirltc_070", Title = "Whirlwind: Total Chaos 0.70",
+			Code = "code 0.70: pinball-ww-070.code",
+			Card = "sdcard11.zip", Packages = new[] { "pinball-ww-070.code" }, PackageStart = "pinball-ww",
+			Sounds = new[] { "update/audio/Whirlwind_20/", "update/Whirlwind_Original.pspack" },
+			Firmware = "update/_fast/ww_e125_f215_test.hex", ClassicAt = 0x5910c, ClassicSize = 0x10000, ClassicCrc = 0xbbda0865,
+			Classic = "The 1990 game's ROMs (Whirlwind L-3) are in the System 11B emulation board's firmware: both games will play.",
+			NoClassic = "The package holds no System 11B emulation board firmware with the 1990 game's ROMs in it: the set will play Total Chaos only.",
+			Roms = new[] { new KnownFile("/opt/pinterface", 0x002f672c, 0xd8ee6f53), new KnownFile("/lib/ld-linux-armhf.so.3", 0x0002c83c, 0x5886e281) } };
+
+		public static readonly PedrettiKit[] All = { Whirlwind, FunHouse };
+
+		static bool IsPackage(string name) { return name.EndsWith(".code", StringComparison.OrdinalIgnoreCase); }
+
+		// The kit these files are of, null for none: a package says so by its name, or the card image
+		// by its own
+		public static PedrettiKit Of(List<string> files)
 		{
-			string name = Path.GetFileName(path);
-			return name.EndsWith(".code", StringComparison.OrdinalIgnoreCase) || string.Equals(name, Card, StringComparison.OrdinalIgnoreCase);
+			PedrettiKit kit = null;
+			string by = null;
+			foreach (var file in files)
+			{
+				string name = Path.GetFileName(file);
+				if (!IsPackage(name)) continue;
+				PedrettiKit its = Array.Find(All, delegate(PedrettiKit k) { return k.PackageStart == null || name.StartsWith(k.PackageStart, StringComparison.OrdinalIgnoreCase); });
+				if (kit != null && its != kit) throw new Exception(by + " and " + name + " are two games' packages, " + kit.Name + "'s and " + its.Name + "'s: choose one game's files.");
+				kit = its; by = name;
+			}
+			foreach (var file in files)
+				if (kit == null) kit = Array.Find(All, delegate(PedrettiKit k) { return string.Equals(Path.GetFileName(file), k.Card, StringComparison.OrdinalIgnoreCase); });
+			return kit;
 		}
+
+		// The kit that has a file of exactly this name, null for none
+		public static PedrettiKit With(string name)
+		{
+			return Array.Find(All, delegate(PedrettiKit k) {
+				return string.Equals(name, k.Card, StringComparison.OrdinalIgnoreCase) || Array.Exists(k.Packages, delegate(string x) { return string.Equals(x, name, StringComparison.OrdinalIgnoreCase); });
+			});
+		}
+
+		public static bool IsIn(string sound, string member) { return sound.EndsWith("/") ? member.StartsWith(sound, StringComparison.Ordinal) : member == sound; }
+
+		// Where a package's file is on the machine, null when the set has no use for it: the program
+		// and its assets at /opt as the machine's run.sh installs them, the sounds at /mnt, where the
+		// machine keeps them (its USB stick), and the firmware at its package path
+		public string GuestOf(string member)
+		{
+			if (member.StartsWith("update/pinball/", StringComparison.Ordinal)) return "/opt/" + member.Substring(15);
+			if (Array.Exists(Sounds, delegate(string x) { return IsIn(x, member); })) return "/mnt/" + member.Substring(7);
+			return member == Firmware ? "/" + member : null;
+		}
+	}
+
+	// Tales of the Arabian Nights, Pedretti's remake of the 1996 game (a Raspberry Pi in the
+	// machine): its set is the files the game loads, out of the root file system of the machine's
+	// SD card image
+	public static class TotanRemake
+	{
+		public const string Set = "totanr_0992", Title = "Tales of the Arabian Nights (Pedretti remake, 0.9.92)";
+		public const string Version = "0.9.92";   // the game's version the set plays
+		// The set's files by their paths on the machine, as the game's version has them:
+		// src/wpc/cgctotan.c's ROMs (the program, its data, the dynamic linker and the libraries) and
+		// the two sound data files the driver maps from the set
+		public static readonly KnownFile[] Files = {
+			new KnownFile("/home/pi/pp/pp", 0x007bde48, 0xd0ea058e),
+			new KnownFile("/lib/ld-linux-aarch64.so.1", 0x000318a0, 0x4d65c50f),
+			new KnownFile("/home/pi/pp/andata/attract.bmp", 0x0000c036, 0xa1a1c9a4),
+			new KnownFile("/home/pi/pp/andata/i2c.so", 0x000075c3, 0x5e981c59),
+			new KnownFile("/lib/aarch64-linux-gnu/libc.so.6", 0x001932d0, 0xe2a45c07),
+			new KnownFile("/lib/aarch64-linux-gnu/libm.so.6", 0x00090858, 0xd53166be),
+			new KnownFile("/lib/aarch64-linux-gnu/libdrm.so.2", 0x00020b08, 0x2c3a3270),
+			new KnownFile("/lib/aarch64-linux-gnu/libqrencode.so.4", 0x0000caa8, 0x6913015f),
+			new KnownFile("/lib/aarch64-linux-gnu/libpthread.so.0", 0x000107c8, 0xbb2d92db),
+			new KnownFile("/lib/aarch64-linux-gnu/libgcc_s.so.1", 0x00020948, 0x013ec263),
+			new KnownFile("/home/pi/pp/andata/dtt.so", 0x03ad2d06, 0x96b5c2af),
+			new KnownFile("/home/pi/pp/andata/usb.so", 0x043c1d70, 0x29c1c127) };
 	}
 
 	// Stern Spike 2: the sets PinMAME knows. A set is the card's game folder with its subfolders,
@@ -3380,7 +3489,7 @@ namespace PinmameRomSet
 		readonly List<Request> m_pending = new List<Request>();
 		readonly List<Partition> m_partitions = new List<Partition>();
 		// What the files are copied from, each opened anew for its pass: the image or the .spk first,
-		// then FunHouse 2.0's packages
+		// then a Pedretti kit's packages
 		readonly List<Func<ForwardReader>> m_inputs = new List<Func<ForwardReader>>();
 		// What a partition's root directory is handed to: Spike 1's search for the game folder, unless
 		// another machine's build has set its own
@@ -4204,7 +4313,7 @@ namespace PinmameRomSet
 		// subfolders', each in name order: .iso.zip, .sdcard.raw.zip and .spk files; .iso, .img, .bin
 		// and .raw files that start with a partition table (a whole card or eMMC image, not a
 		// partition image or a game's own image.bin); a .7z whose largest file is such an image (or
-		// that 7-Zip cannot list: its build says why); FunHouse 2.0's files once for a folder, the
+		// that 7-Zip cannot list: its build says why); each Pedretti kit's files once for a folder, the
 		// build finding the others beside the one given. Links to other folders and the system's
 		// hidden folders are not followed
 		public static List<string> FindSoftware(string folder)
@@ -4230,14 +4339,15 @@ namespace PinmameRomSet
 			catch (IOException) { return; }
 			Array.Sort(files, StringComparer.OrdinalIgnoreCase);
 			Array.Sort(folders, StringComparer.OrdinalIgnoreCase);
-			bool funHouse = false;
+			var kits = new List<PedrettiKit>();
 			foreach (var path in files)
 			{
 				string name = Path.GetFileName(path);
-				if (Array.Exists(new[] { FunHouse2.Card, FunHouse2.Game, FunHouse2.Update }, delegate(string x) { return string.Equals(x, name, StringComparison.OrdinalIgnoreCase); }))
+				PedrettiKit kit = PedrettiKit.With(name);
+				if (kit != null)
 				{
-					if (!funHouse) found.Add(path);
-					funHouse = true;
+					if (!kits.Contains(kit)) found.Add(path);
+					kits.Add(kit);
 				}
 				else if (EndsWithAny(name, new[] { ".iso.zip", ".sdcard.raw.zip", ".spk" })) found.Add(path);
 				else if (name.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)) { if (HoldsImage(path)) found.Add(path); }
@@ -4318,8 +4428,8 @@ namespace PinmameRomSet
 		}
 
 		// ---------------------------------------------------------------- the whole job
-		// The downloads named: one, or several separated by ';' (FunHouse 2.0's set takes three); or
-		// one folder
+		// The downloads named: one, or several separated by ';' (a Pedretti kit's set takes two or
+		// three); or one folder
 		public static List<string> Inputs(string text)
 		{
 			var list = new List<string>();
@@ -4338,8 +4448,9 @@ namespace PinmameRomSet
 		{
 			var inputs = Inputs(image);
 			if (inputs.Count == 1 && Directory.Exists(inputs[0])) return BuildFolder(inputs[0], outDir);
-			if (inputs.Exists(FunHouse2.IsDownload)) return BuildFunHouse2(inputs, outDir);
-			if (inputs.Count != 1) throw new Exception("Choose one file - FunHouse 2.0's set alone takes several.");
+			PedrettiKit kit = PedrettiKit.Of(inputs);
+			if (kit != null) return BuildKit(kit, inputs, outDir);
+			if (inputs.Count != 1) throw new Exception("Choose one file - only FunHouse 2.0's and Whirlwind: Total Chaos's sets take several.");
 			if (Spike2Set.IsDownload(inputs[0])) return BuildSpike2(inputs[0], outDir);
 			// A Chicago Gaming game by its name: the file's, or for a .7z the card image's inside it
 			var names = new List<string> { inputs[0] };
@@ -4390,7 +4501,11 @@ namespace PinmameRomSet
 					catch (NoGameException) { break; }
 					catch (Exception x) { if (!x.Message.Contains(" in the set. ")) throw; }
 				}
-				throw new Exception("No game found in the image. Is this a Stern Spike 1 SD-card image, or the software of a Chicago Gaming machine?");
+				Log("Looking for Tales of the Arabian Nights' files.");
+				m_partitions.Clear(); m_inputs.Clear();
+				try { return BuildTotan(imagePath, outDir); }
+				catch (NoGameException) { }
+				throw new Exception("No game found in the image. Is this a Stern Spike 1 SD-card image, the software of a Chicago Gaming machine, or the SD card image of Pedretti's Tales of the Arabian Nights?");
 			}
 			if (m_folder == null) throw new Exception("No game in the package. Is this a Stern Spike 1 .spk?");
 			foreach (var f in m_files) if (f.Blocks == null && f.Source < 0) throw new Exception("Could not map " + f.Name);
@@ -4944,16 +5059,16 @@ namespace PinmameRomSet
 			return image;
 		}
 
-		// ---------------------------------------------------------------- FunHouse 2.0
+		// ---------------------------------------------------------------- Pedretti's 2.0 kits
 		// The set is the machine's files, each under root/ at its path there: from the card's root
 		// file system (ext4, the image's Linux partition) the dynamic linker, the libraries the game
 		// loads and /opt/os.txt, their links followed, so that a library is stored under the name the
-		// game opens; from the packages, the full one first and the update over it, update/pinball/*
-		// at /opt as the machine's run.sh installs them (the program, /opt/pinterface, and its assets),
-		// the sound packs at /mnt, where the machine keeps them (its USB stick), and the WPC emulation
-		// board's firmware at its package path
-		string BuildFunHouse2(List<string> inputs, string outDir)
+		// game opens; from the packages, the full one first and an update over it, the program and its
+		// assets, the sounds and the emulation board's firmware (PedrettiKit.GuestOf)
+		string BuildKit(PedrettiKit kit, List<string> inputs, string outDir)
 		{
+			string theirNames = string.Join(" and ", kit.Packages);
+			bool onePackage = kit.Packages.Length == 1;
 			// The card and the packages: those named, and for the rest the published names beside them
 			string card = null;
 			var packages = new List<string>();
@@ -4961,7 +5076,7 @@ namespace PinmameRomSet
 			{
 				if (given.EndsWith(".code", StringComparison.OrdinalIgnoreCase)) packages.Add(given);
 				else if (card == null) card = given;
-				else throw new Exception("FunHouse 2.0's set takes one SD card image and the game's packages (.code): " + Path.GetFileName(card) + " and " + Path.GetFileName(given) + " are both images.");
+				else throw new Exception(kit.Name + "'s set takes one SD card image and the game's " + (onePackage ? "package" : "packages") + " (.code): " + Path.GetFileName(card) + " and " + Path.GetFileName(given) + " are both images.");
 			}
 			Func<string, string> beside = delegate(string name) {
 				foreach (var near in inputs)
@@ -4971,16 +5086,16 @@ namespace PinmameRomSet
 				}
 				return null;
 			};
-			if (card == null) card = beside(FunHouse2.Card);
-			if (card == null) throw new Exception("FunHouse 2.0's set also needs the kit's SD card image, " + FunHouse2.Card + ": choose it too, or put it beside the package.");
-			if (packages.Count < 2)
-				foreach (var published in new[] { FunHouse2.Game, FunHouse2.Update })
+			if (card == null) card = beside(kit.Card);
+			if (card == null) throw new Exception(kit.Name + "'s set also needs the kit's SD card image, " + kit.Card + ": choose it too, or put it beside the package.");
+			if (packages.Count < kit.Packages.Length)
+				foreach (var published in kit.Packages)
 				{
 					if (packages.Exists(delegate(string x) { return string.Equals(Path.GetFileName(x), published, StringComparison.OrdinalIgnoreCase); })) continue;
 					string there = beside(published);
 					if (there != null) packages.Add(there);
 				}
-			if (packages.Count == 0) throw new Exception("FunHouse 2.0's set also needs the game's packages, " + FunHouse2.Game + " and " + FunHouse2.Update + ": choose them too, or put them beside the card image.");
+			if (packages.Count == 0) throw new Exception(kit.Name + "'s set also needs the game's " + (onePackage ? "package, " + theirNames + ": choose it too, or put it" : "packages, " + theirNames + ": choose them too, or put them") + " beside the card image.");
 
 			// The card: the files of its root file system, by their paths on the machine
 			var wanted = new Dictionary<string, FoundFile>();
@@ -4989,7 +5104,7 @@ namespace PinmameRomSet
 			Log("Card: " + Path.GetFileName(card) + (m_image.EntryName != Path.GetFileName(card) ? " (" + m_image.EntryName + ", " : " (") + (m_image.Length / 1048576) + " MB)");
 			m_rootListed = delegate(Partition p, List<KeyValuePair<string, uint>> entries, List<byte> types) {
 				if (!entries.Exists(delegate(KeyValuePair<string, uint> e) { return e.Key == "opt"; })) return;
-				foreach (var path in FunHouse2.RootFiles)
+				foreach (var path in PedrettiKit.RootFiles)
 				{
 					string guest = path;
 					Resolve(p, guest, 0, delegate(uint inode) {
@@ -5004,18 +5119,18 @@ namespace PinmameRomSet
 			};
 			Want(0, 512, ReadMbr);
 			RunMetadataPasses();
-			foreach (var path in FunHouse2.RootFiles)
+			foreach (var path in PedrettiKit.RootFiles)
 			{
 				FoundFile on;
-				if (!wanted.TryGetValue(path, out on) || on.Blocks == null) throw new Exception("The card image has no " + path + ". Is this the kit's SD card image, " + FunHouse2.Card + "?");
+				if (!wanted.TryGetValue(path, out on) || on.Blocks == null) throw new Exception("The card image has no " + path + ". Is this the kit's SD card image, " + kit.Card + "?");
 			}
-			Log(FunHouse2.RootFiles.Length + " files from the card's root file system");
+			Log(PedrettiKit.RootFiles.Length + " files from the card's root file system");
 
-			// The packages: the full one (it carries the sound packs) first, the updates over it
+			// The packages: the full one (it carries the sounds) first, the updates over it
 			var listed = new List<KeyValuePair<string, List<TarEntry>>>();
 			foreach (var package in packages) listed.Add(new KeyValuePair<string, List<TarEntry>>(package, ListTar(package)));
 			Comparison<KeyValuePair<string, List<TarEntry>>> order = delegate(KeyValuePair<string, List<TarEntry>> a, KeyValuePair<string, List<TarEntry>> b) {
-				bool fullA = a.Value.Exists(delegate(TarEntry e) { return e.Name == FunHouse2.Packs[0]; }), fullB = b.Value.Exists(delegate(TarEntry e) { return e.Name == FunHouse2.Packs[0]; });
+				bool fullA = a.Value.Exists(delegate(TarEntry e) { return PedrettiKit.IsIn(kit.Sounds[0], e.Name); }), fullB = b.Value.Exists(delegate(TarEntry e) { return PedrettiKit.IsIn(kit.Sounds[0], e.Name); });
 				return fullA != fullB ? (fullA ? -1 : 1) : string.CompareOrdinal(Path.GetFileName(a.Key), Path.GetFileName(b.Key));
 			};
 			listed.Sort(order);
@@ -5026,10 +5141,7 @@ namespace PinmameRomSet
 				m_inputs.Add(delegate { return OpenGzip(package); });
 				foreach (var member in pair.Value)
 				{
-					string guest = null;
-					if (member.Name.StartsWith("update/pinball/")) guest = "/opt/" + member.Name.Substring(15);
-					else if (Array.IndexOf(FunHouse2.Packs, member.Name) >= 0) guest = "/mnt/" + member.Name.Substring(member.Name.LastIndexOf('/') + 1);
-					else if (member.Name == FunHouse2.Firmware) guest = "/" + member.Name;
+					string guest = kit.GuestOf(member.Name);
 					if (guest == null) continue;
 					wanted[guest] = new FoundFile { Name = "root" + guest, Size = member.Size, Source = member.At, Input = input };
 					taken++;
@@ -5037,45 +5149,114 @@ namespace PinmameRomSet
 				Log("Package: " + Path.GetFileName(package) + (taken > 0 ? " (" + taken + " files)" : " holds nothing of this game: left out"));
 			}
 
-			// The set PinMAME knows runs code 1.1's program with this card's dynamic linker
-			string version = "PinMAME's " + FunHouse2.Set + " is code 1.1: " + FunHouse2.Game + " with " + FunHouse2.Update + " over it.";
-			foreach (var rom in FunHouse2.Roms)
+			// The set PinMAME knows runs one code version's program with this card's dynamic linker
+			string version = "PinMAME's " + kit.Set + " is " + kit.Code + ".";
+			foreach (var rom in kit.Roms)
 			{
 				FoundFile has;
-				if (!wanted.TryGetValue(rom.Name, out has)) throw new Exception("The packages hold no game program (" + rom.Name + "). " + version);
+				if (!wanted.TryGetValue(rom.Name, out has)) throw new Exception("The " + (onePackage ? "package holds" : "packages hold") + " no game program (" + rom.Name + "). " + version);
 				if (has.Size != rom.Size) throw new Exception(rom.Name + " is " + has.Size + " bytes here and " + rom.Size + " in the set. " + version);
 			}
 			var guests = new List<string>(wanted.Keys);
 			guests.Sort(string.CompareOrdinal);
 			var files = new List<FoundFile>();
 			foreach (var guest in guests) files.Add(wanted[guest]);
-			Log("Set: " + FunHouse2.Set + " - " + FunHouse2.Title);
+			Log("Set: " + kit.Set + " - " + kit.Title);
 
 			bool classic = false;
-			string target = WriteZip(outDir, FunHouse2.Set, files, delegate(FileStream output) {
+			string target = WriteZip(outDir, kit.Set, files, delegate(FileStream output) {
 				bool ok = true;
-				foreach (var rom in FunHouse2.Roms)
+				foreach (var rom in kit.Roms)
 				{
 					var landed = wanted[rom.Name];
 					if (landed.Crc != rom.Crc) { ok = false; Log("CRC MISMATCH: " + rom.Name + " is " + landed.Crc.ToString("x8") + ", the set needs " + rom.Crc.ToString("x8")); }
 				}
-				// the 1990 game's ROM, which PinMAME takes out of the WPC emulation board's firmware
+				// the 1990 game's ROM, which PinMAME takes out of the emulation board's firmware
 				FoundFile firmware;
-				if (wanted.TryGetValue("/" + FunHouse2.Firmware, out firmware) && firmware.Size < (64 << 20))
+				if (kit.ClassicSize > 0 && wanted.TryGetValue("/" + kit.Firmware, out firmware) && firmware.Size < (64 << 20))
 				{
 					var text = new byte[firmware.Size];
 					output.Seek(firmware.DataOffset, SeekOrigin.Begin);
 					ReadFull(output, text);
 					byte[] image = HexImage(text);
-					classic = image.Length >= FunHouse2.ClassicAt + FunHouse2.ClassicSize && Crc(0, image, FunHouse2.ClassicAt, FunHouse2.ClassicSize) == FunHouse2.ClassicCrc;
+					classic = image.Length >= kit.ClassicAt + kit.ClassicSize && Crc(0, image, kit.ClassicAt, kit.ClassicSize) == kit.ClassicCrc;
 				}
 				return ok ? null : "The files do not match the set. " + version;
 			});
-			foreach (var pack in FunHouse2.Packs)
-				if (!wanted.ContainsKey("/mnt/" + pack.Substring(pack.LastIndexOf('/') + 1))) Log("The packages hold no " + pack + ": that game will have no sound.");
-			Log(classic ? "The 1990 game's ROM (FunHouse L-9) is in the WPC emulation board's firmware: both games will play."
-				: "The packages hold no WPC emulation board firmware with the 1990 game's ROM in it: the set will play Rudy's Nightmare only.");
+			foreach (var sound in kit.Sounds)
+				if (!guests.Exists(delegate(string guest) { return PedrettiKit.IsIn("/mnt/" + sound.Substring(7), guest); }))
+					Log("The " + (onePackage ? "package holds" : "packages hold") + " no " + sound + ": that game will have no sound.");
+			Log(classic ? kit.Classic : kit.NoClassic);
 			Log("Done: " + target + " (" + (new FileInfo(target).Length / 1048576) + " MB, " + files.Count + " files, the program and the dynamic linker match the set)");
+			Progress("Done", 1);
+			return target;
+		}
+
+		// ---------------------------------------------------------------- Tales of the Arabian Nights
+		// The set is the files the game loads, each under root/ at its path on the machine, out of the
+		// root file system of the machine's SD card image (ext4, the image's Linux partition): the
+		// program and its data (/home/pi/pp), the dynamic linker and the libraries, their links
+		// followed, so that a library is stored under the name the game opens. Nothing else of the card
+		// is read. Tried on an image that holds none of the other machines' games
+		string BuildTotan(string imagePath, string outDir)
+		{
+			m_image = ImageOf(imagePath);
+			m_inputs.Add(delegate { return m_image.Open(); });
+			var wanted = new Dictionary<string, FoundFile>();
+			Partition root = null;
+			m_rootListed = delegate(Partition p, List<KeyValuePair<string, uint>> entries, List<byte> types) {
+				if (!entries.Exists(delegate(KeyValuePair<string, uint> e) { return e.Key == "home"; })) return;
+				// the machine's root file system: the one with the program
+				Resolve(p, TotanRemake.Files[0].Name, 0, delegate(uint program) {
+					if (root != null) return;
+					root = p;
+					foreach (var file in TotanRemake.Files)
+					{
+						string guest = file.Name;
+						Resolve(p, guest, 0, delegate(uint inode) {
+							ReadInode(p, inode, delegate(byte[] fi) {
+								if ((U16(fi, 0) & 0xF000) != 0x8000 || wanted.ContainsKey(guest)) return;
+								var found = new FoundFile { Name = "root" + guest, Size = SizeOf(fi), PartStart = p.Start, BlockSize = p.BlockSize };
+								wanted[guest] = found;
+								MapBlocks(p, fi, delegate(uint[] blocks) { found.Blocks = blocks; });
+							});
+						});
+					}
+				});
+			};
+			Want(0, 512, ReadMbr);
+			RunMetadataPasses();
+			if (root == null) throw new NoGameException("No Tales of the Arabian Nights program (" + TotanRemake.Files[0].Name + ") on the card.");
+
+			// The set PinMAME knows is the game's version 0.9.92, with the libraries of the card it came on
+			string version = "PinMAME's " + TotanRemake.Set + " is the game's version " + TotanRemake.Version + ".";
+			foreach (var file in TotanRemake.Files)
+			{
+				FoundFile has;
+				if (!wanted.TryGetValue(file.Name, out has) || has.Blocks == null) throw new Exception("The card has no " + file.Name + ". " + version);
+				if (has.Size != file.Size)
+				{
+					if (KnownSetsOnly) throw new SetSkipped("PinMAME has no set for this code version yet (Tales of the Arabian Nights: " + file.Name + " is " + has.Size + " bytes, " + TotanRemake.Version + "'s " + file.Size + ").");
+					throw new Exception(file.Name + " is " + has.Size + " bytes here and " + file.Size + " in the set. " + version);
+				}
+			}
+			var guests = new List<string>(wanted.Keys);
+			guests.Sort(string.CompareOrdinal);
+			var files = new List<FoundFile>();
+			foreach (var guest in guests) files.Add(wanted[guest]);
+			Log(files.Count + " files from the card's root file system");
+			Log("Set: " + TotanRemake.Set + " - " + TotanRemake.Title);
+
+			string target = WriteZip(outDir, TotanRemake.Set, files, delegate(FileStream output) {
+				bool ok = true;
+				foreach (var file in TotanRemake.Files)
+				{
+					var landed = wanted[file.Name];
+					if (landed.Crc != file.Crc) { ok = false; Log("CRC MISMATCH: " + file.Name + " is " + landed.Crc.ToString("x8") + ", the set needs " + file.Crc.ToString("x8")); }
+				}
+				return ok ? null : "The files do not match the set. " + version;
+			});
+			Log("Done: " + target + " (" + (new FileInfo(target).Length / 1048576) + " MB, " + files.Count + " files, each matches the set)");
 			Progress("Done", 1);
 			return target;
 		}
@@ -5096,9 +5277,9 @@ namespace PinmameRomSet
 
 		public App(string image, string outDir)
 		{
-			Text = "PinMAME ROM set builder (Stern Spike 1 and 2, FunHouse 2.0, Pulp Fiction, Chicago Gaming's remakes)";
+			Text = "PinMAME ROM set builder (Stern Spike 1 and 2, Pedretti's FunHouse 2.0, Whirlwind and Tales of the Arabian Nights, Pulp Fiction, Chicago Gaming's remakes)";
 			Font = new Font("Segoe UI", 9.5f);
-			ClientSize = new Size(640, 440);
+			ClientSize = new Size(640, 496);
 			MinimumSize = new Size(520, 400);
 			StartPosition = FormStartPosition.CenterScreen;
 
@@ -5110,7 +5291,7 @@ namespace PinmameRomSet
 			table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 			table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-			var intro = new Label { Text = "Builds the PinMAME ROM set from the game's software for your machine, which you obtain yourself. Stern: the SD-card image (Spike 1: .iso.zip, .iso; Spike 2: .sdcard.raw.zip), a card dump (.bin, .img, or a .7z with 7-Zip installed) or update package (.spk). FunHouse 2.0's set takes three files, " + FunHouse2.Card + ", " + FunHouse2.Game + " and " + FunHouse2.Update + ": choose one, and the others are found beside it. Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's software (a .7z needs 7-Zip), the card image in it, or a dump of the machine's eMMC. Nothing in them is changed. Choose the software, or drop it on this window. Or a folder (Folder..., or drop it): a set is built from each game's software in it and its subfolders, one at a time; a set already in the folder you save to is kept, and a stopped build goes on where it left off.", AutoSize = true, MaximumSize = new Size(600, 0), Margin = new Padding(0, 0, 0, 10) };
+			var intro = new Label { Text = "Builds the PinMAME ROM set from the game's software for your machine, which you obtain yourself. Stern: the SD-card image (Spike 1: .iso.zip, .iso; Spike 2: .sdcard.raw.zip), a card dump (.bin, .img, or a .7z with 7-Zip installed) or update package (.spk). FunHouse 2.0's set takes three files, " + PedrettiKit.FunHouse.Card + ", " + string.Join(" and ", PedrettiKit.FunHouse.Packages) + ", and Whirlwind: Total Chaos's two, " + PedrettiKit.Whirlwind.Card + " and " + PedrettiKit.Whirlwind.Packages[0] + ": choose one, and the others are found beside it. Tales of the Arabian Nights (Pedretti's remake): the machine's SD card image, or the zip it comes in. Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's software (a .7z needs 7-Zip), the card image in it, or a dump of the machine's eMMC. Nothing in them is changed. Choose the software, or drop it on this window. Or a folder (Folder..., or drop it): a set is built from each game's software in it and its subfolders, one at a time; a set already in the folder you save to is kept, and a stopped build goes on where it left off.", AutoSize = true, MaximumSize = new Size(600, 0), Margin = new Padding(0, 0, 0, 10) };
 			table.Controls.Add(intro, 0, 0); table.SetColumnSpan(intro, 3);
 
 			table.Controls.Add(new Label { Text = "Game software", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
@@ -5257,7 +5438,7 @@ namespace PinmameRomSet
 			string image = m_image.Text.Trim(), outDir = m_out.Text.Trim().Trim('"');
 			var inputs = Builder.Inputs(image);
 			bool folder = inputs.Count == 1 && Directory.Exists(inputs[0]);
-			if (inputs.Count == 0 || !(folder || inputs.TrueForAll(File.Exists))) { MessageBox.Show(this, "Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .7z) or .spk, one of FunHouse 2.0's files, or a Chicago Gaming game's software or card image; or a folder that holds the software.", Text); return; }
+			if (inputs.Count == 0 || !(folder || inputs.TrueForAll(File.Exists))) { MessageBox.Show(this, "Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .7z) or .spk, one of FunHouse 2.0's or Whirlwind: Total Chaos's files, Tales of the Arabian Nights' card image, or a Chicago Gaming game's software or card image; or a folder that holds the software.", Text); return; }
 			if (outDir.Length == 0) { MessageBox.Show(this, "Choose a folder for the ROM set.", Text); return; }
 			// A folder's build that did not finish: go on with it, or start over
 			bool goOn = false;

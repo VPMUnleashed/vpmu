@@ -1582,14 +1582,14 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
    auto by_name = [](const auto& a, const auto& b) { return sort_less_ci(a.first, b.first); };
    std::sort(files.begin(), files.end(), by_name);
    std::sort(folders.begin(), folders.end(), by_name);
-   bool fun_house = false;
+   std::vector<const PedrettiKit*> kits;
    for (const auto& [name, path] : files)
    {
-      if (iequals(name, fh2::card) || iequals(name, fh2::game) || iequals(name, fh2::update))
+      if (const PedrettiKit* kit = pedretti_kit_with(name))
       {
-         if (!fun_house)
+         if (std::find(kits.begin(), kits.end(), kit) == kits.end())
             found.push_back(path);
-         fun_house = true;
+         kits.push_back(kit);
       }
       else if (ends_with_any(name, { ".iso.zip", ".sdcard.raw.zip", ".spk" }))
          found.push_back(path);
@@ -1619,8 +1619,8 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
 // The game's software in a folder and its subfolders, a folder's own files before its subfolders', each in name
 // order: .iso.zip, .sdcard.raw.zip and .spk files; .iso, .img, .bin and .raw files that start with a partition table
 // (a whole card or eMMC image, not a partition image or a game's own image.bin); a .7z whose largest file is such an
-// image (or that can not be listed: its build says why); FunHouse 2.0's files once for a folder, the build finding the
-// others beside the one given. Links to other folders and the system's hidden folders are not followed
+// image (or that can not be listed: its build says why); each Pedretti kit's files once for a folder, the build finding
+// the others beside the one given. Links to other folders and the system's hidden folders are not followed
 std::vector<fs::path> Builder::find_software(const fs::path& folder)
 {
    std::vector<fs::path> found;
@@ -1806,7 +1806,7 @@ std::string Builder::build_folder(const fs::path& folder_in, const fs::path& out
 
 // ---------- the whole job
 
-// The game's software: one file, FunHouse 2.0's files, or one folder. Stopped, the build's unfinished zip goes
+// The game's software: one file, a Pedretti kit's files, or one folder. Stopped, the build's unfinished zip goes
 std::string Builder::build(const std::vector<fs::path>& inputs, const fs::path& out_dir)
 {
    try
@@ -1830,11 +1830,27 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
       throw BuildError("Choose the game's software: a file, or a folder.");
    if (inputs.size() == 1 && fs::is_directory(inputs[0], ec))
       return build_folder(inputs[0], out_dir);
+   // A Pedretti kit's files: a package says so by its name, or the card image by its own
+   const PedrettiKit* kit = nullptr;
+   std::string by;
    for (const auto& in : inputs)
-      if (fh2::is_download(u8(in)))
-         return build_funhouse2(inputs, out_dir);
+   {
+      const std::string name = name_of(in);
+      if (!pedretti_is_package(name))
+         continue;
+      const PedrettiKit* its = pedretti_kit_of_package(name);
+      if (kit && its != kit)
+         throw BuildError(by + " and " + name + " are two games' packages, " + kit->name + "'s and " + its->name + "'s: choose one game's files.");
+      kit = its;
+      by = name;
+   }
+   for (const auto& in : inputs)
+      if (!kit)
+         kit = pedretti_kit_with(name_of(in));
+   if (kit)
+      return build_kit(*kit, inputs, out_dir);
    if (inputs.size() != 1)
-      throw BuildError("Choose one file - FunHouse 2.0's set alone takes several.");
+      throw BuildError("Choose one file - only FunHouse 2.0's and Whirlwind: Total Chaos's sets take several.");
    const fs::path& input = inputs[0];
    if (!fs::exists(input, ec))
       throw BuildError(u8(input) + " is not there.");

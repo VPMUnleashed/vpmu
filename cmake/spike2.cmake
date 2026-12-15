@@ -52,8 +52,10 @@ function(_pinmame_spike2_add_libraries reference_target)
       endif()
    endif()
 
-   # dynarmic: the A32 frontend only, its bundled externals, no tests
-   set(DYNARMIC_FRONTENDS "A32" CACHE STRING "" FORCE)
+   # dynarmic: both frontends, its bundled externals, no tests. SPIKE 2 uses A32 alone; the one dynarmic is
+   # shared with src/cgc (cmake/cgc.cmake adds none of its own once this one exists), whose Tales of the
+   # Arabian Nights is an A64 program
+   set(DYNARMIC_FRONTENDS "A32;A64" CACHE STRING "" FORCE)
    set(DYNARMIC_TESTS OFF CACHE BOOL "" FORCE)
    set(DYNARMIC_USE_BUNDLED_EXTERNALS ON CACHE BOOL "" FORCE)
    set(DYNARMIC_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)

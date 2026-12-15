@@ -2,9 +2,10 @@
 
 /************************************************************************************************
   The Chicago Gaming subsystem's CPU, as PinMAME's CPU interface (src/cpuintrf.c) sees it, shared by
-  the titles on it: Pulp Fiction (cgcpf.c), Cactus Canyon (cgccc.c) and FunHouse 2.0 (cgcfh2.c). It
-  runs the game program in src/cgc for the cycles PinMAME hands it, through the running title's
-  cgc_title_run; the program keeps its own memory, so the debugger's views show nothing.
+  the titles on it: Pulp Fiction (cgcpf.c), Cactus Canyon (cgccc.c), FunHouse 2.0 (cgcfh2.c), Whirlwind:
+  Total Chaos (cgcww.c) and Tales of the Arabian Nights (cgctotan.c). It runs the game program in
+  src/cgc for the cycles PinMAME hands it, through the running title's cgc_title_run; the program
+  keeps its own memory, so the debugger's views show nothing.
 ************************************************************************************************/
 
 #include "driver.h"

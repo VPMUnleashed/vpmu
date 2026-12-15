@@ -1,8 +1,9 @@
 // license:BSD-3-Clause
 
 // The ROM builder's sets: every set it builds, with the files (Spike 1) or ROMs (Spike 2, Chicago Gaming,
-// FunHouse 2.0) PinMAME checks, by name, size and CRC-32. Converted once from the standalone builder's tables
-// (2026-12-10, rows in its order); this file is now their one copy. A new set: its row here, from its driver.
+// FunHouse 2.0, Whirlwind: Total Chaos, Tales of the Arabian Nights' remake) PinMAME checks, by name, size and
+// CRC-32. Converted once from the standalone builder's tables (2026-12-10, rows in its order); this file is now their
+// one copy. A new set: its row here, from its driver.
 
 #include "sets.h"
 
@@ -2855,5 +2856,29 @@ static const KnownFile fh2_roms_[] = {
    { "/lib/ld-linux-armhf.so.3", 0x0002c83c, 0x5886e281 },
 };
 const std::span<const KnownFile> fh2_roms(fh2_roms_);
+
+// ---------- Whirlwind: Total Chaos (src/wpc/cgcww.c): the same two, the linker the same file
+static const KnownFile ww_roms_[] = {
+   { "/opt/pinterface", 0x002f672c, 0xd8ee6f53 },
+   { "/lib/ld-linux-armhf.so.3", 0x0002c83c, 0x5886e281 },
+};
+const std::span<const KnownFile> ww_roms(ww_roms_);
+
+// ---------- Tales of the Arabian Nights, Pedretti's remake (src/wpc/cgctotan.c): its ROMs, then the sound data
+static const KnownFile totan_files_[] = {
+   { "/home/pi/pp/pp", 0x007bde48, 0xd0ea058e },
+   { "/lib/ld-linux-aarch64.so.1", 0x000318a0, 0x4d65c50f },
+   { "/home/pi/pp/andata/attract.bmp", 0x0000c036, 0xa1a1c9a4 },
+   { "/home/pi/pp/andata/i2c.so", 0x000075c3, 0x5e981c59 },
+   { "/lib/aarch64-linux-gnu/libc.so.6", 0x001932d0, 0xe2a45c07 },
+   { "/lib/aarch64-linux-gnu/libm.so.6", 0x00090858, 0xd53166be },
+   { "/lib/aarch64-linux-gnu/libdrm.so.2", 0x00020b08, 0x2c3a3270 },
+   { "/lib/aarch64-linux-gnu/libqrencode.so.4", 0x0000caa8, 0x6913015f },
+   { "/lib/aarch64-linux-gnu/libpthread.so.0", 0x000107c8, 0xbb2d92db },
+   { "/lib/aarch64-linux-gnu/libgcc_s.so.1", 0x00020948, 0x013ec263 },
+   { "/home/pi/pp/andata/dtt.so", 0x03ad2d06, 0x96b5c2af },
+   { "/home/pi/pp/andata/usb.so", 0x043c1d70, 0x29c1c127 },
+};
+const std::span<const KnownFile> totan_files(totan_files_);
 
 } // namespace rombuild

@@ -1,7 +1,7 @@
 # VPMU
 
-**VPMU runs Stern SPIKE 2, Chicago Gaming's machines and Pedretti Gaming's FunHouse 2.0 in Visual Pinball X, as a
-plugin of its own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
+**VPMU runs Stern SPIKE 2, Chicago Gaming's and Pedretti Gaming's machines in Visual Pinball X, as a plugin of its
+own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
 emulator framework and libpinmame) with only these machines: no other PinMAME game, CPU or sound chip. VPX's own
 PinMAME keeps running every other machine.
 
@@ -151,16 +151,23 @@ Gaming's WPC-95 emulator with the original Williams ROM. How it works: [src/cgc/
 | Monster Bash (Chicago Gaming remake, 1.0.3 B6) | `mbr_103` |
 | Pulp Fiction (1.02) | `pulpf_102` |
 
-### FunHouse 2.0
+### Pedretti Gaming
 
-Pedretti Gaming's FunHouse 2.0 / Rudy's Nightmare is a kit for Williams' FunHouse. VPMU runs its program (ARMv8-A
-AArch32, on the kit's Raspberry Pi 4) as it is, with the kit's FAST board, its two LCD panels, its PinSound sound
-board and, for the kit's classic mode, the original FunHouse L-9 on the kit's WPC board. How it works:
-[src/cgc/README.md](src/cgc/README.md).
+Pedretti Gaming's kits and its remake run a Linux program on a Raspberry Pi 4. VPMU runs each as it is, with the boards
+around it emulated. How it works: [src/cgc/README.md](src/cgc/README.md).
+
+- **FunHouse 2.0 / Rudy's Nightmare**, a kit for Williams' FunHouse: its FAST board, two LCD panels and PinSound sound
+  board and, for the kit's classic mode, the original FunHouse L-9 on the kit's WPC board.
+- **Whirlwind: Total Chaos**, the same kit for Williams' Whirlwind: its FAST board, LCD panel and PinSound sound board
+  and, for its Original game, the 1990 Whirlwind L-3 on the kit's System 11B board.
+- **Tales of the Arabian Nights**, the remake of the Williams game: a 64-bit program, with its FAST controller, its LED
+  boards and its LCD panel.
 
 | Machine | Set |
 |---|---|
 | FunHouse 2.0: Rudy's Nightmare (1.1) | `fh2_11` |
+| Tales of the Arabian Nights (Pedretti remake, 0.9.92) | `totanr_0992` |
+| Whirlwind: Total Chaos (0.70) | `whirltc_070` |
 
 ## Making a ROM set
 
@@ -253,7 +260,8 @@ by `;`, `nvram=`), and the same options work on the command line (`--library`, `
 
 For whoever makes a table: `vpmu_view <set> --devices <folder>` writes `<set>.csv`, a list of the game's switches, coils,
 servos, motors and lamps with the numbers a table uses (SPIKE 2's with the manual's board addresses too). In VPX, on any
-system, set the environment variable `PINMAME_DEVICES` to a folder before starting it: each game played leaves its list (not FunHouse 2.0).
+system, set the environment variable `PINMAME_DEVICES` to a folder before starting it: each game played leaves its list
+(not Pedretti Gaming's).
 
 Keys: 5 4 3 6 the coin slots, 1 START, left and right Shift the flippers, Space the action button, 7 8 9 0 the
 service buttons, End opens and shuts the coin door, M mutes, F11 full screen. Esc quits, and the game saves its NVRAM.
@@ -301,10 +309,11 @@ What a table's script needs to run these machines on VPMU. The system scripts' h
 - A cabinet with staged flipper buttons: `Spike2StagedFlippers = True`.
 - From a blank NVRAM the game opens Stern's Guided Setup, as a new machine does.
 
-### Chicago Gaming and FunHouse 2.0
+### Chicago Gaming and Pedretti Gaming
 
-- Pulp Fiction loads `cgc.vbs` (`LoadVPMALT "", "cgc.vbs", 3.61`). Cactus Canyon, the WPC remakes and FunHouse 2.0
-  keep the Williams game's numbers and load `WPC.VBS`.
+- Pulp Fiction loads `cgc.vbs` (`LoadVPMALT "", "cgc.vbs", 3.61`). Cactus Canyon, the WPC remakes,
+  FunHouse 2.0 and Tales of the Arabian Nights keep the Williams game's numbers and load `WPC.VBS`; Whirlwind: Total
+  Chaos keeps them too (`whirl_l3`'s) and loads `S11.VBS`.
 - These scripts leave the controller to controller.vbs, which makes VPX's own PinMAME's: the table makes VPMU's
   instead (below).
 - Pulp Fiction's briefcase is mech 0. FunHouse 2.0 shows the kit's LCD panels as displays 0 (1280x390) and 1
@@ -312,6 +321,12 @@ What a table's script needs to run these machines on VPMU. The system scripts' h
 - Cactus Canyon's Saloon kit (1.1.7, and 1.15 when its CODE adjustment picks the kit's rules): the door is
   solenoid 63 (on while it opens or stands open) and mech 11 (0 closed to 255 open), with its own switches 11
   (open) and 12 (closed); the spinner is switch 23; the kit board's lamps are 198-207.
+- Whirlwind: Total Chaos shows its LCD panel as display 0 (1280x390) and starts at the kit's select screen: the
+  flippers pick Total Chaos or the Original game, START plays. START held four seconds in the Original game goes back.
+  In the kit's service menu the Up/Down key must be a press: `S11.VBS` makes it a toggle, so a table handles it itself.
+- Tales of the Arabian Nights shows its LCD panel as display 0 (1920x445). Its LEDs' colours are lamps 91-764
+  ([src/cgc/TOTAN_LAMPS.md](src/cgc/TOTAN_LAMPS.md)) and its shaker motor is solenoid 51. A new machine opens its service
+  menu first: Escape (7) twice goes on to attract, once.
 
 ### The start of the script
 
@@ -330,7 +345,7 @@ On Error Goto 0
 LoadVPMALT "", "spike2.vbs", 3.61
 ```
 
-A Chicago Gaming or FunHouse 2.0 table puts these lines after loading `controller.vbs`, before `LoadVPMALT`. VPX
+A Chicago Gaming or Pedretti Gaming table puts these lines after loading `controller.vbs`, before `LoadVPMALT`. VPX
 turns a `CreateObject("...")` written in the script into its plugin's object, but not one inside an `ExecuteGlobal`
 string: so a function makes the controller, and controller.vbs's `LoadVPinMAME` is replaced by one that uses it.
 
@@ -433,7 +448,7 @@ development packages that file lists (the workflow's "App" step installs them).
 ## Licence
 
 - The SPIKE 2 sources (`src/spike2`, `src/wpc/spike2.*`, `scripts/spike2`, `cmake/spike2.cmake`) and the Chicago
-  Gaming sources, FunHouse 2.0's included (`src/cgc`, `src/wpc/cgc*`, `scripts/cgc`, `cmake/cgc.cmake`), are
+  Gaming sources, Pedretti Gaming's included (`src/cgc`, `src/wpc/cgc*`, `scripts/cgc`, `cmake/cgc.cmake`), are
   BSD-3-Clause, under the BSD licence at the end of [LICENSE](LICENSE).
 - PinMAME's core is under [LICENSE](LICENSE): files marked `license:BSD-3-Clause` are BSD; the others stay under the
   older MAME-style terms there (non-commercial, source freely available, and a derivative must use a name of its

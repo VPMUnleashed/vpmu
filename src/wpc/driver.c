@@ -3713,6 +3713,10 @@ DRIVER(afmr,100)        //CGC:      2017    Attack From Mars (Chicago Gaming rem
 DRIVER(mbr,103)         //CGC:      2019    Monster Bash (Chicago Gaming remake, 1.0.3 B6)
 // Pedretti's kit for Williams' FunHouse: a Raspberry Pi 4 running an ARMv8 Linux program (src/cgc)
 DRIVER(fh2,11)          //CGC:      2024    FunHouse 2.0: Rudy's Nightmare (1.1)
+// Pedretti's kit for Williams' Whirlwind: the same machine
+DRIVER(whirltc,070)     //CGC:      2023    Whirlwind: Total Chaos (0.70)
+// Pedretti's remake of Williams' Tales of the Arabian Nights: a Raspberry Pi 4 running an AArch64 Linux program (src/cgc)
+DRIVER(totanr,0992)     //CGC:      2026    Tales of the Arabian Nights (Pedretti remake, 0.9.92)
 #endif
 
 #ifdef PIN2K_SOUND_TEST

@@ -12,7 +12,8 @@
 //                  [--memmap <platform.json> <map.json> [--states <s>]] [--read-memory <address>:<bytes>]...
 //                  [--dump-memory <s>:<address>:<bytes>:<file>]... [--devices <dir>]
 //
-// --on sets a switch each time a coil turns on, ms later: closed, or opened if the switch is negative.
+// --press's switch is opened for the time if negative (one closed at rest); "=-7" is the switch numbered
+// -7 (System 11's Advance). --on sets a switch each time a coil turns on, ms later: closed, or opened if the switch is negative.
 // --lamps prints each change of the lamps as <lamp>:<level>, as a table with UseVPMModSol = 2 gets them;
 // --gi each change of the GI strings as <string>:<level>. --wav writes the sound the library hands out
 // as a 16-bit stereo WAV file. --mech sets up a mech as a table's cvpmMech does (core.vbs: Mech(1-7),
@@ -453,7 +454,7 @@ int main(int argc, char **argv)
 	}
 	const std::string dll_path = argv[1], vpm = argv[2], set = argv[3];
 	double seconds = 30.0, coin_at = 8.0, start_at = 12.0; // seconds of a running machine
-	struct press { double at = 0.0; int sw = 0, ms = 200; bool down = false, done = false; };
+	struct press { double at = 0.0; int sw = 0, ms = 200; bool down = false, done = false, exact = false; };
 	double report_every = 5.0;
 	std::vector<press> presses;
 	int coin = 76, coins = 4, start = 73;
@@ -526,7 +527,9 @@ int main(int argc, char **argv)
 		}
 		else if (a == "--press") { // <s>:<switch>[:<ms>]; a negative switch is opened (one closed at rest)
 			press p;
-			if (std::sscanf(next(), "%lf:%d:%d", &p.at, &p.sw, &p.ms) >= 2) presses.push_back(p);
+			const char *text = next();
+			if (std::sscanf(text, "%lf:=%d:%d", &p.at, &p.sw, &p.ms) >= 2) { p.exact = true; presses.push_back(p); } // =-7: the switch numbered -7
+			else if (std::sscanf(text, "%lf:%d:%d", &p.at, &p.sw, &p.ms) >= 2) presses.push_back(p);
 		} else if (a == "--on") { // <coil>:<switch>[:<ms>]; the switch closed, or opened if negative, ms after the coil turns on
 			on_rule r;
 			if (std::sscanf(next(), "%d:%d:%d", &r.sol, &r.sw, &r.ms) >= 2) g_on_rules.push_back(r);
@@ -668,7 +671,7 @@ int main(int argc, char **argv)
 		}
 		for (auto &p : presses) { // a negative switch is one that is closed at rest, opened for the time
 			if (p.done || t < p.at) continue;
-			const int sw = p.sw < 0 ? -p.sw : p.sw, pressed = p.sw < 0 ? 0 : 1;
+			const int sw = p.sw < 0 && !p.exact ? -p.sw : p.sw, pressed = p.sw < 0 && !p.exact ? 0 : 1;
 			if (!p.down && p.ms < 20) {
 				p.down = p.done = true;
 				set_switch(sw, pressed);

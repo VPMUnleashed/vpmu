@@ -224,6 +224,7 @@ void fh2_pinmame_set_switch(int roster, int closed);
 int fh2_pinmame_switch_closed(int roster);
 /* Driver n: 1 while on, or when it pulsed since the last look (a 30 ms tap can fall between two) */
 int fh2_pinmame_driver(int n);
+int fh2_pinmame_driver_held(int n); /* 1 while the program holds it on, whatever it taps */
 int fh2_pinmame_lamp(int n);
 int fh2_pinmame_gi(int n); /* 0-255 */
 /* The FAST board's watchdog: kicks so far (about 95 a second while the game runs) */
@@ -237,6 +238,61 @@ unsigned fh2_pinmame_display(int display, unsigned char *rgba, unsigned *width, 
    `frames` frames (silence when there is no pack in the set) */
 #define FH2_AUDIO_RATE 44100
 void fh2_pinmame_audio(short *dst, unsigned frames);
+
+/* Whirlwind: Total Chaos (2023): Pedretti's kit for the 1990 Williams Whirlwind, the same program on
+   the same boards (src/cgc/cgc_fh2.h has what differs). It starts here, and everything else is the
+   fh2_pinmame_ functions': run, NVRAM, switches (roster 1-64 are the matrix's own numbers, 91 and 93
+   the coin door's Advance and Up/Down), drivers, lamps, display 0, and sound, at WW_AUDIO_RATE. It has
+   no GI strings (its GI relays are drivers) */
+int ww_pinmame_start(const cgc_file *files, unsigned count, const char *set,
+                     const unsigned char *nv, unsigned nv_size, char *error, unsigned error_size);
+/* The machine's auxiliary latch: bit n is the Williams game's solenoid 37 + n */
+int ww_pinmame_aux(void);
+/* 1 while the program is in its service menu */
+int ww_pinmame_in_menu(void);
+/* The Original game, as FunHouse 2.0's classic one: the 1990 Whirlwind (ROM L-3) on a System 11B board
+   of its own, from the board's firmware in the set (update/_fast/ww_e125_f215_test.hex). 1 while that
+   board runs the playfield: the switches go to it and the outputs come from it, in System 11's numbers */
+int ww_pinmame_classic(void);
+void ww_pinmame_classic_switch(int no, int closed); /* 1-64 */
+void ww_pinmame_classic_door(int buttons);          /* the coin door's, held down: 1 back, 2 down, 4 up, 8 enter */
+int ww_pinmame_classic_solenoid(int no);            /* 1-32 (17-22 the special ones, 23 game on), 37-41 */
+int ww_pinmame_classic_lamps(int column);           /* 0-7: bit r is lamp column x 8 + r + 1 */
+#define WW_AUDIO_RATE 48000
+
+/* ---- Tales of the Arabian Nights (Pedretti's remake, 2026): CGC's Z5 engine on a Raspberry Pi, an
+   AArch64 Linux program, with FAST's Neuron controller and LED boards on its serial ports
+   (src/cgc/cgc_totan.h has their protocol). Switches, drivers and LEDs have the boards' own numbers;
+   src/wpc/cgctotan.c has the Williams game's for them */
+#define TOTAN_SWITCHES 128
+#define TOTAN_DRIVERS 48
+#define TOTAN_LEDS 640
+/* Starts it: files and set as for Pulp Fiction; nv the block totan_pinmame_nvram() gave, or NULL for
+   a new machine (which asks for its factory settings first). 0 on failure, with the reason */
+int totan_pinmame_start(const cgc_file *files, unsigned count, const char *set,
+                        const unsigned char *nv, unsigned nv_size, char *error, unsigned error_size);
+/* Runs the program for `cycles` of PinMAME's CGC_CPU_HZ clock */
+int totan_pinmame_run(int cycles);
+/* Its settings, audits and scores (the files fram.bin and BIOS.bin), as one block: copied into dst
+   when it fits; the size either way */
+unsigned totan_pinmame_nvram(unsigned char *dst, unsigned capacity);
+/* A switch as the board reports it: an opto is closed while its beam is clear */
+void totan_pinmame_set_switch(int id, int closed);
+int totan_pinmame_switch_closed(int id);
+/* A driver's last 32 states, one for each millisecond's packet, the newest in bit 0: the program
+   pulses its coils itself. 0 once the program has sent none for a while, as the board's watchdog has it */
+unsigned totan_pinmame_driver(int n);
+unsigned totan_pinmame_led(int n);     /* 0xRRGGBB */
+int totan_pinmame_shaker(void);        /* the shaker motor's speed, 0-255 */
+int totan_pinmame_flippers(void);      /* 1 while the program has the flippers enabled */
+/* The backbox's panel as the program last drew it, RGBA bytes, into rgba when it is not NULL; the
+   pictures shown so far, 0 before the first (or when this one is not ready yet) */
+#define TOTAN_LCD_W 1920
+#define TOTAN_LCD_H 445
+unsigned totan_pinmame_display(unsigned char *rgba);
+/* The sound played since the last call, 16-bit stereo at TOTAN_AUDIO_RATE: the frames put into dst */
+#define TOTAN_AUDIO_RATE 48000
+unsigned totan_pinmame_audio(short *dst, unsigned frames);
 
 #ifdef __cplusplus
 }

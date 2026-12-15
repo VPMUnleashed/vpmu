@@ -1,6 +1,7 @@
 // license:BSD-3-Clause
 
-// PinMAME Chicago Gaming subsystem - FunHouse 2.0 / Rudy's Nightmare's devices
+// PinMAME Chicago Gaming subsystem - the devices of Pedretti's 2.0 kits: FunHouse 2.0 / Rudy's
+// Nightmare, and Whirlwind: Total Chaos
 //
 // Pedretti's kit for the 1990 Williams FunHouse is a Raspberry Pi 4 running `pinterface` (an ARMv8-A
 // AArch32 Linux program) against a FAST FP-CPU-2000 board that drives the original playfield. The
@@ -18,6 +19,19 @@
 // Numbers are the kit's: switches by roster number 1-96 (FAST switch id = roster - 1, bit (n-1)%8 of
 // SA: byte (n-1)/8, 1 = closed); drivers, lamps and GI 0-based on the wire (Williams solenoid = driver
 // + 1, lamp matrix = wire lamp + 1, GI string = wire + 1).
+//
+// Whirlwind's kit (kit::WHIRLWIND) is the same program on the same boards, for a System 11B machine.
+// Its FAST board differs in this:
+//   - it has no list of serials: any identity with the board's name will do (plain_identity)
+//   - DR: asks for the A/C select relay, driver 0x13. The program looks at the fifth character of the
+//     answer, '1' while the relay is on, and has it changed before a coil of the other side fires
+//   - A1:<xx> is the machine's auxiliary latch, five outputs, low when on: the two lightning, the
+//     middle and the right thunder flashers of the back panel, the blower and the spinning wheels, as
+//     the Williams game's solenoids 37-41 have them. The program writes it on every pass
+//   - the GI relays and the flippers' are drivers (0x12, 0x17, 0x1e), held on and off; there is no GI:
+//   - no driver is the mouth's
+// The program flushes the line both ways right after each write: the board has not answered by then, so
+// an answer to what was written in the last millisecond is still to come and is kept.
 
 #pragma once
 
@@ -39,13 +53,15 @@ public:
 	static constexpr int LAMPS = 64;
 	static constexpr int GIS = 8;
 	static constexpr int RGBS = 128;
+	enum class kit { FUNHOUSE, WHIRLWIND };
 
-	explicit cgc_fh2(cgc_memory &mem) : m_mem(mem) {}
+	explicit cgc_fh2(cgc_memory &mem, kit k = kit::FUNHOUSE) : m_mem(mem), m_kit(k) {}
 
 	// The FAST board's identity line: "IS:NET FP-CPU-2000  02.21 " and 32 hex digits, one of the
 	// program's allowlisted serials (cgc_fh2::identity_in finds the first in the program itself)
 	void set_identity(const std::string &line) { m_identity = line; }
 	static std::string identity_in(const uint8_t *program, size_t size);
+	static std::string plain_identity(); // for a program without a list: the serial all zeros
 	void set_log(std::function<void (const std::string &)> log) { m_log = std::move(log); }
 	void reset();
 
@@ -69,6 +85,10 @@ public:
 	bool driver_on(int n, uint64_t now_ns) const;
 	// pulses since the last call (a 30 ms tap starts and ends between two polls)
 	uint32_t take_pulses(int n) { if (n < 0 || n >= DRIVERS) return 0; const uint32_t p = m_drv[n].pulses; m_drv[n].pulses = 0; return p; }
+	// held on by the program (TL:n,3), not merely tapped
+	bool driver_held(int n) const { return n >= 0 && n < DRIVERS && m_drv[n].control == 3; }
+	// Whirlwind's auxiliary latch: bit n is the Williams game's solenoid 37 + n, 1 = on
+	uint8_t aux() const { return m_aux; }
 	bool lamp_on(int n) const { return n >= 0 && n < LAMPS && m_lamp[n]; }
 	uint8_t gi_level(int n) const { return n >= 0 && n < GIS ? m_gi[n] : 0; }
 	uint32_t rgb(int n) const { return n >= 0 && n < RGBS ? m_rgb[n] : 0; }
@@ -109,12 +129,13 @@ public:
 private:
 	enum port { FAST, EMU, EXP, SOUND, PORTS };
 	// A FAST driver (fastpinball.com/fast-serial-protocol/net/dl, /tl, /driver-mode). DL: makes its
-	// rule - the trigger bits (0 enable, 3 one shot, 4 the switch inverted, 7 its switch ignored), a
-	// switch, a mode and up to five times - and a new rule fires at once when it is one shot or its
+	// rule - the trigger bits (0 enable, 3 one shot, 4 the switch inverted, 6 on by hand, 7 its switch
+	// ignored), a switch, a mode and up to five times - and a new rule fires at once when it is one shot or its
 	// switch is already active; after that the switch fires it. The game uses both: its "action"
 	// rules (the trough's eject, Rudy's eyelids) name switch 0x0B, TestPosition, which is always
 	// closed, so writing them fires them; the ramp diverter's waits for the ramp switch. TL: taps a
-	// driver, holds it, frees it or switches it off. Rudy's mouth is the kit firmware's own mode f0
+	// driver, holds it, frees it or switches it off. Whirlwind's ramp diverter is a rule with bit 6, on
+	// as it is written, until TL: frees it. Rudy's mouth is the kit firmware's own mode f0
 	// (one shot, bit 4 the direction - set opens -, the first time its run in ms); mode ff on the next
 	// driver makes it the mouth's direction relay
 	struct driver
@@ -131,9 +152,11 @@ private:
 		uint32_t pulses = 0, fired = 0;
 	};
 	void fire(int n, uint64_t now_ns, bool by_switch);
+	unsigned coil_ms(int n) const;
 	bool wire(int id) const { return id >= 0 && id < SWITCHES && ((m_switches[id / 8] >> (id % 8)) & 1); }
 
 	cgc_memory &m_mem;
+	const kit m_kit;
 	std::function<void (const std::string &)> m_log;
 	std::string m_identity;
 	std::string m_line[PORTS];
@@ -143,6 +166,8 @@ private:
 	bool m_lamp[LAMPS] = {};
 	uint8_t m_gi[GIS] = {};
 	uint32_t m_rgb[RGBS] = {};
+	uint8_t m_aux = 0;
+	uint64_t m_write_ns = 0;                    // the last write to the FAST board
 	uint64_t m_wd = 0, m_wd_ns = 0, m_sa = 0, m_unknown = 0;
 	bool m_emu_on = false;
 	std::deque<std::vector<uint8_t>> m_emu_out; // the emulation board's packets, whole

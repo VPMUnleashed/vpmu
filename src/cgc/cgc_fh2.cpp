@@ -1,6 +1,6 @@
 // license:BSD-3-Clause
 
-// PinMAME Chicago Gaming subsystem - FunHouse 2.0's devices. See cgc_fh2.h
+// PinMAME Chicago Gaming subsystem - the devices of Pedretti's 2.0 kits. See cgc_fh2.h
 
 #include "cgc_fh2.h"
 
@@ -22,23 +22,8 @@ bool hex_number(const std::string &s, uint32_t &v)
 	return end && *end == '\0';
 }
 
-// A driver's pulse when the game taps it without a rule of its own: the kit firmware's, which the
-// game's own Coil table (pinterface's .init_array) records - 100 ms for the mouth motor and its
-// up/down driver, 5 for Rudy's eyes, 30 for the rest.
-// The Steps Gate (0x0d, the left outlane's gate to the Steps plunger) is the exception: the table
-// says 30, yet the game treats one tap as the gate standing open for two seconds - its task
-// (task_mini_diverter_open) taps once and sleeps 2 s, "Keep Gate Open on Left Shooter" starts that
-// task again the moment it ends, and the ball search waits a second after this coil where it
-// waits 200 ms after any other. The game sends no rule for it; the time is the kit board's.
-unsigned coil_ms(int n)
-{
-	switch (n) {
-	case 0x0d: return 2000;
-	case 0x14: case 0x15: return 100;
-	case 0x18: case 0x1a: case 0x1b: return 5;
-	default: return 30;
-	}
-}
+constexpr int WW_AC_RELAY = 0x13;          // Whirlwind's A/C select relay
+constexpr uint64_t ANSWER_NS = 1000000;    // sooner than this the board has not answered
 
 // "a,b,c" -> fields
 std::vector<std::string> fields(const std::string &s)
@@ -54,6 +39,32 @@ std::vector<std::string> fields(const std::string &s)
 	return out;
 }
 } // anonymous namespace
+
+// A driver's pulse when the game taps it without a rule of its own: the kit firmware's, which the
+// game's own Coil table (pinterface's .init_array) records - 100 ms for the mouth motor and its
+// up/down driver, 5 for Rudy's eyes, 30 for the rest.
+// The Steps Gate (0x0d, the left outlane's gate to the Steps plunger) is the exception: the table
+// says 30, yet the game treats one tap as the gate standing open for two seconds - its task
+// (task_mini_diverter_open) taps once and sleeps 2 s, "Keep Gate Open on Left Shooter" starts that
+// task again the moment it ends, and the ball search waits a second after this coil where it
+// waits 200 ms after any other. The game sends no rule for it; the time is the kit board's.
+// Whirlwind's table says 30 for every coil and flasher, and 3000 for the relays, the diverter and the
+// motors, which the game holds or keeps on tapping instead.
+unsigned cgc_fh2::coil_ms(int n) const
+{
+	if (m_kit == kit::WHIRLWIND) return 30;
+	switch (n) {
+	case 0x0d: return 2000;
+	case 0x14: case 0x15: return 100;
+	case 0x18: case 0x1a: case 0x1b: return 5;
+	default: return 30;
+	}
+}
+
+std::string cgc_fh2::plain_identity()
+{
+	return IDENTITY_PREFIX + std::string(32, '0');
+}
 
 std::string cgc_fh2::identity_in(const uint8_t *program, size_t size)
 {
@@ -79,6 +90,8 @@ void cgc_fh2::reset()
 	std::memset(m_lamp, 0, sizeof(m_lamp));
 	std::memset(m_gi, 0, sizeof(m_gi));
 	std::memset(m_rgb, 0, sizeof(m_rgb));
+	m_aux = 0;
+	m_write_ns = 0;
 	m_wd = m_wd_ns = m_sa = m_unknown = 0;
 	m_emu_on = false;
 	m_emu_out.clear();
@@ -187,6 +200,7 @@ int32_t cgc_fh2::write(const std::string &path, const uint8_t *src, uint32_t len
 {
 	const int p = port_of(path);
 	if (p < 0) return -E_FAULT;
+	if (p == FAST) m_write_ns = now_ns;
 	std::string &line = m_line[p];
 	for (uint32_t i = 0; i < len; i++) {
 		const char c = char(src[i]);
@@ -196,8 +210,8 @@ int32_t cgc_fh2::write(const std::string &path, const uint8_t *src, uint32_t len
 				else if (p == SOUND) sound_line(line);
 				else {
 					m_verbs["emu " + line.substr(0, line.find(':') + 1)]++;
-					if (line == "EMU:1" && !m_emu_on) { m_emu_on = true; log("the game turned the WPC emulation board on: Original FunHouse"); }
-					else if (line == "EMU:0" && m_emu_on) { m_emu_on = false; log("the game turned the WPC emulation board off"); }
+					if (line == "EMU:1" && !m_emu_on) { m_emu_on = true; log("the game turned the emulation board on: the Original game"); }
+					else if (line == "EMU:0" && m_emu_on) { m_emu_on = false; log("the game turned the emulation board off"); }
 				}
 			}
 			line.clear();
@@ -208,7 +222,6 @@ int32_t cgc_fh2::write(const std::string &path, const uint8_t *src, uint32_t len
 
 int32_t cgc_fh2::ioctl(const std::string &path, uint32_t req, uint32_t arg, uint64_t now_ns, std::string &note)
 {
-	(void)now_ns;
 	const int p = port_of(path);
 	switch (req) {
 	case 0x5401: { // TCGETS: the kernel's struct termios, 36 bytes (a 60-byte answer overruns the caller's)
@@ -217,6 +230,7 @@ int32_t cgc_fh2::ioctl(const std::string &path, uint32_t req, uint32_t arg, uint
 	}
 	case 0x5402: case 0x5403: case 0x5404: return 0; // TCSETS, TCSETSW, TCSETSF: 921600 8N1 raw
 	case 0x540b: // TCFLSH
+		if (m_kit == kit::WHIRLWIND && p == FAST && now_ns - m_write_ns < ANSWER_NS) return 0;
 		if (p >= 0) { m_line[p].clear(); m_reply[p].clear(); }
 		if (p == EMU) { m_emu_out.clear(); m_emu_pos = 0; }
 		return 0;
@@ -307,7 +321,7 @@ void cgc_fh2::fast_line(const std::string &line, uint64_t now_ns)
 	m_verbs[verb]++;
 	// CGC_FH2_FAST=1: every line but the polls, with the emulated time (bring-up)
 	static const bool trace = std::getenv("CGC_FH2_FAST") != nullptr;
-	if (trace && verb != "SA" && verb != "WD" && verb != "RS" && verb != "L1" && verb != "GI") {
+	if (trace && verb != "SA" && verb != "WD" && verb != "RS" && verb != "L1" && verb != "GI" && verb != "DR" && verb != "A1") {
 		char t[32];
 		std::snprintf(t, sizeof(t), "[%10.6f] ", double(now_ns) / 1e9);
 		log(std::string(t) + "fast <- " + line);
@@ -316,6 +330,10 @@ void cgc_fh2::fast_line(const std::string &line, uint64_t now_ns)
 	uint32_t a = 0, b = 0;
 	if (verb == "ID" || verb == "VER") { queue(FAST, m_identity); return; }
 	if (verb == "WD") { m_wd++; m_wd_ns = now_ns; return; }
+	if (m_kit == kit::WHIRLWIND) {
+		if (verb == "DR") { queue(FAST, driver_on(WW_AC_RELAY, now_ns) ? "DR:01" : "DR:00"); return; }
+		if (verb == "A1" && hex_number(args, a)) { m_aux = uint8_t(~a & 0x1f); return; }
+	}
 	if (verb == "SA") { // SA:<count>,<bytes>: the program reads the bytes from a fixed offset, 6
 		m_sa++;
 		std::string r = "SA:0E,";
@@ -344,6 +362,7 @@ void cgc_fh2::fast_line(const std::string &line, uint64_t now_ns)
 		d = driver{ true, uint8_t(b), int(sw), -1, mode, {}, 0, 0, 0, false, false, d.pulses, d.fired };
 		for (size_t k = 0; k < 5 && 4 + k < f.size(); k++) hex_number(f[4 + k], d.p[k]);
 		if (mode == 0x20 || mode == 0x75) d.off_sw = int(d.p[0]);
+		if ((b & 0x41) == 0x41) { d.control = 3; d.pulses++; d.fired++; return; } // on by hand
 		if (!(b & 0x01) || (b & 0x80)) return; // disabled, or deaf to its switch
 		if (b & 0x08) fire(int(a), now_ns, false); // one shot: now
 		else if (mode != 0xf0 && mode != 0xff && wire(d.sw) != ((b & 0x10) != 0)) fire(int(a), now_ns, true); // its switch is already active

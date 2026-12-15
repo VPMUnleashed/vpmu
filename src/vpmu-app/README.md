@@ -22,10 +22,11 @@ What a player opens: one window, three pages, on Windows, Linux and macOS (Dear 
 
 The ROM builder reads the software where it lies, without a temporary copy, in a few forward passes: a card image
 (as it is, or the largest file of a zip or a .7z), its partitions and file systems (ext2/3/4, FAT's root, an eMMC
-image that is a file on the card), a Stern .spk package, FunHouse 2.0's .code packages (gzipped tar). It writes
+image that is a file on the card), a Stern .spk package, the Pedretti kits' .code packages (gzipped tar). It writes
 `<set>.zip` (stored, ZIP64 when a set needs it) and checks every file against the set's CRCs (`rombuild/sets_data.cpp`,
 the sets PinMAME knows: Stern Spike 1 and Spike 2, Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes,
-FunHouse 2.0). Given a folder, it makes a set from each game's software in it and its subfolders, one at a time,
+Pedretti Gaming's FunHouse 2.0, Whirlwind: Total Chaos and Tales of the Arabian Nights). Given a folder, it makes a
+set from each game's software in it and its subfolders, one at a time,
 keeps the sets already where they go, and a stopped folder's build goes on where it left off (its record, while it
 runs: `%LOCALAPPDATA%\VPMU\runs`, `~/.local/share/VPMU/runs`, `~/Library/Application Support/VPMU/runs`). Stern Spike
 1 sets are played by PinMAME (Visual PinMAME, or VPX's PinMAME plugin), not by VPMU; the app builds them and says so.
@@ -85,7 +86,7 @@ releases page opens instead.
 `--vpx-user` and `--vpx-app` are VPX's user and program folders, as the installers take them (with either, the
 computer's own VPX is not looked for). The command line opens no window; the installers' tests use it
 (`installer/windows/Test-Setup.ps1`, `installer/unix/test-install.sh`).
-`--build` is Add a game without the window: one file, FunHouse 2.0's files (a `--build` each), or a folder; the sets
+`--build` is Add a game without the window: one file, a Pedretti kit's files (a `--build` each), or a folder; the sets
 go in `--out`, else as Add a game's first choice puts them (with their tables, or the shared roms folder; the log
 says where and why); `--continue` goes on with a folder's build that did not finish. `--games` adds where each set
 is (the tables' names, "roms folder").

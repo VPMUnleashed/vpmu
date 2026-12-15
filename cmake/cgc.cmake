@@ -1,11 +1,12 @@
 # ---------------------------------------------------------------------------
 #  Optional Chicago Gaming subsystem (src/cgc)
 #
-#  OFF by default: it needs dynarmic (the ARMv7 recompiler, with its bundled
+#  OFF by default: it needs dynarmic (the ARM recompiler, with its bundled
 #  externals), which is not in the tree. Enable it with
 #      -DPINMAME_CGC=ON -DCGC_DYNARMIC_DIR=<dynarmic>
-#  which registers src/wpc/cgcpf.c's, cgccc.c's and cgcwpc.c's games (Pulp Fiction, Cactus Canyon,
-#  the WPC remakes)
+#  which registers src/wpc/cgcpf.c's, cgccc.c's, cgcwpc.c's, cgcfh2.c's, cgcww.c's and cgctotan.c's
+#  games (Pulp Fiction, Cactus Canyon, the WPC remakes, FunHouse 2.0, Whirlwind: Total Chaos, Tales of
+#  the Arabian Nights)
 #  and the Chicago Gaming CPU. The game needs a 64-bit build: the guest's 4 GB address space is
 #  reserved in the host's.
 #
@@ -24,6 +25,12 @@ set(_PINMAME_CGC_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
 set(CGC_DYNARMIC_DIR "${_PINMAME_CGC_LIST_DIR}/../ext/dynarmic" CACHE PATH "dynarmic checkout, with its externals")
 
 set(_PINMAME_CGC_SOURCES
+   src/cgc/cgc_a64_cpu.cpp
+   src/cgc/cgc_a64_drm.cpp
+   src/cgc/cgc_a64_hle.cpp
+   src/cgc/cgc_a64_linux.cpp
+   src/cgc/cgc_a64_memory.cpp
+   src/cgc/cgc_a64_sdl.cpp
    src/cgc/cgc_cc.cpp
    src/cgc/cgc_cpu.cpp
    src/cgc/cgc_devices.cpp
@@ -33,11 +40,15 @@ set(_PINMAME_CGC_SOURCES
    src/cgc/cgc_fh2_video.cpp
    src/cgc/cgc_hle.cpp
    src/cgc/cgc_linux.cpp
+   src/cgc/cgc_m6808.cpp
    src/cgc/cgc_m6809.cpp
    src/cgc/cgc_memory.cpp
    src/cgc/cgc_pinmame.cpp
    src/cgc/cgc_pinsound.cpp
+   src/cgc/cgc_s11b.cpp
+   src/cgc/cgc_s11cs.cpp
    src/cgc/cgc_set.cpp
+   src/cgc/cgc_totan.cpp
    src/cgc/cgc_vfs.cpp
    src/cgc/cgc_wpc.cpp
    src/cgc/cgc_wpc89.cpp
@@ -52,8 +63,9 @@ function(_pinmame_cgc_add_libraries reference_target)
       endif()
    endif()
 
-   # dynarmic: the A32 frontend only, its bundled externals, no tests
-   set(DYNARMIC_FRONTENDS "A32" CACHE STRING "" FORCE)
+   # dynarmic: both frontends (A32 for the 32-bit games, A64 for Tales of the Arabian Nights), its
+   # bundled externals, no tests
+   set(DYNARMIC_FRONTENDS "A32;A64" CACHE STRING "" FORCE)
    set(DYNARMIC_TESTS OFF CACHE BOOL "" FORCE)
    set(DYNARMIC_USE_BUNDLED_EXTERNALS ON CACHE BOOL "" FORCE)
    set(DYNARMIC_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
@@ -109,6 +121,8 @@ function(pinmame_enable_cgc target)
       ${_PINMAME_CGC_LIST_DIR}/../src/wpc/cgccc.c
       ${_PINMAME_CGC_LIST_DIR}/../src/wpc/cgcwpc.c
       ${_PINMAME_CGC_LIST_DIR}/../src/wpc/cgcfh2.c
+      ${_PINMAME_CGC_LIST_DIR}/../src/wpc/cgcww.c
+      ${_PINMAME_CGC_LIST_DIR}/../src/wpc/cgctotan.c
       $<TARGET_OBJECTS:cgc>
    )
    # as a property: the consumer may link with target_link_libraries' plain signature (PinMAME.exe's

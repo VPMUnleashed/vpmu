@@ -13,6 +13,11 @@ Linux is emulated at the system-call level. Each game uses its own libraries fro
 - Pedretti's FunHouse 2.0 / Rudy's Nightmare (2022), a kit for Williams' FunHouse: `pinterface`, an
   ARMv8-A AArch32 position-independent program (glibc 2.35) on a Raspberry Pi 4, with a FAST
   board and a PinSound XL. Driver `src/wpc/cgcfh2.c`, in the Williams FunHouse's numbers.
+- Pedretti's Whirlwind: Total Chaos (2023), the same kit for Williams' Whirlwind, a System 11B game.
+  Driver `src/wpc/cgcww.c`, in the Williams Whirlwind's numbers.
+- Pedretti's Tales of the Arabian Nights (2026), a remake of the Williams game on CGC's Z5 engine:
+  `pp`, an AArch64 position-independent program (glibc 2.36) on a Raspberry Pi 4, with FAST's Neuron
+  controller and LED boards. Driver `src/wpc/cgctotan.c`, in the Williams game's numbers.
 
 | File | What it is |
 | --- | --- |
@@ -23,15 +28,23 @@ Linux is emulated at the system-call level. Each game uses its own libraries fro
 | `cgc_set` | the ROM set, a folder or a stored zip, read on demand |
 | `cgc_devices` | the BeagleBone's devices: the PRU and its mailbox to the controller board, the FRAM, GPIO, `/dev/dsp`, DRM, the RTC; a title's own devices plug in (`cgc_title_devices`) |
 | `cgc_cc` | Cactus Canyon's cape as its program drives it through `/dev/mem`: McSPI0 to the controller board's PIC and the FRAM, the cabinet's GPIO bus |
-| `cgc_fh2` | FunHouse 2.0's devices: the FAST board on `/dev/ttyACM0`, the emulation and expansion lines, the PinSound daemon on 127.0.0.1:2222 |
+| `cgc_fh2` | FunHouse 2.0's devices: the FAST board on `/dev/ttyACM0`, the emulation and expansion lines, the PinSound daemon on 127.0.0.1:2222; and Whirlwind's (`kit::WHIRLWIND`) |
 | `cgc_hle` | functions the host provides: a small ARM library built at start whose stubs trap to host code (the pattern of Spike 2's HLE) |
+| `cgc_wpc89`, `cgc_m6809` | FunHouse 2.0's classic game: the WPC-89 board and its CPU |
+| `cgc_s11b`, `cgc_m6808` | Whirlwind's Original game: the System 11B board and its CPU |
+| `cgc_s11cs` | its music board, silent: the game times its shows by what that board sends back |
 | `cgc_fh2_video` | FunHouse 2.0's two LCD panels: its SDL2 renderer calls, through `cgc_hle`, composited on the host |
-| `cgc_fh2_sound`, `cgc_fh2_ogg` | FunHouse 2.0's PinSound XL board: the cues the game names, from the set's sound pack (Ogg Vorbis through the tree's stb_vorbis), with the pack's gains and ducking |
+| `cgc_fh2_sound`, `cgc_fh2_ogg` | FunHouse 2.0's PinSound XL board: the cues the game names, from the set's sound pack (Ogg Vorbis through the tree's stb_vorbis), with the pack's gains and ducking; Whirlwind's from a folder of WAVs |
+| `cgc_a64_memory`, `cgc_a64_cpu`, `cgc_a64_linux`, `cgc_a64_hle` | the same for AArch64 programs, beside the 32-bit ones: memory, the CPU (dynarmic's A64 front end), the process and Linux, and the host's functions |
+| `cgc_a64_drm`, `cgc_a64_sdl` | what an AArch64 title's program gets from the host in place of libdrm's display calls and SDL2's audio |
+| `cgc_totan` | Tales of the Arabian Nights' devices: the Neuron's driver and switch packets, the LED boards, the display and the sound |
 | `cgc_pinmame`, `cgc_public.h` | the C contract with the drivers, PinMAME's half (`src/wpc/cgc.c` is the CPU interface they share) |
 | `cgc_lptest` | a test tool: runs a set through libpinmame without VPX |
 | `cgc_fh2_test` | a test of FunHouse 2.0's FAST board model on the game's own driver lines (builds on its own, see its header) |
+| `cgc_ww_test` | the same for what Whirlwind's board and sounds have of their own |
 | `PF_LAMPS.md` | Pulp Fiction's lamps: PinMAME's numbers against the manual's lamp IDs, and how fades reach a table |
 | `PF_DISPLAYS.md` | Pulp Fiction's displays: what the game sends, its effects, and what PinMAME shows |
+| `TOTAN_LAMPS.md` | Tales of the Arabian Nights' LEDs: which lamps carry the colour of which LED |
 | `CC_Z5.md` | Cactus Canyon: the Z5 engine's start-up, the cape's protocols, the switch map, the Saloon |
 
 `src/wpc/cgcpf.c` is Pulp Fiction's driver: switches, solenoids, lamps, the displays, sound and the
@@ -41,7 +54,14 @@ motors and lamps in the Williams game's numbers (its header comment lists them),
 RGB zones, its other outputs as extra lamps and mechs, the colour DMD, sound and the FRAM.
 `src/wpc/cgcfh2.c` is FunHouse 2.0's: switches, solenoids, lamps and GI, the two LCD panels as
 video displays, the PinSound board's sound, and the EEPROM files as NVRAM; its header comment
-lists PinMAME's numbering. `src/wpc/cgc.c` is the CPU interface they share.
+lists PinMAME's numbering. `src/wpc/cgcww.c` is Whirlwind: Total Chaos's (`whirltc_070`): switches,
+solenoids and lamps in `whirl_l3`'s numbers, the LCD panel, the PinSound board's sound and the EEPROM
+files as NVRAM. Its Original game is the 1990 Whirlwind (L-3), which the kit plays on a System 11B
+emulation board of its own: `cgc_s11b` is that board, its ROMs out of the board's firmware in the set
+(`update/_fast/ww_e125_f215_test.hex`). `src/wpc/cgctotan.c` is Tales of the Arabian Nights' (`totanr_0992`):
+switches, coils and lamps in `totan_14`'s numbers, the flashers from the LEDs the remake has in
+their place, the LEDs' colours as extra lamps, the display, the sound and the two files it keeps its
+settings in as NVRAM. `src/wpc/cgc.c` is the CPU interface they share.
 
 ## Building
 
@@ -77,6 +97,16 @@ The set (about 440 MB) holds the libraries the game loads, the game at `/opt` as
 installs it, and the sound pack at `/mnt`. The program and its dynamic linker are the ROMs; the
 builder checks them against the driver's.
 
+Whirlwind: Total Chaos's set, `whirltc_070` (about 770 MB), has the same layout: the libraries from the
+kit's SD card image, the 0.70 package's program and pictures at `/opt`, and its `audio` folder at
+`/mnt/audio`, the WAVs loose.
+
+Tales of the Arabian Nights' set, `totanr_0992` (about 140 MB), is the program and its data folder
+(`/home/pi/pp/pp`, `/home/pi/pp/andata`: the game's update package has the same files) and the six
+libraries and the dynamic linker it loads, each under `root/` at its path on the Raspberry Pi. The ROM
+list in `src/wpc/cgctotan.c` names the small ones; `andata/dtt.so` (pictures) and `andata/usb.so`
+(sounds) are the two large ones, mapped from the set. Nothing else of the card is needed.
+
 ## Visual Pinball
 
 A table loads `scripts/cgc/cgc.vbs`, from VPX's scripts folder, as its system script:
@@ -85,7 +115,9 @@ A table loads `scripts/cgc/cgc.vbs`, from VPX's scripts folder, as its system sc
     LoadVPMALT "", "cgc.vbs", 3.61
 
 Cactus Canyon's `ccr_115` keeps the Williams game's numbers and `WPC.VBS`
-(`LoadVPMALT "", "WPC.VBS", 3.60`); `CC_Z5.md` has what a `cc_13` table needs.
+(`LoadVPMALT "", "WPC.VBS", 3.60`); `CC_Z5.md` has what a `cc_13` table needs. `totanr_0992` does the
+same for a `totan_14` table. A new machine opens its service menu first ("factory settings
+restored"): Escape (7) twice goes on to attract, once.
 
 The script's header lists the switches, solenoids, lamps and the briefcase mech; `PF_LAMPS.md` has
 each lamp's manual ID, and `PF_DISPLAYS.md` what the game sends to the displays and what they show. Without `UseVPMModSol = 2` or `Controller.SolMask(2) = 2` the lamps' fades are

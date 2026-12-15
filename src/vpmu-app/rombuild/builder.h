@@ -1,9 +1,10 @@
 // license:BSD-3-Clause
 
 // The ROM builder: a PinMAME ROM set from the game's software for the user's machine (Stern Spike 1 and Spike 2,
-// FunHouse 2.0, Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes), read where it lies - no temporary
-// copy - in a few forward passes, written as <set>.zip (stored), every file checked against the set's CRCs. Given
-// a folder, a set from each game's software in it and its subfolders, one at a time.
+// FunHouse 2.0, Whirlwind: Total Chaos, Tales of the Arabian Nights' remake, Chicago Gaming's Pulp Fiction, Cactus
+// Canyon and WPC remakes), read where it lies - no temporary copy - in a few forward passes, written as <set>.zip
+// (stored), every file checked against the set's CRCs. Given a folder, a set from each game's software in it and its
+// subfolders, one at a time.
 #pragma once
 
 #include "sets.h"
@@ -65,7 +66,7 @@ public:
    // Where a folder's build keeps its record of the files it finished (RunRecord)
    static fs::path records_dir;
 
-   // The game's software: one file, FunHouse 2.0's files, or one folder. Returns the set's zip (a folder: the
+   // The game's software: one file, a Pedretti kit's files, or one folder. Returns the set's zip (a folder: the
    // output folder). Throws BuildError (SetSkipped) or Cancelled
    std::string build(const std::vector<fs::path>& inputs, const fs::path& out_dir);
 
@@ -141,7 +142,8 @@ private:
    std::string build_cgc(const CgcGame& game, const fs::path& image, const fs::path& out_dir, bool again);
    void cgc_data(const std::shared_ptr<CgcContext>& c, const std::shared_ptr<Partition>& p, const std::string& dir, const Bytes& di);
    void cgc_take(const std::shared_ptr<CgcContext>& c, const std::shared_ptr<Partition>& p, uint32_t inode, const std::string& guest);
-   std::string build_funhouse2(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::string build_kit(const PedrettiKit& kit, const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::string build_totan(const fs::path& image, const fs::path& out_dir);
 
    std::atomic<bool> m_cancel { false }, m_pause { false };
    Builder* m_parent = nullptr;

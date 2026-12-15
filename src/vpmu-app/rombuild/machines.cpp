@@ -1,7 +1,7 @@
 // license:BSD-3-Clause
 
 // The ROM builder's machines: what each one's set is made of, read off its software (Stern Spike 1 and Spike 2,
-// Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes, FunHouse 2.0)
+// Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes, FunHouse 2.0, Tales of the Arabian Nights' remake)
 
 #include "internal.h"
 
@@ -104,7 +104,18 @@ std::string Builder::build_spike1(const fs::path& path, const fs::path& out_dir)
                throw;
          }
       }
-      throw BuildError("No game found in the image. Is this a Stern Spike 1 SD-card image, or the software of a Chicago Gaming machine?");
+      say("Looking for Tales of the Arabian Nights' files.");
+      m_partitions.clear();
+      m_inputs.clear();
+      try
+      {
+         return build_totan(path, out_dir);
+      }
+      catch (const NoGame&)
+      {
+      }
+      throw BuildError("No game found in the image. Is this a Stern Spike 1 SD-card image, the software of a Chicago Gaming machine, or the SD card "
+                       "image of Pedretti's Tales of the Arabian Nights?");
    }
    if (!m_has_folder)
       throw BuildError("No game in the package. Is this a Stern Spike 1 .spk?");
@@ -842,55 +853,60 @@ static std::vector<TarEntry> list_tar(Builder& b, const fs::path& path, const st
    return list;
 }
 
-// ---------- FunHouse 2.0
+// ---------- Pedretti's 2.0 kits
 
 // The set is the machine's files, each under root/ at its path there: from the card's root file system (ext4, the
 // image's Linux partition) the dynamic linker, the libraries the game loads and /opt/os.txt, their links followed, so
-// that a library is stored under the name the game opens; from the packages, the full one first and the update over
-// it, update/pinball/* at /opt as the machine's run.sh installs them (the program, /opt/pinterface, and its assets),
-// the sound packs at /mnt, where the machine keeps them (its USB stick), and the WPC emulation board's firmware at its
-// package path
-std::string Builder::build_funhouse2(const std::vector<fs::path>& inputs, const fs::path& out_dir)
+// that a library is stored under the name the game opens; from the packages, the full one first and an update over
+// it, the program and its assets, the sounds and the emulation board's firmware (PedrettiKit::guest_of)
+std::string Builder::build_kit(const PedrettiKit& kit, const std::vector<fs::path>& inputs, const fs::path& out_dir)
 {
+   const std::string name = kit.name;
+   const bool one_package = kit.packages.size() == 1;
+   std::string their_names;
+   for (const std::string& published : kit.packages)
+      their_names += (their_names.empty() ? "" : " and ") + published;
+
    // The card and the packages: those named, and for the rest the published names beside them
    fs::path card;
    std::vector<fs::path> packages;
    for (const auto& given : inputs)
    {
-      if (ends_with_i(name_of(given), ".code"))
+      if (pedretti_is_package(name_of(given)))
          packages.push_back(given);
       else if (card.empty())
          card = given;
       else
-         throw BuildError("FunHouse 2.0's set takes one SD card image and the game's packages (.code): " + name_of(card) + " and " + name_of(given)
-            + " are both images.");
+         throw BuildError(name + "'s set takes one SD card image and the game's " + (one_package ? "package" : "packages") + " (.code): "
+            + name_of(card) + " and " + name_of(given) + " are both images.");
    }
-   auto beside = [&inputs](const std::string& name) -> fs::path {
+   auto beside = [&inputs](const std::string& published) -> fs::path {
       for (const auto& near : inputs)
       {
          std::error_code ec;
-         const fs::path there = find_ci(fs::absolute(near, ec).parent_path(), name);
+         const fs::path there = find_ci(fs::absolute(near, ec).parent_path(), published);
          if (!there.empty())
             return there;
       }
       return {};
    };
    if (card.empty())
-      card = beside(fh2::card);
+      card = beside(kit.card);
    if (card.empty())
-      throw BuildError(std::string("FunHouse 2.0's set also needs the kit's SD card image, ") + fh2::card + ": choose it too, or put it beside the package.");
-   if (packages.size() < 2)
-      for (const char* published : { fh2::game, fh2::update })
+      throw BuildError(name + "'s set also needs the kit's SD card image, " + kit.card + ": choose it too, or put it beside the package.");
+   if (packages.size() < kit.packages.size())
+      for (const std::string& published : kit.packages)
       {
-         if (std::any_of(packages.begin(), packages.end(), [published](const fs::path& x) { return iequals(name_of(x), published); }))
+         if (std::any_of(packages.begin(), packages.end(), [&published](const fs::path& x) { return iequals(name_of(x), published); }))
             continue;
          const fs::path there = beside(published);
          if (!there.empty())
             packages.push_back(there);
       }
    if (packages.empty())
-      throw BuildError(std::string("FunHouse 2.0's set also needs the game's packages, ") + fh2::game + " and " + fh2::update
-         + ": choose them too, or put them beside the card image.");
+      throw BuildError(name + "'s set also needs the game's "
+         + (one_package ? "package, " + their_names + ": choose it too, or put it" : "packages, " + their_names + ": choose them too, or put them")
+         + " beside the card image.");
 
    // The card: the files of its root file system, by their paths on the machine
    auto wanted = std::make_shared<std::map<std::string, std::shared_ptr<FoundFile>>>();
@@ -900,7 +916,7 @@ std::string Builder::build_funhouse2(const std::vector<fs::path>& inputs, const 
    m_root_listed = [this, wanted](const std::shared_ptr<Partition>& p, DirList& list) {
       if (std::none_of(list.entries.begin(), list.entries.end(), [](const auto& e) { return e.first == "opt"; }))
          return;
-      for (const std::string& guest : fh2::root_files)
+      for (const std::string& guest : pedretti_root_files)
          resolve(p, guest, 0, [this, p, wanted, guest](uint32_t inode) {
             read_inode(p, inode, [this, p, wanted, guest](Bytes& fi) {
                if ((U16(fi, 0) & 0xF000) != 0x8000 || wanted->count(guest))
@@ -920,20 +936,20 @@ std::string Builder::build_funhouse2(const std::vector<fs::path>& inputs, const 
    };
    want(0, 512, [this](Bytes& mbr) { read_mbr(mbr, nullptr); });
    run_metadata_passes();
-   for (const std::string& path : fh2::root_files)
+   for (const std::string& path : pedretti_root_files)
    {
       const auto it = wanted->find(path);
       if (it == wanted->end() || !it->second->mapped)
-         throw BuildError("The card image has no " + path + ". Is this the kit's SD card image, " + fh2::card + "?");
+         throw BuildError("The card image has no " + path + ". Is this the kit's SD card image, " + kit.card + "?");
    }
-   say(std::to_string(fh2::root_files.size()) + " files from the card's root file system");
+   say(std::to_string(pedretti_root_files.size()) + " files from the card's root file system");
 
-   // The packages: the full one (it carries the sound packs) first, the updates over it
+   // The packages: the full one (it carries the sounds) first, the updates over it
    std::vector<std::pair<fs::path, std::vector<TarEntry>>> listed;
    for (const auto& package : packages)
       listed.emplace_back(package, list_tar(*this, package, [this] { check(); }, [this](const std::string& s) { stage(s, -1); }));
-   auto full = [](const std::vector<TarEntry>& v) {
-      return std::any_of(v.begin(), v.end(), [](const TarEntry& e) { return e.name == fh2::packs[0]; });
+   auto full = [&kit](const std::vector<TarEntry>& v) {
+      return std::any_of(v.begin(), v.end(), [&kit](const TarEntry& e) { return pedretti_sound_in(kit.sounds[0], e.name); });
    };
    std::stable_sort(listed.begin(), listed.end(), [&full](const auto& a, const auto& b) {
       const bool fa = full(a.second), fb = full(b.second);
@@ -947,13 +963,7 @@ std::string Builder::build_funhouse2(const std::vector<fs::path>& inputs, const 
       m_inputs.push_back([from] { return open_gzip(from); });
       for (const TarEntry& member : members)
       {
-         std::string guest;
-         if (member.name.rfind("update/pinball/", 0) == 0)
-            guest = "/opt/" + member.name.substr(15);
-         else if (std::find(fh2::packs.begin(), fh2::packs.end(), member.name) != fh2::packs.end())
-            guest = "/mnt/" + member.name.substr(member.name.rfind('/') + 1);
-         else if (member.name == fh2::firmware)
-            guest = "/" + member.name;
+         const std::string guest = kit.guest_of(member.name);
          if (guest.empty())
             continue;
          auto f = std::make_shared<FoundFile>();
@@ -967,13 +977,13 @@ std::string Builder::build_funhouse2(const std::vector<fs::path>& inputs, const 
       say("Package: " + name_of(package) + (taken > 0 ? " (" + std::to_string(taken) + " files)" : " holds nothing of this game: left out"));
    }
 
-   // The set PinMAME knows runs code 1.1's program with this card's dynamic linker
-   const std::string version = std::string("PinMAME's ") + fh2::set + " is code 1.1: " + fh2::game + " with " + fh2::update + " over it.";
-   for (const KnownFile& rom : fh2_roms)
+   // The set PinMAME knows runs one code version's program with this card's dynamic linker
+   const std::string version = std::string("PinMAME's ") + kit.set + " is " + kit.code + ".";
+   for (const KnownFile& rom : kit.roms)
    {
       const auto it = wanted->find(rom.name);
       if (it == wanted->end())
-         throw BuildError(std::string("The packages hold no game program (") + rom.name + "). " + version);
+         throw BuildError(std::string("The ") + (one_package ? "package holds" : "packages hold") + " no game program (" + rom.name + "). " + version);
       if (it->second->size != rom.size)
          throw BuildError(std::string(rom.name) + " is " + std::to_string(it->second->size) + " bytes here and " + std::to_string(rom.size) + " in the set. "
             + version);
@@ -981,12 +991,12 @@ std::string Builder::build_funhouse2(const std::vector<fs::path>& inputs, const 
    std::vector<std::shared_ptr<FoundFile>> files;
    for (const auto& entry : *wanted)   // the paths in ordinal order
       files.push_back(entry.second);
-   say(std::string("Set: ") + fh2::set + " - " + fh2::title);
+   say(std::string("Set: ") + kit.set + " - " + kit.title);
 
    bool classic = false;
-   const std::string target = write_zip(out_dir, fh2::set, files, [this, wanted, &version, &classic](OutFile& output) -> std::string {
+   const std::string target = write_zip(out_dir, kit.set, files, [this, wanted, &kit, &version, &classic](OutFile& output) -> std::string {
       bool ok = true;
-      for (const KnownFile& rom : fh2_roms)
+      for (const KnownFile& rom : kit.roms)
       {
          const auto& landed = (*wanted)[rom.name];
          if (landed->crc != rom.crc)
@@ -995,9 +1005,9 @@ std::string Builder::build_funhouse2(const std::vector<fs::path>& inputs, const 
             say(std::string("CRC MISMATCH: ") + rom.name + " is " + hex8(landed->crc) + ", the set needs " + hex8(rom.crc));
          }
       }
-      // the 1990 game's ROM, which PinMAME takes out of the WPC emulation board's firmware
-      const auto it = wanted->find(std::string("/") + fh2::firmware);
-      if (it != wanted->end() && it->second->size < (64 << 20))
+      // the 1990 game's ROM, which PinMAME takes out of the emulation board's firmware
+      const auto it = wanted->find(std::string("/") + kit.firmware);
+      if (kit.classic_size > 0 && it != wanted->end() && it->second->size < (64 << 20))
       {
          Bytes text(static_cast<size_t>(it->second->size));
          for (size_t done = 0; done < text.size();)
@@ -1008,17 +1018,103 @@ std::string Builder::build_funhouse2(const std::vector<fs::path>& inputs, const 
             done += n;
          }
          const Bytes image = hex_image(text);
-         classic = static_cast<int64_t>(image.size()) >= fh2::classic_at + fh2::classic_size
-            && crc32_update(0, image.data() + fh2::classic_at, fh2::classic_size) == fh2::classic_crc;
+         classic = static_cast<int64_t>(image.size()) >= kit.classic_at + kit.classic_size
+            && crc32_update(0, image.data() + kit.classic_at, kit.classic_size) == kit.classic_crc;
       }
       return ok ? "" : "The files do not match the set. " + version;
    });
-   for (const std::string& pack : fh2::packs)
-      if (!wanted->count("/mnt/" + pack.substr(pack.rfind('/') + 1)))
-         say("The packages hold no " + pack + ": that game will have no sound.");
-   say(classic ? "The 1990 game's ROM (FunHouse L-9) is in the WPC emulation board's firmware: both games will play."
-               : "The packages hold no WPC emulation board firmware with the 1990 game's ROM in it: the set will play Rudy's Nightmare only.");
+   for (const std::string& sound : kit.sounds)
+      if (std::none_of(wanted->begin(), wanted->end(), [&sound](const auto& entry) { return pedretti_sound_in("/mnt/" + sound.substr(7), entry.first); }))
+         say(std::string("The ") + (one_package ? "package holds" : "packages hold") + " no " + sound + ": that game will have no sound.");
+   say(classic ? kit.classic : kit.no_classic);
    say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files, the program and the dynamic linker match the set)");
+   stage("Done", 1);
+   return target;
+}
+
+// ---------- Tales of the Arabian Nights (Pedretti's remake)
+
+// The set is the files the game loads, each under root/ at its path on the machine, out of the root file system of
+// the machine's SD card image (ext4, the image's Linux partition): the program and its data (/home/pi/pp), the
+// dynamic linker and the libraries, their links followed, so that a library is stored under the name the game
+// opens. Nothing else of the card is read. Tried on an image that holds none of the other machines' games
+std::string Builder::build_totan(const fs::path& path, const fs::path& out_dir)
+{
+   m_image = image_of(path);
+   m_inputs.push_back([this] { return m_image->open(); });
+   auto wanted = std::make_shared<std::map<std::string, std::shared_ptr<FoundFile>>>();
+   auto root = std::make_shared<std::shared_ptr<Partition>>();
+   m_root_listed = [this, wanted, root](const std::shared_ptr<Partition>& p, DirList& list) {
+      if (std::none_of(list.entries.begin(), list.entries.end(), [](const auto& e) { return e.first == "home"; }))
+         return;
+      // the machine's root file system: the one with the program
+      resolve(p, totan_files[0].name, 0, [this, p, wanted, root](uint32_t) {
+         if (*root)
+            return;
+         *root = p;
+         for (const KnownFile& file : totan_files)
+         {
+            const std::string guest = file.name;
+            resolve(p, guest, 0, [this, p, wanted, guest](uint32_t inode) {
+               read_inode(p, inode, [this, p, wanted, guest](Bytes& fi) {
+                  if ((U16(fi, 0) & 0xF000) != 0x8000 || wanted->count(guest))
+                     return;
+                  auto found = std::make_shared<FoundFile>();
+                  found->name = "root" + guest;
+                  found->size = size_of(fi);
+                  found->part_start = p->start;
+                  found->block_size = p->block_size;
+                  (*wanted)[guest] = found;
+                  map_blocks(p, fi, [found](std::vector<uint32_t>& blocks) {
+                     found->blocks = std::move(blocks);
+                     found->mapped = true;
+                  });
+               });
+            });
+         }
+      });
+   };
+   want(0, 512, [this](Bytes& mbr) { read_mbr(mbr, nullptr); });
+   run_metadata_passes();
+   if (!*root)
+      throw NoGame(std::string("No Tales of the Arabian Nights program (") + totan_files[0].name + ") on the card.");
+
+   // The set PinMAME knows is the game's version 0.9.92, with the libraries of the card it came on
+   const std::string version = std::string("PinMAME's ") + totan::set + " is the game's version " + totan::version + ".";
+   for (const KnownFile& file : totan_files)
+   {
+      const auto it = wanted->find(file.name);
+      if (it == wanted->end() || !it->second->mapped)
+         throw BuildError(std::string("The card has no ") + file.name + ". " + version);
+      if (it->second->size != file.size)
+      {
+         if (known_sets_only)
+            throw SetSkipped(std::string("PinMAME has no set for this code version yet (Tales of the Arabian Nights: ") + file.name + " is "
+               + std::to_string(it->second->size) + " bytes, " + totan::version + "'s " + std::to_string(file.size) + ").");
+         throw BuildError(std::string(file.name) + " is " + std::to_string(it->second->size) + " bytes here and " + std::to_string(file.size)
+            + " in the set. " + version);
+      }
+   }
+   std::vector<std::shared_ptr<FoundFile>> files;
+   for (const auto& entry : *wanted)   // the paths in ordinal order
+      files.push_back(entry.second);
+   say(std::to_string(files.size()) + " files from the card's root file system");
+   say(std::string("Set: ") + totan::set + " - " + totan::title);
+
+   const std::string target = write_zip(out_dir, totan::set, files, [this, wanted, &version](OutFile&) -> std::string {
+      bool ok = true;
+      for (const KnownFile& file : totan_files)
+      {
+         const auto& landed = (*wanted)[file.name];
+         if (landed->crc != file.crc)
+         {
+            ok = false;
+            say(std::string("CRC MISMATCH: ") + file.name + " is " + hex8(landed->crc) + ", the set needs " + hex8(file.crc));
+         }
+      }
+      return ok ? "" : "The files do not match the set. " + version;
+   });
+   say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files, each matches the set)");
    stage("Done", 1);
    return target;
 }
