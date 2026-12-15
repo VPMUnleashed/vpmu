@@ -371,6 +371,156 @@ static int cc_getMech(int mechNo)
 }
 
 /*-------------------------------------------------
+/  the device list (PINMAME_DEVICES, cgc.h): every switch and output above, by PinMAME number, named as
+/  pin 1.15's tests name them (cgc_devnames.h; 1.1.7 drives the same devices); the remake's devices the
+/  Williams game has no number for are named by this driver. Not listed: switches 4, 115 and 117 (no
+/  input), RGB channels the program has no entry for (15, 64-111), mechs 6-10 (topper commands that
+/  move nothing, the flippers' strength)
+/-------------------------------------------------*/
+#include "cgc_devnames.h"
+
+#define CC_SRC(d) ((d) && (d)->src == 'd' ? "; name: VPX's machine definition (the manual)" : "")
+#define CC_DRIVER "; name from the driver"
+#define CC_IOBLOCK "; name: the program's I/O block (g_z5io)"
+
+static int cc_opto(int no)
+{
+  return (no >= 31 && no <= 37) || no == 41 || no == 42 || no == 71 || no == 77 || no == 78;
+}
+
+static int cc_lampOf(int i) { return (i / 8 + 1) * 10 + i % 8 + 1; } /* lamp index -> PinMAME lamp */
+
+/* a solenoid: named as the game's tests name it, else `name`, which `from` says where from */
+static void cc_dev_sol(int no, const char *name, const char *from, const char *what)
+{
+  const cgc_devname *d = cgc_devname_find(cgc_devnames_ccr, "cfmk", no);
+  const int motor = (d && d->kind == 'm') || no == 52;
+  if (!d && !name)
+    cgc_devices_add(CGC_DEV_COIL, no, NULL, "", "%s; the game's tests list it as unused", what);
+  else
+    cgc_devices_add(motor ? CGC_DEV_MOTOR : CGC_DEV_COIL, no, NULL, d ? d->name : name, "%s%s%s%s", what,
+      d && d->kind == 'f' ? "; flasher" : "", CC_SRC(d), d ? "" : from);
+}
+
+static void cc_devices(void)
+{
+  static const char *const flip[4] = { "LEFT FLIPPER", "RIGHT FLIPPER", "BART TOPPER", "BART TOY" };
+  static const char *const pwm[4] = { "TRAIN F (J10.11/12, PIC RC1)", "TRAIN R (J10.11/12, PIC RC2)", "BEER (J9.6, PIC RD4)", "MINE (J23.5/6, PIC RC0)" };
+  static const char *const topper[6] = { "BART LEFT ARM", "BART RIGHT ARM", "BART LEFT GUN DRAW", "BART RIGHT GUN DRAW", "BART LEFT GUN FIRE", "BART RIGHT GUN FIRE" };
+  static const char *const saloonLamp[10] = { "BART 1", "BART 2", "BART 3", "BART 4", "BART 5", NULL, "SALOON GI", "FLASH", "LOCK 1", "LOCK 2" };
+  static const char *const colour[3] = { "RED", "GREEN", "BLUE" };
+  const cgc_devname *d;
+  char what[160], name[32];
+  int n, k;
+
+  /* switches: each of the program's inputs, by its WPC number */
+  for (n = 0; n < CC_SWITCHES; n++) {
+    const int no = cc_swNo[n];
+    if (!no) continue;
+    if (no == 11 || no == 12 || no == 23) {
+      cgc_devices_add(CGC_DEV_SWITCH, no, NULL, no == 11 ? "SALOON DOOR OPEN" : no == 12 ? "SALOON DOOR CLOSED" : "SALOON SPINNER",
+        "program switch %d; the Saloon kit's USB board (an option on the machine; modelled here); name from the driver (the program's switch test has it as unused)", n);
+      continue;
+    }
+    d = cgc_devname_find(cgc_devnames_ccr, "s", no);
+    cgc_devices_add(CGC_DEV_SWITCH, no, NULL, d ? d->name : "", "program switch %d%s%s%s%s", n,
+      n < 16 ? " (the cabinet bus)" : n >= 80 ? " (the PIC's UART)" : "",
+      cc_opto(no) ? "; opto: closed while something blocks it" : "",
+      no == 22 ? "; closed at rest (the door shut)" : no == 116 ? "; closes with 112 (the driver)" : no == 118 ? "; closes with 114 (the driver)" : "",
+      d ? "" : "; the program's switch test has no name for it");
+  }
+
+  /* solenoids, as cc_sync_outputs drives them */
+  for (n = 0; n < 24; n++) {
+    const int no = cc_solNo[n];
+    if (!no) continue;
+    if (no >= CC_FIRSTCUSTSOL) {
+      snprintf(name, sizeof(name), "COIL %d", n);
+      snprintf(what, sizeof(what), "program coil %d, which the program names none and the Williams game has no number for", n);
+      cc_dev_sol(no, name, CC_DRIVER, what);
+    } else {
+      snprintf(what, sizeof(what), "program coil %d%s", n, no >= 2 && no <= 5 ? "; on while the target is up (the driver)" : "");
+      cc_dev_sol(no, NULL, NULL, what);
+    }
+  }
+  for (n = 0; n < 16; n++) {
+    const int no = cc_flashNo[n];
+    if (n >= 12) {
+      snprintf(name, sizeof(name), "DROP TARGET %d DOWN", n - 11);
+      snprintf(what, sizeof(what), "program flasher %d: knocks drop target %d (coil %d) down (z5_flash_wms_isr)", n, n - 11, n - 10);
+      cc_dev_sol(no, name, CC_DRIVER, what);
+    } else if (no >= CC_FIRSTCUSTSOL) {
+      snprintf(name, sizeof(name), "FLASHER %d", n);
+      snprintf(what, sizeof(what), "program flasher %d, which the program names none and the Williams game has no number for", n);
+      cc_dev_sol(no, name, CC_DRIVER, what);
+    } else {
+      snprintf(what, sizeof(what), "program flasher %d", n);
+      cc_dev_sol(no, NULL, NULL, what);
+    }
+  }
+  for (n = 0; n < 4; n++) {
+    snprintf(what, sizeof(what), "program flipper driver %d, %s%s", n, flip[n], n == 2 ? "; what it drives on the topper is not known" : "");
+    cc_dev_sol(cc_flipNo[n], n == 2 ? flip[n] : NULL, CC_IOBLOCK, what);
+  }
+  for (n = 0; n < 4; n++) {
+    snprintf(what, sizeof(what), "PWM output %s; on while the PIC drives it, at any duty", pwm[n]);
+    cc_dev_sol(cc_pwmNo[n], n == 2 ? "BEER" : NULL, CC_IOBLOCK, what);
+  }
+  cgc_devices_add(CGC_DEV_MOTOR, CC_SOL_SALOON, NULL, "SALOON DOOR MOTOR",
+    "the Saloon kit's door: on while the board opens it or it stands open; position mech 11; name from the driver");
+
+  /* the Bart topper (on the PIC's UART; an option on the machine): its servos' last positions */
+  for (n = 0; n < 6; n++)
+    cgc_devices_add(CGC_DEV_SERVO, CGC_DEV_MECH | n, NULL, topper[n],
+      "the topper's command 0x%02x, its last argument (%s); -1 until sent; name from the driver", 0x61 + n,
+      n < 2 ? "0 home" : n < 4 ? "0x0a-0x5a" : "0x1e-0x50");
+  cgc_devices_add(CGC_DEV_MOTOR, CGC_DEV_MECH | 11, NULL, "SALOON DOOR",
+    "the Saloon kit's door position, 0 closed - 255 open, 350 ms either way; motor %d; name from the driver", CC_SOL_SALOON);
+
+  /* lamps: the program's lamps with a Williams number, then the outputs with none */
+  for (k = 0; k < 80; k++) {
+    const int no = cc_lampNo[k];
+    if (!no) continue;
+    d = cgc_devname_find(cgc_devnames_ccr, "l", no);
+    cgc_devices_add(CGC_DEV_LAMP, no, NULL, d ? d->name : "", "program lamp %d%s; level: its on-time%s", k,
+      k < 16 ? " (the cabinet bus)" : "", d ? "" : "; the program's lamp test has no name for it");
+  }
+  for (k = 0; k < 16; k++) {
+    d = k == 1 ? cgc_devname_find(cgc_devnames_ccr, "l", 88) : NULL;
+    snprintf(name, sizeof(name), "CABINET LAMP %d", k);
+    cgc_devices_add(CGC_DEV_LAMP, cc_lampOf(CC_LAMP_CAB + k), NULL, d ? d->name : name, "program lamp %d (the cabinet bus)%s", k,
+      d ? ", also lamp 88" : ", which has no Williams number; name from the driver");
+  }
+  for (n = 0; n < CC_RGB_CHANNELS; n++) {
+    d = cgc_devname_find(cgc_devnames_ccr, "r", n);
+    if (!d) continue;
+    snprintf(name, sizeof(name), "%d", n);
+    cgc_devices_add(CGC_DEV_LAMP, cc_lampOf(CC_LAMP_RGB + n), name, d->name, "RGB channel %d%s%s, level 0-255%s", n,
+      d->where ? ", connector " : "", d->where ? d->where : "", n <= 8 ? "; a GI zone's colour" : "");
+  }
+  for (n = 0; n < 3; n++) {
+    snprintf(name, sizeof(name), "J8 %s", colour[n]);
+    cgc_devices_add(CGC_DEV_LAMP, cc_lampOf(CC_LAMP_J8 + n), NULL, name, "the AUX J8 RGB LED (GPIO %d), dimmed by the program itself; name from the driver", n == 0 ? 65 : n == 1 ? 30 : 31);
+  }
+  for (n = 0; n < 3; n++) {
+    snprintf(name, sizeof(name), "J118 %s", colour[n]);
+    cgc_devices_add(CGC_DEV_LAMP, cc_lampOf(CC_LAMP_J118 + n), NULL, name, "the controller board's J118 RGB LED, level 0-8 (commands 0x40-0x48); name from the driver");
+  }
+  for (n = 0; n < 10; n++)
+    if (saloonLamp[n])
+      cgc_devices_add(CGC_DEV_LAMP, cc_lampOf(CC_LAMP_SALOON + n), NULL, saloonLamp[n],
+        "the Saloon kit's board, lamp %d, level 0-16 (an option on the machine; modelled here); name from the driver", n);
+
+  /* the GI: the three RGB zones */
+  for (n = 0; n < CC_GI; n++) {
+    d = cgc_devname_find(cgc_devnames_ccr, "g", n);
+    cgc_devices_add(CGC_DEV_GI, n, NULL, d ? d->name : "", "zone GI%d: its brightest of RGB channels %d, %d, %d (red, green, blue), 0-8", n + 1,
+      cc_giChannels[n][0], cc_giChannels[n][1], cc_giChannels[n][2]);
+  }
+  cgc_devices_write(Machine->gamedrv->name, cc_log);
+}
+
+/*-------------------------------------------------
 /  the I/O: switches in and coils out every millisecond, the lamps once a frame
 /-------------------------------------------------*/
 #define CC_IO_HZ 1000
@@ -599,6 +749,7 @@ static MACHINE_INIT(cgccc)
   core_set_pwm_output_type(CORE_MODOUT_LAMP0, coreGlobals.nLamps, CORE_MODOUT_NONE);
   core_set_pwm_output_type(CORE_MODOUT_SOL0, coreGlobals.nSolenoids, CORE_MODOUT_NONE);
   cc_log("the machine runs");
+  if (cgc_devices_wanted()) cc_devices();
 }
 
 static MACHINE_STOP(cgccc)

@@ -123,6 +123,54 @@ the switch is negative. Here the trough's kick (coil 12) empties trough switch 5
 lane (33) and plunges after 2.5 s. `--press <s>:5:9999999` drains the ball, and `--on 12:5:20000`
 drains each ball 20 s after it is served, which plays a whole game.
 
+## The device list
+
+With `PINMAME_DEVICES=<directory>` in the environment, the running set writes `<directory>/<set>.csv`
+once it knows its devices: every switch, coil, servo, motor, lamp and GI string, with the number a
+table uses for it and the game's own name. Without the variable nothing is written. Any program that
+runs the set writes it, so no tool is needed: set the variable for the account (Windows: "Edit
+environment variables for your account"; the folder must exist), start VPX and the table, and the list
+is in the folder; take the variable away again after. The test tool sets it with `--devices
+<directory>`:
+
+    cgc_lptest <pinmame64.dll> <vpm path> ccr_115 --seconds 30 --devices <directory>
+
+The file is UTF-8 with LF line endings and one header line, `kind,pinmame,number,address,name,details`:
+
+- `kind`: `switch`, `coil`, `servo`, `motor`, `lamp` or `gi`. Flashers are coils, with `flasher` in
+  their details.
+- `pinmame`: `Controller.Switch(n)`, the solenoid (`SolCallback(n)`), the lamp, the GI string, or
+  `mech <n>` for what `Controller.GetMech(n)` reports.
+- `number`: the game's own number when it differs: Pulp Fiction's coil numbers and its lamps' manual
+  IDs (`L00`, `TL17`...), Cactus Canyon's RGB channels.
+- `address`: for games whose manual gives each device an address on its board; empty for these (where a
+  device is, is in `details`).
+- `name`: as the game's own tests name it, quoted when it has a comma or a quote.
+- `details`: where it is (program index, connector, matrix position), `opto`, `closed at rest`,
+  `flasher`, a mech's range and limit switches, and where the name came from when it is not the game.
+
+Rows come in that kind order, each kind by number, mechs after the numbers.
+
+Where the names come from:
+
+- **Pulp Fiction** reads them from the program once it runs (`cgcpf.c`, `pf_devices`): its switch
+  names, its coil test's 31 records and its lamp test's 197 (`PF_LAMPS.md`), at 1.02's addresses.
+  The briefcase motor (63, 64, mech 0) and the commas (226-253) are named by the driver. The six lamp
+  outputs that drive coils are listed as those coils (51, 52, 54-57), the other 22 the lamp test leaves
+  out as lamps without a name.
+- **Cactus Canyon, Medieval Madness, Attack From Mars, Monster Bash** take them from
+  `src/wpc/cgc_devnames.h`, which `scripts/cgc/cgc_devices.py` writes from the sets: pin 1.15's
+  switch, coil, flasher, flipper coil, lamp and GI tests, and its RGB channel table; the stock ROMs'
+  switch, coil, flasher, flipper coil and lamp tests, each coil and flasher test with its own table of
+  solenoid numbers. 1.1.7 drives the same devices as 1.15 and uses its names. Kinds, the few
+  solenoids the tests leave out and the WPC remakes' GI strings come from VPX's machine definitions
+  (pinmame-game-defs, MIT). To write the header again:
+
+      cgc_devices.py <VPinMAME roms folder> <VPX plugins/pinmame/gamedefs/machines/author-ready>
+
+  Cactus Canyon's remake-only devices (solenoids 51-63, lamps 91 and up, the topper's servos, the
+  Saloon kit's door and switches) are named by the driver where the program has no name.
+
 ## The memory map
 
 `scripts/cgc/pf_memmap.py` writes Pulp Fiction's memory map and its platform file, in the format of

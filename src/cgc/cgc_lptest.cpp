@@ -10,7 +10,7 @@
 //                  [--wav <file>] [--mech <no>:<type>:<sol1>:<sol2>:<length>:<steps>:<sw>,<start>,<end>,<pulse>[/...]]...
 //                  [--handle-mechs <bits>] [--watch-mech <no>]...
 //                  [--memmap <platform.json> <map.json> [--states <s>]] [--read-memory <address>:<bytes>]...
-//                  [--dump-memory <s>:<address>:<bytes>:<file>]...
+//                  [--dump-memory <s>:<address>:<bytes>:<file>]... [--devices <dir>]
 //
 // --on sets a switch each time a coil turns on, ms later: closed, or opened if the switch is negative.
 // --lamps prints each change of the lamps as <lamp>:<level>, as a table with UseVPMModSol = 2 gets them;
@@ -26,7 +26,9 @@
 // group "Game States", every --states seconds (default 1) as a plugin does, printing each one that
 // changed; the tool is the plugin host for that (MsgPlugin.h). --read-memory prints those bytes of
 // the game's memory (PinmameReadMainCPUMemory) as they change, and --dump-memory writes a range of
-// it to a file at a time.
+// it to a file at a time. --devices has the set write its device list, <dir>/<set>.csv (every switch,
+// coil, servo, motor, lamp and GI string with its PinMAME number and name: src/cgc/README.md), by setting
+// PINMAME_DEVICES before the library is loaded (the folder is made if it is not there).
 
 #include "../libpinmame/libpinmame.h"
 #include "../libpinmame/PinMAMEPlugin.h"
@@ -39,6 +41,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -445,7 +448,7 @@ int main(int argc, char **argv)
 		                     "       [--coin <switch>] [--coins N] [--coin-at <s>] [--start <switch>] [--start-at <s>]\n"
 		                     "       [--press <s>:<switch>[:<ms>]]... [--on <coil>:<switch>[:<ms>]]... [--alpha] [--lamps]\n"
 		                     "       [--memmap <platform.json> <map.json> [--states <s>]] [--read-memory <address>:<bytes>]...\n"
-		                     "       [--dump-memory <s>:<address>:<bytes>:<file>]...\n");
+		                     "       [--dump-memory <s>:<address>:<bytes>:<file>]... [--devices <dir>]\n");
 		return 2;
 	}
 	const std::string dll_path = argv[1], vpm = argv[2], set = argv[3];
@@ -500,6 +503,13 @@ int main(int argc, char **argv)
 		else if (a == "--report") report_every = std::atof(next());
 		else if (a == "--memmap") { memmap_platform = next(); memmap_game = next(); }
 		else if (a == "--states") states_every = std::atof(next());
+		else if (a == "--devices") { // set before the load, for the library's CRT whether static or shared
+			std::error_code none;
+			const std::filesystem::path dir = std::filesystem::absolute(next(), none);
+			std::filesystem::create_directories(dir, none);
+			SetEnvironmentVariableA("PINMAME_DEVICES", dir.string().c_str());
+			_putenv_s("PINMAME_DEVICES", dir.string().c_str());
+		}
 		else if (a == "--read-memory") { // <address>:<bytes>
 			const std::string v = next();
 			memory_reads.emplace_back(uint32_t(std::strtoul(v.c_str(), nullptr, 0)), std::atoi(v.substr(v.find(':') + 1).c_str()));

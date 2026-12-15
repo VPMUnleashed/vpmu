@@ -41,6 +41,10 @@
   The display is the LCD, a CORE_VIDEO display of 1360x768 in direct colour (800x480 for James
   Bond 60th's playfield LCD: machine driver spike2_800).
 
+  PINMAME_DEVICES=<directory> in the environment writes the machine's devices to <directory>/<set>.csv:
+  every switch, coil, servo, motor and lamp by the number a table uses, its board address as the manual
+  prints it and the game's own name (spike2_write_devices).
+
   A machine with no NVRAM opens Stern's Guided Setup: open the coin door (End), MINUS (8) from
   Language goes round to Save & Exit, SELECT (0) saves, close the door.
 ************************************************************************************************/
@@ -54,6 +58,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <ctype.h>
 
 #if HAS_SPIKE2
@@ -409,6 +414,7 @@ static void spike2_sync_io(void)
 }
 
 static int spike2_mech(int mechNo);
+static void spike2_devices_again(void);
 
 static INTERRUPT_GEN(spike2_vblank)
 {
@@ -417,6 +423,7 @@ static INTERRUPT_GEN(spike2_vblank)
   if (locals.running) {
     spike2_sync_io();
     for (i = 0; i < SPIKE2_MAXMOTORLEDS; i++) locals.mech[i] = spike2_mech(i);
+    if (locals.frames % 60 == 0) spike2_devices_again();
     /* the log: how the first minute goes, then once a minute - frames run, the pictures the game has
        shown, and the wall-clock time they took (more than the frames' own: the machine falls behind) */
     locals.frames++;
@@ -814,6 +821,219 @@ static void spike2_map_switches(void)
     if (spike2_name_has(name, "INTERLOCK")) locals.interlockSw = number;
 }
 
+/* The machine's devices as a table: PINMAME_DEVICES=<directory> in the environment writes
+   <directory>/<set>.csv - kind, the number a table uses (Controller.Switch, the solenoid, the lamp,
+   GetMech), the game's own number where it differs, the board address as the manual prints it ("8-DR-1"),
+   the game's own name, details - in the order switches, coils, servos, motors, lamps. Written once the
+   machine runs, and again each time the game has set up another of the motors its boards run, or the
+   library has found which toy one moves (a few seconds in) */
+static char spike2_devicesPath[1024];
+static int spike2_devicesMotors = -1;
+static UINT32 spike2_devicesMark; /* the motors as the list on disk has them (spike2_motors) */
+static UINT8 spike2_devicesRest[1024]; /* each switch as the first list found it: at rest, before any play */
+
+#define SPIKE2_DETAILS 512
+typedef struct { int rank, order; char pinmame[16], number[16], address[16]; const char *name; char details[SPIKE2_DETAILS]; } spike2_device;
+
+static int spike2_device_cmp(const void *a, const void *b)
+{
+  const spike2_device *x = (const spike2_device *)a, *y = (const spike2_device *)b;
+  return x->rank != y->rank ? x->rank - y->rank : x->order - y->order;
+}
+
+static void spike2_csv(FILE *f, const char *s, int last)
+{
+  if (!strpbrk(s, ",\"\r\n")) fputs(s, f);
+  else {
+    fputc('"', f);
+    for (; *s; s++) { if (*s == '"') fputc('"', f); fputc(*s, f); }
+    fputc('"', f);
+  }
+  fputc(last ? '\n' : ',', f);
+}
+
+/* how many motors there are, and a sum of what each is: another once the game sets one up */
+static int spike2_motors(UINT32 *mark)
+{
+  char about[SPIKE2_DETAILS];
+  int n = 0;
+  *mark = 2166136261u;
+  while (spike2_pinmame_motor_info((unsigned)n, about, sizeof(about))) {
+    const char *s;
+    for (s = about; *s; s++) *mark = (*mark ^ (UINT8)*s) * 16777619u;
+    n++;
+  }
+  return n;
+}
+
+static void spike2_device_note(spike2_device *r, const char *format, ...)
+{
+  size_t at = strlen(r->details);
+  va_list args;
+  if (at && at + 2 < sizeof(r->details)) { strcpy(r->details + at, "; "); at += 2; }
+  va_start(args, format);
+  vsnprintf(r->details + at, sizeof(r->details) - at, format, args);
+  va_end(args);
+}
+
+static void spike2_write_devices(void)
+{
+  static const char *const rankKind[] = { "switch", "coil", "servo", "motor", "lamp" };
+  spike2_device *d;
+  static char about[64][SPIKE2_DETAILS];
+  int n = 0, i, number, closed, kind, motors;
+  const char *name;
+  UINT32 mark;
+  FILE *f;
+  if (!spike2_devicesPath[0] || !locals.running) return;
+  d = (spike2_device *)calloc(1024 + SPIKE2_MAXCOILS + 4 + SPIKE2_MAXLEDS + 64, sizeof(*d));
+  if (!d) return;
+  /* the motors the boards run themselves and the toys the library moves: mech 0 on, "<name>; <details>" */
+  motors = spike2_motors(&mark);
+  if (motors > 64) motors = 64;
+  for (i = 0; i < motors; i++) {
+    spike2_device *r = &d[n++];
+    char *semi;
+    spike2_pinmame_motor_info((unsigned)i, about[i], sizeof(about[i]));
+    semi = strchr(about[i], ';');
+    r->rank = 3; r->order = i; r->name = about[i];
+    if (i < SPIKE2_MAXMOTORLEDS) snprintf(r->pinmame, sizeof(r->pinmame), "mech %d", i);
+    else spike2_device_note(r, "past PinMAME's %d mechs", SPIKE2_MAXMOTORLEDS);
+    if (semi) {
+      *semi = 0;
+      for (semi++; *semi == ' '; semi++) ;
+      spike2_device_note(r, "%s", semi);
+    }
+  }
+  /* switches: the ones with a manual number are PinMAME's by that number */
+  for (i = 0; i < 1024 && spike2_pinmame_switch(i, &number, &closed, &name); i++) {
+    spike2_device *r = &d[n++];
+    if (spike2_devicesMotors < 0) spike2_devicesRest[i] = (UINT8)closed;
+    closed = spike2_devicesRest[i];
+    r->rank = 0; r->name = name;
+    spike2_pinmame_switch_address(i, r->address, sizeof(r->address));
+    if (number > 0 && spike2_sw2m(number) != 127) {
+      snprintf(r->pinmame, sizeof(r->pinmame), "%d", number);
+      r->order = number;
+      snprintf(r->details, sizeof(r->details), "%s", closed ? "closed at rest" : "");
+    } else {
+      r->order = 100000 + i;
+      snprintf(r->details, sizeof(r->details), number > 0 ? "more than 32 numbers above 95: PinMAME has no room for it" :
+               "the board's own input (no manual number): not a PinMAME switch");
+    }
+  }
+  /* coils by their solenoid; a servo's or a motor's level is its setpoint or its drive */
+  for (i = 0; spike2_pinmame_coil(i, &number, &name); i++) {
+    spike2_device *r = &d[n++];
+    const int sol = number >= 1 && number < SPIKE2_MAXCOILS ? locals.coilSol[number] : 0;
+    const int toy = spike2_pinmame_coil_motor(i);
+    spike2_pinmame_coil_address(i, r->address, sizeof(r->address));
+    r->rank = spike2_name_has(name, "SERVO") ? 2 : spike2_name_has(name, "MOTOR") ? 3 : 1;
+    r->name = name;
+    r->order = (r->rank == 3 ? 1000 : 0) + (sol ? sol : 100000 + i);
+    if (sol) snprintf(r->pinmame, sizeof(r->pinmame), "%d", sol);
+    if (!sol || sol != number) snprintf(r->number, sizeof(r->number), "%d", number);
+    if (!sol) snprintf(r->details, sizeof(r->details), number < 1 ? "no Driver Reference number: PinMAME has one level for all such coils, not this one's" :
+                       number >= SPIKE2_MAXCOILS ? "a Driver Reference number past PinMAME's coils" : "no solenoid left for it");
+    else if (number == locals.flipCoil[0]) snprintf(r->details, sizeof(r->details), "the left flipper: also solenoid 48, fired by the board when the button closes");
+    else if (number == locals.flipCoil[1]) snprintf(r->details, sizeof(r->details), "the right flipper: also solenoid 46, fired by the board when the button closes");
+    else if (r->rank == 2) snprintf(r->details, sizeof(r->details), "a servo: the solenoid's level (0-1) is its setpoint");
+    else if (r->rank == 3) snprintf(r->details, sizeof(r->details), "the solenoid's level (0-1) is its drive");
+    if (toy >= 0 && toy < motors) spike2_device_note(r, "it drives %s: the library moves that, and mech %d is its place", about[toy], toy);
+  }
+  {
+    spike2_device *r = &d[n++];
+    r->rank = 1; r->order = SPIKE2_GAMEONSOL; r->name = "GAME ON";
+    snprintf(r->pinmame, sizeof(r->pinmame), "%d", SPIKE2_GAMEONSOL);
+    snprintf(r->details, sizeof(r->details), "not a coil: on while the flippers' rules are on (off between balls, at a tilt, after the game)");
+  }
+  /* LED channels: the lamps by their Light Reference number, a motor an LED channel drives by its
+     Motor Reference number (as spike2_map_outputs) */
+  for (i = 0; i < SPIKE2_MAXLEDS && spike2_pinmame_led(i, &number, &kind, &name); i++) {
+    spike2_device *r = &d[n++];
+    const int motor = kind == SPIKE2_LED_MOTOR && number >= 1 && number < SPIKE2_MAXMOTORLEDS;
+    const int toy = spike2_pinmame_led_motor(i);
+    r->name = name;
+    spike2_pinmame_led_address(i, r->address, sizeof(r->address));
+    if (motor) {
+      r->rank = 3; r->order = number >= motors ? number : 200000 + number;
+      snprintf(r->number, sizeof(r->number), "%d", number);
+      if (number >= motors) {
+        snprintf(r->pinmame, sizeof(r->pinmame), "mech %d", number);
+        snprintf(r->details, sizeof(r->details), "an LED channel drives it (its Motor Reference number): the mech is its level, 0-255");
+      } else
+        snprintf(r->details, sizeof(r->details), "an LED channel drives it (Motor Reference %d), but mech %d is %s", number, number, about[number]);
+    } else {
+      r->rank = 4;
+      r->order = locals.ledLamp[i] ? locals.ledLamp[i] * 4 + (i & 3) : 1000000 + i;
+      if (locals.ledLamp[i]) snprintf(r->pinmame, sizeof(r->pinmame), "%d", locals.ledLamp[i]);
+      else {
+        snprintf(r->number, sizeof(r->number), "%d", number);
+        snprintf(r->details, sizeof(r->details), "%s", !spike2_pinmame_led_fitted(i) ? "an optional board's, not fitted: dark" :
+                 number < 1 ? "no Light Reference number: not a PinMAME lamp" : "past the lamps PinMAME counts");
+      }
+      if (kind & SPIKE2_LED_MOTOR) spike2_device_note(r, "a motor's drive line");
+    }
+    if (toy >= 0 && toy < motors) spike2_device_note(r, "it drives %s: the library moves that, and mech %d is its place", about[toy], toy);
+  }
+  qsort(d, (size_t)n, sizeof(*d), spike2_device_cmp);
+  /* two devices on one number (a motor's drive line on lamp 1, say): each names the other */
+  for (i = 0; i < n; i++) {
+    int j;
+    if (!d[i].pinmame[0]) continue;
+    for (j = 0; j < n; j++) {
+      const int lamp = d[i].rank == 4, sw = d[i].rank == 0;
+      if (j == i || strcmp(d[i].pinmame, d[j].pinmame) || (d[j].rank == 4) != lamp || (d[j].rank == 0) != sw) continue;
+      spike2_device_note(&d[i], "shares %s%s with %s", lamp ? "lamp " : sw ? "switch " : d[i].pinmame[0] == 'm' ? "" : "solenoid ",
+                         d[i].pinmame, d[j].name ? d[j].name : "");
+    }
+  }
+  f = fopen(spike2_devicesPath, "wb");
+  if (!f) {
+    char line[1200];
+    snprintf(line, sizeof(line), "devices: cannot write %s (no such folder, or the file is open in another program)", spike2_devicesPath);
+    spike2_log(line);
+  } else {
+    fputs("kind,pinmame,number,address,name,details\n", f);
+    for (i = 0; i < n; i++) {
+      spike2_csv(f, rankKind[d[i].rank], 0);
+      spike2_csv(f, d[i].pinmame, 0);
+      spike2_csv(f, d[i].number, 0);
+      spike2_csv(f, d[i].address, 0);
+      spike2_csv(f, d[i].name ? d[i].name : "", 0);
+      spike2_csv(f, d[i].details, 1);
+    }
+    fclose(f);
+    {
+      char line[1200];
+      snprintf(line, sizeof(line), "devices: %d written to %s (%d motors)", n, spike2_devicesPath, motors);
+      spike2_log(line);
+    }
+  }
+  spike2_devicesMotors = motors;
+  spike2_devicesMark = mark;
+  free(d);
+}
+
+/* once a second: the list again when the game has set up another motor, or one's toy is known */
+static void spike2_devices_again(void)
+{
+  UINT32 mark;
+  if (!spike2_devicesPath[0]) return;
+  spike2_motors(&mark);
+  if (mark != spike2_devicesMark) spike2_write_devices();
+}
+
+static void spike2_devices_start(void)
+{
+  const char *dir = getenv("PINMAME_DEVICES");
+  spike2_devicesPath[0] = 0;
+  spike2_devicesMotors = -1;
+  if (!dir || !*dir) return;
+  snprintf(spike2_devicesPath, sizeof(spike2_devicesPath), "%s/%s.csv", dir, Machine->gamedrv->name);
+  spike2_write_devices();
+}
+
 /* The ROM set on PinMAME's ROM path, where PinMAME's loader looks: the folder <set>/, else <set>.zip.
    Its small files are ROMs, loaded above; the subsystem maps the rest from it - clips, scenes and
    image.bin, gigabytes the game reads as it goes - so the machine starts in seconds */
@@ -932,6 +1152,7 @@ static MACHINE_INIT(spike2)
   core_readMemoryHook = spike2_readMemory;
   spike2_map_switches();
   spike2_map_outputs();
+  spike2_devices_start();
   locals.start = osd_cycles();
   spike2_log("the machine runs");
 }
@@ -3861,6 +4082,62 @@ ROM_END
 CORE_CLONEDEF(godzilla, 116h, 114h, "Godzilla (Limited Edition 1.16.0)", 2021, "Stern", spike2, 0)
 
 /*-------------------------------------------------------------------
+/ Godzilla 1.17.0: 1.14's switches, coils and LEDs (its device list is 1.16.0's line for line),
+/ boards (1, 4, 8, 9, 10; the building's stepper set up the same), root files and kernel; its own
+/ program, conagent, image.bin and 10 LCD scenes of 1.16's changed, 63 pictures more, and node
+/ firmware 1.44 (1.16: 1.36), the first set with it. The Pro of the same version is godzilla_117,
+/ below. 5.8 GB in 2017 files, 44 of them ROMs: godzilla_117h/ or a zip, with boot/zImage
+/-------------------------------------------------------------------*/
+ROM_START(godzilla_117h)
+  ROM_REGION(0x00f9e000, REGION_USER1, 0)
+    ROM_LOAD("coil4_lednode-LPC1313-1_44_0.hex", 0x00000000, 0x00010ec1, CRC(f84da621) SHA1(c3ba8d1b8bd1a2f52125eee97e19e5ed8a28f679))
+    ROM_LOAD("coil4node-LPC1112_101-1_44_0.hex", 0x00011000, 0x00008784, CRC(14f6cfd0) SHA1(3c328d36d27aff55769c66badb0bb70988d7fa03))
+    ROM_LOAD("coil4node-LPC1112_201-1_44_0.hex", 0x0001a000, 0x00008784, CRC(dd6b6564) SHA1(fddecd17065ec4e356fce66dbf9c6718f9ce9a02))
+    ROM_LOAD("coil4node-LPC1313-1_44_0.hex", 0x00023000, 0x00010ec1, CRC(ff0074c2) SHA1(aa489be3f94d4d357142a2c486593483a1322113))
+    ROM_LOAD("conagent", 0x00034000, 0x0003e9cc, CRC(3bfa7bde) SHA1(b939cfe0356a3c1835cc5a84e921d3bcc0ae2040))
+    ROM_LOAD("game", 0x00073000, 0x0076b1ec, CRC(cd056cb4) SHA1(4e007210a036efc47f71c413b68a5ce03d07a8cb))
+    ROM_LOAD("hdmi_ws2812node-LPC1313-1_44_0.hex", 0x007df000, 0x00009e0c, CRC(4c3c19e0) SHA1(761f3d3e6cd98ffdb7850741ab06435937d6c0fd))
+    ROM_LOAD("hdminode-LPC1313-1_44_0.hex", 0x007e9000, 0x000092c8, CRC(8fe22aa4) SHA1(192c41f8d8fee619171f10f8dea54519f8c60a54))
+    ROM_LOAD("lcdnode-LPC1113_302-1_44_0.hex", 0x007f3000, 0x0000bfe5, CRC(43f71bbf) SHA1(de56b8aa9b40f1e01e27e1e3440b1a1f7b9e205c))
+    ROM_LOAD("magsensornode-LPC812-1_44_0.hex", 0x007ff000, 0x00008784, CRC(039a756c) SHA1(871556c108419e143f575408f908834f1c4c4e1b))
+    ROM_LOAD("node4-LPC1124_303-1_44_0.hex", 0x00808000, 0x00009e0c, CRC(ea88cf03) SHA1(cbe43009eada7ff7d60d100e6448b5a0c8fe80cb))
+    ROM_LOAD("node4-LPC812-1_44_0.hex", 0x00812000, 0x00008784, CRC(b931dd3f) SHA1(fdb37120aa4e039e8f34aa0e1ce39beb61b8efcb))
+    ROM_LOAD("pinnode-LPC1112_101-1_44_0.hex", 0x0081b000, 0x00008784, CRC(eac45b1c) SHA1(03fd46ef163bea1fac2c3e938c63b327f279daed))
+    ROM_LOAD("pinnode-LPC1112_201-1_44_0.hex", 0x00824000, 0x00008784, CRC(c3707810) SHA1(0bf1ab8354197c87646138c08a11a7763aad77cc))
+    ROM_LOAD("pinnode-LPC1313-1_44_0.hex", 0x0082d000, 0x00011a12, CRC(5b6f756a) SHA1(4d98388ba6ed83f753e8f8002c55436281bbef03))
+    ROM_LOAD("tmc2590node-LPC1313-1_44_0.hex", 0x0083f000, 0x000092c8, CRC(180b88e9) SHA1(e59ff2349095145a01bc2f2a233f7ed05001738c))
+    ROM_LOAD("tmc5041node-LPC1313-1_44_0.hex", 0x00849000, 0x0000a950, CRC(917b90ef) SHA1(86007748f6433bd3b30014a53e0d3353d6a1e781))
+    ROM_LOAD("ws2812node-LPC1313-1_44_0.hex", 0x00854000, 0x00009e0c, CRC(75694b0c) SHA1(092613f19de6ed1ac4b75e4dd712b273097dd5b4))
+    ROM_LOAD("ws2812pinnode-LPC1313-1_44_0.hex", 0x0085e000, 0x0000cb29, CRC(beef2c0a) SHA1(9cdd8b6d7141dde7233b2d532b0bcd300c531aba))
+    ROM_LOAD("root/lib/ld-linux.so.3", 0x0086b000, 0x00020cf8, CRC(eefb6171) SHA1(f239de5ac7d7506b7d07f225e20be040215dd120))
+    ROM_LOAD("root/lib/libc.so.6", 0x0088c000, 0x0012b650, CRC(65b9748b) SHA1(fcfd0a5e93137697916f5e9c9c89b54a97399f24))
+    ROM_LOAD("root/lib/libcrypto.so.1.0.0", 0x009b8000, 0x00166778, CRC(6726d24c) SHA1(e6bf3d18c34b92d78458891fae2efb2fa843953d))
+    ROM_LOAD("root/lib/libdl.so.2", 0x00b1f000, 0x000025f4, CRC(220642d5) SHA1(49d48a8afb611b0582242d088555b681735a2f6f))
+    ROM_LOAD("root/lib/libgcc_s.so.1", 0x00b22000, 0x0001c424, CRC(ed1c5232) SHA1(d4839761639ced035bb5e1d70fc02259c34d7f91))
+    ROM_LOAD("root/lib/libm.so.6", 0x00b3f000, 0x0006a5ec, CRC(50fb4f73) SHA1(d31ed70183725d86f624f8f35341752227577c55))
+    ROM_LOAD("root/lib/libpthread.so.0", 0x00baa000, 0x000159ec, CRC(2e4e29a2) SHA1(763af58e843053a36ad67cece3ec15668f6cd620))
+    ROM_LOAD("root/lib/librt.so.1", 0x00bc0000, 0x000067b8, CRC(c7134f97) SHA1(c1d5328f308373d28a0f62030988e6332a3c421c))
+    ROM_LOAD("root/lib/libtinfo.so.5", 0x00bc7000, 0x0001ca7c, CRC(24888a30) SHA1(4dedd5c2c8f127e250ce4cbe70130d2734af1833))
+    ROM_LOAD("root/lib/libusb-1.0.so.0", 0x00be4000, 0x00012cfc, CRC(8d94f559) SHA1(0106eb93cfad4af70930abb5f840d552d9548605))
+    ROM_LOAD("root/lib/libuuid.so.1", 0x00bf7000, 0x00003088, CRC(e64da102) SHA1(427c68bd9198b4739f74301518719255110ef1f8))
+    ROM_LOAD("root/lib/libz.so.1", 0x00bfb000, 0x00012300, CRC(01731f1e) SHA1(817abb5426140067d7aae3d37f481213d3d4a2fb))
+    ROM_LOAD("root/usr/lib/libcurl.so.4", 0x00c0e000, 0x0004be4c, CRC(20ef0bff) SHA1(0e6a6bfb4e4b1b7b06977718c68026b1112c7806))
+    ROM_LOAD("root/usr/lib/libfreetype.so.6", 0x00c5a000, 0x000788b0, CRC(32c27fd1) SHA1(d9b9c3eadec666157bd0ee7b3b7b597ba21ca0ed))
+    ROM_LOAD("root/usr/lib/libgmp.so.10", 0x00cd3000, 0x0005ddf4, CRC(fb1b4a1e) SHA1(39450fd2d9a90baf444a77ff4f178e8a6045dfa0))
+    ROM_LOAD("root/usr/lib/libgnutls.so.28", 0x00d31000, 0x000f255c, CRC(206a0e0f) SHA1(eeacfa686a1654ab89916542853bcce6e3dc17aa))
+    ROM_LOAD("root/usr/lib/libhogweed.so.2", 0x00e24000, 0x00027b74, CRC(bb4c89e1) SHA1(49d2138061becfe2fd0d749a53ee1ece61dea848))
+    ROM_LOAD("root/usr/lib/libnettle.so.4", 0x00e4c000, 0x00030048, CRC(66c8263f) SHA1(919c96a852a687f5e5a08e0522b2b58167815af8))
+    ROM_LOAD("root/usr/lib/libnl-3.so.200", 0x00e7d000, 0x0001727c, CRC(72a5dba9) SHA1(ed1cf04ceb50b2a5648ceba713a2ba1a59794e39))
+    ROM_LOAD("root/usr/lib/libnl-genl-3.so.200", 0x00e95000, 0x00004088, CRC(287fce82) SHA1(82094e953785fcf930b390e0597c5bbc24c1c224))
+    ROM_LOAD("root/usr/lib/libreadline.so.6", 0x00e9a000, 0x00037280, CRC(70c67cab) SHA1(c8cbf0ca9c153699d493650dee9e5de832e3a5cc))
+    ROM_LOAD("root/usr/lib/libstdc++.so.6", 0x00ed2000, 0x000c59bc, CRC(9990486b) SHA1(432a139ceff20c5a559127e3a9cb059c023a0581))
+    ROM_LOAD("root/etc/fstab", 0x00f98000, 0x00000785, CRC(e4c4be6b) SHA1(51494b53df11e6ef6d33b8bbdde2d69e0d670d37))
+    ROM_LOAD("root/etc/ld.so.cache", 0x00f99000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
+    ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00f9d000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
+ROM_END
+CORE_CLONEDEF(godzilla, 117h, 114h, "Godzilla (Limited Edition 1.17.0)", 2021, "Stern", spike2, 0)
+
+/*-------------------------------------------------------------------
 / Godzilla (Stern, 2021) - Pro
 / Its own program and conagent (folder godzilla_pro; it calls itself GODZILLA PRO and has the
 / alert "PRE/LE CODE PRESENT ON PRO GAME"), image.bin and 6 LCD scenes; the other 42 ROMs (node
@@ -3923,6 +4200,62 @@ ROM_START(godzilla_116)
     ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00fbd000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
 ROM_END
 CORE_GAMEDEFNV(godzilla_116, "Godzilla (Pro 1.16.0)", 2021, "Stern", spike2, 0)
+
+/*-------------------------------------------------------------------
+/ Godzilla 1.17.0 - Pro: the switches, coils, LEDs and boards of the Pro 1.16.0 (the device lists are
+/ the same line for line), so its cabinet and lamps; its own program, conagent, image.bin and 6 LCD
+/ scenes, the rest the LE 1.17.0's. 5.8 GB in 2017 files, 44 of them ROMs: godzilla_117/ or a zip,
+/ with boot/zImage
+/-------------------------------------------------------------------*/
+SPIKE2_INIT(godzilla_117, "godzilla_pro", 688, FLIP_L | FLIP_UL, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 0, 23, 0, 76, 77, 78, 79, 81, 84), SPIKE2_BOARD(7))
+ROM_START(godzilla_117)
+  ROM_REGION(0x00f9a000, REGION_USER1, 0)
+    ROM_LOAD("coil4_lednode-LPC1313-1_44_0.hex", 0x00000000, 0x00010ec1, CRC(f84da621) SHA1(c3ba8d1b8bd1a2f52125eee97e19e5ed8a28f679))
+    ROM_LOAD("coil4node-LPC1112_101-1_44_0.hex", 0x00011000, 0x00008784, CRC(14f6cfd0) SHA1(3c328d36d27aff55769c66badb0bb70988d7fa03))
+    ROM_LOAD("coil4node-LPC1112_201-1_44_0.hex", 0x0001a000, 0x00008784, CRC(dd6b6564) SHA1(fddecd17065ec4e356fce66dbf9c6718f9ce9a02))
+    ROM_LOAD("coil4node-LPC1313-1_44_0.hex", 0x00023000, 0x00010ec1, CRC(ff0074c2) SHA1(aa489be3f94d4d357142a2c486593483a1322113))
+    ROM_LOAD("conagent", 0x00034000, 0x0003e9cc, CRC(a1efb373) SHA1(e1383e346f9fcdd02143f285d1e213caba5a716c))
+    ROM_LOAD("game", 0x00073000, 0x00767f2c, CRC(7a812428) SHA1(1cdd730ed59c5ba34ebefb61fea5892c039bc2f5))
+    ROM_LOAD("hdmi_ws2812node-LPC1313-1_44_0.hex", 0x007db000, 0x00009e0c, CRC(4c3c19e0) SHA1(761f3d3e6cd98ffdb7850741ab06435937d6c0fd))
+    ROM_LOAD("hdminode-LPC1313-1_44_0.hex", 0x007e5000, 0x000092c8, CRC(8fe22aa4) SHA1(192c41f8d8fee619171f10f8dea54519f8c60a54))
+    ROM_LOAD("lcdnode-LPC1113_302-1_44_0.hex", 0x007ef000, 0x0000bfe5, CRC(43f71bbf) SHA1(de56b8aa9b40f1e01e27e1e3440b1a1f7b9e205c))
+    ROM_LOAD("magsensornode-LPC812-1_44_0.hex", 0x007fb000, 0x00008784, CRC(039a756c) SHA1(871556c108419e143f575408f908834f1c4c4e1b))
+    ROM_LOAD("node4-LPC1124_303-1_44_0.hex", 0x00804000, 0x00009e0c, CRC(ea88cf03) SHA1(cbe43009eada7ff7d60d100e6448b5a0c8fe80cb))
+    ROM_LOAD("node4-LPC812-1_44_0.hex", 0x0080e000, 0x00008784, CRC(b931dd3f) SHA1(fdb37120aa4e039e8f34aa0e1ce39beb61b8efcb))
+    ROM_LOAD("pinnode-LPC1112_101-1_44_0.hex", 0x00817000, 0x00008784, CRC(eac45b1c) SHA1(03fd46ef163bea1fac2c3e938c63b327f279daed))
+    ROM_LOAD("pinnode-LPC1112_201-1_44_0.hex", 0x00820000, 0x00008784, CRC(c3707810) SHA1(0bf1ab8354197c87646138c08a11a7763aad77cc))
+    ROM_LOAD("pinnode-LPC1313-1_44_0.hex", 0x00829000, 0x00011a12, CRC(5b6f756a) SHA1(4d98388ba6ed83f753e8f8002c55436281bbef03))
+    ROM_LOAD("tmc2590node-LPC1313-1_44_0.hex", 0x0083b000, 0x000092c8, CRC(180b88e9) SHA1(e59ff2349095145a01bc2f2a233f7ed05001738c))
+    ROM_LOAD("tmc5041node-LPC1313-1_44_0.hex", 0x00845000, 0x0000a950, CRC(917b90ef) SHA1(86007748f6433bd3b30014a53e0d3353d6a1e781))
+    ROM_LOAD("ws2812node-LPC1313-1_44_0.hex", 0x00850000, 0x00009e0c, CRC(75694b0c) SHA1(092613f19de6ed1ac4b75e4dd712b273097dd5b4))
+    ROM_LOAD("ws2812pinnode-LPC1313-1_44_0.hex", 0x0085a000, 0x0000cb29, CRC(beef2c0a) SHA1(9cdd8b6d7141dde7233b2d532b0bcd300c531aba))
+    ROM_LOAD("root/lib/ld-linux.so.3", 0x00867000, 0x00020cf8, CRC(eefb6171) SHA1(f239de5ac7d7506b7d07f225e20be040215dd120))
+    ROM_LOAD("root/lib/libc.so.6", 0x00888000, 0x0012b650, CRC(65b9748b) SHA1(fcfd0a5e93137697916f5e9c9c89b54a97399f24))
+    ROM_LOAD("root/lib/libcrypto.so.1.0.0", 0x009b4000, 0x00166778, CRC(6726d24c) SHA1(e6bf3d18c34b92d78458891fae2efb2fa843953d))
+    ROM_LOAD("root/lib/libdl.so.2", 0x00b1b000, 0x000025f4, CRC(220642d5) SHA1(49d48a8afb611b0582242d088555b681735a2f6f))
+    ROM_LOAD("root/lib/libgcc_s.so.1", 0x00b1e000, 0x0001c424, CRC(ed1c5232) SHA1(d4839761639ced035bb5e1d70fc02259c34d7f91))
+    ROM_LOAD("root/lib/libm.so.6", 0x00b3b000, 0x0006a5ec, CRC(50fb4f73) SHA1(d31ed70183725d86f624f8f35341752227577c55))
+    ROM_LOAD("root/lib/libpthread.so.0", 0x00ba6000, 0x000159ec, CRC(2e4e29a2) SHA1(763af58e843053a36ad67cece3ec15668f6cd620))
+    ROM_LOAD("root/lib/librt.so.1", 0x00bbc000, 0x000067b8, CRC(c7134f97) SHA1(c1d5328f308373d28a0f62030988e6332a3c421c))
+    ROM_LOAD("root/lib/libtinfo.so.5", 0x00bc3000, 0x0001ca7c, CRC(24888a30) SHA1(4dedd5c2c8f127e250ce4cbe70130d2734af1833))
+    ROM_LOAD("root/lib/libusb-1.0.so.0", 0x00be0000, 0x00012cfc, CRC(8d94f559) SHA1(0106eb93cfad4af70930abb5f840d552d9548605))
+    ROM_LOAD("root/lib/libuuid.so.1", 0x00bf3000, 0x00003088, CRC(e64da102) SHA1(427c68bd9198b4739f74301518719255110ef1f8))
+    ROM_LOAD("root/lib/libz.so.1", 0x00bf7000, 0x00012300, CRC(01731f1e) SHA1(817abb5426140067d7aae3d37f481213d3d4a2fb))
+    ROM_LOAD("root/usr/lib/libcurl.so.4", 0x00c0a000, 0x0004be4c, CRC(20ef0bff) SHA1(0e6a6bfb4e4b1b7b06977718c68026b1112c7806))
+    ROM_LOAD("root/usr/lib/libfreetype.so.6", 0x00c56000, 0x000788b0, CRC(32c27fd1) SHA1(d9b9c3eadec666157bd0ee7b3b7b597ba21ca0ed))
+    ROM_LOAD("root/usr/lib/libgmp.so.10", 0x00ccf000, 0x0005ddf4, CRC(fb1b4a1e) SHA1(39450fd2d9a90baf444a77ff4f178e8a6045dfa0))
+    ROM_LOAD("root/usr/lib/libgnutls.so.28", 0x00d2d000, 0x000f255c, CRC(206a0e0f) SHA1(eeacfa686a1654ab89916542853bcce6e3dc17aa))
+    ROM_LOAD("root/usr/lib/libhogweed.so.2", 0x00e20000, 0x00027b74, CRC(bb4c89e1) SHA1(49d2138061becfe2fd0d749a53ee1ece61dea848))
+    ROM_LOAD("root/usr/lib/libnettle.so.4", 0x00e48000, 0x00030048, CRC(66c8263f) SHA1(919c96a852a687f5e5a08e0522b2b58167815af8))
+    ROM_LOAD("root/usr/lib/libnl-3.so.200", 0x00e79000, 0x0001727c, CRC(72a5dba9) SHA1(ed1cf04ceb50b2a5648ceba713a2ba1a59794e39))
+    ROM_LOAD("root/usr/lib/libnl-genl-3.so.200", 0x00e91000, 0x00004088, CRC(287fce82) SHA1(82094e953785fcf930b390e0597c5bbc24c1c224))
+    ROM_LOAD("root/usr/lib/libreadline.so.6", 0x00e96000, 0x00037280, CRC(70c67cab) SHA1(c8cbf0ca9c153699d493650dee9e5de832e3a5cc))
+    ROM_LOAD("root/usr/lib/libstdc++.so.6", 0x00ece000, 0x000c59bc, CRC(9990486b) SHA1(432a139ceff20c5a559127e3a9cb059c023a0581))
+    ROM_LOAD("root/etc/fstab", 0x00f94000, 0x00000785, CRC(e4c4be6b) SHA1(51494b53df11e6ef6d33b8bbdde2d69e0d670d37))
+    ROM_LOAD("root/etc/ld.so.cache", 0x00f95000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
+    ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00f99000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
+ROM_END
+CORE_CLONEDEFNV(godzilla_117, godzilla_116, "Godzilla (Pro 1.17.0)", 2021, "Stern", spike2, 0)
 
 /*-------------------------------------------------------------------
 / Metallica Remastered (Stern, 2024) - Premium / Limited Edition

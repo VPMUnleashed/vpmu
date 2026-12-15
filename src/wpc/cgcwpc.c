@@ -441,6 +441,8 @@ static int wr_readMemory(UINT32 address, UINT8 *buffer, int size)
 
 #define WR_MAXFILES 128
 
+static void wr_devices(void);
+
 static void wr_start(const wr_build *build)
 {
   static cgc_file files[WR_MAXFILES];
@@ -496,6 +498,7 @@ static void wr_start(const wr_build *build)
   coreGlobals.nGI = WR_GI;
   core_set_pwm_output_type(CORE_MODOUT_GI0, coreGlobals.nGI, CORE_MODOUT_NONE);
   wr_log("the machine runs");
+  if (cgc_devices_wanted()) wr_devices();
 }
 
 static MACHINE_STOP(cgcwpc)
@@ -740,6 +743,91 @@ static void init_mbr(void)
   mech_add(0, &mbr_mech[0]);
   mech_add(1, &mbr_mech[1]);
   mech_add(2, &mbr_mech[2]);
+}
+
+/*-------------------------------------------------
+/  the device list (PINMAME_DEVICES, cgc.h): PinMAME's numbers, as above, named as the stock ROM's tests
+/  name them (cgc_devnames.h: its switch, coil, flasher, flipper coil and lamp tests), the rest as VPX's
+/  machine definitions do; the mechs the sims above report. Not listed: the upper flippers' switches 115
+/  and 117 (none on these machines), the coin meter, what the ROM's tests call NOT USED
+/-------------------------------------------------*/
+#include "cgc_devnames.h"
+
+#define WR_SRC(d) ((d)->src == 'd' ? "; name: VPX's machine definition (the manual)" : "")
+
+static const char *wr_devname(const cgc_devname *t, const char *kinds, int no)
+{
+  const cgc_devname *d = cgc_devname_find(t, kinds, no);
+  return d ? d->name : "";
+}
+
+static void wr_devices(void)
+{
+  /* the switches the sims work, and the HandleMechanics bit (or mech) that has them worked */
+  static const struct { const cgc_wpc_title *game; int sw, mech; const char *what; } simSw[] = {
+    { &wr_mm300.wpc, 56, 0, "bit" }, { &wr_mm300.wpc, 57, 0, "bit" }, { &wr_mm300.wpc, 74, 1, "bit" }, { &wr_mm300.wpc, 75, 1, "bit" },
+    { &wr_afm100.wpc, 66, 0, "bit" }, { &wr_afm100.wpc, 67, 0, "bit" }, { &wr_afm100.wpc, 77, 1, "bit" },
+    { &wr_mb103.wpc, 81, 0, "mech" }, { &wr_mb103.wpc, 82, 0, "mech" }, { &wr_mb103.wpc, 83, 1, "mech" }, { &wr_mb103.wpc, 84, 1, "mech" },
+    { &wr_mb103.wpc, 74, 2, "mech" }, { &wr_mb103.wpc, 75, 2, "mech" }, { &wr_mb103.wpc, 76, 2, "mech" }, { &wr_mb103.wpc, 77, 2, "mech" },
+    { &wr_mb103.wpc, 78, 2, "mech" }
+  };
+  const cgc_devname *t = wr_cur == &wr_mm300 ? cgc_devnames_mmr : wr_cur == &wr_afm100 ? cgc_devnames_afmr : cgc_devnames_mbr;
+  const cgc_devname *d;
+  char where[48], sim[64];
+  int i;
+
+  for (d = t; d->kind; d++) {
+    const int no = d->no, col = no / 10, row = no % 10;
+    switch (d->kind) {
+    case 's':
+      if (no == 115 || no == 117) break;
+      if (no <= 8) snprintf(where, sizeof(where), "coin door D%d", no);
+      else if (no >= 111) snprintf(where, sizeof(where), "flipper switch F%d", no - 110);
+      else snprintf(where, sizeof(where), "matrix column %d, row %d", col, row);
+      sim[0] = 0;
+      for (i = 0; i < (int)(sizeof(simSw) / sizeof(simSw[0])); i++)
+        if (simSw[i].game == &wr_cur->wpc && simSw[i].sw == no)
+          snprintf(sim, sizeof(sim), simSw[i].what[0] == 'b' ? "; worked by PinMAME's simulation (HandleMechanics bit %d)" : "; worked by PinMAME's simulation (mech %d)", simSw[i].mech);
+      cgc_devices_add(CGC_DEV_SWITCH, no, NULL, d->name, "%s%s%s%s", where,
+        no >= 11 && no <= 88 && ((core_gameData->wpc.invSw[col] >> (row - 1)) & 1) ? "; opto: closed while something blocks it" : "",
+        no == 22 ? "; closed at rest (the door shut)" : no == 24 ? "; always closed on the machine" :
+        no == 116 ? "; closes with 112 (the driver)" : no == 118 ? "; closes with 114 (the driver)" : "", sim);
+      break;
+    case 'c': case 'f': case 'm': case 'k':
+      cgc_devices_add(d->kind == 'm' ? CGC_DEV_MOTOR : CGC_DEV_COIL, no, NULL, d->name, "%s%s%s%s",
+        no >= 45 ? "a lower flipper driver" : no >= 37 ? "a WPC-95 driver" : no >= 33 ? "an upper flipper driver" : no >= 21 ? "a general purpose driver" : no >= 17 ? "a flasher driver" : no >= 9 ? "a low power driver" : "a high power driver",
+        d->kind == 'f' ? "; flasher" : d->kind == 'k' ? "; a control signal: the saucer LEDs' shift register (lamps 91-98, 101-108)" : "",
+        no >= 37 && no <= 40 ? (no == 37 ? "; PinMAME also gives it as 41" : no == 38 ? "; PinMAME also gives it as 42" : no == 39 ? "; PinMAME also gives it as 43" : "; PinMAME also gives it as 44") : "",
+        WR_SRC(d));
+      break;
+    case 'l':
+      if (no <= 88) snprintf(where, sizeof(where), "lamp matrix column %d, row %d", col, row);
+      else snprintf(where, sizeof(where), "the saucer's LED %d", no <= 98 ? no - 90 : no - 92);
+      cgc_devices_add(CGC_DEV_LAMP, no, NULL, d->name, "%s%s", where, WR_SRC(d));
+      break;
+    case 'g':
+      cgc_devices_add(CGC_DEV_GI, no, NULL, d->name, "string %d, 0-8 (the remake's triac level)%s", no + 1, WR_SRC(d));
+      break;
+    }
+  }
+  if (wr_cur == &wr_afm100) {
+    cgc_devices_add(CGC_DEV_COIL, 51, NULL, wr_devname(t, "c", 33), "PinMAME's copy of 33 (afm's custom solenoid 1)");
+    cgc_devices_add(CGC_DEV_COIL, 52, NULL, wr_devname(t, "c", 34), "PinMAME's copy of 34 (afm's custom solenoid 2)");
+    cgc_devices_add(CGC_DEV_COIL, 53, NULL, wr_devname(t, "c", 35), "PinMAME's copy of 35 and 36, on while either is (afm's custom solenoid 3)");
+    cgc_devices_add(CGC_DEV_MOTOR, CGC_DEV_MECH | 0, NULL, wr_devname(t, "m", 24),
+      "the motor bank's position, 0-%d (PinMAME's simulation: HandleMechanics bit 0); motor 24; limits 66 down / 67 up; any mech number gives it", AFMR_BANKTIME - 1);
+  } else if (wr_cur == &wr_mm300) {
+    cgc_devices_add(CGC_DEV_MOTOR, CGC_DEV_MECH | 0, NULL, wr_devname(t, "m", 37),
+      "the drawbridge's position, 0-499 (PinMAME's simulation: HandleMechanics bit 0); motor 37 (41); limits 56 up / 57 down; any mech number gives it");
+  } else {
+    cgc_devices_add(CGC_DEV_MOTOR, CGC_DEV_MECH | 0, NULL, wr_devname(t, "m", 28),
+      "the up/down bank's position, 0-%d (PinMAME's mech 0); motor 28; limits 81 up / 82 down", MBR_BANKTIME - 1);
+    cgc_devices_add(CGC_DEV_MOTOR, CGC_DEV_MECH | 1, NULL, wr_devname(t, "m", 27),
+      "Frankenstein's table's position, 0-%d (PinMAME's mech 1); motor 27; limits 83 down / 84 up", MBR_FRANKTIME - 1);
+    cgc_devices_add(CGC_DEV_MOTOR, CGC_DEV_MECH | 2, NULL, "DRACULA",
+      "Dracula's position, 0-%d (PinMAME's mech 2); motors 37 forward / 38 backward (41 / 42); position switches 78, 77, 76, 75, 74; stops at the ends; name from the driver", MBR_DRACTIME - 1);
+  }
+  cgc_devices_write(Machine->gamedrv->name, wr_log);
 }
 
 /*-------------------------------------------------------------------

@@ -96,6 +96,7 @@ static struct {
   int coinMs[PF_COIN_LAST - PF_COIN_FIRST + 1]; /* a coin's closure: the looks left before it opens */
   UINT8 sol[CORE_MAXSOL + 1]; /* solenoid n on, as of the last look */
   int mech;
+  int listed;               /* the device list is written (PINMAME_DEVICES) */
   unsigned audioRate;
   UINT32 segMs;             /* the looks at the displays so far, one a millisecond */
   struct {
@@ -358,10 +359,117 @@ static void pf_sync_frame(void)
   }
 }
 
+/*-------------------------------------------------
+/  the device list (PINMAME_DEVICES, cgc.h), by the numbers above. The names are the program's, read
+/  from it as it runs: its switch names (pf_pinmame_switch_name), its coil test's 31 records and its
+/  lamp test's 197 (src/cgc/PF_LAMPS.md), 1.02's, at fixed addresses, which hold message word numbers
+/  (8-byte words from 0xeb9a0). The briefcase motor's and the commas' names are the driver's. Not
+/  listed as lamps: the program's outputs that drive coils (51, 52, 54-57)
+/-------------------------------------------------*/
+#define PF_WORDS     0xeb9a0 /* the message words, 8 bytes each */
+#define PF_COILREC   0xa1668 /* the coil test: {output, coil, word, word} */
+#define PF_NCOILREC  31
+#define PF_LAMPREC   0xa185c /* the lamp test: {word, word, output, manual number, type, bank}, their count before them */
+#define PF_NLAMPREC  197
+
+static void pf_words(INT32 a, INT32 b, char *out, int size)
+{
+  char w[2][9];
+  int i, n;
+  for (i = 0; i < 2; i++) {
+    const INT32 no = i ? b : a;
+    char *s = w[i];
+    s[0] = 0;
+    if (no > 0 && no < 4096 && pf_pinmame_read_memory(PF_WORDS + 8 * (unsigned)no, (unsigned char *)s, 8) == 8) s[8] = 0;
+    else s[0] = 0;
+    for (n = (int)strlen(s); n > 0 && s[n - 1] == ' '; n--) s[n - 1] = 0;
+    while (*s == ' ') memmove(s, s + 1, strlen(s));
+  }
+  snprintf(out, size, "%s%s%s", w[0], w[0][0] && w[1][0] ? " " : "", w[1]);
+}
+
+/* PinMAME's solenoid for the manual's coil number, 0 for none */
+static int pf_solOf(int coil)
+{
+  if ((coil >= 1 && coil <= 16) || (coil >= 29 && coil <= 32) || coil == 51 || coil == 52 || (coil >= 54 && coil <= 57)) return coil;
+  if (coil >= 33 && coil <= 36) return coil + 25;
+  return coil == 44 ? 62 : 0;
+}
+
+static void pf_devices(void)
+{
+  static const char *const bank[6] = { "", "L", "BL", "CL", "TL", "F" };
+  INT32 rec[PF_NLAMPREC * 6], count = 0;
+  char name[48], no[16];
+  UINT8 lamped[225];
+  int i;
+
+  /* switches: the program's inputs, by the manual's numbers */
+  for (i = 0; i < PF_SWITCHES; i++) {
+    const int sw = pf_swNo[i];
+    if (!sw) continue;
+    cgc_devices_add(CGC_DEV_SWITCH, sw, NULL, pf_pinmame_switch_name(i), "program switch %d%s%s%s", i,
+      i >= 64 ? " (the cabinet's GPIO matrix)" : "", pf_opto[i] ? "; opto: closed while something blocks it" : "",
+      sw == 67 ? "; closed at rest (the door shut)" : sw == 18 || sw == 19 ? "; the briefcase's position: set by the driver's model of it (mech 0)" : "");
+  }
+
+  /* coils: the coil test's records */
+  if (pf_pinmame_read_memory(PF_COILREC, (unsigned char *)rec, PF_NCOILREC * 16) == PF_NCOILREC * 16) {
+    for (i = 0; i < PF_NCOILREC; i++) {
+      const INT32 *r = rec + 4 * i;
+      const int sol = pf_solOf(r[1]);
+      if (!sol) { pf_log("the device list: the coil test is not where 1.02 has it"); break; }
+      pf_words(r[2], r[3], name, sizeof(name));
+      snprintf(no, sizeof(no), "%d", (int)r[1]);
+      if (sol >= 51 && sol <= 57)
+        cgc_devices_add(CGC_DEV_COIL, sol, NULL, name, "coil %d; on the program's lamp output %d (manual ID F%d)", (int)r[1],
+          sol == 51 ? 91 : sol == 52 ? 90 : sol == 57 ? 89 : sol + 19, sol == 51 ? 14 : sol == 52 ? 13 : sol == 57 ? 18 : sol - 39);
+      else
+        cgc_devices_add(sol == 62 ? CGC_DEV_MOTOR : CGC_DEV_COIL, sol, sol != r[1] ? no : NULL, name, "coil %d%s", (int)r[1],
+          sol >= 29 && sol <= 32 ? "; also the lower flipper outputs" : "");
+    }
+  }
+  cgc_devices_add(CGC_DEV_MOTOR, 63, NULL, "MOTOR 0", "the briefcase motor, toward FORWARD (both on: braked); position mech 0; name: the controller board's output, from the driver");
+  cgc_devices_add(CGC_DEV_MOTOR, 64, NULL, "MOTOR 1", "the briefcase motor, toward the other end (both on: braked); position mech 0; name: the controller board's output, from the driver");
+  cgc_devices_add(CGC_DEV_MOTOR, CGC_DEV_MECH | 0, NULL, "BRIEFCASE",
+    "the briefcase's position, 0-3 as its optos (18, 19) code it, met in the order 1, 0, 2, 3 along its travel; 3 is FORWARD; motors 63 / 64; name from the driver");
+
+  /* lamps: the lamp test's records, then the outputs it has none for */
+  memset(lamped, 0, sizeof(lamped));
+  lamped[73] = lamped[74] = lamped[75] = lamped[89] = lamped[90] = lamped[91] = 1; /* coils 54-56, 57, 52, 51 */
+  if (pf_pinmame_read_memory(PF_LAMPREC - 4, (unsigned char *)&count, 4) == 4 && count == PF_NLAMPREC
+      && pf_pinmame_read_memory(PF_LAMPREC, (unsigned char *)rec, sizeof(rec)) == sizeof(rec)) {
+    for (i = 0; i < PF_NLAMPREC; i++) {
+      const INT32 *r = rec + 6 * i;
+      const int lamp = r[2] + 1;
+      if (r[2] < 0 || r[2] >= 225) continue;
+      lamped[r[2]] = 1;
+      pf_words(r[0], r[1], name, sizeof(name));
+      if (r[5] >= 1 && r[5] <= 5) snprintf(no, sizeof(no), "%s%02d", bank[r[5]], (int)r[3]);
+      else no[0] = 0;
+      cgc_devices_add(CGC_DEV_LAMP, lamp, no, name, "program output %d; %s%s", (int)r[2],
+        (lamp >= 121 && lamp <= 168) || (lamp >= 193 && lamp <= 223) ? "level: as the program sends it" : "level: its on-time (dithered)",
+        r[5] == 5 ? "; a flasher" : "");
+    }
+  } else
+    pf_log("the device list: the lamp test is not where 1.02 has it");
+  for (i = 0; i < 225; i++)
+    if (!lamped[i])
+      cgc_devices_add(CGC_DEV_LAMP, i + 1, NULL, "", "program output %d; not in the program's lamp test (PF_LAMPS.md: unconfirmed)%s", i,
+        i == 207 ? "; the attract and game drive it" : i >= 216 && i <= 218 ? (i == 216 ? "; an RGB light's red, driven by the attract and game" :
+        i == 217 ? "; an RGB light's green, driven by the attract and game" : "; an RGB light's blue, driven by the attract and game") : "");
+  for (i = 0; i < 28; i++) {
+    snprintf(name, sizeof(name), "DISPLAY %d COMMA %d", i / 7 + 1, i % 7 + 1);
+    cgc_devices_add(CGC_DEV_LAMP, 226 + i, NULL, name, "the comma of score display %d's digit %d of 7, counted from the left; name from the driver", i / 7 + 1, i % 7 + 1);
+  }
+  cgc_devices_write(Machine->gamedrv->name, pf_log);
+}
+
 static INTERRUPT_GEN(cgcpf_vblank)
 {
   char reason[128];
   if (locals.running) {
+    if (!locals.listed) { locals.listed = 1; if (cgc_devices_wanted()) pf_devices(); }
     pf_sync_frame();
     if (!locals.warned && !cgc_pinmame_running(reason, sizeof(reason))) {
       locals.warned = 1;

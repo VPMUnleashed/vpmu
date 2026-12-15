@@ -88,7 +88,9 @@ title by title: [src/spike2/README.md](src/spike2/README.md).
 | Godzilla (Limited Edition 1.14.0) | `godzilla_114h` |
 | Godzilla (Limited Edition 1.15.0) | `godzilla_115h` |
 | Godzilla (Limited Edition 1.16.0) | `godzilla_116h` |
+| Godzilla (Limited Edition 1.17.0) | `godzilla_117h` |
 | Godzilla (Pro 1.16.0) | `godzilla_116` |
+| Godzilla (Pro 1.17.0) | `godzilla_117` |
 | Guardians of the Galaxy (Limited Edition 1.15.0) | `gotg_115h` |
 | Guardians of the Galaxy (Pro 1.15.0) | `gotg_115` |
 | Iron Maiden: Legacy of the Beast (Limited Edition 1.17.0) | `iron_117h` |
@@ -248,6 +250,10 @@ VPMU's setup installed, else the one in your VPX folder) and finds the PinMAME f
 run and keeps their NVRAM in the same place: don't run it while VPX plays the same game. A `vpmu_view.ini` beside
 it can name other folders instead (`library=`, `vpm=` for the PinMAME folder, `roms=` with several folders separated
 by `;`, `nvram=`), and the same options work on the command line (`--library`, `--vpm`, `--roms`, `--nvram`).
+
+For whoever makes a table: `vpmu_view <set> --devices <folder>` writes `<set>.csv`, a list of the game's switches, coils,
+servos, motors and lamps with the numbers a table uses (SPIKE 2's with the manual's board addresses too). In VPX, on any
+system, set the environment variable `PINMAME_DEVICES` to a folder before starting it: each game played leaves its list (not FunHouse 2.0).
 
 Keys: 5 4 3 6 the coin slots, 1 START, left and right Shift the flippers, Space the action button, 7 8 9 0 the
 service buttons, End opens and shuts the coin door, M mutes, F11 full screen. Esc quits, and the game saves its NVRAM.

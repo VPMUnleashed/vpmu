@@ -108,6 +108,20 @@ int spike2_pinmame_led_fitted(unsigned index);
 
 /* A motor or stepper the boards run on their own: its position now and whether it moves */
 int spike2_pinmame_motor(unsigned index, int *position, int *moving); /* 0 when there is none */
+/* What that motor is - its board, its kind, what its position means, the switches that follow it -
+   as text for a list of the machine's devices; 0 when there is none */
+int spike2_pinmame_motor_info(unsigned index, char *text, unsigned size);
+
+/* For that list too. The board address of a switch, a coil or an LED channel, by its index in the calls
+   above, as the manuals' Switch, Driver and Light Reference tables and the game's own service menu print
+   it: the node board, SW, DR or LP, and the position on that board ("8-DR-1"). 0 past the last */
+int spike2_pinmame_switch_address(unsigned index, char *text, unsigned size);
+int spike2_pinmame_coil_address(unsigned index, char *text, unsigned size);
+int spike2_pinmame_led_address(unsigned index, char *text, unsigned size);
+/* The motor (its index in spike2_pinmame_motor) whose toy the library moves by this coil or LED
+   channel, -1 for none */
+int spike2_pinmame_coil_motor(unsigned index);
+int spike2_pinmame_led_motor(unsigned index);
 
 /* The LCD: its latest picture as RGBA (its size as spike2_pinmame_set_lcd() set it, top row first) into
    rgba when it is not NULL; returns how many frames the game has shown, 0 before the first */

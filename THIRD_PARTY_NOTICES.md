@@ -41,6 +41,12 @@ such a binary on must pass on these notices with it.
   Adler), and the LZMA SDK's 7z reader (`ext/lzma`; public domain, Igor Pavlov). Their licences are below and on the
   app's About page.
 
+## Data in this repository
+
+- **pinmame-game-defs**, https://github.com/vpinball/pinmame-game-defs, MIT: VPX's PinMAME machine definitions. Some
+  solenoid and general illumination names in `src/wpc/cgc_devnames.h` (the Chicago Gaming games' device lists) come
+  from them, and `scripts/cgc/cgc_devices.py` reads them to write that file again. The licence is below.
+
 ## Findings credited, no code taken
 
 The sources credit two projects for facts about the hardware they found first; no code was copied from either
@@ -447,6 +453,32 @@ LZMA SDK is written and placed in the public domain by Igor Pavlov.
 
 Anyone is free to copy, modify, publish, use, compile, sell, or distribute the original LZMA SDK code, either in
 source code form or as a compiled binary, for any purpose, commercial or non-commercial, and by any means.
+```
+
+## pinmame-game-defs (MIT)
+
+```
+MIT License
+
+Copyright (c) 2026 PinMAME Game Definitions contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ## Pinball Asset Decryptor (MIT)

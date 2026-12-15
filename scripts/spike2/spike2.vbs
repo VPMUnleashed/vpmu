@@ -62,6 +62,10 @@ Private Sub LoadCore
 		ExecuteGlobal GetTextFile("core.vbs")    : If Err Then MsgBox "Can't open ""core.vbs"""    : Exit Sub
 		ExecuteGlobal GetTextFile("VPMKeys.vbs") : If Err Then MsgBox "Can't open ""vpmkeys.vbs""" : Exit Sub
 	End If
+	' VPX 10.8.0's core.vbs asks the controller for ChangedPDLeds at every update when a table does not say
+	' UsePdbLeds; from 10.8.1 it takes False then, and so does this for an old core.vbs left in place. No
+	' Spike 2 machine has those LEDs, and VPX logs an error each time VPMU is asked.
+	If IsEmpty(Eval("UsePdbLeds")) Then ExecuteGlobal "Dim UsePdbLeds : UsePdbLeds = False"
 End Sub
 
 ' controller.vbs's LoadVPinMAME, choosing VPX's own PinMAME or VPMU (see the top). VPX makes its plugin's

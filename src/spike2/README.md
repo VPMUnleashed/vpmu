@@ -684,7 +684,8 @@ libpinmame build expects.)
   (`toy_rules` in `spike2_devices.cpp`: times chosen, inside each game's limits). Mechs: the board's
   motors and steppers first, then the coil and LED-line toys in that order (JAWS: 0 the fin, 1 the
   shark; Godzilla: 0 the building, 1 the shield; Jurassic Park: 2 the raptor bank; Guardians: 0 the
-  Orb, 1 Groot's jaw) - a mech number a toy takes is no longer a motor LED's level (below). Not moved:
+  Orb, 1 Groot's jaw) - a mech number a toy takes is no longer a motor LED's level (below); a set's device list (above) has
+  each toy's mech, switches and places. Not moved:
   Rush's topper (four places, their order round not known), X-Men's topper (its places by three optos,
   not read), TMNT's pizza disc and the Mandalorian's Razor Crest (no switches). A table only animates these and closes none of their switches; `SPIKE2_TOYS=0`
   leaves them to the table as before (mech: the drive), `SPIKE2_TOYS_AT=<0-1>` starts every toy
@@ -1334,12 +1335,62 @@ libpinmame build expects.)
   slam 84; the CPU board 101 on, interlock 125) and upper left flipper (13, EOS 23, coil 8), without the stepper
   board (node 10: no building, 55/56, no mech), the shield motor (12; optos 41, 42; Shield Target Center 39), the
   bridge (13), the Mechagodzilla magnet (17) and the VUK (18; optos 63, 64); lamps to 180 (the LE 182);
-  spike2.vbs's `godzilla` case fits it as is. A fresh NVRAM opens Guided Setup at boot, cursor on Language: with
+  spike2.vbs's `godzilla` case fits it as is.
+  1.17.0 is `godzilla_117h` and `godzilla_117` (2026-12-15): their device lists are 1.16.0's line for line, so a
+  table for 1.16 takes them by name alone. Node firmware and protocol 1.44, the first set with it. Against 1.16's
+  frames (the same scripted game on both): `0x41` ends in one more byte, a rule goes off with the short [coil]
+  where 1.16 sent zeros, and each board gets `0x16` three times at start ([0-2][0][0], no reply). pinnode 1.44.0's
+  own code: the byte names another coil of the board, whose timer (a rule's lockout) it cuts to 25 ticks when this
+  coil's end-of-stroke re-pulses, over 8 for none - the game sends ff in every rule seen; of 0x1x it runs 0x10 to
+  0x15 only, so `0x16` does nothing. In the bench pinnode 1.33.0 and 1.44.0 drive the game's own rules the same
+  tick by tick (flippers, slings and pop on 7 press patterns, the shield motor to its stop switches), so the
+  rules here stand. Harness: three balls to GAME OVER on both, 55-57 fps.
+  On all of them a fresh NVRAM opens Guided Setup at boot, cursor on Language: with
   no coins or START meanwhile (lptest `--coins 0 --start-at 9999`; its default START at 12 s opens the language
   list if the menu is up) `--press 25:111:200 --press 28:109:200`. Then 4 coins on 76 = 1 credit, START 73 ->
   GAME ON (33) and the trough (1), Action 70 -> the auto plunger (2), slings 5, 6, the pop 9 and flippers 3, 4, 8
   fire on the boards (the LE also its shield motor 12, bridge 13 and VUK 18; the Pro none of those). The first
   run of a set read cold from a busy USB disk crawls (0.4-6 fps); warm, 40-57 fps.
+- **Device lists**: `PINMAME_DEVICES=<directory>` in the environment makes the driver write
+  `<directory>/<set>.csv`, every switch, coil, servo, motor and lamp of the machine, once it runs
+  (`spike2_write_devices()` in `src/wpc/spike2.c`), and again each time the game sets up another of
+  the motors its boards run or the library finds which toy one moves (Jurassic Park's T-Rex, about
+  10 s in: let the game run half a minute). Any host writes it, so no tool is needed: set the variable
+  for the account (Windows: "Edit environment variables for your account"; the folder must exist),
+  start VPX and the table, and the list is in the folder; take the variable away again after.
+  `spike2_lptest --devices <dir>` sets it for the library (`_putenv_s` for a shared C runtime,
+  `SetEnvironmentVariableA` for a static one) and makes the folder. Columns
+  `kind,pinmame,number,address,name,details`:
+  - `kind`: a coil named SERVO is a `servo`, one named MOTOR a `motor` (the solenoid's level is the
+    setpoint or the drive).
+  - `pinmame`: the number a table uses - `Controller.Switch(n)`, the solenoid, the lamp, `mech n` for
+    `GetMech(n)`. It is the manual's ID, but for the CPU board's switches (the manual's C1-C32: 101 up,
+    or 1001 up where the title's own go past 100) and for coils past 32 (solenoids 51 on; `number` has
+    the manual's). Rows without one are devices PinMAME does not expose, the details say why: a
+    board's own virtual inputs (no manual number), an optional board's LEDs where it is not fitted, a
+    channel with Light Reference 0.
+  - `address`: the board address as the manual's Switch, Driver and Light Reference tables print it
+    beside the ID: the node board, `SW`, `DR` or `LP`, and the position on that board. The Beatles'
+    `8-DR-1` is the Trough, coil 1; its `9-DR-6` is coil 15: a table uses the ID, not the address. It
+    comes from the game's own device table, as the game prints it in its service menu
+    (`"%d%s-%s-%d"`: the board's address, nothing, the type, the position). Compared with the tables
+    of 41 manuals, Aerosmith's to King Kong's (2026-12-14), address and ID together: 10,894 of the
+    10,938 addresses they print are the same device here (6 of them by another number: three toys'
+    drives). 18 are not in the set: devices the newer code no longer has (The Beatles' ticket dispenser)
+    or misprints (Deadpool's `9-SW-09`). 26 are another device here: the Deadpool Pro and Dungeons &
+    Dragons Pro manuals have the addresses of some parts the other way round (Deadpool's D-E-A-D targets
+    and inserts; D&D's White 1 and Blue 2, Blue 3 and Orange 3, White 3 and Purple 3). The list has the
+    game's own, and so do both games' LE manuals; the IDs and names are the same in all of them. No
+    address: GAME ON, which is not a device, and the rows of `mech n` a board or the library moves.
+  - `name`: the game's own from its tables. A motor a board runs has none there: its row names its
+    board and its kind, or the toy the library moves (`spike2_devices::motor_description()`).
+  - `details`: what a motor's position is - what `GetMech` returns: a channel's drive, a flag's angle,
+    an encoder's or a stepper's count, a toy's place (0-1000, or 0-359 degrees; see "Motor toys the
+    library moves" below) - and the switches that follow it, for a toy each one's place. The coil or
+    LED lines that drive a toy name it and its mech. Where a board runs a motor, the LED channels it
+    names as its drive lines (Stepper Ph0, Motor A Enable) come after the motors and the toys as mechs
+    too, as `spike2_mech()` has them. The switches' `closed at rest` is as the first list found them.
+  With `SPIKE2_TOYS=0` there are no toys: a channel's position is its drive again.
 - **`spike2_lptest`** (`src/spike2/spike2_lptest.cpp`, MinGW: `g++ -std=c++20 -O2 -static`; C++20 for
   ControllerPlugin.h) runs a set through `pinmame64.dll` as VPX would: coins, START and switch presses
   on a timetable (from when the machine runs), the LCD saved once a second, coils, lamps and sound

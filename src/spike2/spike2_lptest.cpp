@@ -8,6 +8,7 @@
 //    spike2_lptest <pinmame64.dll> <vpm path> <set> [--seconds N] [--frames <dir>]
 //                  [--coin <switch>] [--coins N] [--coin-at <s>] [--start <switch>] [--start-at <s>]
 //                  [--press <s>:<switch>[:<ms>]]... [--lamp <n>]...
+//                  [--devices <dir>]
 //                  [--axis <mech>:<ms>:<half>:<start>:<switch>@<place>[,...]]...
 //                  [--memmap <platform.json> <map.json> [--states <s>]] [--read-memory <address>:<bytes>]...
 //                  [--window [--mute] [--background] [--flippers <L>:<R>[:<UL>:<UR>]] [--launch <sw>] [--door <sw>]
@@ -34,7 +35,10 @@
 // from its memmaps folder) and reads the states it makes of it, the plugin bus group "Game States",
 // every --states seconds (default 1) as a plugin does, printing each one that changed; the tool is
 // the plugin host for that (MsgPlugin.h). --read-memory prints those bytes of the game's memory
-// (PinmameReadMainCPUMemory) as they change. (Both as spike1_lptest has them.)
+// (PinmameReadMainCPUMemory) as they change. (Both as spike1_lptest has them.) --devices writes the
+// machine's devices - every switch, coil, servo, motor and lamp, by the number a table uses and the
+// game's own name - to <dir>/<set>.csv: it sets PINMAME_DEVICES for the library, which writes the file
+// (the folder is made if it is not there).
 
 #include "../libpinmame/libpinmame.h"
 #include "../libpinmame/PinMAMEPlugin.h"
@@ -754,6 +758,14 @@ int main(int argc, char **argv)
 		else if (a == "--read-memory") { // <address>:<bytes>
 			const std::string v = next();
 			memory_reads.emplace_back(uint32_t(std::strtoul(v.c_str(), nullptr, 0)), std::atoi(v.substr(v.find(':') + 1).c_str()));
+		}
+		else if (a == "--devices") { // for the library, whichever C runtime it has: a shared one (ucrtbase) keeps its own copy of the
+			// environment, which _putenv changes; a static one copies the process's when the library loads
+			std::error_code none;
+			const std::filesystem::path dir = std::filesystem::absolute(next(), none);
+			std::filesystem::create_directories(dir, none);
+			_putenv_s("PINMAME_DEVICES", dir.string().c_str());
+			SetEnvironmentVariableA("PINMAME_DEVICES", dir.string().c_str());
 		}
 		else if (a == "--press") { // <s>:<switch>[:<ms>]; a negative switch is opened (one closed at rest)
 			press p;

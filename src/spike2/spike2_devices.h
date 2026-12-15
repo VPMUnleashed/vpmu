@@ -158,6 +158,12 @@ public:
 	bool high_voltage() const { return !m_interlock_found || switch_closed(m_interlock_node, m_interlock_position); }
 	bool node_bus_powered() const { return m_node_power; }
 	bool motor_at(size_t i, int16_t &position, bool &moving, uint64_t now_ns) const;
+	// For a list of the machine's devices: what the i-th motor of motor_at() is - its board, its kind,
+	// what its position means and the switches that follow it - or "" past the last
+	std::string motor_description(size_t i) const;
+	// The motor_at() index of the toy this coil (or LED channel) drives, -1 for none. A toy on a
+	// board's motor channel has no coil or LED of its own
+	int toy_driven_by(const output_info &o, bool coil) const;
 	// The mechanism behind an encoder motor channel (Bond 007's jetpack): its stops, in counts from
 	// the edge of its home zone, and its speed at full duty. Unlinked, it has no stops and runs 50
 	// counts a second; it stands just inside the home zone at power-on

@@ -368,6 +368,53 @@ int spike2_pinmame_motor(unsigned index, int *position, int *moving)
 	return 1;
 }
 
+int spike2_pinmame_motor_info(unsigned index, char *text, unsigned size)
+{
+	const spike2_devices *d = devices();
+	const std::string about = d ? d->motor_description(index) : std::string();
+	if (about.empty()) return 0;
+	if (text && size) std::snprintf(text, size, "%s", about.c_str());
+	return 1;
+}
+
+// The game's own print of it: "%d%s-%s-%d", the board's address, nothing, the type and the position,
+// all three from its device table (spike2_devices' switches, coils and LEDs are that table's)
+static int board_address(unsigned node, const char *type, unsigned position, char *text, unsigned size)
+{
+	if (text && size) std::snprintf(text, size, "%u-%s-%u", node, type, position);
+	return 1;
+}
+
+int spike2_pinmame_switch_address(unsigned index, char *text, unsigned size)
+{
+	const spike2_devices *d = devices();
+	return d && index < d->switches().size() ? board_address(d->switches()[index].node, "SW", d->switches()[index].position, text, size) : 0;
+}
+
+int spike2_pinmame_coil_address(unsigned index, char *text, unsigned size)
+{
+	const spike2_devices *d = devices();
+	return d && index < d->coils().size() ? board_address(d->coils()[index].node, "DR", d->coils()[index].position, text, size) : 0;
+}
+
+int spike2_pinmame_led_address(unsigned index, char *text, unsigned size)
+{
+	const spike2_devices *d = devices();
+	return d && index < d->leds().size() ? board_address(d->leds()[index].node, "LP", d->leds()[index].position, text, size) : 0;
+}
+
+int spike2_pinmame_coil_motor(unsigned index)
+{
+	const spike2_devices *d = devices();
+	return d && index < d->coils().size() ? d->toy_driven_by(d->coils()[index], true) : -1;
+}
+
+int spike2_pinmame_led_motor(unsigned index)
+{
+	const spike2_devices *d = devices();
+	return d && index < d->leds().size() ? d->toy_driven_by(d->leds()[index], false) : -1;
+}
+
 void spike2_pinmame_counters(char *dst, unsigned size)
 {
 	if (!dst || !size) return;

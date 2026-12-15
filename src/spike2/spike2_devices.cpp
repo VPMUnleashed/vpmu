@@ -2783,6 +2783,87 @@ bool spike2_devices::motor_at(size_t i, int16_t &position, bool &moving, uint64_
 	return true;
 }
 
+std::string spike2_devices::motor_description(size_t i) const
+{
+	// a board's input by the name of the switch there, else its number
+	const auto input = [this](uint32_t node, int input) -> std::string {
+		if (input < 0) return "none";
+		for (const auto &sw : m_switches)
+			if (sw.node == node && sw.position == uint8_t(input)) return sw.name;
+		return "input " + std::to_string(input);
+	};
+	// a toy the library moves: its places by their switches, in the figures motor_at() gives
+	const auto toy_places = [this](const toy &t) {
+		std::string at;
+		for (const auto &p : t.places) {
+			at += at.empty() ? "" : ", ";
+			for (const auto &sw : m_switches)
+				if (sw.node == t.node && sw.position == p.first) { at += (sw.number ? "switch " + std::to_string(sw.number) + " " : std::string()) + sw.name; break; }
+			at += " at " + std::to_string(t.loop ? int(std::lround(p.second * 360.0)) % 360 : int(std::lround(p.second * 1000.0)));
+		}
+		return std::string(t.loop ? "; the library turns it: position its place, 0-359 degrees; " : "; the library moves it: position its place, 0-1000; ") + at +
+			(t.open_at_place ? "; each switch is open at its place" : "; each switch is closed at its place");
+	};
+	auto mi = m_motors.begin();
+	auto si = m_steppers.begin();
+	for (;;) {
+		const bool motors = mi != m_motors.end(), steppers = si != m_steppers.end();
+		if (!motors && !steppers) { // the toys a coil or LED lines drive, as motor_at() has them
+			for (const toy &t : m_toys) {
+				if (t.drive == toy_drive::channel) continue;
+				if (i--) continue;
+				std::string by = t.drive == toy_drive::coil ? "a coil" : "LED lines";
+				if (t.drive == toy_drive::coil)
+					for (const auto &c : m_coils) if (c.node == t.out_node && c.position == uint16_t(t.out[0])) { by = "the coil " + c.name; break; }
+				return t.name + "; driven by " + by + toy_places(t);
+			}
+			return std::string();
+		}
+		const bool motor_next = motors && (!steppers || (mi->first >> 8) <= (si->first >> 8));
+		if (i) {
+			if (motor_next) ++mi; else ++si;
+			i--;
+			continue;
+		}
+		if (motor_next) {
+			const uint32_t node = mi->first >> 8;
+			const motor &m = mi->second;
+			const std::string d = "node " + std::to_string(node) + " motor channel " + std::to_string(mi->first & 0xff);
+			if (m.encoder)
+				return d + "; an encoder motor: position in counts from the edge of its home zone; home " + input(node, m.enc.home_in & 0x3f);
+			if (!m.optos.empty()) {
+				std::string optos;
+				for (const auto &o : m.optos) optos += (optos.empty() ? "" : ", ") + input(node, o.input) + " at " + std::to_string(int(o.at));
+				return d + "; a turning flag: position its angle, 0-359 degrees; optos " + optos;
+			}
+			if (m.toy >= 0) return m_toys[size_t(m.toy)].name + "; " + d + toy_places(m_toys[size_t(m.toy)]);
+			return d + "; position its drive: -1 toward A, 0 stopped, +1 toward B; A " + input(node, m.input_a) + ", B " + input(node, m.input_b);
+		}
+		const uint32_t node = si->first >> 8;
+		const stepper &s = si->second;
+		const std::string d = "node " + std::to_string(node) + " stepper " + std::to_string(si->first & 0xff);
+		if (s.pinnode)
+			return d + " (the board steps it); position in steps from home, a running total; home " + input(node, s.limit[0]);
+		std::string limits = input(node, s.limit[0]);
+		if (s.limit[1] >= 0 && s.limit[1] != s.limit[0]) limits += ", " + input(node, s.limit[1]);
+		return d + (s.turning ? "; turns: position in steps within the turn (" + std::to_string(STEPS_PER_TURN) + " a turn)"
+		                      : "; a linear axis, " + std::to_string(s.length) + " steps long: position in steps from its negative end") +
+		       "; limits " + limits;
+	}
+}
+
+int spike2_devices::toy_driven_by(const output_info &o, bool coil) const
+{
+	int at = int(m_motors.size() + m_steppers.size());
+	for (const toy &t : m_toys) {
+		if (t.drive == toy_drive::channel) continue;
+		if ((t.drive == toy_drive::coil) == coil && t.out_node == o.node)
+			for (const int16_t out : t.out) if (out >= 0 && out == int(o.position)) return at;
+		at++;
+	}
+	return -1;
+}
+
 // ---------------------------------------------------------------- coils
 //
 // Spike 1's NODEBUS_Coil and NODEBUS_CoilConfig: times are board ticks (see NODE_TICK_HZ), powers a
