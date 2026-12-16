@@ -1245,9 +1245,13 @@ libpinmame build expects.)
   board's own use of it is not settled), so a table closes neither. The coffin magnet's board, node 10
   (magsensornode), gets the magnet's mode on 0x50 - six bytes, idle at power-on and at every game start
   even with the magnet off, grab when the lock lights - not the motor form: read as a motor, idle put out
-  the Coffin Flash (192) for good. The magnet is not modelled (the board's own inputs, 83-86, stay open),
-  and Disable Coffin Magnet stays Yes: with it on, the lock holds a ball in the coffin, which the 2013
-  playfield has no place for. Six balls in the trough; the magnets on
+  the Coffin Flash (192) for good. With it on, the library is that board: the table closes Hammer Magnet
+  Detect (83) while a ball is on the magnet, and the library answers with the two status bits (85 looking,
+  86 magnet on) and Grab Success (84), the ball still there after the grab time. GetMech(1) is the magnet
+  for the table: 0 idle, 1 looking for a ball, 2 on. The game then holds the ball about 1.5 s, lowers the
+  coffin (24, with the Hammer, 14), wants Coffin Magnet Down (68), puts the magnet out, and counts the
+  lock at Coffin Lock 1-3 (69-71); the third lock starts Coffin Multiball and opens Coffin Lock (15).
+  A playfield with no place for the ball keeps Disable Coffin Magnet at Yes. Six balls in the trough; the magnets on
   coils 8 and 27; the inline drop targets closed while down (with 39-41 closed the game fires 3 Bank
   Drop at a game's start); the Action Button 90; the loop spinners 34 and 60; the GI strings
   181-183 and 185-187 (white, red, blue). 1.05.0 (`mtlr_105h`) has 1.04.0's switches, coils, LEDs

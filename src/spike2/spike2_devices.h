@@ -506,6 +506,24 @@ private:
 	angle_sensor m_angle[128];
 	uint16_t angle_sample(uint8_t node) const;
 	void angle_watch(uint8_t node, uint64_t now_ns);
+	// A magnet sensor board's magnet (0x50 with six bytes; Metallica Remastered's coffin): the board
+	// looks for a ball, grabs and holds it by itself, and tells the game on its own inputs 1-3. The
+	// table gives it the ball (input 0) and takes the magnet from the mech (motor_at)
+	struct magnet
+	{
+		enum class state : uint8_t { idle, ready, grabbing, holding };
+		state is = state::idle;
+		uint8_t mode = 0;              // MAGNET_IDLE ... MAGNET_GRAB, as sent
+		uint32_t grab_ms = 0;
+		uint64_t grab_end_ns = 0;
+		uint64_t gone_ns = 0;          // holding, and the ball not seen since (0: seen)
+	};
+	magnet m_magnet[128];
+	bool magnet_fitted(uint8_t node) const;
+	void magnet_command(uint8_t node, const uint8_t *data, uint64_t now_ns);
+	void magnet_watch(uint8_t node, uint64_t now_ns);
+	void magnet_set(uint8_t node, magnet::state is, uint64_t now_ns);
+	int magnet_level(uint8_t node) const; // 0 idle, 1 looking for a ball, 2 the magnet is on
 	void coil_fire(uint8_t node, const uint8_t *data, uint32_t len, uint64_t now_ns, std::string &note);
 	void coil_reflex(uint8_t node, const uint8_t *data, uint32_t len, uint64_t now_ns, std::string &note);
 	void run_reflexes(uint8_t node, uint64_t now_ns);
