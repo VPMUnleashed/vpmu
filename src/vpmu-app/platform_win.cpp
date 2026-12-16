@@ -8,6 +8,7 @@
 #include <tlhelp32.h>
 #include <winhttp.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
@@ -239,6 +240,24 @@ std::vector<fs::path> fixed_drives()
          out.emplace_back(root);
    }
    return out;
+}
+
+bool on_network(const fs::path& p)
+{
+   std::wstring s = p.wstring();
+   std::replace(s.begin(), s.end(), L'/', L'\\');
+   if (s.rfind(L"\\\\?\\", 0) == 0 || s.rfind(L"\\\\.\\", 0) == 0)   // the long form: \\?\C:\..., \\?\UNC\server\...
+   {
+      s.erase(0, 4);
+      if (_wcsnicmp(s.c_str(), L"UNC\\", 4) == 0)
+         return true;
+   }
+   else if (s.rfind(L"\\\\", 0) == 0)
+      return true;
+   if (s.size() < 2 || s[1] != L':')
+      return false;
+   const wchar_t root[] = { s[0], L':', L'\\', 0 };
+   return GetDriveTypeW(root) == DRIVE_REMOTE;
 }
 
 std::vector<fs::path> shortcut_targets()

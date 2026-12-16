@@ -62,6 +62,7 @@ public:
    // folder (the sets in it), then the shared roms folder; rows() has what is done so far
    void start_scan(const PinmameFolders& f, const std::vector<TableFolder>& tables);
    bool scanning() const { return m_running.load(); }
+   void stop_scan() { if (scanning()) m_stop = true; }   // it ends after the set in hand: scanning() says when
    void progress(int& done, int& total) const { done = m_done.load(); total = m_total.load(); }
    std::vector<GameRow> rows() const;
    uint64_t generation() const { return m_generation.load(); }   // changes whenever rows() does

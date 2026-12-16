@@ -3,6 +3,7 @@
 #include "vpx.h"
 
 #include "ini.h"
+#include "looks.h"
 #include "platform.h"
 
 #include <algorithm>
@@ -16,6 +17,10 @@ namespace
 {
 
 const char* const script_names[] = { "spike2.vbs", "cgc.vbs" };
+
+// How long a place may take to answer (a drive that was asleep needs a few seconds), and to be read through: where VPX
+// may be, a folder and its subfolders; VPX's tables, up to some thousand folders, maybe on a slow server
+constexpr std::chrono::seconds answer_time { 10 }, clue_time { 5 }, vpx_time { 15 }, tables_time { 60 };
 
 #ifdef _WIN32
 constexpr const char* state_file_name = "vpmu-setup.ini";
@@ -278,6 +283,15 @@ bool vpx_at(const fs::path& dir, VpxInstall& in)
 #endif
 }
 
+// A folder that is there, and answers in time
+bool dir_answers(const fs::path& dir)
+{
+   if (dir.empty())
+      return false;
+   const auto there = look_at_all<bool>({ [dir](const auto&) { return is_dir(dir); } }, answer_time, answer_time);
+   return there[0].value_or(false);
+}
+
 // Why an install is first, in words
 std::string recency_text(int recency)
 {
@@ -306,6 +320,19 @@ VpxClues vpx_clues()
       if (!p.empty())
          c.places.push_back({ p, why });
    };
+   // places read from folders, which may not answer
+   using Places = std::vector<std::pair<fs::path, std::string>>;
+   auto gather = [&c](const std::vector<std::pair<std::string, Look<Places>>>& from) {
+      std::vector<Look<Places>> looks;
+      for (const auto& [name, look] : from)
+         looks.push_back(look);
+      const std::vector<std::optional<Places>> found = look_at_all<Places>(looks, clue_time, clue_time);
+      for (size_t i = 0; i < found.size(); i++)
+         if (found[i])
+            c.places.insert(c.places.end(), found[i]->begin(), found[i]->end());
+         else
+            c.not_looked.push_back(from[i].first + " (no answer)");
+   };
 #ifdef _WIN32
    std::string prog = plat::reg_string('U', "Software\\Classes\\.vpx", "");
    if (prog.empty())
@@ -326,9 +353,13 @@ VpxClues vpx_clues()
    }
    if (const std::string dll = plat::reg_string('C', "CLSID\\{F389C8B7-144F-4C63-A2E3-246D168F9D39}\\InprocServer32", ""); !dll.empty())
       place(path_u8(dll).parent_path().parent_path(), "Visual PinMAME is in it");
-   for (const fs::path& t : plat::shortcut_targets())
-      if (starts_with_i(u8(t.filename()), "VPinballX"))
-         place(t.parent_path(), "a shortcut starts it");
+   gather({ { "the desktop's and the Start menu's shortcuts", [](const auto&) {
+      Places p;
+      for (const fs::path& t : plat::shortcut_targets())
+         if (starts_with_i(u8(t.filename()), "VPinballX"))
+            p.push_back({ t.parent_path(), "a shortcut starts it" });
+      return p;
+   } } });
    for (const fs::path& drive : plat::fixed_drives())
       for (const char* sub : usual_folders)
          place(drive / path_u8(sub), "a usual folder for it");
@@ -340,22 +371,41 @@ VpxClues vpx_clues()
    {
       place("/Applications", "the Applications folder");
       place(plat::home() / "Applications", "the Applications folder");
+      (void)gather;
    }
    else
    {
+      const auto usual_in = [](const fs::path& base) -> Look<Places> {
+         return [base](const auto&) {
+            Places p;
+            for (const fs::path& d : list_dir(base, true))
+            {
+               const std::string n = u8(d.filename());
+               if (starts_with_i(n, "VPinballX") || starts_with_i(n, "vpinball"))
+                  p.push_back({ d, "a usual folder for it" });
+            }
+            return p;
+         };
+      };
+      std::vector<std::pair<std::string, Look<Places>>> from;
       for (const std::string& dir : split(plat::env("PATH"), ':'))
-         if (!dir.empty() && (is_file(path_u8(dir) / "VPinballX_BGFX") || is_file(path_u8(dir) / "VPinballX_GL")))
-            place(path_u8(dir), "it is on the PATH");
-      for (const fs::path& t : plat::shortcut_targets())
-         if (starts_with_i(u8(t.filename()), "VPinballX"))
-            place(t.parent_path(), "an entry of the applications menu starts it");
-      for (const fs::path& base : { plat::home(), fs::path("/opt") })
-         for (const fs::path& d : list_dir(base, true))
-         {
-            const std::string n = u8(d.filename());
-            if (starts_with_i(n, "VPinballX") || starts_with_i(n, "vpinball"))
-               place(d, "a usual folder for it");
-         }
+         if (!dir.empty())
+            from.push_back({ dir, [dir = path_u8(dir)](const auto&) {
+               Places p;
+               if (is_file(dir / "VPinballX_BGFX") || is_file(dir / "VPinballX_GL"))
+                  p.push_back({ dir, "it is on the PATH" });
+               return p;
+            } });
+      from.push_back({ "the applications menu", [](const auto&) {
+         Places p;
+         for (const fs::path& t : plat::shortcut_targets())
+            if (starts_with_i(u8(t.filename()), "VPinballX"))
+               p.push_back({ t.parent_path(), "an entry of the applications menu starts it" });
+         return p;
+      } });
+      from.push_back({ u8(plat::home()), usual_in(plat::home()) });
+      from.push_back({ "/opt", usual_in("/opt") });
+      gather(from);
    }
 #endif
    for (const std::string& r : plat::running_vpx())
@@ -390,26 +440,35 @@ VpxClues vpx_clues()
    return c;
 }
 
-std::vector<VpxInstall> find_vpx_installs(const VpxClues& clues)
+VpxSearch find_vpx_installs(const VpxClues& clues)
 {
-   std::vector<VpxInstall> out;
-   std::map<std::string, size_t> seen;   // path_key -> index in out (SIZE_MAX: looked at, no VPX)
-   auto look = [&](const fs::path& dir, const std::string& why) -> VpxInstall* {
-      const std::string key = path_key(dir);
-      if (const auto it = seen.find(key); it != seen.end())
-         return it->second == SIZE_MAX ? nullptr : &out[it->second];
-      VpxInstall in;
-      if (dir.empty() || !is_dir(dir) || !vpx_at(dir, in))
-      {
-         seen[key] = SIZE_MAX;
-         return nullptr;
-      }
-      in.found_by = why;
-      seen[key] = out.size();
-      out.push_back(std::move(in));
-      return &out.back();
+   // The places, in the order they count: a running VPX, the folders that hold VPX's recent tables, the others. Each is
+   // looked at by itself, all at once, and what they hold is put together after
+   enum class Kind { Running, Recent, Other };
+   struct Place
+   {
+      Kind kind;
+      fs::path dir;
+      int rank;   // Recent: 0 for the last one
    };
-   // a running VPX, and the folders that hold VPX's recent tables (the VPX first met going up from each)
+   using Found = std::vector<VpxInstall>;
+   VpxSearch search;
+   search.not_looked = clues.not_looked;
+   std::vector<Place> places;
+   std::vector<Look<Found>> looks;
+   std::set<std::string> taken;
+   auto take = [&](Kind kind, const fs::path& dir, int rank, Look<Found> look) {
+      if (dir.empty() || !taken.insert(std::to_string(static_cast<int>(kind)) + path_key(dir)).second)
+         return;
+      if (kind != Kind::Running && plat::on_network(dir))   // another computer may be off, or gone; one VPX runs from is there
+      {
+         if (const std::string n = u8(dir) + " (on the network)"; std::find(search.not_looked.begin(), search.not_looked.end(), n) == search.not_looked.end())
+            search.not_looked.push_back(n);
+         return;
+      }
+      places.push_back({ kind, dir, rank });
+      looks.push_back(std::move(look));
+   };
    for (const fs::path& exe : clues.running)
    {
       fs::path dir = exe.parent_path();
@@ -420,31 +479,77 @@ std::vector<VpxInstall> find_vpx_installs(const VpxClues& clues)
                dir = p;
                break;
             }
-      if (VpxInstall* in = look(dir, "it is running"))
-         in->recency = -1;
+      take(Kind::Running, dir, 0, [dir](const auto&) {
+         VpxInstall in;
+         if (!is_dir(dir) || !vpx_at(dir, in))
+            return Found {};
+         in.found_by = "it is running";
+         return Found { in };
+      });
    }
    for (size_t i = 0; i < clues.recent.size(); i++)
    {
-      fs::path p = clues.recent[i];
-      if (!is_dir(p))
-         p = p.parent_path();
-      for (int depth = 0; depth < 8 && !p.empty(); depth++, p = p.parent_path())
-      {
-         if (VpxInstall* in = look(p, "VPX's recent tables are in it"))
+      // a table's folder, or a folder: the VPX first met going up from it
+      const fs::path& r = clues.recent[i];
+      const fs::path from = iequals(u8(r.extension()), ".vpx") ? r.parent_path() : r;
+      take(Kind::Recent, from, static_cast<int>(i), [from](const auto& answered) {
+         fs::path p = is_dir(from) ? from : from.parent_path();
+         answered();
+         for (int depth = 0; depth < 8 && !p.empty(); depth++, p = p.parent_path())
          {
-            in->recency = std::min(in->recency, static_cast<int>(i));
-            break;
+            VpxInstall in;
+            if (is_dir(p) && vpx_at(p, in))
+            {
+               in.found_by = "VPX's recent tables are in it";
+               return Found { in };
+            }
+            if (p == p.parent_path())
+               break;
          }
-         if (p == p.parent_path())
-            break;
-      }
+         return Found {};
+      });
    }
    for (const auto& [dir, why] : clues.places)
-   {
-      look(dir, why);
-      if (is_dir(dir))
+      take(Kind::Other, dir, 0, [dir = dir, why = why](const auto& answered) {
+         Found found;
+         if (!is_dir(dir))
+            return found;
+         answered();
+         VpxInstall in;
+         if (vpx_at(dir, in))
+         {
+            in.found_by = why;
+            found.push_back(in);
+         }
          for (const fs::path& d : list_dir(dir, true))
-            look(d, "in a folder VPMU looks in");
+            if (vpx_at(d, in))
+            {
+               in.found_by = "in a folder VPMU looks in";
+               found.push_back(in);
+            }
+         return found;
+      });
+
+   const std::vector<std::optional<Found>> all = look_at_all<Found>(looks, answer_time, vpx_time);
+   std::vector<VpxInstall>& out = search.found;
+   std::map<std::string, size_t> seen;   // path_key -> index in out: a folder found twice is one, as found first
+   for (size_t i = 0; i < places.size(); i++)
+   {
+      const Place& place = places[i];
+      if (!all[i])
+      {
+         search.not_looked.push_back(u8(place.dir) + " (no answer)");
+         continue;
+      }
+      for (const VpxInstall& in : *all[i])
+      {
+         const auto [it, fresh] = seen.insert({ path_key(in.dir), out.size() });
+         if (fresh)
+            out.push_back(in);
+         VpxInstall& one = out[it->second];
+         if (place.kind != Kind::Other)
+            one.recency = std::min(one.recency, place.kind == Kind::Running ? -1 : place.rank);
+      }
    }
    // one VPMU runs in first, the newest, the one used last, then as found
    std::stable_sort(out.begin(), out.end(), [](const VpxInstall& a, const VpxInstall& b) {
@@ -457,12 +562,47 @@ std::vector<VpxInstall> find_vpx_installs(const VpxClues& clues)
          return a.recency < b.recency;
       return a.version[3] > b.version[3];
    });
-   return out;
+   return search;
 }
 
-std::vector<VpxInstall> find_vpx_installs()
+VpxSearch find_vpx_installs()
 {
    return find_vpx_installs(vpx_clues());
+}
+
+fs::path vpx_for_setup(const fs::path& state, std::vector<std::string>& log)
+{
+   // a folder known already counts while a VPX VPMU could run in is in it (its version is the setup's to judge)
+   const std::pair<fs::path, const char*> known[] = {
+      { chosen_vpx(), "the one chosen in the VPMU app" },
+      { state.empty() ? fs::path() : path_u8(read_keys(state)["vpx"]), "the one VPMU's setup installed for before" },
+   };
+   for (const auto& [dir, how] : known)
+   {
+      if (dir.empty())
+         continue;
+      const auto there = look_at_all<bool>({ [dir = dir](const auto&) {
+         VpxInstall in;
+         return is_dir(dir) && vpx_at(dir, in) && !in.exe.empty();
+      } }, clue_time, clue_time);
+      if (there[0].value_or(false))
+      {
+         log.push_back(std::string(how) + ": " + u8(dir));
+         return dir;
+      }
+      log.push_back(std::string(how) + (there[0] ? " has no Visual Pinball X now: " : " does not answer: ") + u8(dir));
+   }
+   const VpxSearch search = find_vpx_installs();
+   for (const VpxInstall& in : search.found)
+      log.push_back("found: " + u8(in.dir) + (in.version_text().empty() ? std::string() : " (" + in.version_text() + ")") + "; " + in.found_by
+         + (in.recency == 0 ? " (the last one)" : "") + (in.problem.empty() ? std::string() : "; " + in.problem));
+   for (const std::string& n : search.not_looked)
+      log.push_back("not looked in: " + n);
+   // one VPMU could run in, were it newer (the setup's page says why not), not a 32-bit one
+   for (const VpxInstall& in : search.found)
+      if (!in.exe.empty())
+         return in.dir;
+   return {};
 }
 
 bool vpx_in_folder(const fs::path& dir0, VpxInstall& found, std::string& why)
@@ -699,64 +839,113 @@ bool Vpx::sets_with_tables() const
    return with > 0 && with * 2 >= static_cast<int>(tables.size());
 }
 
-std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, const fs::path& ini_file)
+namespace
 {
-   std::vector<TableFolder> out;
-   std::set<std::string> seen;
-   int budget = 4000;   // folders looked at: a settings folder that is a drive's root is not walked through
-   auto table_at = [&](const fs::path& dir) {
-      TableFolder t;
-      t.dir = dir;
-      if (const fs::path pm = find_ci_dir(dir, "pinmame"); !pm.empty())
-         if (const fs::path r = find_ci_dir(pm, "roms"); !r.empty())
-         {
-            t.roms = r;
-            for (const fs::path& e : list_dir(r, false))
-            {
-               const std::string ext = lower(u8(e.extension()));
-               if (ext == ".zip" || ext == ".7z")
-                  t.sets.push_back(lower(u8(e.stem())));
-            }
-            for (const fs::path& e : list_dir(r, true))
-               t.sets.push_back(lower(u8(e.filename())));
-         }
-      out.push_back(std::move(t));
-   };
-   std::function<void(const fs::path&, int)> walk = [&](const fs::path& dir, int depth) {
-      if (dir.empty() || budget <= 0 || !seen.insert(path_key(dir)).second || !is_dir(dir))
-         return;
-      budget--;
-      const std::vector<fs::path> files = list_dir(dir, false);
-      if (std::any_of(files.begin(), files.end(), [](const fs::path& f) { return iequals(u8(f.extension()), ".vpx"); }))
+
+// A table's folder: its own roms folder and the sets in it
+TableFolder table_at(const fs::path& dir)
+{
+   TableFolder t;
+   t.dir = dir;
+   if (const fs::path pm = find_ci_dir(dir, "pinmame"); !pm.empty())
+      if (const fs::path r = find_ci_dir(pm, "roms"); !r.empty())
       {
-         table_at(dir);
-         return;
+         t.roms = r;
+         for (const fs::path& e : list_dir(r, false))
+         {
+            const std::string ext = lower(u8(e.extension()));
+            if (ext == ".zip" || ext == ".7z")
+               t.sets.push_back(lower(u8(e.stem())));
+         }
+         for (const fs::path& e : list_dir(r, true))
+            t.sets.push_back(lower(u8(e.filename())));
       }
-      if (depth > 0)
-         for (const fs::path& d : list_dir(dir, true))
-            if (const std::string n = u8(d.filename()); !n.empty() && n[0] != '.' && !iequals(n, "pinmame"))
-               walk(d, depth - 1);
+   return t;
+}
+
+// The tables in a folder and, depth levels down, in its subfolders; a folder holding a .vpx is a table's and is not
+// looked into further. budget: folders looked at (a settings folder that is a drive's root is not walked through)
+void tables_in(const fs::path& dir, int depth, int& budget, std::vector<TableFolder>& out)
+{
+   if (budget <= 0)
+      return;
+   budget--;
+   const std::vector<fs::path> files = list_dir(dir, false);
+   if (std::any_of(files.begin(), files.end(), [](const fs::path& f) { return iequals(u8(f.extension()), ".vpx"); }))
+   {
+      out.push_back(table_at(dir));
+      return;
+   }
+   if (depth > 0)
+      for (const fs::path& d : list_dir(dir, true))
+         if (const std::string n = u8(d.filename()); !n.empty() && n[0] != '.' && !iequals(n, "pinmame"))
+            tables_in(d, depth - 1, budget, out);
+}
+
+} // namespace
+
+std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, const fs::path& ini_file, std::vector<std::string>* not_looked)
+{
+   // where they are, each folder once, as deep as the deepest of its mentions
+   std::vector<std::pair<fs::path, int>> from;
+   auto add = [&from](const fs::path& dir, int depth) {
+      if (dir.empty())
+         return;
+      for (auto& [d, deep] : from)
+         if (path_key(d) == path_key(dir))
+         {
+            deep = std::max(deep, depth);
+            return;
+         }
+      from.push_back({ dir, depth });
    };
    for (const fs::path& base : { app, user })
       if (!base.empty())
-         if (const fs::path t = find_ci_dir(base, "Tables"); !t.empty())
-            walk(t, 3);
+         add(find_ci_dir(base, "Tables"), 3);
    IniFile ini;
    std::string why;
    if (!ini_file.empty() && read_ini(ini_file, ini, why))
    {
       auto table_file = [&](const std::string& s) {
          if (const fs::path p = path_u8(trim(s)); !trim(s).empty() && p.has_parent_path())
-            walk(p.parent_path(), 0);
+            add(p.parent_path(), 0);
       };
       table_file(ini.get("Frontend", "LastTable"));
       for (int i = 0; i < 10; i++)
          table_file(ini.get("RecentDir", "TableFileName" + std::to_string(i)));
       for (const std::string& s : split(ini.get("Frontend", "TableFolders"), ';'))
          if (!trim(s).empty())
-            walk(path_u8(trim(s)), 3);
+            add(path_u8(trim(s)), 3);
       if (const std::string s = trim(ini.get("RecentDir", "LoadDir")); !s.empty())
-         walk(path_u8(s), 1);
+         add(path_u8(s), 1);
+   }
+   // each looked at by itself: one on a server that is gone leaves the others' tables
+   using Tables = std::vector<TableFolder>;
+   std::vector<Look<Tables>> looks;
+   for (const auto& [dir, depth] : from)
+      looks.push_back([dir = dir, depth = depth](const auto& answered) {
+         Tables found;
+         if (!is_dir(dir))
+            return found;
+         answered();
+         int budget = 4000;
+         tables_in(dir, depth, budget, found);
+         return found;
+      });
+   const std::vector<std::optional<Tables>> all = look_at_all<Tables>(looks, answer_time, tables_time);
+   std::vector<TableFolder> out;
+   std::set<std::string> seen;
+   for (size_t i = 0; i < all.size(); i++)
+   {
+      if (!all[i])
+      {
+         if (not_looked)
+            not_looked->push_back(u8(from[i].first) + " (no answer)");
+         continue;
+      }
+      for (const TableFolder& t : *all[i])
+         if (seen.insert(path_key(t.dir)).second)
+            out.push_back(t);
    }
    std::sort(out.begin(), out.end(), [](const TableFolder& a, const TableFolder& b) { return lower(a.name()) < lower(b.name()); });
    return out;
@@ -833,7 +1022,7 @@ std::map<std::string, std::string> read_keys(const fs::path& file)
    return out;
 }
 
-Vpx locate_vpx(const Overrides& o)
+Vpx locate_vpx(const Overrides& o, bool others)
 {
    Vpx x;
    const fs::path here = plat::exe_path().parent_path();
@@ -879,8 +1068,8 @@ Vpx locate_vpx(const Overrides& o)
    }
 
    // VPX's program folder: the command line's; else the one the user chose in the app; else the one VPMU's setup
-   // installed for; else the best one found on this computer. With a folder given on the command line (the
-   // installers' tests), the computer's own VPX is not looked for
+   // installed for; else the best one found on this computer, which is searched only then (others: anyway). With a
+   // folder given on the command line (the installers' tests), the computer's own VPX is not looked for
    x.app_given = !o.app.empty();
    fs::path app = o.app;
    if (!app.empty())
@@ -890,7 +1079,7 @@ Vpx locate_vpx(const Overrides& o)
    {
       if (const fs::path c = chosen_vpx(); !c.empty())
       {
-         if (is_dir(c))
+         if (dir_answers(c))
          {
             app = c;
             x.app_from = VpxFrom::Chosen;
@@ -902,14 +1091,19 @@ Vpx locate_vpx(const Overrides& o)
    if (app.empty())
    {
       const std::string s = x.setup.get("vpx");
-      if (!s.empty() && is_dir(path_u8(s)))
+      if (!s.empty() && dir_answers(path_u8(s)))
       {
          app = path_u8(s);
          x.app_from = VpxFrom::Setup;
       }
    }
-   if (search)
-      x.installs = find_vpx_installs();
+   if (search && (app.empty() || others))
+   {
+      VpxSearch s = find_vpx_installs();
+      x.installs = std::move(s.found);
+      x.not_looked = std::move(s.not_looked);
+      x.searched = true;
+   }
    if (app.empty() && !x.installs.empty())
    {
       const VpxInstall& best = x.installs.front();
@@ -1014,7 +1208,7 @@ Vpx locate_vpx(const Overrides& o)
       }
    }
    find_pinmame(x);
-   x.tables = find_tables(x.app, x.user, x.ini);
+   x.tables = find_tables(x.app, x.user, x.ini, &x.tables_not_looked);
 
    // the VPMU copies, in VPX's order: its program folder's plugins, then the user folder's
    if (!x.app_plugins.empty())

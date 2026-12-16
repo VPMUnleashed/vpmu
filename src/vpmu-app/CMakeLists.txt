@@ -129,7 +129,7 @@ target_link_libraries(vpmu_imgui PUBLIC SDL3::SDL3-static)
 # --- the app
 set(_vpmu_sources
    main.cpp app.h ui.cpp common.cpp common.h platform.h ini.cpp ini.h sha256.cpp sha256.h vpx.cpp vpx.h
-   library.cpp library.h checks.cpp checks.h update.cpp update.h "${_vpmu_embedded}"
+   library.cpp library.h looks.h checks.cpp checks.h update.cpp update.h "${_vpmu_embedded}"
    rombuild/builder.h rombuild/internal.h rombuild/engine.cpp rombuild/machines.cpp rombuild/sets.h rombuild/sets.cpp
    rombuild/sets_data.cpp rombuild/source.h rombuild/source.cpp rombuild/inflate64.cpp)
 if(WIN32)

@@ -13,13 +13,16 @@
 #include "checks.h"
 #include "common.h"
 #include "library.h"
+#include "looks.h"
 #include "platform.h"
 #include "sha256.h"
 #include "update.h"
 #include "vpx.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 #include <tuple>
 
 namespace
@@ -142,7 +145,7 @@ void test_finding(const fs::path& root)
    for (const char* d : { "empty", "x32", "tooold", "old", "new1", "new2" })
       c.places.push_back({ vpx / d, "a usual folder for it" });
 
-   std::vector<VpxInstall> l = find_vpx_installs(c);
+   std::vector<VpxInstall> l = find_vpx_installs(c).found;
 #ifdef _WIN32
    CHECK(order(l) == "new1 new2 old tooold x32", "the newest first, then in the order found; too old and 32-bit last: " + order(l));
    CHECK(l.size() == 5 && contains(l[3].problem, "10.8.1") && contains(l[4].problem, "32-bit"), "32-bit and too old say why");
@@ -153,7 +156,7 @@ void test_finding(const fs::path& root)
 
    // the one used last wins a tie of versions: VPX's last table is in new2 (two folders down)
    c.recent = { vpx / "new2" / "Tables" / "Williams" / "a table.vpx" };
-   l = find_vpx_installs(c);
+   l = find_vpx_installs(c).found;
 #ifdef _WIN32
    CHECK(order(l) == "new2 new1 old tooold x32", "the one VPX's recent tables are in first, of the newest: " + order(l));
 #else
@@ -166,21 +169,21 @@ void test_finding(const fs::path& root)
 #ifndef _WIN32
    c.running = { vpx / "new1" / "VPinballX_BGFX" };
 #endif
-   l = find_vpx_installs(c);
+   l = find_vpx_installs(c).found;
    CHECK(!l.empty() && u8(l[0].dir.filename()) == "new1" && l[0].recency < 0, "a running VPX first: " + order(l));
 
 #ifdef _WIN32
    // an older version is not picked for being used last
    c.running.clear();
    c.recent = { vpx / "old" / "x.vpx" };
-   l = find_vpx_installs(c);
+   l = find_vpx_installs(c).found;
    CHECK(order(l) == "new1 new2 old tooold x32", "the newest is first even when an older one was used last: " + order(l));
 #endif
 
    // a folder found twice is listed once
    c = {};
    c.places = { { vpx / "new1", "a" }, { vpx / "NEW1", "b" }, { vpx / "new1" / ".", "c" } };
-   l = find_vpx_installs(c);
+   l = find_vpx_installs(c).found;
 #ifdef _WIN32
    CHECK(l.size() == 1, "one folder written three ways is one: " + order(l));
 #else
@@ -211,6 +214,114 @@ void test_finding(const fs::path& root)
    CHECK(!vpx_in_folder(vpx / "settings", in, why) && contains(why, "settings folder"), "VPX's settings folder is refused, saying so: " + why);
 }
 
+double seconds_since(std::chrono::steady_clock::time_point t)
+{
+   return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+}
+
+std::string secs(double s)
+{
+   char b[32];
+   std::snprintf(b, sizeof(b), "%.1f s", s);
+   return b;
+}
+
+// Places that do not answer: each is looked at by itself, so they hold up neither the others nor the search
+void test_no_answer(const fs::path& root)
+{
+   using namespace std::chrono_literals;
+   const fs::path vpx = root / "vpx";   // test_finding's
+
+   // one that never answers, one that fails, one that answers and is slow, one that answers too late to be read through
+   auto t = std::chrono::steady_clock::now();
+   const std::vector<std::optional<int>> r = look_at_all<int>({
+      [](const auto&) { return 1; },
+      [](const auto&) { std::this_thread::sleep_for(20s); return 2; },
+      [](const auto&) -> int { throw std::runtime_error("x"); },
+      [](const auto& answered) { answered(); std::this_thread::sleep_for(900ms); return 4; },
+      [](const auto& answered) { answered(); std::this_thread::sleep_for(20s); return 5; },
+   }, 300ms, 1500ms);
+   double took = seconds_since(t);
+   CHECK(r.size() == 5 && r[0] == 1 && !r[1] && !r[2] && r[3] == 4 && !r[4], "each look's own answer, none for the ones without");
+   CHECK(took >= 1.4 && took < 5, "a place that has answered may take longer, up to the limit: " + secs(took));
+   t = std::chrono::steady_clock::now();
+   const std::vector<std::optional<int>> none = look_at_all<int>({ [](const auto&) { std::this_thread::sleep_for(20s); return 1; },
+      [](const auto&) { return 2; } }, 300ms, 10s);
+   took = seconds_since(t);
+   CHECK(!none[0] && none[1] == 2 && took < 5, "nothing is waited for once only the silent ones are left: " + secs(took));
+   CHECK(look_at_all<int>({}, 1s, 1s).empty(), "nothing to look at");
+
+#ifdef _WIN32
+   // 192.0.2.10: an address kept for documentation, which no computer has (RFC 5737)
+   for (const char* p : { "\\\\192.0.2.10\\Tables\\a.vpx", "//192.0.2.10/Tables", "\\\\?\\UNC\\192.0.2.10\\Tables" })
+      CHECK(plat::on_network(path_u8(p)), std::string("on the network: ") + p);
+   for (const fs::path& p : { vpx, path_u8("\\\\?\\" + u8(vpx)), fs::path("Tables"), fs::path() })
+      CHECK(!plat::on_network(p), "not on the network: " + u8(p));
+
+   // the search leaves another computer's folders alone, whatever they are for, and finds the rest
+   VpxClues c;
+   c.recent = { path_u8("\\\\192.0.2.10\\Tables\\a.vpx"), path_u8("\\\\192.0.2.10\\Tables\\b.vpx"), vpx / "new2" / "Tables" / "Williams" / "a table.vpx" };
+   c.places = { { path_u8("\\\\192.0.2.10\\Visual Pinball"), "a shortcut starts it" }, { vpx / "new1", "a usual folder for it" } };
+   t = std::chrono::steady_clock::now();
+   const VpxSearch s = find_vpx_installs(c);
+   took = seconds_since(t);
+   CHECK(order(s.found) == "new2 new1", "a server that is gone: the others are found: " + order(s.found));
+   CHECK(took < 5, "and it is not waited for: " + secs(took));
+   std::string left;
+   for (const std::string& n : s.not_looked)
+      left += (left.empty() ? "" : "; ") + n;
+   CHECK(left == "\\\\192.0.2.10\\Tables (on the network); \\\\192.0.2.10\\Visual Pinball (on the network)", "what was left out is said, once: " + left);
+
+   // VPX's settings name tables on a server that is gone: the other tables are found, within the time a place has
+   const fs::path gone = root / "gone";
+   mkdir(gone);
+   write_file(gone / "VPinballX.ini", "[Frontend]\r\nLastTable = \\\\192.0.2.10\\Tables\\a.vpx\r\nTableFolders = \\\\192.0.2.11\\More\r\n[RecentDir]\r\n"
+      "TableFileName0 = \\\\192.0.2.10\\Tables\\a.vpx\r\nLoadDir = \\\\192.0.2.12\\Tables\r\n");
+   std::vector<std::string> silent;
+   t = std::chrono::steady_clock::now();
+   const std::vector<TableFolder> tables = find_tables(vpx / "new2", {}, gone / "VPinballX.ini", &silent);
+   took = seconds_since(t);
+   CHECK(tables.size() == 1 && tables[0].name() == "Williams", "tables on a server that is gone: the others are found");
+   // (Windows may know at once that a server is gone: then it answers, with no tables)
+   CHECK(took < 13 && silent.size() <= 3, "within a place's time, not one after the other: " + secs(took) + ", " + std::to_string(silent.size()) + " without an answer");
+   Vpx x;
+   x.ini = gone / "VPinballX.ini";
+   x.not_looked = s.not_looked;
+   x.tables_not_looked = { "\\\\192.0.2.10\\Tables (no answer)" };
+   const std::string report = make_report(x, run_checks(x, {}), nullptr);
+   CHECK(contains(report, "Not looked in for Visual Pinball X: \\\\192.0.2.10\\Tables (on the network)"), "the report names the places not looked in");
+   CHECK(contains(report, "[info] tables: Tables' folders: not looked in: \\\\192.0.2.10\\Tables (no answer)"), "and the tables' folders that did not answer");
+#endif
+}
+
+// What VPMU's setup asks (--find-vpx): the VPX chosen in the app, else the one it installed for before, else the best
+void test_for_setup(const fs::path& root)
+{
+   const fs::path vpx = root / "vpx", state = root / "setup state" / "vpmu-setup.ini";
+   auto log_of = [](const std::vector<std::string>& log) {
+      std::string s;
+      for (const std::string& l : log)
+         s += (s.empty() ? "" : " | ") + l;
+      return s;
+   };
+   mkdir(state.parent_path());
+   write_file(state, "version=1.2.3\r\nvpx=" + u8(vpx / "new1") + "\r\n");
+   std::string error;
+   std::vector<std::string> log;
+   CHECK(choose_vpx(vpx / "new2", error) && vpx_for_setup(state, log) == vpx / "new2" && log.size() == 1, "the one chosen in the app: " + log_of(log));
+   CHECK(choose_vpx(vpx / "empty", error), "a folder chosen that has no VPX now");
+   log.clear();
+   CHECK(vpx_for_setup(state, log) == vpx / "new1" && log.size() == 2 && contains(log[0], "has no Visual Pinball X now"), "then the setup's: " + log_of(log));
+   CHECK(choose_vpx({}, error), "nothing chosen");
+   log.clear();
+   CHECK(vpx_for_setup(state, log) == vpx / "new1" && log.size() == 1, "the one the setup installed for before: " + log_of(log));
+   // neither: this computer's best one, the same as the app finds (its log says what it found, or not)
+   log.clear();
+   const fs::path found = vpx_for_setup(root / "no such state", log);
+   const Vpx x = locate_vpx({});
+   CHECK(found == x.app || !x.app_problem.empty(), "else the one the app finds: " + u8(found));
+}
+
 void test_choice(const fs::path& root)
 {
    const fs::path vpx = root / "vpx";
@@ -227,6 +338,9 @@ void test_choice(const fs::path& root)
    Vpx x = locate_vpx({});
    CHECK(x.app == vpx / "new2" && x.app_from == VpxFrom::Chosen, "the chosen VPX is used: " + u8(x.app));
    CHECK(vpx_from_text(x) == "you chose it", "and why: " + vpx_from_text(x));
+   CHECK(!x.searched && x.installs.empty(), "the computer is not searched when VPX's folder is known");
+   x = locate_vpx({}, true);
+   CHECK(x.app == vpx / "new2" && x.searched, "but for the report, which lists the others");
 
    // one named on the command line comes first, and the computer is not searched
    Overrides o;
@@ -238,6 +352,7 @@ void test_choice(const fs::path& root)
    CHECK(choose_vpx(vpx / "gone", error), "a folder can be chosen and then go");
    x = locate_vpx({});
    CHECK(x.app != vpx / "gone" && contains(x.app_why, "not there now"), "a chosen folder that is gone is said: " + x.app_why);
+   CHECK(x.searched, "and the computer is searched");
 
    CHECK(choose_vpx({}, error) && chosen_vpx().empty(), "the choice is forgotten");
 }
@@ -535,7 +650,9 @@ int main()
    set_env("TMPDIR", u8(root / "tmp"));
    mkdir(root / "tmp");
    test_finding(root);
+   test_no_answer(root);
    test_choice(root);
+   test_for_setup(root);
    test_tables(root);
    test_viewer(root);
    test_update_text();

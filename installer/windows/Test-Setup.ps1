@@ -538,14 +538,36 @@ if ($TestApp) {
   Test-Clean $c
 }
 
-# 12. The setup's own search for this PC's Visual Pinball X (/DETECTVPX: reads only, installs nothing)
+# 12. Which Visual Pinball X the setup offers (/DETECTVPX: reads only, installs nothing): the app looks for it, beside
+# the setup. The one chosen in the app; else the one the setup installed for before; else, with -ExpectVpx, this PC's
+function Invoke-Detect([string]$Case, [string]$Dir = '') {
+  Remove-Item -LiteralPath "$Case\vpx.txt" -ErrorAction SilentlyContinue
+  $a = @("/DETECTVPX=`"$Case\vpx.txt`"", "/LOG=`"$Case\setup.log`"")
+  if ($Dir) { $a += "/DIR=`"$Dir`"" }
+  $p = Start-Process -FilePath $Setup -ArgumentList $a -Wait -PassThru
+  $found = if (Test-Path "$Case\vpx.txt") { (@(Get-Content "$Case\vpx.txt" -Encoding utf8) -match '^vpx=' | Select-Object -First 1) -replace '^vpx=', '' } else { '(no answer)' }
+  Check $Case 'it installs nothing' (($p.ExitCode -ne 0) -and -not (Test-Path $UninstKey))
+  $found
+}
+$c = New-Case 'detect-known' (Get-IniText $null '')
+$one = "$c\VPX café"
+New-Item -ItemType Directory -Force $one, "$c\programs" | Out-Null
+Copy-Item -LiteralPath $VpxExe "$one\"
+[IO.File]::WriteAllText("$c\programs\vpmu-setup.ini", "version=1.2.1`r`nvpx=$c\app`r`n", $Utf8)
+[IO.File]::WriteAllText($env:VPMU_SETTINGS, "vpx-app=$one`n", $Utf8)
+$found = Invoke-Detect $c "$c\programs"
+Check $c 'the VPX chosen in the app is offered' ($found -eq $one) "found: $found"
+Remove-Item -LiteralPath $env:VPMU_SETTINGS
+$found = Invoke-Detect $c "$c\programs"
+Check $c 'else the one the setup installed for before' ($found -eq "$c\app") "found: $found"
+# the links a user made are theirs to follow, for the setup and for the app it starts (RedirectionGuard=no)
+$log = [IO.File]::ReadAllText("$c\setup.log")
+Check $c 'Windows'' RedirectionGuard stays off' ($log -match 'RedirectionGuard status for current process: Not enabling') $log
 if ($ExpectVpx) {
   $c = Join-Path $Work 'detect-vpx'
   New-Item -ItemType Directory -Force $c | Out-Null
-  $p = Start-Process -FilePath $Setup -ArgumentList "/DETECTVPX=`"$c\vpx.txt`"", "/LOG=`"$c\setup.log`"" -Wait -PassThru
-  $found = if (Test-Path "$c\vpx.txt") { (@(Get-Content "$c\vpx.txt" -Encoding utf8) -match '^vpx=' | Select-Object -First 1) -replace '^vpx=', '' } else { '' }
+  $found = Invoke-Detect $c
   Check $c "the setup finds $ExpectVpx" ($found -eq $ExpectVpx) "found: $found"
-  Check $c 'and installs nothing' (($p.ExitCode -ne 0) -and -not (Test-Path $UninstKey))
 }
 
 $failed = @($Results | Where-Object { -not $_.Ok })

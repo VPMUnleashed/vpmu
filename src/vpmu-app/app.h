@@ -60,7 +60,10 @@ public:
    explicit App(const Overrides& o);
    ~App();
 
-   void refresh();                  // finds VPX again, checks everything, (re)loads the library, checks the sets
+   // Finds VPX again, checks everything, (re)loads the library, checks the sets. VPX, its tables and its folders may be
+   // on a drive or a server that takes long to answer, so this runs beside the window, which shows what was found before
+   // (at the start: that it looks) until it is done; then `then` runs
+   void refresh(std::function<void()> then = {});
    void draw(float width, float height);
    bool wants_quit() const { return m_quit; }
    void open_url(const std::string& url);
@@ -81,9 +84,14 @@ private:
    struct Picked;
    struct UpdateRun;
 
+   bool looking() const { return m_refresh.busy() || m_found; }   // a refresh() is not done yet
+   void take_found();
+   void draw_looking();
    void draw_vpx_line();
    void draw_vpx_popup();
    void use_vpx(const fs::path& dir);
+   void list_vpx(const std::vector<VpxInstall>& found);
+   int listed_vpx(const fs::path& dir) const;
    void draw_update_popup();
    void start_update_check(bool then_ask);
    void ask_update();
@@ -114,7 +122,11 @@ private:
    std::string report();
 
    Overrides m_overrides;
-   Vpx m_vpx;
+   Vpx m_vpx;                       // empty until the first refresh() is done (m_ready)
+   bool m_ready = false;
+   std::shared_ptr<Vpx> m_found;    // a refresh()'s, until the library's scan has let go
+   std::vector<std::function<void()>> m_refresh_then;
+   bool m_refresh_again = false;
    Library m_lib;
    LibraryState m_lib_state;
    std::vector<Check> m_checks;
@@ -139,14 +151,14 @@ private:
    // 2 + i the table m_vpx.tables[i]'s own roms folder
    int m_place = 0;
 
-   // Visual Pinball X: the one in use, and the "Change..." window's list (found when it opens) and folder dialog
+   // Visual Pinball X: the one in use, and the "Change..." window's list (looked for when it opens) and folder dialog
    bool m_ask_vpx = false;
    std::vector<VpxInstall> m_vpx_list;
    int m_vpx_selected = 0;
    std::string m_vpx_error;
    std::shared_ptr<Picked> m_vpx_picked;
 
-   Job m_builder, m_repair, m_update, m_download;
+   Job m_refresh, m_search, m_builder, m_repair, m_update, m_download;
    UpdateResult m_update_result;
    bool m_update_done = false;
    bool m_ask_update = false;

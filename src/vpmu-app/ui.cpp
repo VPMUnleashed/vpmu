@@ -215,9 +215,28 @@ void App::message(std::string text, bool error)
    m_message_error = error;
 }
 
-void App::refresh()
+void App::refresh(std::function<void()> then)
 {
-   m_vpx = locate_vpx(m_overrides);
+   if (then)
+      m_refresh_then.push_back(std::move(then));
+   if (looking())   // what is being found may be out of date already: once more after it
+   {
+      m_refresh_again = true;
+      return;
+   }
+   m_lib.stop_scan();
+   auto found = std::make_shared<Vpx>();
+   m_refresh.start([found, where = m_overrides] { *found = locate_vpx(where); }, [this, found] { m_found = found; });
+}
+
+// A refresh's VPX, once the library is free (its scan checks the sets of the one before): the library, then the checks
+void App::take_found()
+{
+   if (!m_found || m_lib.scanning())
+      return;
+   m_vpx = std::move(*m_found);
+   m_found.reset();
+   m_ready = true;
    const fs::path lib = m_vpx.plugins.empty() ? fs::path() : m_vpx.plugin() / library_file();
    m_lib_state = {};
    if (lib.empty())
@@ -231,13 +250,27 @@ void App::refresh()
       else
          m_lib_state.loaded = m_lib.open(lib, m_lib_state.error);
    }
-   m_checks = run_checks(m_vpx, m_lib_state);
-   m_problems = problems(m_checks);
    if (m_lib.is_open())
       m_lib.start_scan(m_vpx.pinmame, m_vpx.tables);
    if (m_place >= 2 + static_cast<int>(m_vpx.tables.size()))
       m_place = 0;
    m_rows_generation = ~0ull;
+   auto checks = std::make_shared<std::vector<Check>>();
+   m_refresh.start([checks, x = m_vpx, state = m_lib_state] { *checks = run_checks(x, state); },
+      [this, checks] {
+         m_checks = std::move(*checks);
+         m_problems = problems(m_checks);
+         if (m_refresh_again)
+         {
+            m_refresh_again = false;
+            refresh();
+            return;
+         }
+         const std::vector<std::function<void()>> then = std::move(m_refresh_then);
+         m_refresh_then.clear();
+         for (const std::function<void()>& f : then)
+            f();
+      });
 }
 
 std::string App::report()
@@ -299,6 +332,9 @@ void App::rebuild_groups()
 
 void App::draw(float width, float height)
 {
+   m_refresh.poll();
+   take_found();
+   m_search.poll();
    m_builder.poll();
    m_repair.poll();
    m_update.poll();
@@ -362,6 +398,14 @@ void App::draw(float width, float height)
 
 // ---------- Visual Pinball X: the one in use, and choosing another ----------
 
+// The window's start, until VPX is found
+void App::draw_looking()
+{
+   static const char* const dots[] = { "", ".", "..", "..." };
+   ImGui::Text("Looking for Visual Pinball X and its tables%s", dots[static_cast<int>(ImGui::GetTime() * 3) % 4]);
+   help_text("A drive that was asleep takes a few seconds. A folder that does not answer (its server is off, say) is left out.");
+}
+
 void App::draw_vpx_line()
 {
    ImGui::TextUnformatted("Visual Pinball X:");
@@ -400,9 +444,42 @@ void App::use_vpx(const fs::path& dir)
       message("Not changed: " + error, true);
       return;
    }
-   refresh();
-   message(dir.empty() ? "VPMU finds Visual Pinball X itself again: " + (m_vpx.app.empty() ? std::string("none found") : u8(m_vpx.app)) + "."
-                       : "VPMU uses the Visual Pinball X in " + u8(dir) + " now: its checks, its games and VPMU's installs and updates are for it.");
+   message(dir.empty() ? "Looking for Visual Pinball X..." : "Looking at the Visual Pinball X in " + u8(dir) + "...");
+   refresh([this, dir] {
+      message(dir.empty() ? "VPMU finds Visual Pinball X itself again: " + (m_vpx.app.empty() ? std::string("none found") : u8(m_vpx.app)) + "."
+                          : "VPMU uses the Visual Pinball X in " + u8(dir) + " now: its checks, its games and VPMU's installs and updates are for it.");
+   });
+}
+
+// Where a folder is in the "Change..." window's list; -1 if it is not
+int App::listed_vpx(const fs::path& dir) const
+{
+   for (size_t i = 0; i < m_vpx_list.size(); i++)
+      if (iequals(u8(m_vpx_list[i].dir.lexically_normal()), u8(dir.lexically_normal())))
+         return static_cast<int>(i);
+   return -1;
+}
+
+// The "Change..." window's list: the ones found, the one in use and the ones picked in it; the one selected stays so
+void App::list_vpx(const std::vector<VpxInstall>& found)
+{
+   const std::vector<VpxInstall> before = std::move(m_vpx_list);
+   const fs::path selected = m_vpx_selected >= 0 && m_vpx_selected < static_cast<int>(before.size()) ? before[static_cast<size_t>(m_vpx_selected)].dir : m_vpx.app;
+   m_vpx_list = found;
+   if (!m_vpx.app.empty() && listed_vpx(m_vpx.app) < 0)   // chosen or named by the setup, though the search does not find it
+   {
+      VpxInstall in;
+      std::string why;
+      if (vpx_in_folder(m_vpx.app, in, why))
+      {
+         in.found_by = vpx_from_text(m_vpx);
+         m_vpx_list.insert(m_vpx_list.begin(), in);
+      }
+   }
+   for (const VpxInstall& in : before)
+      if (listed_vpx(in.dir) < 0)
+         m_vpx_list.push_back(in);
+   m_vpx_selected = std::max(0, listed_vpx(selected));
 }
 
 void App::draw_vpx_popup()
@@ -422,10 +499,7 @@ void App::draw_vpx_popup()
       if (vpx_in_folder(path_u8(picked), in, why))
       {
          m_vpx_error.clear();
-         m_vpx_selected = -1;
-         for (size_t i = 0; i < m_vpx_list.size(); i++)
-            if (iequals(u8(m_vpx_list[i].dir.lexically_normal()), u8(in.dir.lexically_normal())))
-               m_vpx_selected = static_cast<int>(i);
+         m_vpx_selected = listed_vpx(in.dir);
          if (m_vpx_selected < 0)
          {
             m_vpx_list.push_back(in);
@@ -439,25 +513,20 @@ void App::draw_vpx_popup()
    {
       m_ask_vpx = false;
       m_vpx_error.clear();
-      m_vpx_list = m_vpx.installs.empty() ? find_vpx_installs() : m_vpx.installs;
-      m_vpx_selected = 0;
-      bool listed = m_vpx.app.empty();
-      for (size_t i = 0; i < m_vpx_list.size(); i++)
-         if (iequals(u8(m_vpx_list[i].dir.lexically_normal()), u8(m_vpx.app.lexically_normal())))
-         {
-            m_vpx_selected = static_cast<int>(i);
-            listed = true;
-         }
-      if (!listed)   // the one in use, chosen or named by the setup, though the search does not find it
+      m_vpx_list.clear();
+      m_vpx_selected = -1;
+      list_vpx(m_vpx.installs);
+      // the folder was known at the start, so the others on this computer are looked for now
+      if (!m_vpx.searched && !m_search.busy())
       {
-         VpxInstall in;
-         std::string why;
-         if (vpx_in_folder(m_vpx.app, in, why))
-         {
-            in.found_by = vpx_from_text(m_vpx);
-            m_vpx_list.insert(m_vpx_list.begin(), in);
-            m_vpx_selected = 0;
-         }
+         auto search = std::make_shared<VpxSearch>();
+         m_search.start([search] { *search = find_vpx_installs(); },
+            [this, search] {
+               m_vpx.installs = std::move(search->found);
+               m_vpx.not_looked = std::move(search->not_looked);
+               m_vpx.searched = true;
+               list_vpx(m_vpx.installs);
+            });
       }
       ImGui::OpenPopup("Visual Pinball X");
    }
@@ -468,7 +537,7 @@ void App::draw_vpx_popup()
                       "itself: one VPMU runs in, the newest, and of those the one used last (it is running, or VPX's recent tables are "
                       "in it). Choose another if that is not the one you play with.");
    ImGui::Spacing();
-   if (m_vpx_list.empty())
+   if (m_vpx_list.empty() && !m_search.busy())
       ImGui::TextColored(amber, "No Visual Pinball X was found on this computer: choose its folder.");
    for (size_t i = 0; i < m_vpx_list.size(); i++)
    {
@@ -495,6 +564,8 @@ void App::draw_vpx_popup()
       ImGui::Unindent(ImGui::GetFrameHeight());
       ImGui::PopID();
    }
+   if (m_search.busy())
+      ImGui::TextDisabled("Looking for others on this computer...");
    if (!m_vpx_error.empty())
       ImGui::TextColored(red, "%s", m_vpx_error.c_str());
    ImGui::Spacing();
@@ -534,6 +605,11 @@ void App::draw_vpx_popup()
 
 void App::draw_games()
 {
+   if (!m_ready)
+   {
+      draw_looking();
+      return;
+   }
    if (m_adding)
    {
       draw_add_game();
@@ -581,7 +657,7 @@ void App::draw_games()
       m_adding = true;
    ImGui::EndDisabled();
    ImGui::SameLine();
-   ImGui::BeginDisabled(!m_lib.is_open() || m_lib.scanning());
+   ImGui::BeginDisabled(!m_lib.is_open() || m_lib.scanning() || looking());
    if (ImGui::Button("Check the sets again"))
       refresh();
    ImGui::EndDisabled();
@@ -1157,11 +1233,18 @@ void App::watch(const GameRow& g)
 
 void App::draw_check()
 {
-   if (ImGui::Button("Check again"))
+   if (!m_ready)
    {
-      refresh();
-      message("Checked again.");
+      draw_looking();
+      return;
    }
+   ImGui::BeginDisabled(looking());
+   if (ImGui::Button(looking() ? "Checking...###again" : "Check again###again"))
+   {
+      message({});
+      refresh([this] { message("Checked again."); });
+   }
+   ImGui::EndDisabled();
    ImGui::SameLine();
    if (ImGui::Button("Copy report"))
    {
@@ -1197,7 +1280,7 @@ void App::draw_check()
          if (!c.fix.empty())
          {
             ImGui::PushID(static_cast<int>(i));
-            ImGui::BeginDisabled(m_repair.busy());
+            ImGui::BeginDisabled(m_repair.busy() || looking());
             if (ImGui::Button(c.fix_label.c_str()))
                fix(c.fix);
             ImGui::EndDisabled();
@@ -1475,7 +1558,7 @@ void App::draw_update_popup()
       if (vpx)
          ImGui::TextColored(red, "Close Visual Pinball X first: %s", running.c_str());
       ImGui::Spacing();
-      ImGui::BeginDisabled(vpx || u.asset.empty() || m_download.busy());
+      ImGui::BeginDisabled(vpx || u.asset.empty() || m_download.busy() || !m_ready);
       if (ImGui::Button("Download and install"))
          start_download();
       ImGui::EndDisabled();
@@ -1565,7 +1648,7 @@ void App::draw_about()
       {
          ImGui::TextColored(green, "VPMU %s is out.", u.latest.c_str());
          ImGui::SameLine();
-         ImGui::BeginDisabled(u.asset.empty() || m_download.busy());
+         ImGui::BeginDisabled(u.asset.empty() || m_download.busy() || !m_ready);
          if (ImGui::SmallButton("Download and install..."))
             ask_update();
          ImGui::EndDisabled();

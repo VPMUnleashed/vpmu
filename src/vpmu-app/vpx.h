@@ -79,7 +79,9 @@ struct Vpx
    bool app_given = false;         // from the command line
    VpxFrom app_from = VpxFrom::None;
    std::string app_why;            // why this one (Found: what made it the one; Chosen: the remembered choice is gone, ...)
+   bool searched = false;          // this computer was searched for VPX: installs and not_looked are what came of it
    std::vector<VpxInstall> installs;   // every VPX found on this computer, the one VPMU would pick first
+   std::vector<std::string> not_looked;   // where the search did not look, and why (VpxSearch)
 
    fs::path user;                  // VPX's user folder (%APPDATA%\VPinballX\<10.x>, ...)
    fs::path ini;                   // its VPinballX.ini; empty if VPX was never started
@@ -95,6 +97,7 @@ struct Vpx
    PinmameFolders pinmame;
    // VPX's tables: in its Tables folder and in the folders and tables its settings name (a few levels down)
    std::vector<TableFolder> tables;
+   std::vector<std::string> tables_not_looked;   // of those folders, the ones that did not answer
 
    std::vector<Script> scripts;
 
@@ -112,29 +115,41 @@ struct Overrides
    fs::path app;                   // --vpx-app
 };
 
-Vpx locate_vpx(const Overrides& o);
+// The computer is searched for VPX only when no folder of its is known (the command line's, the one chosen, the setup's);
+// others: also then, for the others on it (Vpx::installs)
+Vpx locate_vpx(const Overrides& o, bool others = false);
 // Why the app uses that VPX, in words ("you chose it", "found: VPX's last table is in it", ...)
 std::string vpx_from_text(const Vpx& x);
 // VPX's tables (Vpx::tables): under the program folder's and user folder's Tables, and the folders and tables named
 // by its settings (VPinballX.ini's recent tables, LoadDir, TableFolders); a folder holding a .vpx is a table's and is
-// not looked into further
-std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, const fs::path& ini);
+// not looked into further. not_looked: those that did not answer (a server that is gone)
+std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, const fs::path& ini, std::vector<std::string>* not_looked = nullptr);
 
 // Every Visual Pinball X on this computer, the best first: one VPMU runs in, the newest, then the one used last (it
 // is running, or VPX's recent tables are in it). Windows: the .vpx file association, Visual PinMAME, shortcuts on
 // the desktop and in the Start menu, a running VPX, VPX's recent tables (its VPinballX.ini) and the usual folders
 // on every fixed drive; Linux: the PATH, the applications menu, the home folder and /opt; macOS: the Applications
-// folders; and on both a running VPX and VPX's recent tables
-std::vector<VpxInstall> find_vpx_installs();
+// folders; and on both a running VPX and VPX's recent tables. It ends within half a minute whatever these are on: each
+// place is looked at by itself (looks.h), one that does not answer is left out, and so are folders on other computers
+struct VpxSearch
+{
+   std::vector<VpxInstall> found;
+   std::vector<std::string> not_looked;   // "<folder> (on the network)", "<folder> (no answer)"
+};
+VpxSearch find_vpx_installs();
 // What that search is given, so that a test can give its own
 struct VpxClues
 {
    std::vector<std::pair<fs::path, std::string>> places;   // folders VPX may be in (and their subfolders), how found
    std::vector<fs::path> running;                          // running VPX programs
    std::vector<fs::path> recent;                           // VPX's recent tables and folders, the last one first
+   std::vector<std::string> not_looked;                    // what these could not be read from
 };
 VpxClues vpx_clues();
-std::vector<VpxInstall> find_vpx_installs(const VpxClues& clues);
+VpxSearch find_vpx_installs(const VpxClues& clues);
+// The VPX folder VPMU's Windows setup offers (VPMU --find-vpx, which it runs): the one chosen in the app; else the one
+// the setup installed for before (state: its state file); else the best one found. log: how, a line each
+fs::path vpx_for_setup(const fs::path& state, std::vector<std::string>& log);
 // A folder the user names as VPX's: the VPX in it (macOS: the VPinballX*.app it is or holds), else false and why
 bool vpx_in_folder(const fs::path& dir, VpxInstall& found, std::string& why);
 

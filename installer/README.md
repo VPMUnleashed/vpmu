@@ -17,7 +17,9 @@ README.md's "Installing in Visual Pinball X", checked, and can undo them:
    program folder. On Windows the setup finds the program folder as the app does (`src/vpmu-app/README.md`, "Which
    Visual Pinball X"): the one chosen in the app, else the last install's, else the best one found (a running VPX,
    VPX's recent tables, shortcuts, the `.vpx` file association, Visual PinMAME's registration, the usual folders on
-   every fixed drive; the newest, then the one used last); the setup's own page shows it and can change it. On
+   every fixed drive; the newest, then the one used last); the setup's own page shows it and can change it. The app
+   does the search (`VPMU.exe --find-vpx`, started when the setup starts), with a time limit for places that do not
+   answer; if it ends with none, the user picks the folder. On
    Linux and macOS it is looked for on `PATH`, in the home folder, `/opt` and `/Applications`, or given with
    `--vpx-app`.
 2. Put `plugins/vpmu` and the system scripts where VPX loads them. VPX loads the first plugin with id `VPMU` it finds,
@@ -85,7 +87,13 @@ and its `install.sh`, for the same VPX folders.
 - Command line, besides Inno Setup's own (`/SILENT`, `/VERYSILENT`, `/DIR=`, `/LOG=`, ...): `/VPXAPP=<folder>`, VPX's
   program folder, and `/VPXUSER=<folder>`, its user folder (given alone: no program folder is looked for);
   `/REOPEN=1` opens the app when done (the app's repairs and updates); `/DETECTVPX=<file>` writes the VPX folder the
-  setup finds (`vpx=<folder>`) and quits, installing nothing (its `/LOG=` lists every VPX found).
+  setup finds (`vpx=<folder>`) and quits, installing nothing (its `/LOG=` lists every VPX found, and the places not
+  looked in).
+- `RedirectionGuard=no`: a link the user made (a junction or symbolic link to VPX, its plugins or the roms folder) is
+  followed. Inno Setup 6.7 turns on Windows' RedirectionGuard for a setup unless told not to, and what the setup
+  starts inherits it: VPMU opened from the setup then said that the sets behind a link were missing (VPMU 1.2.11 and
+  older). It guards setups with administrator rights against links other users made; this one has no more rights
+  than its user.
 - `AppMutex=VPMUnleashed.VPMU.App`: the app holds it while its window is open, so the setup and the uninstaller ask
   for the app to be closed first.
 - The setup is not signed (owner, 2026-12-08). SmartScreen says "Windows protected your PC" for a while after each
@@ -136,7 +144,8 @@ VPMU's copy taken out of the plugin folder (and put back with that VPMU). The ap
 copy as the package has them; its `--report` finds the files as installed, a damaged or missing one, and its `--fix repair`
 puts it back from the kept copy; its `--fix enable` makes the same `VPinballX.ini` bytes as the installer in each
 ini case; the setup refuses while the app is open (Windows); an update while the app runs, and another program's
-`vpmu.desktop` (Linux). With a test build of the app, its update: from a release in a folder whose file is the new
+`vpmu.desktop` (Linux). The VPX the Windows setup offers: the one chosen in the app, else the last install's, else (with
+`-ExpectVpx`) this PC's; and its RedirectionGuard off. With a test build of the app, its update: from a release in a folder whose file is the new
 setup or package, a file whose SHA-256 is not the listed one refused and removed, the listed one installed over the
 older setup's VPMU for the same VPX (the scratch VPX named: never the PC's own). `Test-Setup.ps1` adds and removes a
 VPMU entry in Settings > Apps while it runs, and stops at once while any Visual Pinball X runs (the app's settings fixes
@@ -152,6 +161,8 @@ Ubuntu 24.04), 102 checks each with the same three. 2026-12-11, 64-bit judged by
 package with the new app): Windows 11, 157 checks (the setup's update and its search of this PC included). 2026-12-11,
 VPX's standalone player taken (a 1.2.5 package with the new app): Windows 11, 168 checks. 2026-12-11, VPMU's folder
 picked and the viewer beside the app (a 1.2.6 package laid out as 1.2.7's, with the new app and viewer): Windows 11,
-209 checks; the app tests, Windows 75, Linux (WSL) 64.
+209 checks; the app tests, Windows 75, Linux (WSL) 64. 2026-12-16, VPX looked for by the app with places that do not
+answer left out, and RedirectionGuard off (a 1.2.11 package with the new app): Windows 11, 214 checks; the app tests,
+Windows 102, Linux (WSL) 77.
 Not yet run: a real VPX loading the installed plugin, and macOS's own `sh` and `awk` (the Mac app is built only by
 CI).

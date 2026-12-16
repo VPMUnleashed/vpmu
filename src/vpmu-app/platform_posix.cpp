@@ -160,6 +160,8 @@ std::vector<std::string> running_vpx()
 
 std::vector<fs::path> fixed_drives() { return {}; }
 
+bool on_network(const fs::path&) { return false; }
+
 std::vector<fs::path> shortcut_targets()
 {
    std::vector<fs::path> out;

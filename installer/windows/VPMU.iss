@@ -15,7 +15,7 @@
 ;   /VPXUSER=<folder>  its user folder (%APPDATA%\VPinballX\<version>); given alone, no program folder is looked for
 ;   /REOPEN=1          open the app when done (its repairs and updates: it quits for the setup, which replaces it)
 ;   /DETECTVPX=<file>  writes the Visual Pinball X folder the setup finds to <file> (vpx=<folder>) and quits,
-;                      installing nothing (exit code 1: Setup did not run)
+;                      installing nothing (exit code 1: Setup did not run); /LOG= lists all it found
 
 #ifndef Src
   #error Define Src: the unpacked VPMU Windows package (the folder holding VPMU.exe, vpmu_view.exe, plugins\vpmu, scripts and rom-builder)
@@ -94,6 +94,10 @@ CloseApplications=no
 ; the app holds it while its window is open: Setup and the uninstaller wait for it to close (it lets go for a repair)
 AppMutex=VPMUnleashed.VPMU.App
 SetupLogging=yes
+; Setup has no more rights than the user, so a link the user made (a junction or symbolic link to VPX, its plugins or
+; the roms folder) is theirs to follow. Inno Setup 6.7 would turn that off for Setup, and for what it starts: VPMU
+; opened from Setup would then not see the sets behind one
+RedirectionGuard=no
 UninstallDisplayName=VPMU {#AppVersion}
 VersionInfoVersion={#CfgVersion}
 VersionInfoProductName=VPMU
@@ -108,6 +112,7 @@ FinishedLabel=VPMU is installed and turned on in Visual Pinball X.%n%nNext, open
 FinishedLabelNoIcons=VPMU is installed and turned on in Visual Pinball X.%n%nNext, open VPMU (VPMU.exe in VPMU's folder): it shows the games VPMU runs and their ROM sets, makes a game's set from your machine's software (Add a game), and checks that all is in place. Then open a table made for VPMU.
 
 [Files]
+; first: Setup takes it out at its start, to look for Visual Pinball X (StartSearch)
 Source: "{#Src}\VPMU.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Src}\vpmu_view.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; this setup, for the app's repairs (not when the repair runs this copy)
@@ -366,15 +371,6 @@ begin
   end;
 end;
 
-function HasAnyVpxExe(Dir: String): Boolean;
-var
-  F: TFindRec;
-begin
-  Result := FindFirst(AddBackslash(Dir) + 'VPinballX*.exe', F);
-  if Result then
-    FindClose(F);
-end;
-
 procedure AddName(var List: String; Name: String);
 begin
   if List <> '' then
@@ -413,41 +409,6 @@ begin
     Result := Arm + ': this is Visual Pinball X for ARM64. VPMU has only a 64-bit x64 build: use VPX''s windows-x64 download, which runs on ARM64 Windows too.'
   else if Other <> '' then
     Result := Other + ': not a Windows program VPMU can run in. Pick the folder that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe.';
-end;
-
-{ A folder and its subfolders (one level), as places Visual Pinball X may be }
-procedure AddCandidate(Cands: TStringList; Dir: String);
-var
-  F: TFindRec;
-begin
-  Dir := RemoveBackslashUnlessRoot(Trim(Dir));
-  if (Dir = '') or not DirExists(Dir) then
-    Exit;
-  Cands.Add(Dir);
-  if FindFirst(AddBackslash(Dir) + '*', F) then
-  try
-    repeat
-      if IsSubDir(F) then
-        Cands.Add(AddBackslash(Dir) + F.Name);
-    until not FindNext(F);
-  finally
-    FindClose(F);
-  end;
-end;
-
-{ '"<VPX folder>\VPinballX.exe" -play "%1"' -> <VPX folder>\VPinballX.exe }
-function ExeFromCommand(Cmd: String): String;
-var
-  P: Integer;
-begin
-  Cmd := Trim(Cmd);
-  if (Cmd <> '') and (Cmd[1] = '"') then
-    Delete(Cmd, 1, 1);
-  P := Pos('.exe', Lowercase(Cmd));
-  if P > 0 then
-    Result := Copy(Cmd, 1, P + 3)
-  else
-    Result := '';
 end;
 
 { The newest %APPDATA%\VPinballX\<10.x> that holds a VPinballX.ini (10.<MinMinor> and up; 10.8: the first versions
@@ -1111,326 +1072,99 @@ begin
   ScriptNames[1] := 'cgc.vbs';
 end;
 
-{ ---------- finding Visual Pinball X, as the VPMU app finds it (src/vpmu-app/vpx.cpp) ---------- }
+{ ---------- finding Visual Pinball X: the VPMU app does it (VPMU.exe --find-vpx, src/vpmu-app/vpx.cpp) ---------- }
 
 const
-  NoRecency = 1000000;
-  // VPX's usual folders, looked for on every fixed drive (with their subfolders)
-  UsualVpxFolders = 'Visual Pinball|VisualPinball|Virtual Pinball|VirtualPinball|VPinball|VPinballX|vPinball\VisualPinball|' +
-    'vPinball\Visual Pinball|Games\Visual Pinball|Games\VPinball|Games\Virtual Pinball|Pinball\Visual Pinball|Pinball\VPinball';
+  // the app ends its search within half a minute, whatever the places it looks in are on; some more for its start
+  SearchSeconds = 40;
 
-{ The folder of the first Visual Pinball X met going up from a table or folder VPX used; '' if none }
-function VpxAbove(P: String): String;
 var
+  SearchFile: String;   // where the app writes its answer, while it looks; '' when it does not
+  SearchPage: TOutputMarqueeProgressWizardPage;
+
+{ The app looks beside Setup, which asks for its answer later: a folder on a drive or a server that does not answer
+  would hold up Setup itself for as long as that takes. It answers with the VPX chosen in the app; else the one a
+  VPMU setup installed for before (State: its state file); else the best one found }
+procedure StartSearch(State: String);
+var
+  Params: String;
+  Code: Integer;
+begin
+  SearchFile := ExpandConstant('{tmp}\find-vpx.txt');
+  Params := '--find-vpx --out "' + SearchFile + '"';
+  if State <> '' then
+    Params := Params + ' --state "' + State + '"';
+  try
+    ExtractTemporaryFile('VPMU.exe');
+    if not Exec(ExpandConstant('{tmp}\VPMU.exe'), Params, '', SW_HIDE, ewNoWait, Code) then
+      RaiseException(SysErrorMessage(Code));
+  except
+    Log('Visual Pinball X is not looked for: ' + GetExceptionMessage);
+    SearchFile := '';
+  end;
+end;
+
+{ The app's answer, once all of it is there: what it found, a line each (logged), then vpx=<folder> }
+function SearchAnswer(var Dir: String): Boolean;
+var
+  Raw: AnsiString;
+  Lines: TStringList;
+  S: String;
   I: Integer;
 begin
-  Result := '';
-  P := RemoveBackslashUnlessRoot(Trim(P));
-  if (P <> '') and not DirExists(P) then
-    P := ExtractFileDir(P);
-  for I := 1 to 8 do
-  begin
-    if (P = '') or not DirExists(P) then
-      Exit;
-    if HasAnyVpxExe(P) then
-    begin
-      Result := RemoveBackslashUnlessRoot(P);
-      Exit;
-    end;
-    if SameFolder(ExtractFileDir(P), P) then
-      Exit;
-    P := ExtractFileDir(P);
-  end;
-end;
-
-procedure AddRecent(Recent: TStringList; P: String);
-begin
-  P := VpxAbove(P);
-  if P <> '' then
-    Recent.Add(P);
-end;
-
-{ The VPX folders used most recently, the most recent first: a running VPX; then VPX's last table, its recent tables
-  and folders, from the settings of each VPX version (VPinballX.ini), the newest version's first }
-procedure RecentVpx(Recent: TStringList);
-var
-  Locator, Service, Procs, P: Variant;
-  F: TFindRec;
-  Versions, Lines: TStringList;
-  Raw: AnsiString;
-  I, J, Dot, Ma, Mi: Integer;
-  S, Path: String;
-begin
-  try
-    Locator := CreateOleObject('WbemScripting.SWbemLocator');
-    Service := Locator.ConnectServer('.', 'root\CIMV2');
-    Procs := Service.ExecQuery('SELECT ExecutablePath FROM Win32_Process WHERE Name LIKE ''VPinballX%''');
-    for I := 0 to Procs.Count - 1 do
-    begin
-      P := Procs.ItemIndex(I);
-      try
-        Path := P.ExecutablePath;
-      except
-        Path := '';
-      end;
-      if Path <> '' then
-        Recent.Add(ExtractFileDir(Path));
-    end;
-  except
-    Log('Could not list the running programs: ' + GetExceptionMessage);
-  end;
-  Versions := TStringList.Create;
+  Result := False;
+  if not FileExists(SearchFile) or not LoadStringFromFile(SearchFile, Raw) then
+    Exit;
+  S := UTF8Decode(Raw);
+  if (S = '') or (S[Length(S)] <> #10) then
+    Exit;
   Lines := TStringList.Create;
   try
-    if FindFirst(UserBase + '\*', F) then
-    try
-      repeat
-        Dot := Pos('.', F.Name);
-        if IsSubDir(F) and (Dot > 1) then
-        begin
-          Ma := StrToIntDef(Copy(F.Name, 1, Dot - 1), -1);
-          Mi := StrToIntDef(Copy(F.Name, Dot + 1, 10), -1);
-          if (Ma >= 0) and (Ma < 100) and (Mi >= 0) and (Mi < 1000) and FileExists(UserBase + '\' + F.Name + '\VPinballX.ini') then
-            Versions.Add(IntToStr(100000 + Ma * 1000 + Mi) + '=' + F.Name);
-        end;
-      until not FindNext(F);
-    finally
-      FindClose(F);
-    end;
-    Versions.Sort;
-    for I := Versions.Count - 1 downto 0 do
-    begin
-      S := Copy(Versions[I], Pos('=', Versions[I]) + 1, Length(Versions[I]));
-      if LoadStringFromFile(UserBase + '\' + S + '\VPinballX.ini', Raw) then
-      begin
-        S := UTF8Decode(Raw);
-        if (Length(S) > 0) and (Ord(S[1]) = $FEFF) then
-          Delete(S, 1, 1);
-        Lines.Text := S;
-        AddRecent(Recent, IniValue(Lines, 'Frontend', 'LastTable'));
-        for J := 0 to 9 do
-          AddRecent(Recent, IniValue(Lines, 'RecentDir', 'TableFileName' + IntToStr(J)));
-        AddRecent(Recent, IniValue(Lines, 'RecentDir', 'LoadDir'));
-        S := IniValue(Lines, 'Frontend', 'TableFolders');
-        while S <> '' do
-        begin
-          J := Pos(';', S);
-          if J = 0 then
-            J := Length(S) + 1;
-          AddRecent(Recent, Copy(S, 1, J - 1));
-          Delete(S, 1, J);
-        end;
-      end;
-    end;
+    Lines.Text := S;
+    S := Lines[Lines.Count - 1];
+    if Pos('vpx=', S) <> 1 then
+      Exit;
+    for I := 0 to Lines.Count - 2 do
+      Log('Visual Pinball X: ' + Lines[I]);
+    Dir := Copy(S, 5, Length(S));
+    Log('Visual Pinball X to install for: ' + Dir);
+    Result := True;
   finally
-    Versions.Free;
     Lines.Free;
   end;
 end;
 
-{ The folders of the VPinballX*.exe that shortcuts in Dir start (those whose names mention pinball or VPX) }
-procedure ShortcutsIn(Shell: Variant; Dir: String; Depth: Integer; List: TStringList);
+{ Waits for the search to end, with a page that says so when it takes long; '' if it found none, or did not end }
+function FinishSearch(): String;
 var
-  F: TFindRec;
-  Link: Variant;
-  N, Target: String;
-begin
-  if (Dir = '') or not DirExists(Dir) then
-    Exit;
-  if FindFirst(AddBackslash(Dir) + '*', F) then
-  try
-    repeat
-      if IsSubDir(F) then
-      begin
-        if Depth > 0 then
-          ShortcutsIn(Shell, AddBackslash(Dir) + F.Name, Depth - 1, List);
-      end
-      else
-      begin
-        N := Lowercase(F.Name);
-        if (Length(N) > 4) and (Copy(N, Length(N) - 3, 4) = '.lnk') and ((Pos('pinball', N) > 0) or (Pos('vpx', N) > 0)) then
-        try
-          Link := Shell.CreateShortcut(AddBackslash(Dir) + F.Name);
-          Target := Link.TargetPath;
-          if Pos('vpinballx', Lowercase(ExtractFileName(Target))) = 1 then
-            List.Add(ExtractFileDir(Target));
-        except
-          Log('Could not read the shortcut ' + AddBackslash(Dir) + F.Name);
-        end;
-      end;
-    until not FindNext(F);
-  finally
-    FindClose(F);
-  end;
-end;
-
-function ShortcutFolder(Constant: String): String;
-begin
-  try
-    Result := ExpandConstant(Constant);
-  except
-    Result := '';
-  end;
-end;
-
-{ The usual folders on every fixed drive (WMI: the local disks) }
-procedure AddUsualFolders(Cands: TStringList);
-var
-  Locator, Service, Disks, D: Variant;
-  I, J: Integer;
-  Root, S: String;
-begin
-  try
-    Locator := CreateOleObject('WbemScripting.SWbemLocator');
-    Service := Locator.ConnectServer('.', 'root\CIMV2');
-    Disks := Service.ExecQuery('SELECT DeviceID FROM Win32_LogicalDisk WHERE DriveType = 3');
-    for I := 0 to Disks.Count - 1 do
-    begin
-      D := Disks.ItemIndex(I);
-      Root := AddBackslash(D.DeviceID);
-      S := UsualVpxFolders;
-      while S <> '' do
-      begin
-        J := Pos('|', S);
-        if J = 0 then
-          J := Length(S) + 1;
-        AddCandidate(Cands, Root + Copy(S, 1, J - 1));
-        Delete(S, 1, J);
-      end;
-    end;
-  except
-    Log('Could not list the drives: ' + GetExceptionMessage);
-  end;
-end;
-
-{ 1 if version A is newer than B, -1 if older, 0 if the same }
-function CompareVersion(AMa, AMi, ARe, BMa, BMi, BRe: Integer): Integer;
-begin
-  if AMa <> BMa then
-    Result := AMa - BMa
-  else if AMi <> BMi then
-    Result := AMi - BMi
-  else
-    Result := ARe - BRe;
-  if Result > 0 then
-    Result := 1
-  else if Result < 0 then
-    Result := -1;
-end;
-
-{ Where Visual Pinball X is, as the VPMU app picks it: the one chosen in the app; else the one a VPMU setup installed
-  for before (State: its state file); else, of those found, one VPMU runs in (64-bit, 10.8.1 or newer), the newest,
-  and of those the one used last (it is running, or VPX's recent tables are in it), else the first found. Found from:
-  a running VPX, VPX's recent tables and folders (VPinballX.ini), the shortcuts that start it (desktop, Start menu),
-  the .vpx file association, Visual PinMAME's folder (usually <VPX>\VPinMAME), the usual folders on every fixed drive
-  and Program Files. '' if none. Every one found is logged }
-function DetectVpx(State: String): String;
-var
-  Cands, Recent, Links, Seen: TStringList;
-  Shell: Variant;
-  S, ProgId, Exe: String;
-  I, J, R, Ma, Mi, Re, BMa, BMi, BRe, BR, C: Integer;
-  Usable, BUsable, Known: Boolean;
+  I: Integer;
+  Shown: Boolean;
 begin
   Result := '';
-  S := ReadKey(ShortcutFolder('{localappdata}') + '\VPMU\settings.ini', 'vpx-app');
-  if (S <> '') and FindVpxExe(S, Exe, Ma, Mi, Re) then
-  begin
-    Log('Visual Pinball X: the one chosen in the VPMU app: ' + S);
-    Result := S;
+  if SearchFile = '' then
     Exit;
-  end;
-  if State <> '' then
+  Shown := False;
+  I := 0;
+  while not SearchAnswer(Result) do
   begin
-    S := ReadKey(State, 'vpx');
-    if (S <> '') and FindVpxExe(S, Exe, Ma, Mi, Re) then
+    I := I + 1;
+    if I > SearchSeconds * 20 then
     begin
-      Log('Visual Pinball X: the one VPMU''s setup installed for before: ' + S);
-      Result := S;
-      Exit;
+      Log('The search for Visual Pinball X did not end in ' + IntToStr(SearchSeconds) + ' seconds: its folder is the user''s to pick');
+      Break;
     end;
+    if (I = 5) and (SearchPage <> nil) then
+    begin
+      SearchPage.Show;
+      Shown := True;
+    end;
+    if Shown then
+      SearchPage.Animate;
+    Sleep(50);
   end;
-  Cands := TStringList.Create;
-  Recent := TStringList.Create;
-  Links := TStringList.Create;
-  Seen := TStringList.Create;
-  try
-    RecentVpx(Recent);
-    for I := 0 to Recent.Count - 1 do
-      Cands.Add(Recent[I]);
-    try
-      Shell := CreateOleObject('WScript.Shell');
-      ShortcutsIn(Shell, ShortcutFolder('{userdesktop}'), 0, Links);
-      ShortcutsIn(Shell, ShortcutFolder('{commondesktop}'), 0, Links);
-      ShortcutsIn(Shell, ShortcutFolder('{userprograms}'), 2, Links);
-      ShortcutsIn(Shell, ShortcutFolder('{commonprograms}'), 2, Links);
-    except
-      Log('Could not read the shortcuts: ' + GetExceptionMessage);
-    end;
-    for I := 0 to Links.Count - 1 do
-      AddCandidate(Cands, Links[I]);
-    if RegQueryStringValue(HKCU, 'Software\Classes\.vpx', '', ProgId) or RegQueryStringValue(HKLM, 'Software\Classes\.vpx', '', ProgId) then
-      if RegQueryStringValue(HKCR, ProgId + '\shell\open\command', '', S) then
-        AddCandidate(Cands, ExtractFileDir(ExeFromCommand(S)));
-    if RegQueryStringValue(HKCU, 'Software\Freeware\Visual PinMame\globals', 'rompath', S) then
-    begin
-      I := Pos(';', S);
-      if I > 0 then
-        S := Copy(S, 1, I - 1);
-      AddCandidate(Cands, ExtractFileDir(ExtractFileDir(RemoveBackslashUnlessRoot(S))));
-    end;
-    if RegQueryStringValue(HKCR, 'CLSID\{F389C8B7-144F-4C63-A2E3-246D168F9D39}\InprocServer32', '', S) then
-      AddCandidate(Cands, ExtractFileDir(ExtractFileDir(S)));
-    AddUsualFolders(Cands);
-    AddCandidate(Cands, ExpandConstant('{commonpf64}\Visual Pinball'));
-    AddCandidate(Cands, ExpandConstant('{commonpf32}\Visual Pinball'));
-    BMa := 0;
-    BMi := 0;
-    BRe := 0;
-    BR := NoRecency;
-    BUsable := False;
-    for I := 0 to Cands.Count - 1 do
-    begin
-      Known := False;
-      for J := 0 to Seen.Count - 1 do
-        if SameFolder(Seen[J], Cands[I]) then
-          Known := True;
-      if not Known then
-      begin
-        Seen.Add(Cands[I]);
-        if FindVpxExe(Cands[I], Exe, Ma, Mi, Re) then
-        begin
-          R := NoRecency;
-          for J := Recent.Count - 1 downto 0 do
-            if SameFolder(Recent[J], Cands[I]) then
-              R := J;
-          Usable := (Ma = 0) or (CompareVersion(Ma, Mi, Re, 10, 8, 1) >= 0);   // 0: a standalone player, 10.9 on
-          S := VpxText(Ma, Mi, Re) + ' found in ' + Cands[I];
-          if R < NoRecency then
-            S := S + ' (used recently: ' + IntToStr(R) + ')';
-          if not Usable then
-            S := S + ' (older than 10.8.1)';
-          Log(S);
-          C := CompareVersion(Ma, Mi, Re, BMa, BMi, BRe);
-          if (Result = '') or (Usable and not BUsable) or ((Usable = BUsable) and ((C > 0) or ((C = 0) and (R < BR)))) then
-          begin
-            Result := Cands[I];
-            BMa := Ma;
-            BMi := Mi;
-            BRe := Re;
-            BR := R;
-            BUsable := Usable;
-          end;
-        end;
-      end;
-    end;
-  finally
-    Cands.Free;
-    Recent.Free;
-    Links.Free;
-    Seen.Free;
-  end;
-  Log('Visual Pinball X found: ' + Result);
+  if Shown then
+    SearchPage.Hide;
+  SearchFile := '';
 end;
 
 { For /DETECTVPX: the state file of the VPMU folder this setup would install in (/DIR=, else the one used before) }
@@ -1461,7 +1195,8 @@ begin
     Exit;
   Lines := TStringList.Create;
   try
-    Lines.Add('vpx=' + DetectVpx(DetectStateFile));
+    StartSearch(DetectStateFile);
+    Lines.Add('vpx=' + FinishSearch);
     WriteKeys(F, Lines);
   finally
     Lines.Free;
@@ -1484,9 +1219,11 @@ begin
     'Setup looked for Visual Pinball X. If this is not the one you play with, click Browse and pick its folder ' +
     '(the one that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe).', False, '');
   VpxPage.Add('Visual Pinball X folder:');
+  SearchPage := CreateOutputMarqueeProgressPage('Visual Pinball X', 'Looking for Visual Pinball X on this computer.');
+  SearchPage.SetText('A drive that was asleep takes a few seconds. If Setup does not find it, you can pick its folder.', '');
   Dir := ExpandConstant('{param:VPXAPP|}');
   if (Dir = '') and (ExpandConstant('{param:VPXUSER|}') = '') then
-    Dir := DetectVpx(StateFile);
+    StartSearch(StateFile);   // its answer: TakeSearch, when the page before VpxPage is left
   VpxPage.Values[0] := Dir;
   PlanLabel := TNewStaticText.Create(VpxPage);
   PlanLabel.Parent := VpxPage.Surface;
@@ -1500,11 +1237,19 @@ begin
   VpxDirChanged(nil);
 end;
 
+procedure TakeSearch();
+begin
+  if SearchFile <> '' then
+    VpxPage.Values[0] := FinishSearch;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   Running, Why: String;
 begin
   Result := True;
+  if CurPageID = wpWelcome then
+    TakeSearch;
   if CurPageID = wpSelectDir then
   begin
     Why := AppDirProblem(WizardDirValue);
@@ -1548,6 +1293,7 @@ var
   Running, Why: String;
 begin
   Result := '';
+  TakeSearch;   // taken already, unless no page before was shown
   ComputePlan(VpxPage.Values[0], True);
   if PlanError <> '' then
   begin

@@ -40,6 +40,9 @@ bool file_version(const fs::path& exe, int v[4]);
 std::vector<std::string> running_vpx();
 // Windows: the roots of the fixed drives (C:\, D:\, ...); elsewhere none
 std::vector<fs::path> fixed_drives();
+// Windows: a path on another computer (\\server\..., or a drive letter that stands for one), by its name alone:
+// nothing is asked of the other computer. Elsewhere false
+bool on_network(const fs::path& p);
 // The programs that shortcuts start, for the shortcuts whose name mentions pinball or VPX. Windows: the .lnk files
 // on the desktops and in the Start menus; Linux: the applications menus' .desktop entries (their Exec); macOS: none
 std::vector<fs::path> shortcut_targets();

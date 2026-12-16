@@ -40,7 +40,8 @@ its own that feeds the reader) and the LZMA SDK's 7z reader (`ext/lzma`; LZMA, L
   byte-exact ini edit, a copy kept first), Use VPX's PinMAME folder, Make the roms folder, Remove the mark, Repair
   VPMU (from the installer's kept copy), else Install VPMU (the latest release, newer or not: as About's Download and
   install). **Copy report**: all of it as text, paths as
-  `%APPDATA%`, `~` and the like, no user name; it lists the other VPX installs found too.
+  `%APPDATA%`, `~` and the like, no user name; it lists the other VPX installs found too (`--report` always, the
+  window's when VPX's folder was looked for), and where the search did not look.
 - **About**: the version, links, the licences, **Check for updates** and **Download and install** (below).
 
 **Which Visual Pinball X** (`vpx.cpp`): `--vpx-app` if given; else the one the user chose (Change...: the installs
@@ -53,7 +54,16 @@ going up from each), the shortcuts that start it (Windows: desktop and Start men
 the `.vpx` file association, Visual PinMAME's folder, the usual folder names (`Visual Pinball`, `Virtual Pinball`,
 `VPinball`, ...) on every fixed drive and their subfolders, Program Files; Linux: `PATH`, home, `/opt`; macOS:
 `/Applications`. Ranked: one VPMU runs in, then the newest (major.minor.revision), then the one used last (running,
-then the most recent table), then as found. The setup's own search is the same (`installer/windows/VPMU.iss`).
+then the most recent table), then as found. The setup offers the same one: it runs this search (`VPMU --find-vpx`,
+`installer/windows/VPMU.iss`).
+
+This computer is searched only when VPX's folder is not known yet, for Change...'s list and for `--report`. Windows may
+take 20 seconds or more to say that a folder on a server that is off is not there, and a failing drive longer, and
+nothing can ask it only so long. So every place is looked at on a thread of its own (`looks.h`), all at once: one
+that has not answered after 10 seconds is left out, and named in the report. Folders on other computers are not looked
+in for VPX at all (a VPX running from one is found); tables on them are. The window opens at once and looks beside
+itself, as it does for every check after.
+
 Everything the app checks, lists and installs or repairs is for that VPX. The installers' state file and hash list
 say what they put where (`installer/README.md`, "The VPMU app"). The library is loaded at run time from the plugin
 folder VPX loads, so the app and the plugin it checks are one release (its version is `plugin.cfg`'s).
@@ -78,6 +88,7 @@ releases page opens instead.
     VPMU --games [...]                                    the games and their sets' status, one a line
     VPMU --fix <enable|pinmame|roms|unquarantine|repair> [...]
     VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [...]
+    VPMU --find-vpx [--state <file>] [--out <file>]       the VPX the Windows setup offers, and how it was found
     VPMU --use-vpx <folder|auto>                          Change...: the VPX used from now on (auto: the one found)
     VPMU --check-update                                   Check for updates
     VPMU --update [...]                                   Download and install (nothing shows; Windows: the setup's log)
@@ -99,9 +110,8 @@ font are downloaded at configure time, each pinned by its SHA-512; Linux needs t
 headers it lists. Output: `build-app/Release/VPMU.exe`, `vpmu` or `VPMU.app`. Dear ImGui is in `ext/imgui`.
 
 Tests, in a build of their own (never a release's): `-DVPMU_APP_TESTS=ON` builds `vpmu_app_tests` (`tests/
-app_tests.cpp`: finding VPX, choosing it, its tables and where Add a game puts a set, the update's download and
-checks, on scratch folders; its header says how
-to run it), and `-DVPMU_UPDATE_TEST=ON` makes the app read a release from the folder `VPMU_UPDATE_FROM` names instead
+app_tests.cpp`: finding VPX, places that do not answer, choosing it, its tables and where Add a game puts a set, the
+update's download and checks, on scratch folders; its header says how to run it), and `-DVPMU_UPDATE_TEST=ON` makes the app read a release from the folder `VPMU_UPDATE_FROM` names instead
 of GitHub (`--version` says so), for the installers' update tests. Both are off by default.
 
 Not yet: an icon (no image files in the tree yet), Watch on Linux and macOS, the Tables page.

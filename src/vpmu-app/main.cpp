@@ -10,6 +10,7 @@
 //    VPMU --fix <enable|pinmame|roms|unquarantine|repair> [...]
 //    VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [...]
 //    VPMU --use-vpx <folder|auto>                            the Visual Pinball X VPMU uses from now on (auto: the one found)
+//    VPMU --find-vpx [--state <file>] [--out <file>]         the Visual Pinball X VPMU's setup offers, and how it was found
 //    VPMU --check-update                                     asks GitHub for VPMU's latest release
 //    VPMU --update [...]                                     downloads it, checks it, and installs it for this VPX
 //    VPMU --version
@@ -17,6 +18,9 @@
 // --vpx-user names VPX's user folder (the one holding VPinballX.ini) and --vpx-app its program folder, as the
 // installers take them; else the VPX chosen with --use-vpx (or in the window) is used, else the one VPMU's setup
 // installed for, else the best one found on this computer.
+//
+// --find-vpx is the setup's search (installer/windows/VPMU.iss runs it, with its state file): lines "<how it was found>",
+// then the last one, "vpx=<folder>", with no folder when there is none.
 //
 // --build makes a game's set from the game's software (Add a game, without the window): one file, a Pedretti
 // kit's files (a --build each), or a folder of them. The sets go in the --out folder, else as the user's setup has them:
@@ -52,8 +56,8 @@ namespace
 struct Options
 {
    Overrides where;
-   bool report = false, games = false, version = false, help = false, go_on = false, check_update = false, update = false;
-   std::string fix, out, bad, use_vpx;
+   bool report = false, games = false, version = false, help = false, go_on = false, check_update = false, update = false, find_vpx = false;
+   std::string fix, out, bad, use_vpx, state;
    std::vector<std::string> build, software;
 };
 
@@ -64,6 +68,7 @@ const char* const usage_text =
    "       VPMU --fix <enable|pinmame|roms|unquarantine|repair> [--vpx-user <folder>] [--vpx-app <folder>]\n"
    "       VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [--vpx-user <folder>] [--vpx-app <folder>]\n"
    "       VPMU --use-vpx <folder|auto>\n"
+   "       VPMU --find-vpx [--state <file>] [--out <file>]\n"
    "       VPMU --check-update\n"
    "       VPMU --update [--vpx-user <folder>] [--vpx-app <folder>]\n"
    "       VPMU --version\n";
@@ -104,6 +109,10 @@ Options parse(int argc, char** argv)
          o.build.push_back(argv[++i]);
       else if (a == "--use-vpx" && has_value)
          o.use_vpx = argv[++i];
+      else if (a == "--find-vpx")
+         o.find_vpx = true;
+      else if (a == "--state" && has_value)
+         o.state = argv[++i];
       else if (a == "--check-update")
          o.check_update = true;
       else if (a == "--update")
@@ -293,6 +302,25 @@ int use_vpx_command(const Options& o)
    return 0;
 }
 
+// --find-vpx: what VPMU's setup offers as the Visual Pinball X to install for. The setup waits for the last line
+int find_vpx_command(const Options& o)
+{
+   std::vector<std::string> log;
+   const fs::path dir = vpx_for_setup(path_u8(o.state), log);
+   std::string text;
+   for (const std::string& l : log)
+      text += l + "\n";
+   text += "vpx=" + u8(dir) + "\n";
+   if (o.out.empty())
+      print(text);
+   else if (!write_file(path_u8(o.out), text))
+   {
+      std::fprintf(stderr, "VPMU: %s could not be written\n", o.out.c_str());
+      return 1;
+   }
+   return 0;
+}
+
 // --check-update, --update: the window's "Check for updates" and "Download and install", without the window
 int update_command_line(const Options& o)
 {
@@ -382,6 +410,8 @@ int command_line(const Options& o)
       return build_command(o);
    if (!o.use_vpx.empty())
       return use_vpx_command(o);
+   if (o.find_vpx)
+      return find_vpx_command(o);
    if (o.check_update || o.update)
       return update_command_line(o);
    if (o.go_on)
@@ -390,7 +420,7 @@ int command_line(const Options& o)
       std::fputs(usage_text, stderr);
       return 2;
    }
-   const Vpx x = locate_vpx(o.where);
+   const Vpx x = locate_vpx(o.where, o.report);   // the report lists every VPX there is
    if (!o.fix.empty())
    {
       std::string text;
@@ -598,7 +628,7 @@ int main(int argc, char** argv)
    const Options o = parse(argc, argv);
    rombuild::Builder::records_dir = build_records();
    if (o.report || o.games || o.version || o.help || !o.fix.empty() || !o.bad.empty() || !o.build.empty() || o.go_on || !o.use_vpx.empty()
-      || o.check_update || o.update)
+      || o.check_update || o.update || o.find_vpx)
    {
       plat::attach_console();
       return command_line(o);

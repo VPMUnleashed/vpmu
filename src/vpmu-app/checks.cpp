@@ -280,6 +280,10 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
          std::to_string(own) + " of " + std::to_string(x.tables.size()) + " tables found have one (<table>/pinmame/roms): VPMU loads "
             + (own == 1 ? "that table's" : "those tables'") + " sets from there only"
             + (x.sets_with_tables() ? "; Add a game puts a set with its table" : ""));
+   if (!x.tables_not_looked.empty())
+      add(out, "tables", Level::Info, "Tables' folders",
+         "not looked in: " + join(x.tables_not_looked, "; ") + ". VPX's settings name " + (x.tables_not_looked.size() > 1 ? "them" : "it")
+            + " (its recent tables and table folders): the tables there, and sets they keep with them, are not listed");
    if (!roms.empty())
    {
       if (is_dir(roms))
@@ -516,6 +520,8 @@ std::string make_report(const Vpx& x, const std::vector<Check>& checks, const st
       if (!same_path(in.dir, x.app))
          r += "\nAlso found: " + P(in.dir) + (in.version_text().empty() ? std::string() : " (" + in.version_text() + ")") + "; " + in.found_by
             + (in.problem.empty() ? std::string() : "; " + in.problem);
+   if (!x.not_looked.empty())
+      r += "\nNot looked in for Visual Pinball X: " + join(x.not_looked, "; ");
    r += "\nSettings: " + (x.ini.empty() ? std::string("(none)") : P(x.ini)) + "\n";
    r += "VPMU plugin: " + (x.plugins.empty() ? std::string("(none)") : P(x.plugin()) + " (" + plugin_version(x.plugin()) + ")") + "\n";
    r += "Installed by: " + (x.setup.file.empty() ? std::string("(not by its setup)") : P(x.setup.file) + " (VPMU " + x.setup.get("version") + ")") + "\n";
