@@ -805,7 +805,7 @@ namespace
 
 const char* const software_text =
    "Makes the PinMAME ROM set from the game's software for your machine, which you obtain yourself. Stern: the SD-card image "
-   "(Spike 1: .iso.zip, .iso; Spike 2: .sdcard.raw.zip), a card dump (.bin, .img, .7z) or update package (.spk). FunHouse 2.0's set "
+   "(Spike 1: .iso.zip, .iso; Spike 2: .sdcard.raw.zip), a card dump (.bin, .img, .raw, .7z) or update package (.spk). FunHouse 2.0's set "
    "takes three files, sdcard10.zip, pinball-fh2-10.code and pinball-fh2-1010_1.code, and Whirlwind: Total Chaos's two, sdcard11.zip and "
    "pinball-ww-070.code: choose one, and the others are found beside it. "
    "Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's "
@@ -1002,7 +1002,7 @@ void App::build_clicked()
    const bool files = !software.empty() && std::all_of(software.begin(), software.end(), [](const fs::path& p) { return is_file(p); });
    if (!folder && !files)
    {
-      message("Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .7z) or .spk, one of "
+      message("Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .raw, .7z) or .spk, one of "
               "FunHouse 2.0's or Whirlwind: Total Chaos's files, or a Chicago Gaming game's software or card image; or a folder that holds "
               "the software.", true);
       return;

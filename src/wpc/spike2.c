@@ -506,13 +506,15 @@ static int spike2_getSol(int solNo)
 /*-------------------------------------------------
 /  the LCD: the game's latest frame into the screen, in direct colour
 /-------------------------------------------------*/
+#include "../spike2/spike2_lcd.h"
+
 static PINMAME_VIDEO_UPDATE(spike2_lcd_video)
 {
-  static UINT8 rgba[SPIKE2_LCD_WIDTH * SPIKE2_LCD_HEIGHT * 4];
   const int width = spike2_game()->lcdWidth, height = spike2_game()->lcdHeight;
   int x, y;
   (void)cliprect;
-  if (!spike2_pinmame_lcd(rgba)) { fillbitmap(bitmap, 0, NULL); return; }
+  const UINT8 *rgba = spike2_pinmame_lcd_view(width, height);
+  if (!rgba) { fillbitmap(bitmap, 0, NULL); return; }
   for (y = 0; y < height && layout->top + y < bitmap->height; y++) {
     const UINT8 *src = rgba + (size_t)y * width * 4;
     if (bitmap->depth == 32) {
@@ -521,8 +523,8 @@ static PINMAME_VIDEO_UPDATE(spike2_lcd_video)
         line[x] = ((UINT32)src[0] << 16) | ((UINT32)src[1] << 8) | src[2];
     } else {
       UINT16 *line = (UINT16 *)bitmap->line[layout->top + y] + layout->left;
-      for (x = 0; x < width && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = (UINT16)(((src[0] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[2] >> 3));
+      const int available = bitmap->width - layout->left;
+      spike2_rgba_to_555(line, src, available < width ? available : width);
     }
   }
 }
@@ -5541,6 +5543,114 @@ ROM_START(uxm_098)
     ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00e56000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
 ROM_END
 CORE_GAMEDEFNV(uxm_098, "The Uncanny X-Men (Pro 0.98.0)", 2024, "Stern", spike2, 0)
+
+/*-------------------------------------------------------------------
+/ The Uncanny X-Men, Animated Series MOD (Silentcorp) on 0.98.0, the
+/ LE (uxm_098ch) and the Pro (uxm_098c): Stern's cards with other
+/ videos, pictures, sounds and some other texts. The ROMs are the stock
+/ sets' but for the game, which has the new texts, its check of its own
+/ files passed over and one more segment, code and data in one, after
+/ its own (spike2_linux::load_elf). Same devices and switches.
+/-------------------------------------------------------------------*/
+SPIKE2_INIT(uxm_098ch, "uncanny_xmen_le", 292, FLIP_L | FLIP_UL, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 0, 23, 0, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(7))
+ROM_START(uxm_098ch)
+  ROM_REGION(0x00ece000, REGION_USER1, 0)
+    ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(d74bdcbe) SHA1(90329bc5134baf6efb06b9e08b57b99469d4d742))
+    ROM_LOAD("coil4node-LPC1112_101-1_33_0.hex", 0x00011000, 0x00008784, CRC(9ccc104f) SHA1(f2e2a3fb49d5e55b2576d45f43ccc90cfc314aea))
+    ROM_LOAD("coil4node-LPC1112_201-1_33_0.hex", 0x0001a000, 0x00008784, CRC(b2ebe373) SHA1(abcfc8656970ca85ad202a46c6fe3ad69c331518))
+    ROM_LOAD("coil4node-LPC1313-1_33_0.hex", 0x00023000, 0x00010ec1, CRC(f35efe32) SHA1(97e9314b1d2088bba5fed0840f358d0d66cf9ab2))
+    ROM_LOAD("conagent", 0x00034000, 0x0003cd88, CRC(ac6ffa64) SHA1(f24bc9c0c2a5822c584f71d5a4fb7616c1a783ca))
+    ROM_LOAD("game", 0x00071000, 0x0069e000, CRC(6e2e1981) SHA1(2133144d90b945da2c57df3cc13bf67b6e978365))
+    ROM_LOAD("hdmi_ws2812node-LPC1313-1_33_0.hex", 0x0070f000, 0x00009e0c, CRC(8dd0e97e) SHA1(f73cd1e5fcceddd293a2540e043e66be1233f2cc))
+    ROM_LOAD("hdminode-LPC1313-1_33_0.hex", 0x00719000, 0x000092c8, CRC(0830f5c5) SHA1(e63cb1d6c3463a2147f87afaf060069b1b154b7a))
+    ROM_LOAD("lcdnode-LPC1113_302-1_33_0.hex", 0x00723000, 0x0000bfe5, CRC(ed76d549) SHA1(1110940f1ac044cd819176afd1af641f2323eb8d))
+    ROM_LOAD("magsensornode-LPC812-1_33_0.hex", 0x0072f000, 0x00008784, CRC(c7644cae) SHA1(9f65d71353040ca449647c77354f541673f8dd34))
+    ROM_LOAD("node4-LPC1124_303-1_33_0.hex", 0x00738000, 0x00009e0c, CRC(9f465d7a) SHA1(31e6b73cfa2c41aa0bef2e86468c38049eb7bc6a))
+    ROM_LOAD("node4-LPC812-1_33_0.hex", 0x00742000, 0x00008784, CRC(a6bc8ac1) SHA1(4dd106c6e932d1ea20bc6dc35b8b7926353a16cc))
+    ROM_LOAD("pinnode-LPC1112_101-1_33_0.hex", 0x0074b000, 0x00008784, CRC(13bcb6c7) SHA1(bb47431720e46d3051d0ae364b4cbe37c2e8c21a))
+    ROM_LOAD("pinnode-LPC1112_201-1_33_0.hex", 0x00754000, 0x00008784, CRC(9181b57a) SHA1(2fa7ef41dd2b2020b579db12bed0cb1067b18d2d))
+    ROM_LOAD("pinnode-LPC1313-1_33_0.hex", 0x0075d000, 0x00011a12, CRC(3969be4d) SHA1(cd96bedf1e3c137bbf88628839f94dc2919a725d))
+    ROM_LOAD("tmc2590node-LPC1313-1_33_0.hex", 0x0076f000, 0x000092c8, CRC(1ae48f24) SHA1(de04bb557e906dc4ab66190bead8ee00c4c4b4e1))
+    ROM_LOAD("tmc5041node-LPC1313-1_33_0.hex", 0x00779000, 0x0000a950, CRC(dfb8c9d6) SHA1(896151cc4eeb9968a253102ea806fbc999743bdd))
+    ROM_LOAD("ws2812node-LPC1313-1_33_0.hex", 0x00784000, 0x00009e0c, CRC(fc5ede5d) SHA1(b841753919df57a56a5b19f4495ca3567827cc9d))
+    ROM_LOAD("ws2812pinnode-LPC1313-1_33_0.hex", 0x0078e000, 0x0000cb29, CRC(08f0f41a) SHA1(1cd70fbcda854b8b9ce273844e9ec90a07ceb3d4))
+    ROM_LOAD("root/lib/ld-linux.so.3", 0x0079b000, 0x00020cf8, CRC(eefb6171) SHA1(f239de5ac7d7506b7d07f225e20be040215dd120))
+    ROM_LOAD("root/lib/libc.so.6", 0x007bc000, 0x0012b650, CRC(65b9748b) SHA1(fcfd0a5e93137697916f5e9c9c89b54a97399f24))
+    ROM_LOAD("root/lib/libcrypto.so.1.0.0", 0x008e8000, 0x00166778, CRC(6726d24c) SHA1(e6bf3d18c34b92d78458891fae2efb2fa843953d))
+    ROM_LOAD("root/lib/libdl.so.2", 0x00a4f000, 0x000025f4, CRC(220642d5) SHA1(49d48a8afb611b0582242d088555b681735a2f6f))
+    ROM_LOAD("root/lib/libgcc_s.so.1", 0x00a52000, 0x0001c424, CRC(ed1c5232) SHA1(d4839761639ced035bb5e1d70fc02259c34d7f91))
+    ROM_LOAD("root/lib/libm.so.6", 0x00a6f000, 0x0006a5ec, CRC(50fb4f73) SHA1(d31ed70183725d86f624f8f35341752227577c55))
+    ROM_LOAD("root/lib/libpthread.so.0", 0x00ada000, 0x000159ec, CRC(2e4e29a2) SHA1(763af58e843053a36ad67cece3ec15668f6cd620))
+    ROM_LOAD("root/lib/librt.so.1", 0x00af0000, 0x000067b8, CRC(c7134f97) SHA1(c1d5328f308373d28a0f62030988e6332a3c421c))
+    ROM_LOAD("root/lib/libtinfo.so.5", 0x00af7000, 0x0001ca7c, CRC(24888a30) SHA1(4dedd5c2c8f127e250ce4cbe70130d2734af1833))
+    ROM_LOAD("root/lib/libusb-1.0.so.0", 0x00b14000, 0x00012cfc, CRC(8d94f559) SHA1(0106eb93cfad4af70930abb5f840d552d9548605))
+    ROM_LOAD("root/lib/libuuid.so.1", 0x00b27000, 0x00003088, CRC(e64da102) SHA1(427c68bd9198b4739f74301518719255110ef1f8))
+    ROM_LOAD("root/lib/libz.so.1", 0x00b2b000, 0x00012300, CRC(01731f1e) SHA1(817abb5426140067d7aae3d37f481213d3d4a2fb))
+    ROM_LOAD("root/usr/lib/libcurl.so.4", 0x00b3e000, 0x0004be4c, CRC(20ef0bff) SHA1(0e6a6bfb4e4b1b7b06977718c68026b1112c7806))
+    ROM_LOAD("root/usr/lib/libfreetype.so.6", 0x00b8a000, 0x000788b0, CRC(32c27fd1) SHA1(d9b9c3eadec666157bd0ee7b3b7b597ba21ca0ed))
+    ROM_LOAD("root/usr/lib/libgmp.so.10", 0x00c03000, 0x0005ddf4, CRC(fb1b4a1e) SHA1(39450fd2d9a90baf444a77ff4f178e8a6045dfa0))
+    ROM_LOAD("root/usr/lib/libgnutls.so.28", 0x00c61000, 0x000f255c, CRC(206a0e0f) SHA1(eeacfa686a1654ab89916542853bcce6e3dc17aa))
+    ROM_LOAD("root/usr/lib/libhogweed.so.2", 0x00d54000, 0x00027b74, CRC(bb4c89e1) SHA1(49d2138061becfe2fd0d749a53ee1ece61dea848))
+    ROM_LOAD("root/usr/lib/libnettle.so.4", 0x00d7c000, 0x00030048, CRC(66c8263f) SHA1(919c96a852a687f5e5a08e0522b2b58167815af8))
+    ROM_LOAD("root/usr/lib/libnl-3.so.200", 0x00dad000, 0x0001727c, CRC(72a5dba9) SHA1(ed1cf04ceb50b2a5648ceba713a2ba1a59794e39))
+    ROM_LOAD("root/usr/lib/libnl-genl-3.so.200", 0x00dc5000, 0x00004088, CRC(287fce82) SHA1(82094e953785fcf930b390e0597c5bbc24c1c224))
+    ROM_LOAD("root/usr/lib/libreadline.so.6", 0x00dca000, 0x00037280, CRC(70c67cab) SHA1(c8cbf0ca9c153699d493650dee9e5de832e3a5cc))
+    ROM_LOAD("root/usr/lib/libstdc++.so.6", 0x00e02000, 0x000c59bc, CRC(9990486b) SHA1(432a139ceff20c5a559127e3a9cb059c023a0581))
+    ROM_LOAD("root/etc/fstab", 0x00ec8000, 0x00000785, CRC(e4c4be6b) SHA1(51494b53df11e6ef6d33b8bbdde2d69e0d670d37))
+    ROM_LOAD("root/etc/ld.so.cache", 0x00ec9000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
+    ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00ecd000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
+ROM_END
+CORE_GAMEDEFNV(uxm_098ch, "The Uncanny X-Men (Limited Edition 0.98.0, Animated Series MOD)", 2024, "Silentcorp", spike2, 0)
+
+SPIKE2_INIT(uxm_098c, "uncanny_xmen_pro", 292, FLIP_L | FLIP_UL, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 0, 23, 0, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(7))
+ROM_START(uxm_098c)
+  ROM_REGION(0x00ed2000, REGION_USER1, 0)
+    ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(d74bdcbe) SHA1(90329bc5134baf6efb06b9e08b57b99469d4d742))
+    ROM_LOAD("coil4node-LPC1112_101-1_33_0.hex", 0x00011000, 0x00008784, CRC(9ccc104f) SHA1(f2e2a3fb49d5e55b2576d45f43ccc90cfc314aea))
+    ROM_LOAD("coil4node-LPC1112_201-1_33_0.hex", 0x0001a000, 0x00008784, CRC(b2ebe373) SHA1(abcfc8656970ca85ad202a46c6fe3ad69c331518))
+    ROM_LOAD("coil4node-LPC1313-1_33_0.hex", 0x00023000, 0x00010ec1, CRC(f35efe32) SHA1(97e9314b1d2088bba5fed0840f358d0d66cf9ab2))
+    ROM_LOAD("conagent", 0x00034000, 0x0003cd88, CRC(7ba18f33) SHA1(2a1eff1765d23c9eb74bd17b4694eee359e8a68c))
+    ROM_LOAD("game", 0x00071000, 0x006a2000, CRC(dcf664b6) SHA1(b5bbfa341d560b78b3a564b181fd7c0291ee1fd8))
+    ROM_LOAD("hdmi_ws2812node-LPC1313-1_33_0.hex", 0x00713000, 0x00009e0c, CRC(8dd0e97e) SHA1(f73cd1e5fcceddd293a2540e043e66be1233f2cc))
+    ROM_LOAD("hdminode-LPC1313-1_33_0.hex", 0x0071d000, 0x000092c8, CRC(0830f5c5) SHA1(e63cb1d6c3463a2147f87afaf060069b1b154b7a))
+    ROM_LOAD("lcdnode-LPC1113_302-1_33_0.hex", 0x00727000, 0x0000bfe5, CRC(ed76d549) SHA1(1110940f1ac044cd819176afd1af641f2323eb8d))
+    ROM_LOAD("magsensornode-LPC812-1_33_0.hex", 0x00733000, 0x00008784, CRC(c7644cae) SHA1(9f65d71353040ca449647c77354f541673f8dd34))
+    ROM_LOAD("node4-LPC1124_303-1_33_0.hex", 0x0073c000, 0x00009e0c, CRC(9f465d7a) SHA1(31e6b73cfa2c41aa0bef2e86468c38049eb7bc6a))
+    ROM_LOAD("node4-LPC812-1_33_0.hex", 0x00746000, 0x00008784, CRC(a6bc8ac1) SHA1(4dd106c6e932d1ea20bc6dc35b8b7926353a16cc))
+    ROM_LOAD("pinnode-LPC1112_101-1_33_0.hex", 0x0074f000, 0x00008784, CRC(13bcb6c7) SHA1(bb47431720e46d3051d0ae364b4cbe37c2e8c21a))
+    ROM_LOAD("pinnode-LPC1112_201-1_33_0.hex", 0x00758000, 0x00008784, CRC(9181b57a) SHA1(2fa7ef41dd2b2020b579db12bed0cb1067b18d2d))
+    ROM_LOAD("pinnode-LPC1313-1_33_0.hex", 0x00761000, 0x00011a12, CRC(3969be4d) SHA1(cd96bedf1e3c137bbf88628839f94dc2919a725d))
+    ROM_LOAD("tmc2590node-LPC1313-1_33_0.hex", 0x00773000, 0x000092c8, CRC(1ae48f24) SHA1(de04bb557e906dc4ab66190bead8ee00c4c4b4e1))
+    ROM_LOAD("tmc5041node-LPC1313-1_33_0.hex", 0x0077d000, 0x0000a950, CRC(dfb8c9d6) SHA1(896151cc4eeb9968a253102ea806fbc999743bdd))
+    ROM_LOAD("ws2812node-LPC1313-1_33_0.hex", 0x00788000, 0x00009e0c, CRC(fc5ede5d) SHA1(b841753919df57a56a5b19f4495ca3567827cc9d))
+    ROM_LOAD("ws2812pinnode-LPC1313-1_33_0.hex", 0x00792000, 0x0000cb29, CRC(08f0f41a) SHA1(1cd70fbcda854b8b9ce273844e9ec90a07ceb3d4))
+    ROM_LOAD("root/lib/ld-linux.so.3", 0x0079f000, 0x00020cf8, CRC(eefb6171) SHA1(f239de5ac7d7506b7d07f225e20be040215dd120))
+    ROM_LOAD("root/lib/libc.so.6", 0x007c0000, 0x0012b650, CRC(65b9748b) SHA1(fcfd0a5e93137697916f5e9c9c89b54a97399f24))
+    ROM_LOAD("root/lib/libcrypto.so.1.0.0", 0x008ec000, 0x00166778, CRC(6726d24c) SHA1(e6bf3d18c34b92d78458891fae2efb2fa843953d))
+    ROM_LOAD("root/lib/libdl.so.2", 0x00a53000, 0x000025f4, CRC(220642d5) SHA1(49d48a8afb611b0582242d088555b681735a2f6f))
+    ROM_LOAD("root/lib/libgcc_s.so.1", 0x00a56000, 0x0001c424, CRC(ed1c5232) SHA1(d4839761639ced035bb5e1d70fc02259c34d7f91))
+    ROM_LOAD("root/lib/libm.so.6", 0x00a73000, 0x0006a5ec, CRC(50fb4f73) SHA1(d31ed70183725d86f624f8f35341752227577c55))
+    ROM_LOAD("root/lib/libpthread.so.0", 0x00ade000, 0x000159ec, CRC(2e4e29a2) SHA1(763af58e843053a36ad67cece3ec15668f6cd620))
+    ROM_LOAD("root/lib/librt.so.1", 0x00af4000, 0x000067b8, CRC(c7134f97) SHA1(c1d5328f308373d28a0f62030988e6332a3c421c))
+    ROM_LOAD("root/lib/libtinfo.so.5", 0x00afb000, 0x0001ca7c, CRC(24888a30) SHA1(4dedd5c2c8f127e250ce4cbe70130d2734af1833))
+    ROM_LOAD("root/lib/libusb-1.0.so.0", 0x00b18000, 0x00012cfc, CRC(8d94f559) SHA1(0106eb93cfad4af70930abb5f840d552d9548605))
+    ROM_LOAD("root/lib/libuuid.so.1", 0x00b2b000, 0x00003088, CRC(e64da102) SHA1(427c68bd9198b4739f74301518719255110ef1f8))
+    ROM_LOAD("root/lib/libz.so.1", 0x00b2f000, 0x00012300, CRC(01731f1e) SHA1(817abb5426140067d7aae3d37f481213d3d4a2fb))
+    ROM_LOAD("root/usr/lib/libcurl.so.4", 0x00b42000, 0x0004be4c, CRC(20ef0bff) SHA1(0e6a6bfb4e4b1b7b06977718c68026b1112c7806))
+    ROM_LOAD("root/usr/lib/libfreetype.so.6", 0x00b8e000, 0x000788b0, CRC(32c27fd1) SHA1(d9b9c3eadec666157bd0ee7b3b7b597ba21ca0ed))
+    ROM_LOAD("root/usr/lib/libgmp.so.10", 0x00c07000, 0x0005ddf4, CRC(fb1b4a1e) SHA1(39450fd2d9a90baf444a77ff4f178e8a6045dfa0))
+    ROM_LOAD("root/usr/lib/libgnutls.so.28", 0x00c65000, 0x000f255c, CRC(206a0e0f) SHA1(eeacfa686a1654ab89916542853bcce6e3dc17aa))
+    ROM_LOAD("root/usr/lib/libhogweed.so.2", 0x00d58000, 0x00027b74, CRC(bb4c89e1) SHA1(49d2138061becfe2fd0d749a53ee1ece61dea848))
+    ROM_LOAD("root/usr/lib/libnettle.so.4", 0x00d80000, 0x00030048, CRC(66c8263f) SHA1(919c96a852a687f5e5a08e0522b2b58167815af8))
+    ROM_LOAD("root/usr/lib/libnl-3.so.200", 0x00db1000, 0x0001727c, CRC(72a5dba9) SHA1(ed1cf04ceb50b2a5648ceba713a2ba1a59794e39))
+    ROM_LOAD("root/usr/lib/libnl-genl-3.so.200", 0x00dc9000, 0x00004088, CRC(287fce82) SHA1(82094e953785fcf930b390e0597c5bbc24c1c224))
+    ROM_LOAD("root/usr/lib/libreadline.so.6", 0x00dce000, 0x00037280, CRC(70c67cab) SHA1(c8cbf0ca9c153699d493650dee9e5de832e3a5cc))
+    ROM_LOAD("root/usr/lib/libstdc++.so.6", 0x00e06000, 0x000c59bc, CRC(9990486b) SHA1(432a139ceff20c5a559127e3a9cb059c023a0581))
+    ROM_LOAD("root/etc/fstab", 0x00ecc000, 0x00000785, CRC(e4c4be6b) SHA1(51494b53df11e6ef6d33b8bbdde2d69e0d670d37))
+    ROM_LOAD("root/etc/ld.so.cache", 0x00ecd000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
+    ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00ed1000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
+ROM_END
+CORE_GAMEDEFNV(uxm_098c, "The Uncanny X-Men (Pro 0.98.0, Animated Series MOD)", 2024, "Silentcorp", spike2, 0)
 
 /*-------------------------------------------------
 / Venom (Stern, 2023) - Premium / Limited Edition

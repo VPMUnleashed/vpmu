@@ -143,6 +143,26 @@ bool spike2_clip::parse(std::string &error)
 				for (uint32_t j = 0, cnt = be32(ctts->data + 8 + 8 * k); j < cnt && i < count; j++, i++)
 					m_samples[i].pts = m_samples[i].dts + int32_t(be32(ctts->data + 12 + 8 * k));
 		}
+		// the edit list: where in the track's own time the clip starts. A clip with B pictures has its
+		// first picture one to three pictures after 0 (each is shown after the ones it is decoded after)
+		// and an edit list that starts the clip there, and qtdemux plays it from that: without it such a
+		// clip started, and looped, that much late (Batman 66's 83 ms)
+		if (const box *edts = find(tk, fourcc("edts"))) {
+			const auto ed = children(edts->data, edts->size);
+			const box *elst = find(ed, fourcc("elst"));
+			const bool long_times = elst && elst->size >= 8 && elst->data[0] == 1;
+			const uint64_t entry = long_times ? 20 : 12;
+			int64_t start = 0;
+			for (uint64_t k = 0, n = elst && elst->size >= 8 ? be32(elst->data + 4) : 0; k < n && 8 + (k + 1) * entry <= elst->size; k++) {
+				const uint8_t *at = elst->data + 8 + k * entry;
+				start = long_times ? int64_t(be64(at + 8)) : int32_t(be32(at + 4));
+				if (start >= 0) break; // -1: an empty edit
+			}
+			int64_t first = INT64_MAX;
+			for (const auto &s : m_samples) first = std::min(first, s.pts);
+			start = std::min(start, first); // no picture is cut
+			if (start > 0) for (auto &s : m_samples) s.pts -= start;
+		}
 		// key frames (no stss: every sample is one)
 		for (auto &s : m_samples) s.key = stss == nullptr;
 		if (stss)

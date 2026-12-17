@@ -392,7 +392,9 @@ bool spike2_hle::dispatch(uint32_t comment, call &c, std::string &note)
 	function &f = m_funcs[i];
 	f.calls++;
 	// the arguments as the caller passed them, and where from (the result overwrites r0)
-	const std::string args = "(" + hex(c.arg(0)) + ", " + hex(c.arg(1)) + ", " + hex(c.arg(2)) + ", " + hex(c.arg(3)) + ") from " + hex(m_cpu.reg(14));
+	std::string args;
+	if (m_cfg.trace || (!f.fn && f.calls == 1))
+		args = "(" + hex(c.arg(0)) + ", " + hex(c.arg(1)) + ", " + hex(c.arg(2)) + ", " + hex(c.arg(3)) + ") from " + hex(m_cpu.reg(14));
 	if (f.fn) {
 		f.fn(c);
 		if (m_cfg.trace) note = f.name + args + " = " + hex(m_cpu.reg(0));

@@ -41,6 +41,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -133,6 +134,9 @@ public:
 		// which a title draws with its own window surface; its frames, every one the game shows
 		uint32_t second_width = 480, second_height = 272;
 		std::function<void (const uint8_t *rgba, uint32_t width, uint32_t height, uint64_t frame, uint64_t now_ns)> on_second_frame;
+		// Optional primary LCD storage owned by the embedding machine. It must
+		// remain writable and at a stable address until emulation stops.
+		std::span<uint8_t> lcd_storage;
 	};
 
 	struct config

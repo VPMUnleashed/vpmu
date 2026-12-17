@@ -131,7 +131,9 @@ title by title: [src/spike2/README.md](src/spike2/README.md).
 | The Munsters (Limited Edition 1.28.0) | `munsters_128h` |
 | The Munsters (Pro 1.28.0) | `munsters_128` |
 | The Uncanny X-Men (Limited Edition 0.98.0) | `uxm_098h` |
+| The Uncanny X-Men (Limited Edition 0.98.0, Animated Series MOD) | `uxm_098ch` |
 | The Uncanny X-Men (Pro 0.98.0) | `uxm_098` |
+| The Uncanny X-Men (Pro 0.98.0, Animated Series MOD) | `uxm_098c` |
 | Venom (Limited Edition 1.07.0) | `venom_107h` |
 | Venom (Pro 1.07.0) | `venom_107` |
 

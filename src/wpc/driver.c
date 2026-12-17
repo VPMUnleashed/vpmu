@@ -3700,6 +3700,8 @@ DRIVER(mando,145h)      //Spike 2:  2021    The Mandalorian (Limited Edition 1.4
 DRIVERNV(mando_145)      //Spike 2:  2021    The Mandalorian (Pro 1.45.0)
 DRIVER(uxm,098h)        //Spike 2:  2024    The Uncanny X-Men (Limited Edition 0.98.0)
 DRIVERNV(uxm_098)        //          2024    The Uncanny X-Men (Pro 0.98.0)
+DRIVERNV(uxm_098ch)     //          2024    The Uncanny X-Men (Limited Edition 0.98.0, Animated Series MOD)
+DRIVERNV(uxm_098c)      //          2024    The Uncanny X-Men (Pro 0.98.0, Animated Series MOD)
 DRIVER(venom,107h)      //Spike 2:  2023    Venom (Limited Edition 1.07.0)
 DRIVERNV(venom_107)      //Spike 2:  2023    Venom (Pro 1.07.0)
 #endif

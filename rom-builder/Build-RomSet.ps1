@@ -2605,6 +2605,26 @@ namespace PinmameRomSet
 				new KnownFile("tmc5041node-LPC1313-1_33_0.hex", 0x0000a950, 0xdfb8c9d6),
 				new KnownFile("ws2812node-LPC1313-1_33_0.hex", 0x00009e0c, 0xfc5ede5d),
 				new KnownFile("ws2812pinnode-LPC1313-1_33_0.hex", 0x0000cb29, 0x08f0f41a) }) },
+			new Spike2Set { Set = "uxm_098ch", Folder = "uncanny_xmen_le", Title = "The Uncanny X-Men LE 0.98.0, Animated Series MOD", Kernel = Kernel2021, Roms = WithRoot(new KnownFile[] {
+				new KnownFile("coil4_lednode-LPC1313-1_33_0.hex", 0x00010ec1, 0xd74bdcbe),
+				new KnownFile("coil4node-LPC1112_101-1_33_0.hex", 0x00008784, 0x9ccc104f),
+				new KnownFile("coil4node-LPC1112_201-1_33_0.hex", 0x00008784, 0xb2ebe373),
+				new KnownFile("coil4node-LPC1313-1_33_0.hex", 0x00010ec1, 0xf35efe32),
+				new KnownFile("conagent", 0x0003cd88, 0xac6ffa64),
+				new KnownFile("game", 0x0069e000, 0x6e2e1981),
+				new KnownFile("hdmi_ws2812node-LPC1313-1_33_0.hex", 0x00009e0c, 0x8dd0e97e),
+				new KnownFile("hdminode-LPC1313-1_33_0.hex", 0x000092c8, 0x0830f5c5),
+				new KnownFile("lcdnode-LPC1113_302-1_33_0.hex", 0x0000bfe5, 0xed76d549),
+				new KnownFile("magsensornode-LPC812-1_33_0.hex", 0x00008784, 0xc7644cae),
+				new KnownFile("node4-LPC1124_303-1_33_0.hex", 0x00009e0c, 0x9f465d7a),
+				new KnownFile("node4-LPC812-1_33_0.hex", 0x00008784, 0xa6bc8ac1),
+				new KnownFile("pinnode-LPC1112_101-1_33_0.hex", 0x00008784, 0x13bcb6c7),
+				new KnownFile("pinnode-LPC1112_201-1_33_0.hex", 0x00008784, 0x9181b57a),
+				new KnownFile("pinnode-LPC1313-1_33_0.hex", 0x00011a12, 0x3969be4d),
+				new KnownFile("tmc2590node-LPC1313-1_33_0.hex", 0x000092c8, 0x1ae48f24),
+				new KnownFile("tmc5041node-LPC1313-1_33_0.hex", 0x0000a950, 0xdfb8c9d6),
+				new KnownFile("ws2812node-LPC1313-1_33_0.hex", 0x00009e0c, 0xfc5ede5d),
+				new KnownFile("ws2812pinnode-LPC1313-1_33_0.hex", 0x0000cb29, 0x08f0f41a) }) },
 			new Spike2Set { Set = "uxm_098", Folder = "uncanny_xmen_pro", Title = "The Uncanny X-Men Pro 0.98.0", Kernel = Kernel2021, Roms = WithRoot(new KnownFile[] {
 				new KnownFile("coil4_lednode-LPC1313-1_33_0.hex", 0x00010ec1, 0xd74bdcbe),
 				new KnownFile("coil4node-LPC1112_101-1_33_0.hex", 0x00008784, 0x9ccc104f),
@@ -2612,6 +2632,26 @@ namespace PinmameRomSet
 				new KnownFile("coil4node-LPC1313-1_33_0.hex", 0x00010ec1, 0xf35efe32),
 				new KnownFile("conagent", 0x0003cd88, 0x7ba18f33),
 				new KnownFile("game", 0x00626a88, 0x92686a47),
+				new KnownFile("hdmi_ws2812node-LPC1313-1_33_0.hex", 0x00009e0c, 0x8dd0e97e),
+				new KnownFile("hdminode-LPC1313-1_33_0.hex", 0x000092c8, 0x0830f5c5),
+				new KnownFile("lcdnode-LPC1113_302-1_33_0.hex", 0x0000bfe5, 0xed76d549),
+				new KnownFile("magsensornode-LPC812-1_33_0.hex", 0x00008784, 0xc7644cae),
+				new KnownFile("node4-LPC1124_303-1_33_0.hex", 0x00009e0c, 0x9f465d7a),
+				new KnownFile("node4-LPC812-1_33_0.hex", 0x00008784, 0xa6bc8ac1),
+				new KnownFile("pinnode-LPC1112_101-1_33_0.hex", 0x00008784, 0x13bcb6c7),
+				new KnownFile("pinnode-LPC1112_201-1_33_0.hex", 0x00008784, 0x9181b57a),
+				new KnownFile("pinnode-LPC1313-1_33_0.hex", 0x00011a12, 0x3969be4d),
+				new KnownFile("tmc2590node-LPC1313-1_33_0.hex", 0x000092c8, 0x1ae48f24),
+				new KnownFile("tmc5041node-LPC1313-1_33_0.hex", 0x0000a950, 0xdfb8c9d6),
+				new KnownFile("ws2812node-LPC1313-1_33_0.hex", 0x00009e0c, 0xfc5ede5d),
+				new KnownFile("ws2812pinnode-LPC1313-1_33_0.hex", 0x0000cb29, 0x08f0f41a) }) },
+			new Spike2Set { Set = "uxm_098c", Folder = "uncanny_xmen_pro", Title = "The Uncanny X-Men Pro 0.98.0, Animated Series MOD", Kernel = Kernel2021, Roms = WithRoot(new KnownFile[] {
+				new KnownFile("coil4_lednode-LPC1313-1_33_0.hex", 0x00010ec1, 0xd74bdcbe),
+				new KnownFile("coil4node-LPC1112_101-1_33_0.hex", 0x00008784, 0x9ccc104f),
+				new KnownFile("coil4node-LPC1112_201-1_33_0.hex", 0x00008784, 0xb2ebe373),
+				new KnownFile("coil4node-LPC1313-1_33_0.hex", 0x00010ec1, 0xf35efe32),
+				new KnownFile("conagent", 0x0003cd88, 0x7ba18f33),
+				new KnownFile("game", 0x006a2000, 0xdcf664b6),
 				new KnownFile("hdmi_ws2812node-LPC1313-1_33_0.hex", 0x00009e0c, 0x8dd0e97e),
 				new KnownFile("hdminode-LPC1313-1_33_0.hex", 0x000092c8, 0x0830f5c5),
 				new KnownFile("lcdnode-LPC1113_302-1_33_0.hex", 0x0000bfe5, 0xed76d549),
@@ -5291,7 +5331,7 @@ namespace PinmameRomSet
 			table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 			table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-			var intro = new Label { Text = "Builds the PinMAME ROM set from the game's software for your machine, which you obtain yourself. Stern: the SD-card image (Spike 1: .iso.zip, .iso; Spike 2: .sdcard.raw.zip), a card dump (.bin, .img, or a .7z with 7-Zip installed) or update package (.spk). FunHouse 2.0's set takes three files, " + PedrettiKit.FunHouse.Card + ", " + string.Join(" and ", PedrettiKit.FunHouse.Packages) + ", and Whirlwind: Total Chaos's two, " + PedrettiKit.Whirlwind.Card + " and " + PedrettiKit.Whirlwind.Packages[0] + ": choose one, and the others are found beside it. Tales of the Arabian Nights (Pedretti's remake): the machine's SD card image, or the zip it comes in. Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's software (a .7z needs 7-Zip), the card image in it, or a dump of the machine's eMMC. Nothing in them is changed. Choose the software, or drop it on this window. Or a folder (Folder..., or drop it): a set is built from each game's software in it and its subfolders, one at a time; a set already in the folder you save to is kept, and a stopped build goes on where it left off.", AutoSize = true, MaximumSize = new Size(600, 0), Margin = new Padding(0, 0, 0, 10) };
+			var intro = new Label { Text = "Builds the PinMAME ROM set from the game's software for your machine, which you obtain yourself. Stern: the SD-card image (Spike 1: .iso.zip, .iso; Spike 2: .sdcard.raw.zip), a card dump (.bin, .img, .raw, or a .7z with 7-Zip installed) or update package (.spk). FunHouse 2.0's set takes three files, " + PedrettiKit.FunHouse.Card + ", " + string.Join(" and ", PedrettiKit.FunHouse.Packages) + ", and Whirlwind: Total Chaos's two, " + PedrettiKit.Whirlwind.Card + " and " + PedrettiKit.Whirlwind.Packages[0] + ": choose one, and the others are found beside it. Tales of the Arabian Nights (Pedretti's remake): the machine's SD card image, or the zip it comes in. Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's software (a .7z needs 7-Zip), the card image in it, or a dump of the machine's eMMC. Nothing in them is changed. Choose the software, or drop it on this window. Or a folder (Folder..., or drop it): a set is built from each game's software in it and its subfolders, one at a time; a set already in the folder you save to is kept, and a stopped build goes on where it left off.", AutoSize = true, MaximumSize = new Size(600, 0), Margin = new Padding(0, 0, 0, 10) };
 			table.Controls.Add(intro, 0, 0); table.SetColumnSpan(intro, 3);
 
 			table.Controls.Add(new Label { Text = "Game software", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
@@ -5438,7 +5478,7 @@ namespace PinmameRomSet
 			string image = m_image.Text.Trim(), outDir = m_out.Text.Trim().Trim('"');
 			var inputs = Builder.Inputs(image);
 			bool folder = inputs.Count == 1 && Directory.Exists(inputs[0]);
-			if (inputs.Count == 0 || !(folder || inputs.TrueForAll(File.Exists))) { MessageBox.Show(this, "Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .7z) or .spk, one of FunHouse 2.0's or Whirlwind: Total Chaos's files, Tales of the Arabian Nights' card image, or a Chicago Gaming game's software or card image; or a folder that holds the software.", Text); return; }
+			if (inputs.Count == 0 || !(folder || inputs.TrueForAll(File.Exists))) { MessageBox.Show(this, "Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .raw, .7z) or .spk, one of FunHouse 2.0's or Whirlwind: Total Chaos's files, Tales of the Arabian Nights' card image, or a Chicago Gaming game's software or card image; or a folder that holds the software.", Text); return; }
 			if (outDir.Length == 0) { MessageBox.Show(this, "Choose a folder for the ROM set.", Text); return; }
 			// A folder's build that did not finish: go on with it, or start over
 			bool goOn = false;

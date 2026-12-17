@@ -127,6 +127,9 @@ int spike2_pinmame_led_motor(unsigned index);
 /* The LCD: its latest picture as RGBA (its size as spike2_pinmame_set_lcd() set it, top row first) into
    rgba when it is not NULL; returns how many frames the game has shown, 0 before the first */
 unsigned spike2_pinmame_lcd(unsigned char *rgba);
+/* Borrowed on the emulation thread only, until the next machine step or stop.
+   NULL before the first picture or if this is not the configured LCD size. */
+const unsigned char *spike2_pinmame_lcd_view(unsigned width, unsigned height);
 
 /* The board's other display, a title's playfield mini LCD (Star Wars) or projector (Stranger
    Things LE), its size as spike2_pinmame_set_mini() set it: as spike2_pinmame_lcd(); 0 while the

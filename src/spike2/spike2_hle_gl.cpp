@@ -27,6 +27,10 @@
 #include "spike2_hle.h"
 
 #include <algorithm>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -305,17 +309,75 @@ bool open_host(host_api &a, const std::string &dir, std::string &error)
 	return true;
 }
 
+const EGLint PBUFFER_CONFIG[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8,
+	EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE };
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+
+// Linux: the system's EGL with its default display can land on Mesa's software renderer
+// (llvmpipe) though the machine has a GPU - glvnd picking Mesa's vendor, a Wayland session, a
+// display EGL cannot open from here - and the LCD then draws on the CPU, beside the emulator, which
+// falls behind on scenes heavy with drawing (Godzilla's city map) and the sound runs dry. The LCD
+// draws off-screen only (pbuffers), so a GPU device needs no window system: EGL_EXT_device_
+// enumeration's devices that are not Mesa's software one, those with a DRM node first, each tried
+// with EGL_EXT_platform_device until one opens. SPIKE2_EGL_DEVICE=N picks device N (as the log
+// lists them), =default keeps the default display. None that opens: the default display
+EGLDisplay gpu_display(spike2_hle &hle)
+{
+	host_api &a = S->api;
+	constexpr EGLint EGL_EXTENSIONS = 0x3055, EGL_PLATFORM_DEVICE_EXT = 0x313F, EGL_DRM_DEVICE_FILE_EXT = 0x3233;
+	const char *pick = std::getenv("SPIKE2_EGL_DEVICE");
+	if (pick && !*pick) pick = nullptr;
+	if (pick && std::strcmp(pick, "default") == 0) return nullptr;
+	auto query_string = reinterpret_cast<const char *(GLAPI *)(EGLDisplay, EGLint)>(dlsym(a.egl_lib, "eglQueryString"));
+	const char *client = query_string ? query_string(nullptr, EGL_EXTENSIONS) : nullptr;
+	if (!client || !std::strstr(client, "EGL_EXT_device_enumeration") || !std::strstr(client, "EGL_EXT_platform_device")) return nullptr;
+	auto query_devices = reinterpret_cast<EGLBoolean (GLAPI *)(EGLint, void **, EGLint *)>(a.eglGetProcAddress("eglQueryDevicesEXT"));
+	auto device_string = reinterpret_cast<const char *(GLAPI *)(void *, EGLint)>(a.eglGetProcAddress("eglQueryDeviceStringEXT"));
+	auto platform_display = reinterpret_cast<EGLDisplay (GLAPI *)(uint32_t, void *, const EGLint *)>(a.eglGetProcAddress("eglGetPlatformDisplayEXT"));
+	if (!query_devices || !device_string || !platform_display) return nullptr;
+	void *devices[16] = {};
+	EGLint count = 0;
+	if (!query_devices(16, devices, &count) || count <= 0) return nullptr;
+	std::vector<int> order, no_node;
+	for (EGLint i = 0; i < count; i++) {
+		const char *ext = device_string(devices[i], EGL_EXTENSIONS);
+		const bool software = ext && std::strstr(ext, "EGL_MESA_device_software");
+		const bool drm = ext && std::strstr(ext, "EGL_EXT_device_drm");
+		const char *file = drm && !software ? device_string(devices[i], EGL_DRM_DEVICE_FILE_EXT) : nullptr;
+		hle.log("gl: EGL device " + std::to_string(i) + ": " + (file ? file : software ? "software" : "?"));
+		if (pick ? pick == std::to_string(i) : !software) (pick || file ? order : no_node).push_back(int(i));
+	}
+	order.insert(order.end(), no_node.begin(), no_node.end());
+	if (pick && order.empty()) hle.log("gl: SPIKE2_EGL_DEVICE: there is no EGL device " + std::string(pick));
+	for (const int i : order) {
+		EGLDisplay d = platform_display(EGL_PLATFORM_DEVICE_EXT, devices[i], nullptr);
+		EGLint major = 0, minor = 0, n = 0;
+		EGLConfig config = nullptr;
+		if (d && a.eglInitialize(d, &major, &minor) && a.eglChooseConfig(d, PBUFFER_CONFIG, &config, 1, &n) && n > 0) {
+			hle.log("gl: the LCD is drawn on EGL device " + std::to_string(i));
+			return d;
+		}
+		hle.log("gl: EGL device " + std::to_string(i) + " does not open (" + std::to_string(a.eglGetError()) + ")");
+	}
+	return nullptr;
+}
+
+#endif
+
 bool start_host(call *c, spike2_hle &hle, std::string &error)
 {
 	host_api &a = S->api;
-	S->display = a.eglGetDisplay(nullptr);
+	S->display = nullptr;
+#if !defined(_WIN32) && !defined(__APPLE__)
+	S->display = gpu_display(hle);
+#endif
+	if (!S->display) S->display = a.eglGetDisplay(nullptr);
 	EGLint major = 0, minor = 0;
 	if (!S->display || !a.eglInitialize(S->display, &major, &minor)) { error = "eglInitialize failed"; return false; }
 	a.eglBindAPI(EGL_OPENGL_ES_API);
-	const EGLint attrs[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8,
-		EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE };
 	EGLint n = 0;
-	if (!a.eglChooseConfig(S->display, attrs, &S->config, 1, &n) || n < 1) { error = "no EGL config for an OpenGL ES 3 pbuffer"; return false; }
+	if (!a.eglChooseConfig(S->display, PBUFFER_CONFIG, &S->config, 1, &n) || n < 1) { error = "no EGL config for an OpenGL ES 3 pbuffer"; return false; }
 	(void)c;
 	hle.log("gl: ANGLE EGL " + std::to_string(major) + "." + std::to_string(minor) + " - the LCD is drawn by the host");
 	return true;
@@ -429,6 +491,39 @@ inline void yuv_to_rgba(int y, int u, int v, uint8_t *o)
 	o[3] = 255;
 }
 
+#if defined(_M_X64) || defined(__SSE2__)
+// Same BT.601 integer arithmetic as yuv_to_rgba, eight luma samples
+// and four pairs of chroma samples. Keep intermediate sums in 32 bits.
+inline void planar8(const uint8_t *y, const uint8_t *u, const uint8_t *v, uint8_t *dst)
+{
+	const __m128i zero = _mm_setzero_si128();
+	const __m128i luma = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)y), zero), _mm_set1_epi16(16));
+	const auto chroma = [&](const uint8_t *src) {
+		int word;
+		std::memcpy(&word, src, 4);
+		const __m128i c = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(word), zero), _mm_set1_epi16(128));
+		return _mm_unpacklo_epi16(c, c);
+	};
+	const __m128i d = chroma(u), e = chroma(v);
+	const auto pairs = [] (int a, int b) { return _mm_setr_epi16(a,b,a,b,a,b,a,b); };
+	const auto four = [&](const __m128i yc, const __m128i uv, uint8_t *out) {
+		// yc = (Y, 1) pairs, uv = (U, V) pairs.
+		const __m128i base = _mm_madd_epi16(yc, pairs(298, 128));
+		const auto channel = [&](int du, int dv) {
+			return _mm_srai_epi32(_mm_add_epi32(base, _mm_madd_epi16(uv, pairs(du, dv))), 8);
+		};
+		const __m128i rg = _mm_packs_epi32(channel(0, 409), channel(-100, -208));
+		const __m128i ba = _mm_packs_epi32(channel(516, 0), _mm_set1_epi32(255));
+		const __m128i rgba = _mm_packus_epi16(rg, ba);
+		const __m128i rbga = _mm_unpacklo_epi8(rgba, _mm_srli_si128(rgba, 8));
+		_mm_storeu_si128((__m128i *)out, _mm_unpacklo_epi8(rbga, _mm_srli_si128(rbga, 8)));
+	};
+	const __m128i one = _mm_set1_epi16(1);
+	four(_mm_unpacklo_epi16(luma, one), _mm_unpacklo_epi16(d, e), dst);
+	four(_mm_unpackhi_epi16(luma, one), _mm_unpackhi_epi16(d, e), dst + 16);
+}
+#endif
+
 // The texture's pixels from guest memory as RGBA; false for a format not known here
 bool convert(const uint8_t *src, const direct_texture &t, std::vector<uint8_t> &out)
 {
@@ -441,7 +536,11 @@ bool convert(const uint8_t *src, const direct_texture &t, std::vector<uint8_t> &
 		if (t.format == GL_VIV_YV12) std::swap(U, V);
 		for (uint32_t y = 0; y < h; y++) {
 			const uint8_t *yr = Y + size_t(y) * w, *ur = U + size_t(y / 2) * cw, *vr = V + size_t(y / 2) * cw;
-			for (uint32_t x = 0; x < w; x++, o += 4) yuv_to_rgba(yr[x], ur[x / 2], vr[x / 2], o);
+			uint32_t x = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+			for (; w - x >= 8; x += 8, o += 32) planar8(yr + x, ur + x / 2, vr + x / 2, o);
+#endif
+			for (; x < w; x++, o += 4) yuv_to_rgba(yr[x], ur[x / 2], vr[x / 2], o);
 		}
 		return true;
 	}
@@ -527,7 +626,15 @@ void read_frame(call &c, uint32_t surface)
 	GLint fb = 0;
 	a.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
 	if (fb) a.glBindFramebuffer(GL_FRAMEBUFFER, 0);
-	S->frame.resize(bytes);
+	// Hand off directly into the primary LCD store when dimensions agree.
+	// Standalone, other surfaces and mismatches retain the scratch path.
+	uint8_t *out;
+	if (lcd && w == cfg.width && h == cfg.height && bytes && cfg.lcd_storage.size() == bytes)
+		out = cfg.lcd_storage.data();
+	else {
+		S->frame.resize(bytes);
+		out = S->frame.data();
+	}
 	bool got = false;
 	if (a.glMapBufferRange && a.glUnmapBuffer && (!sf.pbo_context || sf.pbo_context == S->host_bound.context)) {
 		// this frame into the next buffer; out of the others the newest the GPU has finished. A frame
@@ -558,7 +665,7 @@ void read_frame(call &c, uint32_t surface)
 			a.glBindBuffer(GL_PIXEL_PACK_BUFFER, sf.pbo[i]);
 			if (const uint8_t *p = static_cast<const uint8_t *>(a.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, intptr_t(bytes), GL_MAP_READ_BIT))) {
 				// GL's rows run bottom up
-				for (uint32_t y = 0; y < h; y++) std::memcpy(&S->frame[size_t(y) * row], p + size_t(h - 1 - y) * row, row);
+				for (uint32_t y = 0; y < h; y++) std::memcpy(out + size_t(y) * row, p + size_t(h - 1 - y) * row, row);
 				a.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
 				got = true;
 			}
@@ -576,9 +683,9 @@ void read_frame(call &c, uint32_t surface)
 		std::vector<uint8_t> pixels(bytes);
 		a.glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
 		if (fb) a.glBindFramebuffer(GL_FRAMEBUFFER, GLuint(fb));
-		for (uint32_t y = 0; y < h; y++) std::memcpy(&S->frame[size_t(y) * row], &pixels[size_t(h - 1 - y) * row], row);
+		for (uint32_t y = 0; y < h; y++) std::memcpy(out + size_t(y) * row, &pixels[size_t(h - 1 - y) * row], row);
 	}
-	deliver(S->frame.data(), w, h, S->swaps, c.now_ns());
+	deliver(out, w, h, S->swaps, c.now_ns());
 }
 
 // ---------------------------------------------------------------- shaders

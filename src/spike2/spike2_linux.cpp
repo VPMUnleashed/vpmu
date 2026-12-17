@@ -236,6 +236,7 @@ bool spike2_linux::load_elf(const std::vector<uint8_t> &elf, uint32_t bias, uint
 	phdr = 0;
 	image_end = 0;
 	interp.clear();
+	if (!bias) m_text_lo = m_text_hi = m_data_lo = m_data_hi = 0;
 	for (uint32_t i = 0; i < phnum; i++) {
 		const size_t o = phoff + size_t(i) * phentsize;
 		if (o + 32 > elf.size()) { error = "truncated program headers"; return false; }
@@ -247,8 +248,11 @@ bool spike2_linux::load_elf(const std::vector<uint8_t> &elf, uint32_t bias, uint
 			continue;
 		}
 		if (ptype == 6) phdr = vaddr; // PT_PHDR
-		if (ptype == 1 && (flags & 1) && !bias) { m_text_lo = vaddr; m_text_hi = vaddr + memsz; }
-		if (ptype == 1 && (flags & 2) && !bias) { m_data_lo = vaddr; m_data_hi = vaddr + memsz; }
+		// the program's own code and data: the first of each. A modified card's program can have one more
+		// segment after them, code and data in one (its GNU_STACK header made a PT_LOAD), and the devices'
+		// tables are not in that
+		if (ptype == 1 && (flags & 1) && !bias && !m_text_hi) { m_text_lo = vaddr; m_text_hi = vaddr + memsz; }
+		if (ptype == 1 && (flags & 2) && !bias && !m_data_hi) { m_data_lo = vaddr; m_data_hi = vaddr + memsz; }
 		if (ptype != 1) continue;
 		if (uint64_t(offset) + filesz > elf.size() || filesz > memsz) { error = "segment outside the file"; return false; }
 		const uint32_t page = vaddr & ~(spike2_memory::PAGE_SIZE - 1);

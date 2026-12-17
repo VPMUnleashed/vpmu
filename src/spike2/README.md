@@ -65,9 +65,11 @@ emulated at the system-call level.
   **ANGLE** (OpenGL ES on Direct3D 11), loaded at run time from a directory the host names: calls
   go through as they are, guest pointers become host pointers into the guest's block (client-side
   arrays work), the LCD's window surface is an off-screen surface read back when the host wants a
-  frame, each guest thread keeps its own EGL binding. Vivante's direct textures
-  (`glTexDirectVIV`, `glTexDirectVIVMap` - the decoder's I420 pictures) are converted to RGBA on
-  `glTexDirectInvalidateVIV`. S3TC textures (DXT1/3/5 - Deadpool's art) are decoded to RGBA on
+  frame - straight into the host's own buffer if it gives one of the LCD's size
+  (`display.lcd_storage`, PinMAME's does) - and each guest thread keeps its own EGL binding.
+  Vivante's direct textures (`glTexDirectVIV`, `glTexDirectVIVMap` - the decoder's I420 pictures)
+  are converted to RGBA on `glTexDirectInvalidateVIV` (I420 and YV12 with SSE2 on x64, the same
+  bytes as the plain code). S3TC textures (DXT1/3/5 - Deadpool's art) are decoded to RGBA on
   upload: Vivante's GPU takes them at any size, Direct3D only in whole 4x4 blocks, and ANGLE
   refuses the rest (they drew black). `eglSwapBuffers` waits for the next 60 Hz vblank.
   **A second display** (Star Wars' 480x272 playfield LCD: the board's `/dev/fb2`, Vivante display
@@ -123,7 +125,10 @@ emulated at the system-call level.
   each picture out as it is decoded; a Main or High one holds its B pictures back until the stream's
   end. FFmpeg gives each picture its time; Media Foundation's own time on a picture is not to be
   trusted (a clip's first picture came out with its 39th's), so there each picture out takes the
-  earliest time sent and not yet out (they come out in the order shown). Without a decoder -
+  earliest time sent and not yet out (they come out in the order shown). The track of a clip with B
+  pictures starts one to three pictures after 0, and its edit list says so: `spike2_clip` takes that
+  off, as qtdemux does, so the clip starts and loops on time (until 2026-12-16 it was that much late:
+  83 ms for most of Batman 66's clips, 67 ms for most of Elvira's House of Horrors'). Without a decoder -
   a Windows "N" edition without the Media Feature Pack, a Linux system with no libavcodec or one
   built without H.264 - the clips play on their clock without pictures and the game runs on; the
   log (PinMAME's, so VPX's too) says once which decoder it uses (`video: H.264 pictures from ...`)
@@ -655,7 +660,10 @@ libpinmame build expects.)
   `spike2_mini`, `spike2_pinmame_mini_lcd()`), as is Stranger Things LE's 848x480 projector
   (`spike2_lcd_projector`). ANGLE (`libEGL.dll`, `libGLESv2.dll`) is loaded
   from beside the PinMAME library, or from the directory `SPIKE2_ANGLE` names; on Linux
-  `libEGL.so` and `libGLESv2.so` from beside it, else the system's (Mesa's).
+  `libEGL.so` and `libGLESv2.so` from beside it, else the system's (Mesa's). With the system's, the
+  default display can be Mesa's software renderer (llvmpipe) on a PC with a GPU; so the EGL devices
+  that are not software are tried first, one after the other, and the log lists them (`gl: EGL device
+  N`). `SPIKE2_EGL_DEVICE=N` picks one, `=default` the default display.
 - **The log**: under libpinmame the subsystem logs through PinMAME's own (VPX keeps it in
   `vpinball.log`) as "Spike 2: ...": the set it found, the boards, "the machine runs", the game's
   first LCD picture, frames and pictures at 1, 5, 15, 30 and 60 s, a stop, NVRAM. A machine
@@ -1213,6 +1221,13 @@ libpinmame build expects.)
   LE, 000001-I0-<MAC> (harness, both screens). The record's form: found by PAD (Pinball Asset
   Decryptor, MIT, Copyright (c) 2026 David Vanderburgh), tools/spike2_emu/hwshim.c:4277-4345 and
   plugins/stern/cabinet_model.py:18-21 at e161080e; confirmed in our own analysis of the program.
+- **Modified cards** (2026-12-16): `uxm_098ch` (LE) and `uxm_098c` (Pro), Silentcorp's Animated Series MOD of
+  The Uncanny X-Men 0.98.0, added with permission. Next to Stern's sets only `game`, `image.bin`,
+  `assets/lcd/GameLogo.png`, some `scene.radium` files and the videos (`scene.assets/*/*.asset`) differ; the
+  other 43 ROMs are the same files. The program has some other texts, its check of its files passed over, and
+  one more segment, code and data in one, where its GNU_STACK header was: `load_elf` keeps the program's own
+  code and data ranges (the first of each), where the devices' tables are. Devices and switches are the stock
+  sets'; spike2.vbs's `uxm` case fits both.
 - **Older versions** (2026-11-27), each a clone of the newer set, which stays the parent; each card picks only its
   own builder row (the versions differ in their files' sizes, checked both ways). `stle_112h` (Stranger Things LE
   1.12.0, of `stle_113h`) and `bm66_113h` (Batman 66 1.13.0, of `bm66_114h`; BATMAN PRE, one program for every
