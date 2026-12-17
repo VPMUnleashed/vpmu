@@ -27,6 +27,9 @@
 #include "spike2_hle.h"
 
 #include <algorithm>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <cstring>
 #include <map>
 #include <memory>
@@ -429,6 +432,39 @@ inline void yuv_to_rgba(int y, int u, int v, uint8_t *o)
 	o[3] = 255;
 }
 
+#if defined(_M_X64) || defined(__SSE2__)
+// Same BT.601 integer arithmetic as yuv_to_rgba, eight luma samples
+// and four pairs of chroma samples. Keep intermediate sums in 32 bits.
+inline void planar8(const uint8_t *y, const uint8_t *u, const uint8_t *v, uint8_t *dst)
+{
+	const __m128i zero = _mm_setzero_si128();
+	const __m128i luma = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)y), zero), _mm_set1_epi16(16));
+	const auto chroma = [&](const uint8_t *src) {
+		int word;
+		std::memcpy(&word, src, 4);
+		const __m128i c = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(word), zero), _mm_set1_epi16(128));
+		return _mm_unpacklo_epi16(c, c);
+	};
+	const __m128i d = chroma(u), e = chroma(v);
+	const auto pairs = [] (int a, int b) { return _mm_setr_epi16(a,b,a,b,a,b,a,b); };
+	const auto four = [&](const __m128i yc, const __m128i uv, uint8_t *out) {
+		// yc = (Y, 1) pairs, uv = (U, V) pairs.
+		const __m128i base = _mm_madd_epi16(yc, pairs(298, 128));
+		const auto channel = [&](int du, int dv) {
+			return _mm_srai_epi32(_mm_add_epi32(base, _mm_madd_epi16(uv, pairs(du, dv))), 8);
+		};
+		const __m128i rg = _mm_packs_epi32(channel(0, 409), channel(-100, -208));
+		const __m128i ba = _mm_packs_epi32(channel(516, 0), _mm_set1_epi32(255));
+		const __m128i rgba = _mm_packus_epi16(rg, ba);
+		const __m128i rbga = _mm_unpacklo_epi8(rgba, _mm_srli_si128(rgba, 8));
+		_mm_storeu_si128((__m128i *)out, _mm_unpacklo_epi8(rbga, _mm_srli_si128(rbga, 8)));
+	};
+	const __m128i one = _mm_set1_epi16(1);
+	four(_mm_unpacklo_epi16(luma, one), _mm_unpacklo_epi16(d, e), dst);
+	four(_mm_unpackhi_epi16(luma, one), _mm_unpackhi_epi16(d, e), dst + 16);
+}
+#endif
+
 // The texture's pixels from guest memory as RGBA; false for a format not known here
 bool convert(const uint8_t *src, const direct_texture &t, std::vector<uint8_t> &out)
 {
@@ -441,7 +477,11 @@ bool convert(const uint8_t *src, const direct_texture &t, std::vector<uint8_t> &
 		if (t.format == GL_VIV_YV12) std::swap(U, V);
 		for (uint32_t y = 0; y < h; y++) {
 			const uint8_t *yr = Y + size_t(y) * w, *ur = U + size_t(y / 2) * cw, *vr = V + size_t(y / 2) * cw;
-			for (uint32_t x = 0; x < w; x++, o += 4) yuv_to_rgba(yr[x], ur[x / 2], vr[x / 2], o);
+			uint32_t x = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+			for (; w - x >= 8; x += 8, o += 32) planar8(yr + x, ur + x / 2, vr + x / 2, o);
+#endif
+			for (; x < w; x++, o += 4) yuv_to_rgba(yr[x], ur[x / 2], vr[x / 2], o);
 		}
 		return true;
 	}
@@ -527,7 +567,15 @@ void read_frame(call &c, uint32_t surface)
 	GLint fb = 0;
 	a.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
 	if (fb) a.glBindFramebuffer(GL_FRAMEBUFFER, 0);
-	S->frame.resize(bytes);
+	// Hand off directly into the primary LCD store when dimensions agree.
+	// Standalone, other surfaces and mismatches retain the scratch path.
+	uint8_t *out;
+	if (lcd && w == cfg.width && h == cfg.height && bytes && cfg.lcd_storage.size() == bytes)
+		out = cfg.lcd_storage.data();
+	else {
+		S->frame.resize(bytes);
+		out = S->frame.data();
+	}
 	bool got = false;
 	if (a.glMapBufferRange && a.glUnmapBuffer && (!sf.pbo_context || sf.pbo_context == S->host_bound.context)) {
 		// this frame into the next buffer; out of the others the newest the GPU has finished. A frame
@@ -558,7 +606,7 @@ void read_frame(call &c, uint32_t surface)
 			a.glBindBuffer(GL_PIXEL_PACK_BUFFER, sf.pbo[i]);
 			if (const uint8_t *p = static_cast<const uint8_t *>(a.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, intptr_t(bytes), GL_MAP_READ_BIT))) {
 				// GL's rows run bottom up
-				for (uint32_t y = 0; y < h; y++) std::memcpy(&S->frame[size_t(y) * row], p + size_t(h - 1 - y) * row, row);
+				for (uint32_t y = 0; y < h; y++) std::memcpy(out + size_t(y) * row, p + size_t(h - 1 - y) * row, row);
 				a.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
 				got = true;
 			}
@@ -576,9 +624,9 @@ void read_frame(call &c, uint32_t surface)
 		std::vector<uint8_t> pixels(bytes);
 		a.glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
 		if (fb) a.glBindFramebuffer(GL_FRAMEBUFFER, GLuint(fb));
-		for (uint32_t y = 0; y < h; y++) std::memcpy(&S->frame[size_t(y) * row], &pixels[size_t(h - 1 - y) * row], row);
+		for (uint32_t y = 0; y < h; y++) std::memcpy(out + size_t(y) * row, &pixels[size_t(h - 1 - y) * row], row);
 	}
-	deliver(S->frame.data(), w, h, S->swaps, c.now_ns());
+	deliver(out, w, h, S->swaps, c.now_ns());
 }
 
 // ---------------------------------------------------------------- shaders

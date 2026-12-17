@@ -506,13 +506,15 @@ static int spike2_getSol(int solNo)
 /*-------------------------------------------------
 /  the LCD: the game's latest frame into the screen, in direct colour
 /-------------------------------------------------*/
+#include "../spike2/spike2_lcd.h"
+
 static PINMAME_VIDEO_UPDATE(spike2_lcd_video)
 {
-  static UINT8 rgba[SPIKE2_LCD_WIDTH * SPIKE2_LCD_HEIGHT * 4];
   const int width = spike2_game()->lcdWidth, height = spike2_game()->lcdHeight;
   int x, y;
   (void)cliprect;
-  if (!spike2_pinmame_lcd(rgba)) { fillbitmap(bitmap, 0, NULL); return; }
+  const UINT8 *rgba = spike2_pinmame_lcd_view(width, height);
+  if (!rgba) { fillbitmap(bitmap, 0, NULL); return; }
   for (y = 0; y < height && layout->top + y < bitmap->height; y++) {
     const UINT8 *src = rgba + (size_t)y * width * 4;
     if (bitmap->depth == 32) {
@@ -521,8 +523,8 @@ static PINMAME_VIDEO_UPDATE(spike2_lcd_video)
         line[x] = ((UINT32)src[0] << 16) | ((UINT32)src[1] << 8) | src[2];
     } else {
       UINT16 *line = (UINT16 *)bitmap->line[layout->top + y] + layout->left;
-      for (x = 0; x < width && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = (UINT16)(((src[0] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[2] >> 3));
+      const int available = bitmap->width - layout->left;
+      spike2_rgba_to_555(line, src, available < width ? available : width);
     }
   }
 }

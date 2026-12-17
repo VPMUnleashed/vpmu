@@ -191,13 +191,14 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 	// the LCD: every frame the game shows, kept for the driver
 	machine *raw = m.get();
 	raw->lcd.assign(size_t(g_lcd_width) * g_lcd_height * 4, 0);
+	cfg.display.lcd_storage = raw->lcd;
 	cfg.display.width = g_lcd_width;
 	cfg.display.height = g_lcd_height;
 	cfg.display.gl_dir = angle_directory();
 	cfg.display.want_frame = [](uint64_t, uint64_t) { return true; };
 	cfg.display.on_frame = [raw](const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t, uint64_t) {
 		if (w != g_lcd_width || h != g_lcd_height) return;
-		std::memcpy(raw->lcd.data(), rgba, raw->lcd.size());
+		if (rgba != raw->lcd.data()) std::memcpy(raw->lcd.data(), rgba, raw->lcd.size());
 		if (!raw->lcd_frames++ && g_log_sink) g_log_sink("lcd: the game's first picture");
 	};
 	raw->mini.assign(size_t(g_mini_width) * g_mini_height * 4, 0);
@@ -445,6 +446,12 @@ void spike2_pinmame_memory(unsigned *held_mb, unsigned *from_files_mb)
 {
 	if (held_mb) *held_mb = g_machine ? unsigned(g_machine->memory.committed_bytes() >> 20) : 0;
 	if (from_files_mb) *from_files_mb = g_machine ? unsigned(g_machine->memory.lazy_bytes_read() >> 20) : 0;
+}
+
+const unsigned char *spike2_pinmame_lcd_view(unsigned width, unsigned height)
+{
+	if (!g_machine || !g_machine->lcd_frames || width != g_lcd_width || height != g_lcd_height) return nullptr;
+	return g_machine->lcd.data();
 }
 
 unsigned spike2_pinmame_lcd(unsigned char *rgba)
