@@ -350,6 +350,12 @@ int spike2_pinmame_led_fitted(unsigned index)
 	return d->board_answers(d->leds()[index].node) ? 1 : 0;
 }
 
+int spike2_pinmame_led_board(unsigned index)
+{
+	const spike2_devices *d = devices();
+	return d && index < d->leds().size() ? d->leds()[index].node : -1;
+}
+
 unsigned spike2_pinmame_led_level(unsigned index)
 {
 	const spike2_devices *d = devices();

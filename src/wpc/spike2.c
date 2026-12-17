@@ -86,8 +86,8 @@ typedef struct {
 /* What a title adds to core_tGameData: its game folder's name (the program runs as
    /games/<folder>/game), its switch numbers, and the boards its program calls optional that this
    model has (SPIKE2_BOARD(n) for node n: an LE's own equipment, which the program serves every
-   model with; or an accessory: the backbox speaker lights, node 7, fitted on every title whose
-   speaker lamp numbers clash with no other lamp) */
+   model with; or an accessory: the backbox speaker lights, node 7, and the cabinet lights, node 2,
+   fitted on every title that has lamps for them) */
 typedef struct {
   core_tGameData core;
   const char *folder;
@@ -98,6 +98,8 @@ typedef struct {
   int tvWidth, tvHeight;     /* Villain Vision's (an lcdnode's stills, PinMAME's display 1), 0 for none */
   const char *model;         /* the model a blank cabinet record (EEPROM 0x50 0-51) names, NULL: none
                                 (spike2_pinmame_set_model) */
+  int speakerShift;          /* added to the speaker lights' lamp numbers (node 7) where the game's own
+                                are other lamps' too (Foo Fighters), 0: the game's own */
 } spike2_tGameData;
 #define SPIKE2_BOARD(node) (1u << (node))
 
@@ -738,6 +740,14 @@ static int spike2_name_has(const char *name, const char *upper)
   return 0;
 }
 
+/* the lamp number of LED channel i, whose Light Reference number is number: the same, but the speaker
+   lights' (node 7) where those are other lamps' too. Foo Fighters' are 220-288: its flashers are 220-233,
+   the shooter lane's lights 235-237 and the LE's cabinet lights 240-527, so its speakers are 820-888 */
+static int spike2_lamp_number(int i, int number)
+{
+  return number >= 1 && spike2_pinmame_led_board(i) == 7 ? number + spike2_game()->speakerShift : number;
+}
+
 static void spike2_map_outputs(void)
 {
   int i, number, kind, cust = 0;
@@ -765,9 +775,10 @@ static void spike2_map_outputs(void)
        enable, forward and backward at 191-193) is that lamp */
     const int motor = kind == SPIKE2_LED_MOTOR && number >= 1 && number < SPIKE2_MAXMOTORLEDS;
     if (motor) locals.motorLed[number] = i;
+    number = spike2_lamp_number(i, number);
     /* only a board that answers lights a lamp: an optional board's LEDs may share the lamps'
-       numbers (Foo Fighters' speaker lights, 220-288, over its flashers 220-233), and its level,
-       always 0, would overwrite theirs */
+       numbers (Batman 66's two toppers, nodes 12 and 13, both 208-218), and its level, always 0,
+       would overwrite theirs */
     locals.ledLamp[i] = !motor && spike2_pinmame_led_fitted(i) && number >= 1 && number <= coreGlobals.nLamps ? number : 0;
     locals.nLeds = i + 1;
   }
@@ -966,8 +977,10 @@ static void spike2_write_devices(void)
     } else {
       r->rank = 4;
       r->order = locals.ledLamp[i] ? locals.ledLamp[i] * 4 + (i & 3) : 1000000 + i;
-      if (locals.ledLamp[i]) snprintf(r->pinmame, sizeof(r->pinmame), "%d", locals.ledLamp[i]);
-      else {
+      if (locals.ledLamp[i]) {
+        snprintf(r->pinmame, sizeof(r->pinmame), "%d", locals.ledLamp[i]);
+        if (locals.ledLamp[i] != number) snprintf(r->number, sizeof(r->number), "%d", number);
+      } else {
         snprintf(r->number, sizeof(r->number), "%d", number);
         snprintf(r->details, sizeof(r->details), "%s", !spike2_pinmame_led_fitted(i) ? "an optional board's, not fitted: dark" :
                  number < 1 ? "no Light Reference number: not a PinMAME lamp" : "past the lamps PinMAME counts");
@@ -1270,6 +1283,12 @@ MACHINE_DRIVER_END
 #define SPIKE2_INIT(name, folder, lamps, flippers, ...) \
   SPIKE2_INPUT_PORTS(name) \
   static spike2_tGameData name##GameData = { SPIKE2_CORE(lamps, flippers, spike2_lcd), folder, __VA_ARGS__, SPIKE2_LCD_WIDTH, SPIKE2_LCD_HEIGHT }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
+
+/* the same for a title whose speaker lights' numbers are other lamps' too: shift is added to them */
+#define SPIKE2_INIT_SPEAKERS(name, folder, lamps, flippers, shift, ...) \
+  SPIKE2_INPUT_PORTS(name) \
+  static spike2_tGameData name##GameData = { SPIKE2_CORE(lamps, flippers, spike2_lcd), folder, __VA_ARGS__, SPIKE2_LCD_WIDTH, SPIKE2_LCD_HEIGHT, 0, 0, 0, 0, NULL, shift }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
 
 /* the same for a title with a projector on the board's display 2 */
@@ -2076,11 +2095,11 @@ CORE_GAMEDEFNV(jb007_106, "James Bond 007 (Pro 1.06.0)", 2022, "Stern", spike2, 
 / 93, tilt 101, slam 104, Action Button 90; the CPU board's 1001 on, interlock 1024). Upper left
 / and right flippers (buttons 13, 14; EOS 23, 24; coils 8, 9). The Kong figure moves on three
 / servos (coils 24-26, on the Kong SPI Board, node 10). The backbox speaker lights are lamps
-/ 220-288 (node 7, an optional board fitted here); the optional cabinet lights' (600 on) and
-/ topper's (300 on) are not lamps. 3.8 GB in 1331 files, 44
-/ of them ROMs: kkong_097h/ or a zip
+/ 220-288 (node 7) and the cabinet lights 600-887 (node 2), both optional boards fitted here; the
+/ optional topper's (300 on) are not lamps. 3.8 GB in 1331 files, 44 of them ROMs: kkong_097h/ or
+/ a zip
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(kkong, "king_kong_le", 288, FLIP_L | FLIP_UL | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 23, 24, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(7))
+SPIKE2_INIT(kkong, "king_kong_le", 887, FLIP_L | FLIP_UL | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 23, 24, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(2) | SPIKE2_BOARD(7))
 ROM_START(kkong_097h)
   ROM_REGION(0x010b8000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(1104cf68) SHA1(eb01d7743870ff6999358aa6649a369d7bc11d4d))
@@ -2246,11 +2265,12 @@ CORE_CLONEDEF(kkong, 101h, 097h, "King Kong: Myth of Terror Island (Limited Edit
 / and the kernel are the LE 1.01.0's. The LE's cabinet numbers, upper left and right flippers (13,
 / 14; EOS 23, 24; coils 8, 9) and LEDs, without the Kong figure (no servos, 24-26, so no Kong SPI
 / Board, node 10), the Kong Gong and its latch (17, 13), the center ramp diverter (16) and the train
-/ lock (coil 20; its optos, 59 and 60). 21 coils, 102 switches, 725 LED channels, lamps to 288,
-/ boards 1, 4, 8, 9. The set is named as upstream's are: a Limited Edition with h (kkong_101h), the
-/ Pro without. 3.9 GB in 1366 files, 44 of them ROMs: kkong_101/ or a zip
+/ lock (coil 20; its optos, 59 and 60). 21 coils, 102 switches, 725 LED channels, lamps to 288 and
+/ the cabinet lights 600-887, boards 1, 4, 8, 9 (and 2 and 7, the cabinet and speaker lights'). The
+/ set is named as upstream's are: a Limited Edition with h (kkong_101h), the Pro without. 3.9 GB in
+/ 1366 files, 44 of them ROMs: kkong_101/ or a zip
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(kkong_101, "king_kong_pro", 288, FLIP_L | FLIP_UL | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 23, 24, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(7))
+SPIKE2_INIT(kkong_101, "king_kong_pro", 887, FLIP_L | FLIP_UL | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 23, 24, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(2) | SPIKE2_BOARD(7))
 ROM_START(kkong_101)
   ROM_REGION(0x010ab000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_42_0.hex", 0x00000000, 0x00010ec1, CRC(96efa0e6) SHA1(11f50cd3db41fe7814177aee34bf7291c9e36171))
@@ -2807,12 +2827,12 @@ CORE_CLONEDEF(beatles, 128h, 129h, "The Beatles (1.28.0)", 2018, "Stern", spike2
 / (1001 on, interlock 1024). An upper right flipper on the right button's second leaf (14, EOS 24;
 / coil 9). The Drum Clock and the Time Machine's lift ramp are steppers on node 10 (Motor Reference
 / 1 and 3), which the program does not call optional: PinMAME's mechs 0 and 1, in steps from home
-/ (Drum Clock Home 62, Lift Ramp Home 61). The backbox speaker lights are lamps 600-668 (node 7,
-/ an optional board fitted here); the topper's LEDs (500 on, node 12, optional) are not lamps.
-/ 10.4 GB in 708 files, 44 of them
-/ ROMs: rush_119h/ or a zip
+/ (Drum Clock Home 62, Lift Ramp Home 61). The cabinet lights are lamps 200-487 (node 2) and
+/ the backbox speaker lights 600-668 (node 7), both optional boards fitted here; the topper's LEDs
+/ (500 on, node 12, optional) are not lamps. 10.4 GB in 708 files, 44 of them ROMs: rush_119h/ or a
+/ zip
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(rush, "rush_le", 668, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 76, 77, 78, 79, 81, 84), SPIKE2_BOARD(7))
+SPIKE2_INIT(rush, "rush_le", 668, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 76, 77, 78, 79, 81, 84), SPIKE2_BOARD(2) | SPIKE2_BOARD(7))
 ROM_START(rush_119h)
   ROM_REGION(0x0be66000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(ed96305f) SHA1(0f03f5083b7417dd824b5e4d1d98a68669d11c77))
@@ -2874,11 +2894,11 @@ CORE_GAMEDEF(rush, 119h, "Rush (Limited Edition 1.19.0)", 2022, "Stern", spike2,
 / Side Scoop, 41), the up post (12; 32 is the Instrument Target) and the blue GI strings (153,
 / 156); 56 is the Center Ramp Opto, with a Center Ramp Flash (175). With nothing of its own past
 / 100, the CPU board's inputs are 101-124 (interlock 124), not the LE's 1001-1024. 19 coils, 97
-/ switches, 510 LED channels, lamps to 487, boards 1, 4, 8, 9. The set is named as upstream's are:
-/ a Limited Edition with h (rush_119h), the Pro without. 10.4 GB in 708 files, 44 of them ROMs:
-/ rush_119/ or a zip
+/ switches, 510 LED channels, the LE's cabinet and speaker lights, boards 1, 4, 8, 9 (and 2 and 7).
+/ The set is named as upstream's are: a Limited Edition with h (rush_119h), the Pro without. 10.4 GB
+/ in 708 files, 44 of them ROMs: rush_119/ or a zip
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(rush_119, "rush_pro", 668, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 76, 77, 78, 79, 81, 84), SPIKE2_BOARD(7))
+SPIKE2_INIT(rush_119, "rush_pro", 668, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 76, 77, 78, 79, 81, 84), SPIKE2_BOARD(2) | SPIKE2_BOARD(7))
 ROM_START(rush_119)
   ROM_REGION(0x0be5b000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(ed96305f) SHA1(0f03f5083b7417dd824b5e4d1d98a68669d11c77))
@@ -3554,12 +3574,14 @@ CORE_GAMEDEF(stp, 113, "Stranger Things (Pro 1.13.0)", 2019, "Stern", spike2, 0)
 / OVERLORD OPTO (50) - a capture; OVERLORD FORK UP (52) closes - and FORK DOWN (13) lets the ball go;
 / the game puts it down at power-on and at a game's start. OVERLORD HIT (19) answers a hit on the
 / Overlord's target (51). Lamps to 237 (the shooter lane's lights, 235-237, are the cabinet
-/ board's); the optional boards' LEDs are not lamps: expressive lighting (node 2, 240 on), speaker
-/ lights (node 7, 220-288 - over the flashers' numbers), topper (node 12, 720 on) and node 13.
+/ board's), the cabinet's expressive lighting 240-527 (node 2) and the backbox speaker lights 820-888
+/ (node 7), both optional boards fitted here. The game numbers its speaker lights 220-288, over the
+/ flashers, the shooter lane's lights and the cabinet's: here they are 600 higher, which nothing
+/ else has. The topper's LEDs (node 13, 530-715; node 12, 720 on) are optional boards' and no lamps.
 / 5.2 GB in 911 files, 44 of them ROMs (the program alone 62 MB): ff_104h/ or a zip, with
 / boot/zImage
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(ff, "foo_fighters_le", 237, FLIP_L | FLIP_UL | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 23, 24, 106, 107, 108, 109, 111, 114), 0)
+SPIKE2_INIT_SPEAKERS(ff, "foo_fighters_le", 888, FLIP_L | FLIP_UL | FLIP_UR, 600, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 23, 24, 106, 107, 108, 109, 111, 114), SPIKE2_BOARD(2) | SPIKE2_BOARD(7))
 ROM_START(ff_104h)
   ROM_REGION(0x043c4000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(40ed1565) SHA1(4d2af424556891f5d2d4c6447d135f5900185fff))
@@ -3616,12 +3638,12 @@ CORE_GAMEDEF(ff, 104h, "Foo Fighters (Limited Edition 1.04.0)", 2023, "Stern", s
 / without the upper playfield (its flipper: button 13, EOS 23, coil 8; the diverter 15; switches 60,
 / 70-75; lamps 180-204, 231, 233), the outlane up post (10), the Overlord's magnet (17) and hit
 / coil (19). The upper right flipper on the right button's second leaf (14; EOS 24; coil 9). Six
-/ balls. Lamps to 237 (232 is the AREA 51 FLASH), 409 LED channels; the optional boards as the
-/ LE's (speaker lights, node 7, 220-288 over the flashers). The set is named as upstream's are:
-/ a Limited Edition with h (ff_104h), the Pro without. 5.2 GB in 911 files, 44 of them ROMs:
-/ ff_104/ or a zip, with boot/zImage
+/ balls. Lamps to 237 (232 is the AREA 51 FLASH), 409 LED channels; the backbox speaker lights 820-888
+/ as the LE's (node 7, 220-288 in the game), no cabinet lights. The set is named as upstream's are: a
+/ Limited Edition with h (ff_104h), the Pro without. 5.2 GB in 911 files, 44 of them ROMs: ff_104/ or
+/ a zip, with boot/zImage
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(ff_104, "foo_fighters_pro", 237, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 106, 107, 108, 109, 111, 114), 0)
+SPIKE2_INIT_SPEAKERS(ff_104, "foo_fighters_pro", 888, FLIP_L | FLIP_UR, 600, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 106, 107, 108, 109, 111, 114), SPIKE2_BOARD(7))
 ROM_START(ff_104)
   ROM_REGION(0x043b6000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(40ed1565) SHA1(4d2af424556891f5d2d4c6447d135f5900185fff))
@@ -3732,7 +3754,7 @@ CORE_CLONEDEF(ff, 105h, 104h, "Foo Fighters (Limited Edition 1.05.0)", 2023, "St
 / own program and conagent; the other 42 ROMs are the 1.05 LE's (node firmware 1.42). 4.9 GB in
 / 911 files, 44 of them ROMs: ff_105/ or a zip, with boot/zImage
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(ff_105, "foo_fighters_pro", 237, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 106, 107, 108, 109, 111, 114), 0)
+SPIKE2_INIT_SPEAKERS(ff_105, "foo_fighters_pro", 888, FLIP_L | FLIP_UR, 600, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 106, 107, 108, 109, 111, 114), SPIKE2_BOARD(7))
 ROM_START(ff_105)
   ROM_REGION(0x04410000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_42_0.hex", 0x00000000, 0x00010ec1, CRC(f52ddd2c) SHA1(59d43bbb89a4169470b11eb231a5edd8b9a50795))
@@ -4265,13 +4287,13 @@ CORE_CLONEDEFNV(godzilla_117, godzilla_116, "Godzilla (Pro 1.17.0)", 2021, "Ster
 / tournament 94, Action Button 90, ticket notch 103, tilt 101, slam 104; the CPU board's
 / 1001-1024, interlock 1024. Two flippers. Six balls. Boards: cabinet (1), QR scanner (4), lower,
 / upper and middle playfield (8, 9, 11) and the hammer's magnet sensor (10). Lamps to 217 (the
-/ cabinet board's GI) and the backbox speaker lights 220-288 (node 7, an optional board fitted
-/ here); the other optional boards' LEDs are not lamps: expressive lighting (node 2, 300 on),
-/ topper (node 12, 600 on).
+/ cabinet board's GI), the backbox speaker lights 220-288 (node 7) and the cabinet's expression
+/ lighting 300-587 (node 2), both optional boards fitted here; the topper's LEDs (node 12, optional,
+/ 600 on) are not lamps.
 / 10.2 GB in 566 files, 44 of them ROMs (the program alone 112 MB): mtlr_104h/ or a zip, with
 / boot/zImage
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(mtlr, "metallica_spike", 288, FLIP_L, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 0, 0, 0, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(7))
+SPIKE2_INIT(mtlr, "metallica_spike", 587, FLIP_L, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 0, 0, 0, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(2) | SPIKE2_BOARD(7))
 ROM_START(mtlr_104h)
   ROM_REGION(0x077df000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(6359e26b) SHA1(227cda44e75541866b3fac7c083ba6cd4ab6f0ac))
@@ -4691,13 +4713,12 @@ CORE_GAMEDEFNV(aiq_112, "Avengers: Infinity Quest (Pro 1.12.0)", 2020, "Stern", 
 / Boards: cabinet (1), Playfield 1 and 2 (8, 9). The car is a motor the game drives line by line,
 / as LED channels of the playfield's pinnode (node 9) to its Serial Motor Driver board: Car Motor
 / Enable, Control 1A and 2A, numbered as lamps 588-590 (as Star Wars' fork ramp motor), between
-/ Car Motor Home (45) and Away (44), the table's to close. Lamps to 181 on the fitted boards and the
-/ backbox speaker lights 220-288 (node 7, an optional board fitted here); the cabinet's expression
-/ lighting (node 2, 300-587) and the topper (node 12, 600 on) are optional boards' and stay dark.
-/ 7.7 GB in 1036 files, 44 of them
-/ ROMs: jw_102h/ or a zip, with boot/zImage
+/ Car Motor Home (45) and Away (44), the table's to close. Lamps to 181 on the game's own boards, the
+/ backbox speaker lights 220-288 (node 7) and the cabinet's expression lighting 300-587 (node 2), both
+/ optional boards fitted here; the topper (node 12, 600 on) is optional and stays dark.
+/ 7.7 GB in 1036 files, 44 of them ROMs: jw_102h/ or a zip, with boot/zImage
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(jw, "john_wick_le", 590, FLIP_L, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 0, 0, 0, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(7))
+SPIKE2_INIT(jw, "john_wick_le", 590, FLIP_L, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 0, 0, 0, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(2) | SPIKE2_BOARD(7))
 ROM_START(jw_102h)
   ROM_REGION(0x00eb0000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(92c348e3) SHA1(5bc0a7362fcd974e8f2d2dc797d6ca0bfeb4f3b8))
@@ -4758,11 +4779,11 @@ CORE_GAMEDEF(jw, 102h, "John Wick (Limited Edition 1.02.0)", 2024, "Stern", spik
 / coil instead (Car, 13; 42 is the Car Hit Opto) - and without the crate (8), the marker (9), the
 / dance floor drop target (14, 15; its opto 69), the diverter (19), the lock post and its lock (20;
 / 54-56) and the Lower Left Spotlight (160). 15 coils, 97 switches, 761 LED channels, lamps to 181
-/ on the fitted boards, boards 1, 4, 8, 9. The set is named as upstream's are: a Limited Edition with
-/ h (jw_102h), the Pro without. 7.7 GB in 1036 files, 44 of them ROMs: jw_102/ or a zip, with
-/ boot/zImage
+/ and the LE's speaker and cabinet lights, boards 1, 4, 8, 9 (and 2 and 7). The set is named as
+/ upstream's are: a Limited Edition with h (jw_102h), the Pro without. 7.7 GB in 1036 files, 44 of
+/ them ROMs: jw_102/ or a zip, with boot/zImage
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(jw_102, "john_wick_pro", 288, FLIP_L, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 0, 0, 0, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(7))
+SPIKE2_INIT(jw_102, "john_wick_pro", 587, FLIP_L, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 0, 0, 0, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(2) | SPIKE2_BOARD(7))
 ROM_START(jw_102)
   ROM_REGION(0x00e9c000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(92c348e3) SHA1(5bc0a7362fcd974e8f2d2dc797d6ca0bfeb4f3b8))
@@ -5148,13 +5169,13 @@ CORE_GAMEDEFNV(jaws_102, "JAWS (Pro 1.02.0)", 2024, "Stern", spike2, 0)
 / Boards: cabinet (1), lower and upper playfield (8, 9). Electric Magic (Premium/LE) is plain
 / drivers and switches: its motor (24) runs between Electric Magic Motor Up (70) and Down (71),
 / the table's to close, with its magnet (25), backstop (26) and spinner, magnet and entrance optos
-/ (66-68). Lamps to 174 on the fitted boards and the backbox speaker lights 500-568 (node 7, an
-/ optional board fitted here); the expressive lighting (node 2, 200-487) and the topper (node 12:
-/ lights 180-195 and its two motors, Left and Right Servo, coils 29 and 30) are optional boards'
-/ and stay dark.
+/ (66-68). Lamps to 174 on the game's own boards, the cabinet's expressive lighting 200-487 (node 2)
+/ and the backbox speaker lights 500-568 (node 7), both optional boards fitted here; the topper (node
+/ 12: lights 180-195 and its two motors, Left and Right Servo, coils 29 and 30) is optional and stays
+/ dark.
 / 4.2 GB in 501 files, 44 of them ROMs: lz_122h/ or a zip, with boot/zImage
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(lz, "led_zeppelin_le", 568, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 91, 92, 93, 94, 96, 99), SPIKE2_BOARD(7))
+SPIKE2_INIT(lz, "led_zeppelin_le", 568, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 91, 92, 93, 94, 96, 99), SPIKE2_BOARD(2) | SPIKE2_BOARD(7))
 ROM_START(lz_122h)
   ROM_REGION(0x04a72000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(9812969d) SHA1(b6285837fd10c6a55f1bd0d311a6f8a5b2d5911b))
@@ -5212,11 +5233,11 @@ CORE_GAMEDEF(lz, 122h, "Led Zeppelin (Limited Edition 1.22.0)", 2020, "Stern", s
 / Electric Magic (no motor 24, magnet 25 or backstop 26; no switches 66-68, 70, 71; its lamps 75-84
 / gone, 137-139 unnumbered) or the backpanel's song lamps (141-150). Switch 61 is the Hermit Target
 / (the LE's Side Ramp Exit Opto) and lamp 26 UK 1971 (the LE's Electric Magic insert). Six balls.
-/ 20 coils, 91 switches, 480 LED channels, lamps to 174. The set is named as upstream's are: a
-/ Limited Edition with h (lz_122h), the Pro without. 4.2 GB in 501 files, 44 of them ROMs: lz_122/
-/ or a zip, with boot/zImage
+/ 20 coils, 91 switches, 480 LED channels, lamps to 174 and the LE's cabinet and speaker lights. The
+/ set is named as upstream's are: a Limited Edition with h (lz_122h), the Pro without. 4.2 GB in 501
+/ files, 44 of them ROMs: lz_122/ or a zip, with boot/zImage
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(lz_122, "led_zeppelin_pro", 568, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 91, 92, 93, 94, 96, 99), SPIKE2_BOARD(7))
+SPIKE2_INIT(lz_122, "led_zeppelin_pro", 568, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 91, 92, 93, 94, 96, 99), SPIKE2_BOARD(2) | SPIKE2_BOARD(7))
 ROM_START(lz_122)
   ROM_REGION(0x04a63000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(9812969d) SHA1(b6285837fd10c6a55f1bd0d311a6f8a5b2d5911b))

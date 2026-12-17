@@ -103,8 +103,9 @@ unsigned spike2_pinmame_led_count(void);
 int spike2_pinmame_led(unsigned index, int *number, int *kind, const char **name); /* 0 past the last */
 unsigned spike2_pinmame_led_level(unsigned index);
 /* 1 when the LED's board is there: the CPU board's own, or a node board this model answers for;
-   an optional board's LEDs (cabinet lights, speaker lights, topper) stay dark */
+   an optional board's LEDs (a topper's, say) stay dark unless the model has it */
 int spike2_pinmame_led_fitted(unsigned index);
+int spike2_pinmame_led_board(unsigned index); /* its node board, -1 past the last */
 
 /* A motor or stepper the boards run on their own: its position now and whether it moves */
 int spike2_pinmame_motor(unsigned index, int *position, int *moving); /* 0 when there is none */

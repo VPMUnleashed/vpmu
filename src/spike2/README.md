@@ -271,15 +271,26 @@ emulated at the system-call level.
     (`SPIKE2_BOARD(n)` in `spike2.c`; the harness: `--board n`, or `--optional-boards` for all).
     Dungeons & Dragons LE fits node 10, the stepper board that turns and nods its dragon, and node
     12, its topper (a treasure chest: lights and a lid motor, below).
-  - **Backbox speaker lights.** Node 7 on fifteen titles (both models where there are two): a
+  - **Backbox speaker lights.** Node 7 on sixteen titles (both models where there are two): a
     ws2812node with 69 channels, 23 RGB lights, each channel 3n green, 3n+1 red, 3n+2 blue, all
     marked optional. They are fitted, so the game drives them (a sweep at boot, then its own
     levels) and they are lamps, by the game's own numbers: Deadpool, Dungeons & Dragons, King
     Kong, Metallica Remastered, John Wick, Elvira's House of Horrors, Jaws, Uncanny X-Men and Star
     Wars 220-288; Jurassic Park 227-295; Venom 420-488; Led Zeppelin 500-568; James Bond 007
     520-588; Rush 600-668; Godzilla 620-688 (so the core takes 128 lamp columns, 1024 lamps, not
-    78). Foo Fighters has the same board, but its numbers are its flashers' and shooter lane's,
-    so it stays unfitted.
+    78). Foo Fighters numbers its own 220-288 too, which are also its flashers (220-233), its
+    shooter lane's lights (235-237) and the LE's cabinet lights (240-527): here they are 600 higher,
+    820-888 (`SPIKE2_INIT_SPEAKERS`; its topper's go up to 725). The device list gives both
+    numbers.
+  - **Cabinet lights** (Expression Lighting, the strips along the cabinet's sides). Node 2 on six titles: a
+    ws2812node with 288 channels, 96 RGB lights, all marked optional; the channels are in the speaker
+    lights' order (green, red, blue) and the numbers in red, green, blue order. They are fitted and
+    are lamps by the game's own numbers: Rush and Led Zeppelin 200-487, Foo Fighters LE 240-527,
+    Metallica Remastered and John Wick 300-587 - L 1-48, then R 49-96 - and King Kong 600-887, 1-96
+    without sides. The Pros of Rush, Led Zeppelin, John Wick and King Kong have them too, Foo
+    Fighters' Pro does not. The games' EXPRESSION LIGHTS MODE and its adjustments set what they show;
+    King Kong turns its own off as a ball starts, and in play lights them for shots and modes. The
+    other titles' board tables name a node 2 as well, but no LED is on it.
   - **Spike 2's stepper board**, tmc5041node (D&D's dragon, Bond's score reels): six motors (three
     TMC5041 chips of two), as the spike2docs notes (below) read its firmware. 0x32 sets a motor up
     (19 bytes): [motor][keep position][home distance, u16][limit A][limit B][run, hold current]
@@ -608,10 +619,11 @@ libpinmame build expects.)
   (Foo Fighters uses 31 of them: its cabinet at 100-114, the CPU board's 17, the topper's 241-242).
   The lamps are the LED channels of the boards that answer - the CPU board's, the title's own and
   the optional ones this model fits - by their Light Reference numbers, up to the title's highest.
-  An optional board's LEDs never light (the bridge answers for an absent board and drops its
-  frames), and may share the lamps' numbers: Foo Fighters' speaker lights (node 7) are 220-288,
-  over its flashers (220-233) and the shooter lane's lights (235-237), and their zeros overwrote
-  those lamps every frame until 2026-11-14 (`spike2_pinmame_led_fitted()`). The driver takes up to
+  The LEDs of an optional board that is not fitted never light (the bridge answers for an absent
+  board and drops its frames), and may share the lamps' numbers: Foo Fighters' speaker lights (node
+  7), 220-288 in the game, are over its flashers (220-233) and the shooter lane's lights (235-237),
+  and their zeros overwrote those lamps every frame until 2026-11-14 (`spike2_pinmame_led_fitted()`);
+  fitted since 2026-12-16, they have numbers of their own (above). The driver takes up to
   1024 channels (Foo Fighters has 721, 512 were kept before: its upper playfield's lamps 180-196
   and 204 and flasher 232 never came out).
 - **Jurassic Park's Pro** is `jpark_116` (1.16.0, 2026-11-27; Stern's `jurassic_park_pro` card: its own program,
@@ -1288,8 +1300,8 @@ libpinmame build expects.)
   Pro's code is `lz_122`, below). Its own cabinet numbers: coins 91 (left), 92 (right), 93 (center), 94 (fourth, a
   dollar: four meter pulses), START 88, tournament 89, the Lockdown Button 85, tilt 96, slam 99; the
   CPU board's 101-124, interlock 124; an upper right flipper (14, EOS 24, coil 9). Six balls, boards
-  1, 8 and 9, and the backbox speaker lights (7, 500-568, optional but fitted); the QR scanner (4),
-  expressive lighting (2, 200-487) and the topper (12: lights 180-195 and its two motors, Left and
+  1, 8 and 9, and the cabinet lights (2, 200-487) and backbox speaker lights (7, 500-568), optional
+  but fitted; the QR scanner (4) and the topper (12: lights 180-195 and its two motors, Left and
   Right Servo, coils 29 and 30) are optional and stay dark (`spike2boot --list`). No motor channels or steppers, so no mechs. What the
   game wants of a table (harness and lptest, 2026-11-26): Electric Magic (Premium/LE) is plain drivers
   and switches - its motor (24) runs one way until Electric Magic Motor Up (70) or Down (71) closes,
