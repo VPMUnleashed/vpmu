@@ -27,6 +27,7 @@
 #include "spike2_hle.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -305,17 +306,71 @@ bool open_host(host_api &a, const std::string &dir, std::string &error)
 	return true;
 }
 
+const EGLint PBUFFER_CONFIG[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8,
+	EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE };
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+
+// Linux: the system's EGL with its default display can land on Mesa's software renderer
+// (llvmpipe) though the machine has a GPU - glvnd picking Mesa's vendor, a Wayland session, a
+// display EGL cannot open from here - and the LCD then draws on the CPU, beside the emulator, which
+// falls behind on scenes heavy with drawing (Godzilla's city map) and the sound runs dry. The LCD
+// draws off-screen only (pbuffers), so a GPU device needs no window system: EGL_EXT_device_
+// enumeration's devices, the first with a DRM node (a GPU: Mesa's, NVIDIA's) and not Mesa's
+// software one, opened with EGL_EXT_platform_device. SPIKE2_EGL_DEVICE=N picks device N (as the log
+// lists them), =default keeps the default display. Without such a device: the default display
+EGLDisplay gpu_display(spike2_hle &hle)
+{
+	host_api &a = S->api;
+	constexpr EGLint EGL_EXTENSIONS = 0x3055, EGL_PLATFORM_DEVICE_EXT = 0x313F, EGL_DRM_DEVICE_FILE_EXT = 0x3233;
+	const char *pick = std::getenv("SPIKE2_EGL_DEVICE");
+	if (pick && std::strcmp(pick, "default") == 0) return nullptr;
+	auto query_string = reinterpret_cast<const char *(GLAPI *)(EGLDisplay, EGLint)>(dlsym(a.egl_lib, "eglQueryString"));
+	const char *client = query_string ? query_string(nullptr, EGL_EXTENSIONS) : nullptr;
+	if (!client || !std::strstr(client, "EGL_EXT_device_enumeration") || !std::strstr(client, "EGL_EXT_platform_device")) return nullptr;
+	auto query_devices = reinterpret_cast<EGLBoolean (GLAPI *)(EGLint, void **, EGLint *)>(a.eglGetProcAddress("eglQueryDevicesEXT"));
+	auto device_string = reinterpret_cast<const char *(GLAPI *)(void *, EGLint)>(a.eglGetProcAddress("eglQueryDeviceStringEXT"));
+	auto platform_display = reinterpret_cast<EGLDisplay (GLAPI *)(uint32_t, void *, const EGLint *)>(a.eglGetProcAddress("eglGetPlatformDisplayEXT"));
+	if (!query_devices || !device_string || !platform_display) return nullptr;
+	void *devices[16] = {};
+	EGLint count = 0;
+	if (!query_devices(16, devices, &count) || count <= 0) return nullptr;
+	int chosen = -1;
+	for (EGLint i = 0; i < count; i++) {
+		const char *ext = device_string(devices[i], EGL_EXTENSIONS);
+		const bool software = ext && std::strstr(ext, "EGL_MESA_device_software");
+		const bool drm = ext && std::strstr(ext, "EGL_EXT_device_drm");
+		const char *file = drm ? device_string(devices[i], EGL_DRM_DEVICE_FILE_EXT) : nullptr;
+		hle.log("gl: EGL device " + std::to_string(i) + ": " + (file ? file : software ? "software" : "?"));
+		if (pick ? std::atoi(pick) == i : (chosen < 0 && drm && !software)) chosen = int(i);
+	}
+	if (chosen < 0) return nullptr;
+	EGLDisplay d = platform_display(EGL_PLATFORM_DEVICE_EXT, devices[chosen], nullptr);
+	EGLint major = 0, minor = 0, n = 0;
+	EGLConfig config = nullptr;
+	if (!d || !a.eglInitialize(d, &major, &minor) || !a.eglChooseConfig(d, PBUFFER_CONFIG, &config, 1, &n) || n < 1) {
+		hle.log("gl: EGL device " + std::to_string(chosen) + " does not open (" + std::to_string(a.eglGetError()) + "): the default display");
+		return nullptr;
+	}
+	hle.log("gl: the LCD is drawn on EGL device " + std::to_string(chosen));
+	return d;
+}
+
+#endif
+
 bool start_host(call *c, spike2_hle &hle, std::string &error)
 {
 	host_api &a = S->api;
-	S->display = a.eglGetDisplay(nullptr);
+	S->display = nullptr;
+#if !defined(_WIN32) && !defined(__APPLE__)
+	S->display = gpu_display(hle);
+#endif
+	if (!S->display) S->display = a.eglGetDisplay(nullptr);
 	EGLint major = 0, minor = 0;
 	if (!S->display || !a.eglInitialize(S->display, &major, &minor)) { error = "eglInitialize failed"; return false; }
 	a.eglBindAPI(EGL_OPENGL_ES_API);
-	const EGLint attrs[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8,
-		EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE };
 	EGLint n = 0;
-	if (!a.eglChooseConfig(S->display, attrs, &S->config, 1, &n) || n < 1) { error = "no EGL config for an OpenGL ES 3 pbuffer"; return false; }
+	if (!a.eglChooseConfig(S->display, PBUFFER_CONFIG, &S->config, 1, &n) || n < 1) { error = "no EGL config for an OpenGL ES 3 pbuffer"; return false; }
 	(void)c;
 	hle.log("gl: ANGLE EGL " + std::to_string(major) + "." + std::to_string(minor) + " - the LCD is drawn by the host");
 	return true;
