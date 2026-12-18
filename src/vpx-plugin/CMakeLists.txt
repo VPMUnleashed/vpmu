@@ -42,6 +42,8 @@ if(MSVC)
    target_compile_options(vpmu_plugin PRIVATE /GR /EHsc /Zc:__cplusplus /w44005
       $<$<CONFIG:Release>:/O2 /Oi /fp:fast /fp:except- /GF /GS- /Gy /GL>)
    target_link_options(vpmu_plugin PRIVATE $<$<CONFIG:Release>:/INCREMENTAL:NO /OPT:REF /OPT:ICF /LTCG>)
+elseif(MINGW)
+   set_target_properties(vpmu_plugin PROPERTIES OUTPUT_NAME plugin-vpmu64)
 elseif(APPLE)
    # macOS, named as VPX names its own PinMAME plugin there (plugin-pinmame.dylib, a module with that suffix);
    # libvpmu.dylib is found beside the plugin (@loader_path)

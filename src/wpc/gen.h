@@ -71,6 +71,7 @@
 #define GEN_SPIKE1      U64(0x40000000000000)/* Stern SPIKE 1 */
 #define GEN_SPIKE2      U64(0x80000000000000)/* Stern Spike 2 */
 #define GEN_CGC         U64(0x100000000000000)/* Chicago Gaming (a BeagleBone Black) */
+#define GEN_SPOOKY      U64(0x200000000000000)/* Spooky's Unity games on the Warden board */
 
 #define GEN_ALLWPC      U64(0x00000000000ff) /* All WPC */
 #define GEN_ALLS11      U64(0x000008000ff00) /* All Sys11 */

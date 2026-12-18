@@ -147,7 +147,7 @@ jobs:
           [ -f CMakeLists.txt ] || cp cmake/libpinmame/CMakeLists.txt .
           deps="$PWD/_deps"
           if [ "$RUNNER_OS" = Windows ]; then deps="$(cygpath -m "$deps")"; fi
-          set -- -DBUILD_STATIC=OFF -DPINMAME_VPMU=ON -DPINMAME_SPIKE2=ON -DPINMAME_CGC=ON \
+          set -- -DBUILD_STATIC=OFF -DPINMAME_VPMU=ON -DPINMAME_SPIKE2=ON -DPINMAME_CGC=ON -DPINMAME_SPOOKY=ON \
                  -DSPIKE2_DYNARMIC_DIR="$deps/dynarmic" -DCGC_DYNARMIC_DIR="$deps/dynarmic"
           if [ "$RUNNER_OS" = Windows ]; then
             cmake -S . -B build -G "Visual Studio 18 2026" -A x64 "$@"
@@ -241,14 +241,14 @@ jobs:
         run: |
           pkg="_pkg/$NAME"
           mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/rom-builder" "$pkg/source"
-          if [ "$RUNNER_OS" = Windows ]; then files="plugin.cfg plugin-vpmu64.dll vpmu64.dll"; else files="plugin.cfg plugin-vpmu.so libvpmu.so"; fi
+          if [ "$RUNNER_OS" = Windows ]; then files="plugin.cfg plugin-vpmu64.dll vpmu64.dll vpmu_unity.exe"; else files="plugin.cfg plugin-vpmu.so libvpmu.so"; fi
           for f in $files; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
           if [ "$RUNNER_OS" = Windows ]; then
             cp _deps/angle/libEGL.dll _deps/angle/libGLESv2.dll _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"
             # the viewer beside the app (whose Watch starts it with the plugin's library), not in the plugin folder
             cp build-view/Release/vpmu_view.exe "$pkg/"
           fi
-          cp scripts/spike2/spike2.vbs scripts/cgc/cgc.vbs "$pkg/scripts/"
+          cp scripts/spike2/spike2.vbs scripts/cgc/cgc.vbs scripts/spooky/spooky.vbs "$pkg/scripts/"
           cp rom-builder/* "$pkg/rom-builder/"
           cp -r src/vpx-plugin "$pkg/source/vpx-plugin"
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "$pkg/"
@@ -430,7 +430,7 @@ jobs:
           mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/rom-builder" "$pkg/source"
           for f in plugin.cfg plugin-vpmu.dylib libvpmu.dylib; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
           cp _deps/angle/libEGL.dylib _deps/angle/libGLESv2.dylib _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"
-          cp scripts/spike2/spike2.vbs scripts/cgc/cgc.vbs "$pkg/scripts/"
+          cp scripts/spike2/spike2.vbs scripts/cgc/cgc.vbs scripts/spooky/spooky.vbs "$pkg/scripts/"
           cp rom-builder/* "$pkg/rom-builder/"
           cp -r src/vpx-plugin "$pkg/source/vpx-plugin"
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "$pkg/"

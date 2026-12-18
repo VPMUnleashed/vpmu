@@ -3720,6 +3720,10 @@ DRIVER(whirltc,070)     //CGC:      2023    Whirlwind: Total Chaos (0.70)
 // Pedretti's remake of Williams' Tales of the Arabian Nights: a Raspberry Pi 4 running an AArch64 Linux program (src/cgc)
 DRIVER(totanr,0992)     //CGC:      2026    Tales of the Arabian Nights (Pedretti remake, 0.9.92)
 #endif
+#if HAS_SPOOKY
+// Spooky Pinball's games on the Warden board: a PC program, run as it is (src/spooky)
+DRIVER(evildead,261030) //Spooky:   2025    Evil Dead (2026.10.30)
+#endif
 
 #ifdef PIN2K_SOUND_TEST
 DRIVERNV(pin2ksnd)      //                  Pinball 2000 PinMAME DCS2 sound board test harness, RFM  (see docs/pin2k_sound.md)

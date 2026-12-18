@@ -27,7 +27,7 @@ and macOS `.tar.gz`s (`macos-arm64` for Apple silicon, `macos-x64` for Intel), b
 | | |
 |---|---|
 | `plugins/vpmu` | the VPX plugin folder (below) |
-| `scripts` | the system scripts, `spike2.vbs` and `cgc.vbs` |
+| `scripts` | the system scripts, `spike2.vbs`, `cgc.vbs` and `spooky.vbs` |
 | `rom-builder` | the standalone ROM Builder for Windows (`Build ROM set.cmd`): the same sets as the app's Add a game |
 | `source/vpx-plugin` | the plugin's source (GPLv3+) |
 | `VPMU.exe` (Windows), `vpmu` (Linux), `VPMU.app` (macOS) | the VPMU app (below) |
@@ -152,6 +152,15 @@ Gaming's WPC-95 emulator with the original Williams ROM. How it works: [src/cgc/
 | Medieval Madness (Chicago Gaming remake, 3.0.0) | `mmr_300` |
 | Monster Bash (Chicago Gaming remake, 1.0.3 B6) | `mbr_103` |
 | Pulp Fiction (1.02) | `pulpf_102` |
+
+### Spooky Pinball (Windows only)
+
+Spooky's Evil Dead is a Unity program on a PC. VPMU runs it natively, in a process of its own, with its Warden board
+emulated. How it works, and what the set holds: [src/spooky/README.md](src/spooky/README.md).
+
+| Machine | Set |
+|---|---|
+| Evil Dead (2026.10.30) | `evildead_261030` |
 
 ### Pedretti Gaming
 
@@ -358,7 +367,7 @@ ExecuteGlobal "Sub LoadVPinMAME(VPMver, VBSfile, VBSver)" & vbNewLine & _
     "If Err Then MsgBox ""Can't load VPMU: is the VPMU plugin installed and enabled?"" & vbNewLine & Err.Description" & vbNewLine & _
     "End Sub"
 
-LoadVPMALT "", "WPC.VBS", 3.60      ' Pulp Fiction: LoadVPMALT "", "cgc.vbs", 3.61
+LoadVPMALT "", "WPC.VBS", 3.60      ' Pulp Fiction: LoadVPMALT "", "cgc.vbs", 3.61; Evil Dead: LoadVPMALT "", "spooky.vbs", 3.61
 ```
 
 ## Building

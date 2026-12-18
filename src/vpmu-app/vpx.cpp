@@ -16,7 +16,7 @@
 namespace
 {
 
-const char* const script_names[] = { "spike2.vbs", "cgc.vbs" };
+const char* const script_names[] = { "spike2.vbs", "cgc.vbs", "spooky.vbs" };
 
 // How long a place may take to answer (a drive that was asleep needs a few seconds), and to be read through: where VPX
 // may be, a folder and its subfolders; VPX's tables, up to some thousand folders, maybe on a slow server

@@ -48,6 +48,9 @@ enum
 #if defined(PINMAME) && (HAS_CGC)
 	CPU_CGC,
 #endif
+#if defined(PINMAME) && (HAS_SPOOKY)
+	CPU_SPOOKY,
+#endif
 #if defined(PINMAME) && (HAS_PPS4)
 	CPU_PPS4,
 #endif
