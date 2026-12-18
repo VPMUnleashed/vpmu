@@ -8,7 +8,16 @@
   audio, the settings' descriptions. `plugin.cfg` keeps its own description and names no `windows.arm64` library
   (none is built).
 - `third-party/plugins/*.h`: the plugin API headers, `plugins/plugins` of 6a54969e (VPX 10.9.0 Rev 7267).
+- Ours, not in upstream: `SystemScript.cpp`, `SystemScript.h`, `EmbedScripts.cmake`, `stubs/`. The plugin holds the
+  tree's system scripts (`scripts/spike2/spike2.vbs`, `scripts/cgc/cgc.vbs`) and has VPX run the one a game needs in
+  the table's script (`VPXPluginAPI::RunScript`, in the API since Rev 5516) when the table names its game, so a table
+  made for VPMU needs no file in VPX's scripts folder. The game's system comes from the file that defines its driver
+  (`spike2.c`, `cgcpf.c`), which our libpinmame call `PinmameGetGameSourceFile` gives: a library with all of PinMAME's
+  games gets no script. For a table that loads the system script itself (the older start of a table's script), VPMU's
+  setups put `stubs/`'s small spike2.vbs and cgc.vbs in VPX's scripts folder; they make `VPMU.SystemScripts` and call
+  its `Load`, which runs the plugin's copy by RunScript, lists the table in VPX's settings folder
+  (`vpmu-tables-to-update.txt`) and has VPX show a notice each time (`PushNotification`, setting
+  `UpdateNotice`).
 
-Our changes are the commits after these. The plugin uses nothing VPX 10.9 added to the API (`MediaPlugin.h`,
-`VPXPluginAPI::UpdateTextureFromFrame`), so it runs in VPX 10.8.1 Rev 6810 and later.
+Our changes are the commits after these. VPMU is for VPX 10.9 (10.9.0 Rev 7267) and later.
 Rebuild against the headers of the VPX revision it runs in: the plugin API is a work in progress.

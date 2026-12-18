@@ -5,7 +5,7 @@
 #include "plugins/LoggingPlugin.h"
 #include "plugins/ScriptablePlugin.h"
 #include "plugins/ControllerPlugin.h"
-#include "plugins/VPXPlugin.h" // Only used for optional feature (locating PinMAME files along a VPX table)
+#include "plugins/VPXPlugin.h" // Optional: locating PinMAME files along a VPX table, adding a system script to its script
 
 #include "Rom.h"
 #include "Roms.h"
@@ -15,8 +15,11 @@
 #include "Games.h"
 #include "ControllerSettings.h"
 #include "Controller.h"
+#include "SystemScript.h"
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <filesystem>
 #include <cassert>
 #include <charconv>
@@ -205,6 +208,20 @@ PSC_CLASS_START(VPMU_Controller, Controller)
    PSC_PROP_R(bool, IsPlugin)
 PSC_CLASS_END()
 
+// VPMU.SystemScripts, which the small spike2.vbs and cgc.vbs VPMU's setup leaves in VPX's scripts folder make: for a
+// table that loads the system script itself, the older start of a table's script (LoadVPMALT "", "spike2.vbs", 3.61).
+// Load has VPX run the plugin's own copy in the table's script, as if the file held it (see SystemScripts::Load)
+class SystemScripts final
+{
+public:
+   PSC_IMPLEMENT_REFCOUNT()
+   void Load(const string& system);
+};
+
+PSC_CLASS_START(VPMU_SystemScripts, SystemScripts)
+   PSC_FUNCTION1(void, Load, string)
+PSC_CLASS_END()
+
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Plugin interface
@@ -236,6 +253,7 @@ LPI_IMPLEMENT_CPP // Implement shared log support
 
 MSGPI_FOLDER_VAL_SETTING(pinMAMEPathProp, "PinMAMEPath", "PinMAME Folder", "Folder that contains PinMAME subfolders (roms, nvram, ...)", true, "", 1024);
 MSGPI_BOOL_VAL_SETTING(cheatProp, "Cheat", "Cheat Mode", "Enable the PinMAME cheat option (applied when a game starts)", true, false);
+MSGPI_BOOL_VAL_SETTING(updateNoticeProp, "UpdateNotice", "Table Update Notice", "Show a notice each time a table that loads spike2.vbs or cgc.vbs itself starts (the older start of a table's script: it runs, but should be updated)", true, true);
 
 void PINMAMECALLBACK OnLogMessage(PINMAME_LOG_LEVEL logLevel, const char* format, va_list args, void* const pUserData)
 {
@@ -319,21 +337,144 @@ static std::array<std::filesystem::path, PINMAME_FILE_TYPE_HIGHSCORE + 1> GetVPi
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Overall game messages
 
+static string updateNotice; // the notice for the table being played, shown when its game starts (SystemScripts::Load)
+
 static void OnControllerGameStart(Controller*)
 {
    assert(controller->GetRunning());
 
+   // Here VPX shows it on its playfield: Run comes from the table's script, once the table is loaded
+   if (!updateNotice.empty())
+   {
+      VPXPluginAPI* vpxApi = nullptr;
+      msgApi->BroadcastMsg(endpointId, getVpxApiMsgId, &vpxApi);
+      if (vpxApi != nullptr)
+         vpxApi->PushNotification(updateNotice.c_str(), 10000);
+      updateNotice.clear();
+   }
 }
 
 static void OnControllerGameEnd(Controller*)
 {
 }
 
+// The table's script gets the system script its game needs (spike2.vbs, cgc.vbs) when it names the game, once per
+// controller: VPX runs it in the table's script (RunScript) before the naming returns, so the script's next line has
+// it. So a table needs no file in VPX's scripts folder: it makes VPMU's controller and names its game.
+static Controller* systemScriptController = nullptr; // the controller whose table got its system script
+static bool inRunCmd = false; // a run command names a game to the controller: not the table's script
+static string tableLoadedScript; // the system script the table being played loaded itself (SystemScripts::Load), "" if none
+
+// The table being played (UTF-8), "" outside of play
+static string TablePath(VPXPluginAPI* vpxApi)
+{
+   VPXTableInfo info {};
+   vpxApi->GetTableInfo(&info);
+   return PluginStrings::PathToUTF8(PluginStrings::PathFromNative(info.path));
+}
+
+// VPX's settings folder's list of the tables to update (TablesToUpdateFile), empty if VPX does not tell its folder
+static std::filesystem::path TablesToUpdateList(VPXPluginAPI* vpxApi)
+{
+   VPXInfo info {};
+   vpxApi->GetVpxInfo(&info);
+   const std::filesystem::path folder = PluginStrings::PathFromNative(info.prefPath);
+   return folder.empty() ? std::filesystem::path() : folder / TablesToUpdateFile;
+}
+
+static void OnControllerGameNamed(Controller* named)
+{
+   if (inRunCmd || named == systemScriptController)
+      return;
+   systemScriptController = named;
+   const char* const sourceFile = PinmameGetGameSourceFile(named->GetROMName().c_str());
+   const string system = SystemScriptFor(sourceFile ? sourceFile : "");
+   if (system.empty())
+      return;
+   // A table that loaded it through VPMU.SystemScripts has it already
+   if (!tableLoadedScript.empty())
+      return;
+   const string script = SystemScriptContribution(system);
+   if (script.empty())
+   {
+      LOGE(std::format("{} needs the {} system script, and this plugin was built without it", named->GetROMName(), system));
+      return;
+   }
+   VPXPluginAPI* vpxApi = nullptr;
+   msgApi->BroadcastMsg(endpointId, getVpxApiMsgId, &vpxApi);
+   if (vpxApi == nullptr)
+      return;
+   // Updated, if it was on the list of the tables to update
+   if (const std::filesystem::path list = TablesToUpdateList(vpxApi); !list.empty())
+      NoteTableToUpdate(list, TablePath(vpxApi), "");
+   LOGI(std::format("Offering the table's script the {} system script ({}, built in) for {}: a table that loaded a system script itself keeps its own",
+      system, SystemScriptFile(system), named->GetROMName()));
+   vpxApi->RunScript(script.c_str());
+}
+
 static void OnControllerDestroyed(Controller* destroyed)
 {
    if (runCmdController == destroyed)
       runCmdController = nullptr;
+   if (systemScriptController == destroyed)
+      systemScriptController = nullptr;
    controller = nullptr;
+}
+
+// A table that loads spike2.vbs or cgc.vbs itself reads the small file VPMU's setup leaves in VPX's scripts folder: it
+// makes this object and loads the system script it names. VPX runs the plugin's copy in the table's script (RunScript)
+// before Load returns, turning the CreateObject("...") calls in it into its plugins' objects as it does for a script
+// file it reads, so the table runs as with the whole file. The table goes on VPX's settings folder's list of the tables
+// to update (TablesToUpdateFile), and VPX shows a notice when its game starts, each time (setting UpdateNotice). Before any controller: controller.vbs's LoadVPMALT loads the system script, then makes the controller
+void SystemScripts::Load(const string& name)
+{
+   string system = name;
+   std::transform(system.begin(), system.end(), system.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+   const string file = SystemScriptFile(system);
+   const string script = SystemScriptText(system);
+   if (script.empty())
+   {
+      const string error = std::format("VPMU.SystemScripts: this VPMU plugin has no {}.vbs", name);
+      LOGE(error);
+      PSC_FAIL("%s", error.c_str());
+      return;
+   }
+   if (!tableLoadedScript.empty())
+   {
+      // VBScript would stop on the second one ("Name redefined")
+      LOGE(std::format("VPMU.SystemScripts: the table loads {} after {}: only the first is run", file, tableLoadedScript));
+      return;
+   }
+   VPXPluginAPI* vpxApi = nullptr;
+   msgApi->BroadcastMsg(endpointId, getVpxApiMsgId, &vpxApi);
+   if (vpxApi == nullptr)
+   {
+      const string error = "VPMU.SystemScripts: VPX gives no plugin API (VPMU needs VPX 10.9 or newer)"s;
+      LOGE(error);
+      PSC_FAIL("%s", error.c_str());
+      return;
+   }
+   tableLoadedScript = file;
+   const string table = TablePath(vpxApi);
+   LOGI(std::format("{} loads {} itself, the older start of a table's script: running the plugin's {} in its script. The table "
+      "runs as before; its script should be updated: after loading controller.vbs, Set Controller = CreateObject(\"VPMU.Controller\") "
+      ": Controller.GameName = cGameName", table.empty() ? "The table"s : table, file, file));
+   if (const std::filesystem::path list = TablesToUpdateList(vpxApi); list.empty() || table.empty())
+      LOGE("VPMU.SystemScripts: VPX does not tell its settings folder or the table's path: the table is not put on VPMU's list of the tables to update"s);
+   else if (!NoteTableToUpdate(list, table, file))
+      LOGE("VPMU.SystemScripts: could not write " + PluginStrings::PathToUTF8(list));
+   if (updateNoticeProp_Val)
+      updateNotice = "VPMU: This table's script is out of date for this version of VPMU. Game will continue to run, but support will "
+         "eventually stop. Please have the table's author make necessary updates to the script."s;
+   vpxApi->RunScript(script.c_str());
+}
+
+// The table's play ends: the next table (or this one, edited) starts over
+static unsigned int onGameEndMsgId = 0;
+static void MSGPIAPI OnVpxGameEnd(unsigned int, void*, void*)
+{
+   tableLoadedScript.clear();
+   updateNotice.clear();
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -363,7 +504,9 @@ static void MSGPIAPI OnControllerRunCmd(unsigned int msgId, void* context, void*
    {
       if (controller == nullptr)
          runCmdController = static_cast<Controller*>(VPMU_Controller_SCD->CreateObject());
+      inRunCmd = true;
       controller->SetGameName(msg->gameId);
+      inRunCmd = false;
       if (controller->GetROMName().empty())
          msg->status = CTLPI_RUN_STATUS_UNKNOWN_GAME;
       else
@@ -395,6 +538,10 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
 {
    controller = nullptr;
    runCmdController = nullptr;
+   systemScriptController = nullptr;
+   inRunCmd = false;
+   tableLoadedScript.clear();
+   updateNotice.clear();
    endpointId = sessionId;
    msgApi = api;
 
@@ -406,6 +553,7 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
 
    msgApi->RegisterSetting(endpointId, &pinMAMEPathProp);
    msgApi->RegisterSetting(endpointId, &cheatProp);
+   msgApi->RegisterSetting(endpointId, &updateNoticeProp);
 
    // Contribute our API to the script engine
    getScriptApiMsgId = msgApi->GetMsgID(SCRIPTPI_NAMESPACE, SCRIPTPI_MSG_GET_API);
@@ -420,6 +568,7 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
    RegisterVPMU_GameSettings(regLambda);
    RegisterVPMU_Controller(regLambda);
    RegisterVPMU_ControllerSettings(regLambda);
+   RegisterVPMU_SystemScripts(regLambda);
    RegisterVPMU_ByteArray(arrayLambda);
    RegisterVPMU_IntArray(arrayLambda);
    RegisterVPMU_StructArray(arrayLambda);
@@ -547,13 +696,20 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
       pController->SetOnDestroyHandler(OnControllerDestroyed);
       pController->SetOnGameStartHandler(OnControllerGameStart);
       pController->SetOnGameEndHandler(OnControllerGameEnd);
+      pController->SetOnGameNamedHandler(OnControllerGameNamed);
       pController->SetCheat(cheatProp_Val);
       controller = pController;
 
       return static_cast<void*>(pController);
    };
+   VPMU_SystemScripts_SCD->CreateObject = []() { return static_cast<void*>(new SystemScripts()); };
    scriptApi->SubmitTypeLibrary(endpointId);
    scriptApi->SetCOMObjectOverride("VPMU.Controller", VPMU_Controller_SCD);
+   scriptApi->SetCOMObjectOverride("VPMU.SystemScripts", VPMU_SystemScripts_SCD);
+
+   // A table's play ends (VPX)
+   onGameEndMsgId = msgApi->GetMsgID(VPXPI_NAMESPACE, VPXPI_EVT_ON_GAME_END);
+   msgApi->SubscribeMsg(endpointId, onGameEndMsgId, OnVpxGameEnd, nullptr);
 
    // Support controller run/stop commands (e.g. ResURI builder UI starting a game to expose its states)
    runCmdMsgId = msgApi->GetMsgID(CTLPI_NAMESPACE, CTLPI_RUN_CMD);
@@ -579,6 +735,7 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginUnload()
    }
 
    scriptApi->SetCOMObjectOverride("VPMU.Controller", nullptr);
+   scriptApi->SetCOMObjectOverride("VPMU.SystemScripts", nullptr);
    auto regLambda = [](ScriptClassDef* scd) { scriptApi->UnregisterScriptClass(scd); };
    auto arrayLambda = [](ScriptArrayDef* sad) { scriptApi->UnregisterScriptArrayType(sad); };
    UnregisterVPMU_Rom(regLambda);
@@ -589,12 +746,15 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginUnload()
    UnregisterVPMU_GameSettings(regLambda);
    UnregisterVPMU_Controller(regLambda);
    UnregisterVPMU_ControllerSettings(regLambda);
+   UnregisterVPMU_SystemScripts(regLambda);
    UnregisterVPMU_ByteArray(arrayLambda);
    UnregisterVPMU_IntArray(arrayLambda);
    UnregisterVPMU_StructArray(arrayLambda);
 
    msgApi->UnsubscribeMsg(runCmdMsgId, OnControllerRunCmd, nullptr);
    msgApi->UnsubscribeMsg(runStopMsgId, OnControllerRunStop, nullptr);
+   msgApi->UnsubscribeMsg(onGameEndMsgId, OnVpxGameEnd, nullptr);
+   msgApi->ReleaseMsgID(onGameEndMsgId);
    msgApi->ReleaseMsgID(runCmdMsgId);
    msgApi->ReleaseMsgID(runStopMsgId);
    msgApi->ReleaseMsgID(getVpxApiMsgId);

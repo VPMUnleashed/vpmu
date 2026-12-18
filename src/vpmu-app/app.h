@@ -69,9 +69,10 @@ public:
    void open_url(const std::string& url);
    void set_open_url(std::function<void(const std::string&)> f) { m_open_url = std::move(f); }
 
-   // Add a game: the system's dialogs that choose the software (folder: a folder, else files); `done` gets the
-   // paths, none when the dialog was cancelled, and may run on another thread
-   using Picker = std::function<void(bool folder, std::function<void(std::vector<std::string>)> done)>;
+   // The system's dialogs that choose a folder, the game's software (files, for Add a game) or VPX's settings files;
+   // `done` gets the paths, none when the dialog was cancelled, and may run on another thread
+   enum class Pick { Folder, Software, Settings };
+   using Picker = std::function<void(Pick what, std::function<void(std::vector<std::string>)> done)>;
    void set_picker(Picker p) { m_picker = std::move(p); }
    // Files or a folder dropped on the window: the software for Add a game
    void drop_begin() { m_drops.clear(); }
@@ -92,6 +93,8 @@ private:
    void use_vpx(const fs::path& dir);
    void list_vpx(const std::vector<VpxInstall>& found);
    int listed_vpx(const fs::path& dir) const;
+   void draw_ini_popup();
+   void use_inis(const std::vector<fs::path>& files);
    void draw_update_popup();
    void start_update_check(bool then_ask);
    void ask_update();
@@ -157,6 +160,12 @@ private:
    int m_vpx_selected = 0;
    std::string m_vpx_error;
    std::shared_ptr<Picked> m_vpx_picked;
+
+   // VPX's settings files: the "Change..." window's list (path, how it was found), and its file dialog
+   bool m_ask_ini = false;
+   std::vector<std::pair<fs::path, std::string>> m_ini_list;
+   std::string m_ini_error;
+   std::shared_ptr<Picked> m_ini_picked;
 
    Job m_refresh, m_search, m_builder, m_repair, m_update, m_download;
    UpdateResult m_update_result;

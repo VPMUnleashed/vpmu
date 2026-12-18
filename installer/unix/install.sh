@@ -1,6 +1,7 @@
 #!/bin/sh
 # VPMU's installer for Linux and macOS. It puts the VPX plugin and the system scripts where Visual Pinball X loads
-# them, turns the plugin on in VPinballX.ini, and keeps whatever VPMU was there before, so that --uninstall puts it
+# them, turns the plugin on in VPinballX.ini (or in each settings file VPX is started with, --vpx-ini), and keeps
+# whatever VPMU was there before, so that --uninstall puts it
 # back. It also installs the VPMU app (Linux: vpmu and an entry in your applications menu; macOS: VPMU.app in
 # ~/Applications) and keeps the plugin and scripts, with a list of their hashes, for the app's checks and repairs.
 # No administrator rights. installer/README.md has the rules it follows.
@@ -12,6 +13,9 @@
 #                               ~/Library/Application Support/VPinballX on macOS, that has a VPinballX.ini)
 #          --vpx-app <folder>   VPX's program folder (Linux: the one holding VPinballX_BGFX; macOS: VPinballX_BGFX.app);
 #                               looked for when not given, only to find an older VPMU copy that VPX would load first
+#          --vpx-ini <file>     a settings file VPX is started with (its -ini option's file, as a front-end or a
+#                               launcher gives it), in place of VPinballX.ini; one --vpx-ini each. Files that are
+#                               not there are left out. They become the VPMU app's choice too (unless --ini-from-app)
 #          --yes                do not ask before installing
 set -eu
 
@@ -26,7 +30,11 @@ PKG=$(cd "$(dirname "$0")" && pwd)
 ACTION=install
 VPX_USER=''
 VPX_APP=''
+GIVEN_INIS='' # --vpx-ini's, a line each
+FROM_APP=0
 YES=0
+NL='
+'
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--uninstall) ACTION=uninstall ;;
@@ -34,6 +42,9 @@ while [ $# -gt 0 ]; do
 	--vpx-user=*) VPX_USER=${1#*=} ;;
 	--vpx-app) [ $# -ge 2 ] || die "--vpx-app needs a folder"; VPX_APP=$2; shift ;;
 	--vpx-app=*) VPX_APP=${1#*=} ;;
+	--vpx-ini) [ $# -ge 2 ] || die "--vpx-ini needs a file"; GIVEN_INIS=$GIVEN_INIS$2$NL; shift ;;
+	--vpx-ini=*) GIVEN_INIS=$GIVEN_INIS${1#*=}$NL ;;
+	--ini-from-app) FROM_APP=1 ;; # the app's repair or update: its settings files are not made its choice again
 	-y | --yes) YES=1 ;;
 	-h | --help) usage; exit 0 ;;
 	*) die "unknown option: $1 (see --help)" ;;
@@ -245,7 +256,7 @@ elif [ -z "$VPX_USER" ]; then
 	fi
 fi
 
-# VPX's user folder: the newest 10.x (10.8 and up have plugins), preferring one that has a VPinballX.ini
+# VPX's user folder: the newest 10.x (VPMU needs 10.9 or newer), preferring one that has a VPinballX.ini
 newest_user_dir() {
 	[ -d "$BASE" ] || return 0
 	for _d in "$BASE"/*/; do
@@ -255,7 +266,7 @@ newest_user_dir() {
 		_ma=${_n%%.*}
 		_mi=${_n#*.}
 		case "$_ma$_mi" in *[!0-9]*) continue ;; esac
-		[ "$_ma" -gt 10 ] || { [ "$_ma" -eq 10 ] && [ "$_mi" -ge 8 ]; } || continue
+		[ "$_ma" -gt 10 ] || { [ "$_ma" -eq 10 ] && [ "$_mi" -ge 9 ]; } || continue
 		_has=0
 		[ -f "$_d/VPinballX.ini" ] && _has=1
 		printf '%s %05d %05d %s\n' "$_has" "$_ma" "$_mi" "$_d"
@@ -333,14 +344,42 @@ lib_fits "$SRC/$_lib" || die "this package is not for this machine: its library 
 
 USER_DIR=${VPX_USER:-$(newest_user_dir)}
 USER_DIR=${USER_DIR%/}
-INI=''
-if [ -n "$USER_DIR" ] && [ -f "$USER_DIR/VPinballX.ini" ]; then
-	INI=$USER_DIR/VPinballX.ini
-elif [ -n "$APP_ROOT" ] && [ -f "$APP_ROOT/VPinballX.ini" ]; then
-	INI=$APP_ROOT/VPinballX.ini # VPX's older layout: its ini beside it
+# The settings files VPMU is turned on in (a line each; INI: the first): the ones --vpx-ini names that are there,
+# else VPX's own VPinballX.ini
+INIS=''
+MISSING=''
+add_ini() {
+	case "$1" in /*) _f=$1 ;; *) _f=$(pwd)/$1 ;; esac
+	if [ ! -f "$_f" ]; then
+		MISSING=$MISSING$_f$NL
+		return 0
+	fi
+	case "$NL$INIS" in *"$NL$_f$NL"*) return 0 ;; esac
+	INIS=$INIS$_f$NL
+}
+_ifs=$IFS
+IFS=$NL
+set -f
+for _i in $GIVEN_INIS; do
+	IFS=$_ifs
+	set +f
+	add_ini "$_i"
+done
+IFS=$_ifs
+set +f
+if [ -z "$GIVEN_INIS" ]; then
+	if [ -n "$USER_DIR" ] && [ -f "$USER_DIR/VPinballX.ini" ]; then
+		INIS=$USER_DIR/VPinballX.ini$NL
+	elif [ -n "$APP_ROOT" ] && [ -f "$APP_ROOT/VPinballX.ini" ]; then
+		INIS=$APP_ROOT/VPinballX.ini$NL # VPX's older layout: its ini beside it
+	fi
+fi
+INI=${INIS%%"$NL"*}
+if [ -n "$MISSING" ] && [ -z "$INI" ]; then
+	die "the settings file Visual Pinball X is started with is not there: ${MISSING%"$NL"}. VPX makes it when it quits: start it with that file once and quit it, then run this again."
 fi
 if [ -z "$USER_DIR" ] || [ -z "$INI" ]; then
-	die "start Visual Pinball X once and quit it, then run this again. VPX makes its settings folder ($BASE/<version>) on its first start, and brings over an older version's settings into it: this setup leaves that to VPX."
+	die "start Visual Pinball X once and quit it, then run this again. VPX makes its settings folder ($BASE/<version>) on its first start, and brings over an older version's settings into it: this setup leaves that to VPX. If a front-end or a launcher starts VPX with -ini <file>, run this with --vpx-ini <file>."
 fi
 ! running_vpx || die "Visual Pinball X is running: quit it, then run this again"
 
@@ -389,7 +428,17 @@ FROM_KEPT=0
 if same_dir "$PKG" "$KEPT"; then FROM_KEPT=1; fi
 
 say "VPMU $VERSION for Visual Pinball X ($OS, $LIBKEY)"
-say "  Settings:  $INI"
+_first=1
+_ifs=$IFS
+IFS=$NL
+set -f
+for _i in $INIS; do
+	if [ "$_first" = 1 ]; then say "  Settings:  $_i"; else say "             $_i"; fi
+	_first=0
+done
+for _i in $MISSING; do say "             (not there, so left out: $_i)"; done
+IFS=$_ifs
+set +f
 say "  Plugin:    $PLUGIN_TARGET"
 if [ -n "$OLD_VERSION" ]; then
 	if [ -f "$STATE" ]; then say "             (VPMU $OLD_VERSION is there now: it is updated)"
@@ -398,7 +447,8 @@ fi
 say "  Scripts:   $SPIKE2_PATH"
 say "             $CGC_PATH"
 if [ -n "$APP_SRC" ]; then say "  App:       $APP_TARGET${DESKTOP:+ (and $DESKTOP)}"; fi
-say "  VPMU is turned on in VPinballX.ini (a copy of it is kept first)."
+if [ "$INI$NL" = "$INIS" ]; then say "  VPMU is turned on in ${INI##*/} (a copy of it is kept first)."
+else say "  VPMU is turned on in each settings file (a copy of each is kept first)."; fi
 if [ "$YES" != 1 ] && [ -t 0 ]; then
 	printf 'Install? [Y/n] '
 	read -r _answer || _answer=n
@@ -508,27 +558,71 @@ cp "$0" "$STATE_DIR/install.sh" 2>/dev/null || true
 {
 	printf 'version=%s\nplugin=%s\nfiles=%s\n' "$VERSION" "$PLUGIN_TARGET" "${FILES# }"
 	printf 'spike2.vbs=%s\ncgc.vbs=%s\nini=%s\n' "$SPIKE2_PATH" "$CGC_PATH" "$INI"
+	_n=0
+	_ifs=$IFS
+	IFS=$NL
+	set -f
+	for _i in $INIS; do
+		_n=$((_n + 1))
+		printf 'ini-%s=%s\n' "$_n" "$_i"
+	done
+	IFS=$_ifs
+	set +f
 	printf 'vpx=%s\napp=%s\ndesktop=%s\n' "${APP_DIR:-$(state_get "$STATE" vpx)}" "$APP_DONE" "$DESKTOP_DONE"
 } >"$STATE.vpmu-new"
 mv -f "$STATE.vpmu-new" "$STATE"
 
-# VPinballX.ini: [Plugin.VPMU] Enable = 1, and PinMAMEPath as VPX's PinMAME has it; a copy first
-cp -p "$INI" "$INI.vpmu-setup.orig"
-CHANGED=0
-_rc=0
-ini_set "$INI" Plugin.VPMU Enable 1 0 || _rc=$?
-[ "$_rc" -eq 0 ] && CHANGED=1
-[ "$_rc" -eq 0 ] || [ "$_rc" -eq 3 ] || die "VPMU is installed, but VPinballX.ini could not be changed: set [Plugin.VPMU] Enable = 1 in $INI"
-PM=$(ini_get "$INI" Plugin.PinMAME PinMAMEPath)
-if [ -n "$PM" ]; then
+# Each settings file: [Plugin.VPMU] Enable = 1, and PinMAMEPath as VPX's PinMAME has it; a copy first
+turn_on() {
+	cp -p "$1" "$1.vpmu-setup.orig"
+	CHANGED=0
 	_rc=0
-	ini_set "$INI" Plugin.VPMU PinMAMEPath "$PM" 1 || _rc=$?
+	ini_set "$1" Plugin.VPMU Enable 1 0 || _rc=$?
 	[ "$_rc" -eq 0 ] && CHANGED=1
-fi
-if [ "$CHANGED" = 1 ]; then
-	mv "$INI.vpmu-setup.orig" "$INI.before-vpmu-$(stamp)"
-else
-	rm -f "$INI.vpmu-setup.orig"
+	[ "$_rc" -eq 0 ] || [ "$_rc" -eq 3 ] || die "VPMU is installed, but $1 could not be changed: set [Plugin.VPMU] Enable = 1 in it"
+	PM=$(ini_get "$1" Plugin.PinMAME PinMAMEPath)
+	if [ -n "$PM" ]; then
+		_rc=0
+		ini_set "$1" Plugin.VPMU PinMAMEPath "$PM" 1 || _rc=$?
+		[ "$_rc" -eq 0 ] && CHANGED=1
+	fi
+	if [ "$CHANGED" = 1 ]; then
+		mv "$1.vpmu-setup.orig" "$1.before-vpmu-$(stamp)"
+	else
+		rm -f "$1.vpmu-setup.orig"
+	fi
+}
+_ifs=$IFS
+IFS=$NL
+set -f
+for _i in $INIS; do
+	IFS=$_ifs
+	set +f
+	turn_on "$_i"
+done
+IFS=$_ifs
+set +f
+
+# Files named with --vpx-ini become the app's choice (vpx-ini-1, ...; its other settings kept), so that its checks
+# and fixes go to them: src/vpmu-app/vpx.cpp settings_file
+if [ -n "$GIVEN_INIS" ] && [ "$FROM_APP" = 0 ]; then
+	if [ -n "${VPMU_SETTINGS:-}" ]; then _kf=$VPMU_SETTINGS
+	elif [ "$OS" = macos ]; then _kf=$HOME/Library/Application\ Support/VPMU/settings.ini
+	else _kf=${XDG_CONFIG_HOME:-$HOME/.config}/VPMU/settings.ini; fi
+	mkdir -p "$(dirname "$_kf")"
+	{
+		[ -f "$_kf" ] && grep -iv '^vpx-ini-' "$_kf" | grep -v '^[[:space:]]*$' || true
+		_n=0
+		_ifs=$IFS
+		IFS=$NL
+		set -f
+		for _i in $INIS; do
+			_n=$((_n + 1))
+			printf 'vpx-ini-%s=%s\n' "$_n" "$_i"
+		done
+		IFS=$_ifs
+		set +f
+	} >"$_kf.vpmu-new" && mv -f "$_kf.vpmu-new" "$_kf"
 fi
 
 say ""

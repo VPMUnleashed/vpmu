@@ -5,9 +5,9 @@
 // Built with -DVPMU_APP_TESTS=ON (a test build: it reads a release from a folder). It changes nothing outside
 // VPMU_TEST_DIR, which it needs:
 //    VPMU_TEST_DIR       an empty scratch folder
-//    VPMU_TEST_VPX_NEW   Windows: a 64-bit VPinballX*64.exe, 10.8.1 or newer
-//    VPMU_TEST_VPX_OLD   Windows: one of an older version than VPMU_TEST_VPX_NEW, 10.8.1 or newer
-//    VPMU_TEST_NOT_VPX   Windows: any 64-bit program older than 10.8 by its version (stands in for an old VPX)
+//    VPMU_TEST_VPX_NEW   Windows: a 64-bit VPinballX*64.exe, 10.9 or newer
+//    VPMU_TEST_VPX_OLD   Windows: one older than VPMU_TEST_VPX_NEW (its version, or its revision), 10.9 or newer
+//    VPMU_TEST_NOT_VPX   Windows: any 64-bit program older than 10.9 by its version (a VPX 10.8.1, or one standing in for it)
 //    VPMU_TEST_NETWORK   1: also asks GitHub for the latest release and downloads its file for this system (nothing
 //                        is installed)
 #include "checks.h"
@@ -19,11 +19,17 @@
 #include "update.h"
 #include "vpx.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
 #include <tuple>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <shlobj.h>
+#endif
 
 namespace
 {
@@ -93,7 +99,7 @@ std::string pe_header(unsigned machine)
 }
 
 // A VPX of each kind in root: new1, new2 (the newest version), old (an older one), x32 (32-bit only), tooold (older
-// than 10.8.1), empty (none); Windows also: renamed (a 64-bit one named VPinballX.exe), arm64, standalone (VPX's
+// than 10.9), empty (none); Windows also: renamed (a 64-bit one named VPinballX.exe), arm64, standalone (VPX's
 // standalone player: a 64-bit program without a version, and its docs\Changelog.txt), noversion (the same without the
 // Changelog); settings (VPX's settings folder: a VPinballX.ini, no program)
 void make_vpx_folders(const fs::path& root)
@@ -148,8 +154,9 @@ void test_finding(const fs::path& root)
    std::vector<VpxInstall> l = find_vpx_installs(c).found;
 #ifdef _WIN32
    CHECK(order(l) == "new1 new2 old tooold x32", "the newest first, then in the order found; too old and 32-bit last: " + order(l));
-   CHECK(l.size() == 5 && contains(l[3].problem, "10.8.1") && contains(l[4].problem, "32-bit"), "32-bit and too old say why");
-   CHECK(l.size() == 5 && l[0].version_text() == l[1].version_text() && l[0].version_text() != l[2].version_text(), "versions read: " + (l.empty() ? std::string() : l[0].version_text()));
+   CHECK(l.size() == 5 && contains(l[3].problem, "10.9 or newer") && contains(l[4].problem, "32-bit"), "32-bit and too old say why");
+   CHECK(l.size() == 5 && std::equal(l[0].version, l[0].version + 4, l[1].version) && !std::equal(l[0].version, l[0].version + 4, l[2].version),
+      "versions read: " + (l.empty() ? std::string() : l[0].version_text()));
 #else
    CHECK(order(l) == "old new1 new2 x32", "usable ones in the order found, 32-bit last: " + order(l));
 #endif
@@ -173,11 +180,14 @@ void test_finding(const fs::path& root)
    CHECK(!l.empty() && u8(l[0].dir.filename()) == "new1" && l[0].recency < 0, "a running VPX first: " + order(l));
 
 #ifdef _WIN32
-   // an older version is not picked for being used last
+   // an older version is not picked for being used last; of one version (an older revision), the one used last is
    c.running.clear();
    c.recent = { vpx / "old" / "x.vpx" };
    l = find_vpx_installs(c).found;
-   CHECK(order(l) == "new1 new2 old tooold x32", "the newest is first even when an older one was used last: " + order(l));
+   if (l.size() == 5 && l[2].version_text() == l[0].version_text())
+      CHECK(order(l) == "old new1 new2 tooold x32", "of one version, the one used last first, an older revision too: " + order(l));
+   else
+      CHECK(order(l) == "new1 new2 old tooold x32", "the newest is first even when an older one was used last: " + order(l));
 #endif
 
    // a folder found twice is listed once
@@ -199,7 +209,7 @@ void test_finding(const fs::path& root)
    CHECK(!vpx_in_folder(vpx / "x32", in, why) && contains(why, "32-bit"), "a 32-bit VPX is refused: " + why);
    CHECK(!vpx_in_folder(vpx / "missing", in, why) && contains(why, "not a folder"), "a missing folder is refused");
 #ifdef _WIN32
-   CHECK(!vpx_in_folder(vpx / "tooold", in, why) && contains(why, "10.8.1"), "a VPX older than 10.8.1 is refused: " + why);
+   CHECK(!vpx_in_folder(vpx / "tooold", in, why) && contains(why, "10.9 or newer"), "a VPX older than 10.9 is refused: " + why);
    // the program's own header says 64- or 32-bit, not its name
    CHECK(vpx_in_folder(vpx / "renamed", in, why) && u8(in.exe.filename()) == "VPinballX.exe" && in.problem.empty(),
       "a 64-bit VPX renamed VPinballX.exe is taken: " + u8(in.exe.filename()) + " " + in.version_text() + why);
@@ -279,13 +289,14 @@ void test_no_answer(const fs::path& root)
       "TableFileName0 = \\\\192.0.2.10\\Tables\\a.vpx\r\nLoadDir = \\\\192.0.2.12\\Tables\r\n");
    std::vector<std::string> silent;
    t = std::chrono::steady_clock::now();
-   const std::vector<TableFolder> tables = find_tables(vpx / "new2", {}, gone / "VPinballX.ini", &silent);
+   const std::vector<TableFolder> tables = find_tables(vpx / "new2", {}, { gone / "VPinballX.ini" }, &silent);
    took = seconds_since(t);
    CHECK(tables.size() == 1 && tables[0].name() == "Williams", "tables on a server that is gone: the others are found");
    // (Windows may know at once that a server is gone: then it answers, with no tables)
    CHECK(took < 13 && silent.size() <= 3, "within a place's time, not one after the other: " + secs(took) + ", " + std::to_string(silent.size()) + " without an answer");
    Vpx x;
    x.ini = gone / "VPinballX.ini";
+   x.settings = { SettingsFile { x.ini, "Visual Pinball X's own", true } };
    x.not_looked = s.not_looked;
    x.tables_not_looked = { "\\\\192.0.2.10\\Tables (no answer)" };
    const std::string report = make_report(x, run_checks(x, {}), nullptr);
@@ -355,6 +366,217 @@ void test_choice(const fs::path& root)
    CHECK(x.searched, "and the computer is searched");
 
    CHECK(choose_vpx({}, error) && chosen_vpx().empty(), "the choice is forgotten");
+}
+
+// A shortcut file in the scratch folder, as the desktop's and the Start menu's are (Windows: a .lnk made by the shell's
+// own shortcut object; Linux: a .desktop entry)
+bool make_shortcut(const fs::path& file, const fs::path& target, const std::string& args, const fs::path& dir)
+{
+#ifdef _WIN32
+   bool ok = false;
+   std::thread([&] {
+      const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+      IShellLinkW* link = nullptr;
+      if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, reinterpret_cast<void**>(&link))) && link)
+      {
+         const fs::path a = path_u8(args);
+         link->SetPath(target.c_str());
+         link->SetArguments(a.c_str());
+         link->SetWorkingDirectory(dir.c_str());
+         IPersistFile* f = nullptr;
+         if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&f))) && f)
+         {
+            ok = SUCCEEDED(f->Save(file.c_str(), TRUE));
+            f->Release();
+         }
+         link->Release();
+      }
+      if (SUCCEEDED(init))
+         CoUninitialize();
+   }).join();
+   return ok;
+#else
+   return write_file(file, "[Desktop Entry]\nType=Application\nName=VPX cabinet\nExec=\"" + u8(target) + "\" " + args + " %f\nPath=" + u8(dir) + "\n"
+      "[Desktop Action editor]\nExec=" + u8(target) + " -ini /elsewhere.ini\n");
+#endif
+}
+
+const Check* find_check(const std::vector<Check>& checks, const std::string& id)
+{
+   for (const Check& c : checks)
+      if (c.id == id)
+         return &c;
+   return nullptr;
+}
+
+// VPX's settings files: VPX's own VPinballX.ini, or the files its -ini option names (vpmu issue 9): named on the
+// command line, chosen in the app, or found in VPX's shortcuts; the checks and fixes go to each
+void test_settings(const fs::path& root)
+{
+   // a command line split as VPX gets it, and its -ini option
+   std::vector<std::string> a = split_command_line(" -ini \"My Pinball/cab.ini\"  -play \"a b.vpx\" x \"\" y");
+   CHECK(a.size() == 7 && a[1] == "My Pinball/cab.ini" && a[3] == "a b.vpx" && a[5].empty() && a[6] == "y", "a command line's arguments, quotes dropped");
+#ifdef _WIN32
+   a = split_command_line("-ini \"Pin \\\"Ball\\\"\\\\\" \\\\server\\x");
+   CHECK(a.size() == 3 && a[1] == "Pin \"Ball\"\\" && a[2] == "\\\\server\\x", "backslashes before a quote, as Windows splits them: " + (a.size() > 1 ? a[1] : ""));
+#endif
+   const fs::path start = root / "start";
+   CHECK(ini_option({ "-Play", "t.vpx", "-INI", "cab.ini" }, start) == start / "cab.ini", "-ini in any letter case, relative to the folder VPX starts in");
+   CHECK(ini_option({ "/ini", u8(root / "a.ini"), "-ini", u8(root / "b.ini") }, {}) == root / "b.ini", "/ini too, and the last one counts");
+   CHECK(ini_option({ "-ini", "cab.ini" }, {}).empty(), "a relative one with no folder to start in: none");
+   CHECK(ini_option({ "-play", "t.vpx", "-ini" }, start).empty() && ini_option({}, start).empty(), "no -ini, or no file after it: none");
+   CHECK(started_with_ini({}).empty(), "no VPX folder: no shortcut can start it");
+
+   // the files to choose
+   const fs::path s = root / "ini";
+   mkdir(s / "folder.ini");
+   write_file(s / "cab.ini", "\xEF\xBB\xBF[Plugin.VPMU]\r\nEnable = 1\r\nPinMAMEPath = " + u8(s / "vpm") + "\r\n[Frontend]\r\nTableFolders = " + u8(s / "tables-a") + "\r\n");
+   write_file(s / "desk.ini", "[Plugin.PinMAME]\nPinMAMEPath = " + u8(s / "vpm2") + "\n[Frontend]\nTableFolders = " + u8(s / "tables-b") + "\n");
+   write_file(s / "latin1.ini", "[Standalone]\r\nName = M\xFCller\r\n");
+   for (const char* t : { "tables-a", "tables-b" })
+   {
+      mkdir(s / t / "Table");
+      write_file(s / t / "Table" / (std::string(t) + ".vpx"), "x");
+   }
+   std::string why;
+   CHECK(settings_file_ok(s / "cab.ini", why), "a settings file");
+   CHECK(!settings_file_ok(s / "folder.ini", why) && contains(why, "is a folder"), "a folder is not one: " + why);
+   CHECK(!settings_file_ok(s / "none.ini", why) && contains(why, "is not there"), "nor a file that is not there: " + why);
+   CHECK(!settings_file_ok(s / "latin1.ini", why) && contains(why, "UTF-8"), "nor one that is not UTF-8 text: " + why);
+
+   // named on the command line: those, and no others
+   const fs::path vpx = root / "vpx", user = root / "ini-user";
+   mkdir(user);
+   write_file(user / "VPinballX.ini", "[Plugin.VPMU]\r\nEnable = 1\r\n");
+   Overrides o;
+   o.app = vpx / "new2";
+   o.user = user;
+   o.inis = { s / "cab.ini", s / "desk.ini" };
+   Vpx x = locate_vpx(o);
+   CHECK(x.ini_from == IniFrom::CommandLine && x.settings.size() == 2 && x.ini == s / "cab.ini" && x.vpx_ini == user / "VPinballX.ini",
+      "--vpx-ini: the files named, the first one gone by: " + u8(x.ini));
+   CHECK(x.pinmame.vpm == s / "vpm" && contains(x.pinmame.from, "cab.ini"), "the PinMAME folder is the first file's: " + x.pinmame.from);
+   std::string names;
+   for (const TableFolder& t : x.tables)
+      names += (names.empty() ? "" : ", ") + u8(t.dir.parent_path().filename());
+   CHECK(contains(names, "tables-a") && contains(names, "tables-b"), "the tables both files name: " + names);
+   std::vector<Check> checks = run_checks(x, {});
+   const Check* c = find_check(checks, "settings");
+   CHECK(c && c->level == Level::Ok && c->fix.empty() && contains(c->text, "desk.ini (named on the command line)"), "the settings row lists them: " + (c ? c->text : ""));
+   c = find_check(checks, "enable");
+   CHECK(c && c->level == Level::Problem && c->fix == "enable" && contains(c->text, u8(s / "desk.ini") + " does not turn VPMU on") && !contains(c->text, "cab.ini"),
+      "the file that does not turn VPMU on is named: " + (c ? c->text : ""));
+   c = find_check(checks, "pinmame-differ");
+   CHECK(!c, "one file names a PinMAME folder for VPMU: nothing differs");
+   std::string text;
+   CHECK(apply_fix("enable", x, text) && contains(text, "desk.ini changed") && !contains(text, "cab.ini"), "Turn VPMU on changes the file that needs it: " + text);
+   x = locate_vpx(o);
+   checks = run_checks(x, {});
+   c = find_check(checks, "enable");
+   CHECK(c && c->level == Level::Ok && contains(c->text, "in each settings file"), "then VPMU is on in each: " + (c ? c->text : ""));
+   read_file(s / "desk.ini", text);
+   CHECK(contains(text, "[Plugin.VPMU]\nEnable = 1\nPinMAMEPath = " + u8(s / "vpm2")), "desk.ini got Enable and its PinMAME folder, in its own line ends: " + text);
+   bool copy = false;
+   for (const fs::path& f : list_dir(s, false))
+      copy = copy || u8(f.filename()).rfind("desk.ini.before-vpmu-", 0) == 0;
+   CHECK(copy, "and its copy as it was is beside it");
+   checks = run_checks(x, {});
+   c = find_check(checks, "pinmame-differ");
+   CHECK(c && c->level == Level::Warn && contains(c->text, "vpm2"), "now the two give VPMU different PinMAME folders, and that is said: " + (c ? c->text : ""));
+   std::vector<std::string> cmd;
+   add_installer_folders(cmd, x);
+   std::string all;
+   for (const std::string& part : cmd)
+      all += part + " ";
+#ifdef _WIN32
+   CHECK(contains(all, "/VPXINI=" + u8(s / "cab.ini") + "|" + u8(s / "desk.ini") + " /INIFROMAPP=1"), "a repair or an update gives the setup the files, as the app's: " + all);
+#else
+   CHECK(contains(all, "--vpx-ini " + u8(s / "cab.ini") + " --vpx-ini " + u8(s / "desk.ini") + " --ini-from-app"), "a repair or an update gives install.sh the files, as the app's: " + all);
+#endif
+   const std::string report = make_report(x, run_checks(x, {}), nullptr);
+   CHECK(contains(report, "cab.ini (named on the command line); ") && contains(report, "desk.ini (named on the command line)"), "the report lists them");
+
+   // chosen in the app: remembered, and used while nothing is named on the command line
+   CHECK(chosen_inis().empty(), "no settings file chosen at first");
+   CHECK(choose_inis({ s / "desk.ini", s / "none.ini" }, why), "settings files chosen");
+   CHECK(chosen_inis() == std::vector<fs::path>({ s / "desk.ini", s / "none.ini" }), "they are kept, in their order");
+   read_file(settings_file(), text);
+   CHECK(contains(text, "vpx-ini-1=") && contains(text, "vpx-ini-2="), "in VPMU's settings file: " + text);
+   o.inis.clear();
+   x = locate_vpx(o);
+   CHECK(x.ini_from == IniFrom::Chosen && x.settings.size() == 2 && x.ini == s / "desk.ini" && x.settings[1].from == "you chose it" && !x.settings[1].exists,
+      "the files chosen are the ones used: " + u8(x.ini));
+   checks = run_checks(x, {});
+   c = find_check(checks, "settings");
+   CHECK(c && c->level == Level::Warn && c->fix == "choose-ini" && contains(c->text, "Not there: " + u8(s / "none.ini")), "a chosen file that is not there is said: " + (c ? c->text : ""));
+   CHECK(choose_inis({ s / "none.ini" }, why), "only a file that is not there chosen");
+   x = locate_vpx(o);
+   checks = run_checks(x, {});
+   c = find_check(checks, "settings");
+   CHECK(x.ini.empty() && c && c->level == Level::Problem && c->fix == "choose-ini" && c->fix_label == "Choose..." && contains(c->text, "-ini <file>"),
+      "no file there: a problem, and its fix is to choose one: " + (c ? c->text : ""));
+   CHECK(!find_check(checks, "enable"), "and nothing more is checked");
+   CHECK(!apply_fix("enable", x, text) && contains(text, "no settings file"), "Turn VPMU on has no file to change: " + text);
+   // with VPX's own file only, the installers find it themselves: no file is given to them
+   CHECK(choose_inis({}, why) && chosen_inis().empty(), "the choice is forgotten");
+   read_file(settings_file(), text);
+   CHECK(!contains(text, "vpx-ini-"), "and gone from VPMU's settings file: " + text);
+   x = locate_vpx(o);
+   CHECK(x.ini_from == IniFrom::Vpx && x.settings.size() == 1 && x.ini == user / "VPinballX.ini" && x.settings[0].from == "Visual Pinball X's own",
+      "then VPX's own (no shortcut starts this VPX with -ini): " + (x.settings.empty() ? std::string() : x.settings[0].from));
+   cmd.clear();
+   add_installer_folders(cmd, x);
+   all.clear();
+   for (const std::string& part : cmd)
+      all += part + " ";
+   CHECK(!contains(all, "INI") && !contains(all, "--vpx-ini"), "VPX's own file alone: the installers are given none: " + all);
+   checks = run_checks(x, {});
+   c = find_check(checks, "settings");
+   CHECK(c && c->level == Level::Ok && c->fix == "choose-ini" && c->fix_label == "Change...", "the settings row can change them: " + (c ? c->text : ""));
+
+   // a shortcut that starts VPX with -ini: its target, its arguments and its folder, read as the shell has them
+   const fs::path fake = root / "fake vpx", lnk = root / "links" / (plat::os == plat::Os::Windows ? "VPX cabinet.lnk" : "vpx-cabinet.desktop");
+   mkdir(fake);
+   mkdir(lnk.parent_path());
+   copy_to(plat::exe_path(), fake / (plat::os == plat::Os::Windows ? "VPinballX_BGFX64.exe" : "VPinballX_BGFX"));
+   const fs::path target = fake / (plat::os == plat::Os::Windows ? "VPinballX_BGFX64.exe" : "VPinballX_BGFX");
+   CHECK(make_shortcut(lnk, target, "-play \"" + u8(s / "tables-a" / "Table" / "tables-a.vpx") + "\" -Ini \"../ini/cab.ini\"", root / "start"),
+      "a shortcut made in the scratch folder");
+   const std::vector<plat::Shortcut> links = plat::shortcuts_in({ lnk });
+   CHECK(links.size() == 1 && links[0].target == target && links[0].dir == root / "start" && links[0].args.size() == 4, "the shortcut read: its target, folder and arguments");
+   if (!links.empty())
+   {
+      const fs::path f = ini_option(links[0].args, links[0].dir);
+      CHECK(f == (root / "ini" / "cab.ini").lexically_normal(), "its -ini file, from the folder it starts in: " + u8(f));
+   }
+
+   // a running VPX started with -ini (a copy of this test, which waits, in a VPX folder of its own): its file is found
+   // for that VPX, and for no other
+   std::string error;
+   const bool started = plat::spawn({ u8(target), "--pretend-vpx", "6", "-ini", u8(s / "cab.ini") }, false, nullptr, error, {}, true);
+   CHECK(started, "a stand-in VPX started: " + error);
+   std::vector<std::pair<fs::path, std::string>> found;
+   for (int i = 0; started && i < 40 && found.empty(); i++)
+   {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      found = started_with_ini(fake);
+   }
+   CHECK(found.size() == 1 && found[0].first == s / "cab.ini" && contains(found[0].second, "running"), "a running VPX's -ini file: "
+      + (found.empty() ? std::string("none") : u8(found[0].first) + " (" + found[0].second + ")"));
+   CHECK(started_with_ini(vpx / "new2").empty(), "not for another VPX");
+   if (started)
+   {
+      Overrides f;
+      f.app = fake;
+      f.user = root / "no such user";
+      x = locate_vpx(f);
+      CHECK(x.ini_from == IniFrom::Found && x.ini == s / "cab.ini" && !x.settings.empty() && contains(x.settings[0].from, "running"),
+         "VPMU goes by the file the running VPX was started with: " + u8(x.ini));
+      std::string which;
+      for (int i = 0; i < 150 && vpx_running(which); i++)   // it ends by itself
+         std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      CHECK(!vpx_running(which), "the stand-in VPX has ended");
+   }
 }
 
 std::string json_asset(const std::string& tag, const std::string& name, uint64_t size, const std::string& digest, const std::string& url)
@@ -633,8 +855,14 @@ void test_viewer(const fs::path& root)
    CHECK(viewer_path(x, app) == app / "vpmu_view.exe", "beside the app, with no plugin folder found");
 }
 
-int main()
+int main(int argc, char** argv)
 {
+   // test_settings's stand-in for a running VPX: it waits, then ends
+   if (argc >= 3 && std::string(argv[1]) == "--pretend-vpx")
+   {
+      std::this_thread::sleep_for(std::chrono::seconds(std::atoi(argv[2])));
+      return 0;
+   }
    const std::string dir = plat::env("VPMU_TEST_DIR");
    if (dir.empty())
    {
@@ -652,6 +880,7 @@ int main()
    test_finding(root);
    test_no_answer(root);
    test_choice(root);
+   test_settings(root);
    test_for_setup(root);
    test_tables(root);
    test_viewer(root);

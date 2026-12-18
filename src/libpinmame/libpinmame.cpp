@@ -1132,6 +1132,28 @@ PINMAMEAPI PINMAME_STATUS PinmameGetGame(const char* const p_name, PinmameGameCa
 }
 
 /******************************************************
+ * PinmameGetGameSourceFile
+ ******************************************************/
+
+PINMAMEAPI const char* PinmameGetGameSourceFile(const char* const p_name)
+{
+	if (!_p_Config)
+		return NULL;
+
+	const int gameNum = GetGameNumFromString(p_name);
+
+	if (gameNum < 0 || !drivers[gameNum]->source_file)
+		return NULL;
+
+	// the driver's __FILE__, as the build named it: its folders differ from one build machine to the next, its name not
+	const char* file = drivers[gameNum]->source_file;
+	for (const char* p = file; *p; p++)
+		if (*p == '/' || *p == '\\')
+			file = p + 1;
+	return file;
+}
+
+/******************************************************
  * PinmameGetGames
  ******************************************************/
 

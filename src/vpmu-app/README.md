@@ -32,7 +32,7 @@ runs: `%LOCALAPPDATA%\VPMU\runs`, `~/.local/share/VPMU/runs`, `~/Library/Applica
 1 sets are played by PinMAME (Visual PinMAME, or VPX's PinMAME plugin), not by VPMU; the app builds them and says so.
 Decoders: zlib (`ext/zlib`; Deflate, gzip), zlib's `contrib/infback9` (`ext/infback9`; Deflate64, on a thread of
 its own that feeds the reader) and the LZMA SDK's 7z reader (`ext/lzma`; LZMA, LZMA2).
-- **Check**: each check with its fix; the tab shows how many need a look. VPX found (64-bit, 10.8.1 or newer, and why
+- **Check**: each check with its fix; the tab shows how many need a look. VPX found (64-bit, 10.9 or newer, and why
   that one; Change...), its settings, the VPMU copy VPX loads first (and others it does not), the files the installer
   put in (by its hash list, when it installed for this VPX), `[Plugin.VPMU] Enable = 1`, VPMU's and VPX's PinMAME
   folders, the tables' own roms folders and the shared one, the scripts VPX finds first, ANGLE (Windows, macOS), OpenGL ES (Linux), the H.264
@@ -46,7 +46,7 @@ its own that feeds the reader) and the LZMA SDK's 7z reader (`ext/lzma`; LZMA, L
 
 **Which Visual Pinball X** (`vpx.cpp`): `--vpx-app` if given; else the one the user chose (Change...: the installs
 found, or Choose folder..., the system's folder dialog; the folder, a folder in it or one it is in must hold a 64-bit
-VPX, 10.8.1 or newer; kept in `%LOCALAPPDATA%\VPMU\settings.ini`, `~/.config/VPMU/settings.ini`, `~/Library/
+VPX, 10.9 or newer; kept in `%LOCALAPPDATA%\VPMU\settings.ini`, `~/.config/VPMU/settings.ini`, `~/Library/
 Application Support/VPMU/settings.ini` as `vpx-app=`, and "Let VPMU find it" forgets it); else the one VPMU's setup
 installed for; else the best one found. Found from: a running VPX, VPX's own recent tables and folders
 (`VPinballX.ini`: `[Frontend] LastTable`, `TableFolders`, `[RecentDir] TableFileName0-9`, `LoadDir`; the VPX met
@@ -63,6 +63,19 @@ nothing can ask it only so long. So every place is looked at on a thread of its 
 that has not answered after 10 seconds is left out, and named in the report. Folders on other computers are not looked
 in for VPX at all (a VPX running from one is found); tables on them are. The window opens at once and looks beside
 itself, as it does for every check after.
+
+**Which settings file** (`vpx.cpp`, `settings_files`): VPX reads its settings from `VPinballX.ini` in its user folder
+(or beside it, in its older layout), unless it is started with `-ini <file>` (also `/ini`; a front-end or a shortcut
+gives it): then from that file, and it writes that file when it quits. VPMU goes by: the files `--vpx-ini` names;
+else the ones the user chose (the Check page's settings row, Change...: a list of files, kept as `vpx-ini-1=`,
+`vpx-ini-2=`, ... beside `vpx-app=`; "Let VPMU find them" forgets them); else the files VPX is started with that VPMU
+finds (a running VPX's command line; the desktop's and the Start menu's shortcuts, Linux's `.desktop` entries, whose
+target is in that VPX's folder and that pass `-ini`; a relative file from the shortcut's working folder), with VPX's
+own `VPinballX.ini` after them; else VPX's own. Tables are read from each, "Turn VPMU on" and the PinMAME folder fix
+change each (a copy of each kept first), the PinMAME folder is the first one's, and the Check page says when they
+differ. A file named that is not there is a warning (VPX makes it when it quits), and none there a problem. The
+installers get the files (Windows `/VPXINI=a|b /INIFROMAPP=1`, Linux and macOS `--vpx-ini a --vpx-ini b
+--ini-from-app`) when they are not VPX's own alone. The VPMU plugin needs none of this: VPX hands it its settings.
 
 Everything the app checks, lists and installs or repairs is for that VPX. The installers' state file and hash list
 say what they put where (`installer/README.md`, "The VPMU app"). The library is loaded at run time from the plugin
@@ -82,20 +95,22 @@ releases page opens instead.
 
 ## Command line
 
-    VPMU [--vpx-user <folder>] [--vpx-app <folder>]       the window
+    VPMU [--vpx-user <folder>] [--vpx-app <folder>] [--vpx-ini <file>...]   the window
     VPMU <file|folder>...                                 the window, Add a game with them (dropped on the program)
     VPMU --report [--out <file>] [...]                    the Check page's report, with the games' sets
     VPMU --games [...]                                    the games and their sets' status, one a line
     VPMU --fix <enable|pinmame|roms|unquarantine|repair> [...]
     VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [...]
-    VPMU --find-vpx [--state <file>] [--out <file>]       the VPX the Windows setup offers, and how it was found
+    VPMU --find-vpx [--state <file>] [--out <file>]       the VPX the Windows setup offers, how it was found, its
+                                                          settings files (ini=<file> lines before vpx=<folder>)
     VPMU --use-vpx <folder|auto>                          Change...: the VPX used from now on (auto: the one found)
+    VPMU --use-ini <file|auto> [--use-ini <file>...]      the settings files VPX starts with, from now on (auto: found)
     VPMU --check-update                                   Check for updates
     VPMU --update [...]                                   Download and install (nothing shows; Windows: the setup's log)
     VPMU --version
 
 `--vpx-user` and `--vpx-app` are VPX's user and program folders, as the installers take them (with either, the
-computer's own VPX is not looked for). The command line opens no window; the installers' tests use it
+computer's own VPX is not looked for); `--vpx-ini`, a settings file VPX is started with (one `--vpx-ini` each). The command line opens no window; the installers' tests use it
 (`installer/windows/Test-Setup.ps1`, `installer/unix/test-install.sh`).
 `--build` is Add a game without the window: one file, a Pedretti kit's files (a `--build` each), or a folder; the sets
 go in `--out`, else as Add a game's first choice puts them (with their tables, or the shared roms folder; the log

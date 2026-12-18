@@ -501,6 +501,10 @@ typedef struct {
 
 PINMAMEAPI PINMAME_STATUS PinmameGetGame(const char* const p_name, PinmameGameCallback callback, void* const p_userData);
 PINMAMEAPI PINMAME_STATUS PinmameGetGames(PinmameGameCallback callback, void* const p_userData);
+// The file that defines the named game's driver, without its folders (as "spike2.c"); NULL if no game has that name
+// or the config is not set. It tells a game's system before the game runs (PinmameGetHardwareGen answers only for
+// the running game)
+PINMAMEAPI const char* PinmameGetGameSourceFile(const char* const p_name);
 // Calls back once per ROM file the named game defines, reporting the expected values; the fields
 // describing what is on disk (length, checksum, state) are left to 0. The callback must not keep the
 // PinmameRom pointer but may copy the struct, its 'name' field stays valid

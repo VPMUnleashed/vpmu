@@ -27,7 +27,7 @@ and macOS `.tar.gz`s (`macos-arm64` for Apple silicon, `macos-x64` for Intel), b
 | | |
 |---|---|
 | `plugins/vpmu` | the VPX plugin folder (below) |
-| `scripts` | the system scripts, `spike2.vbs` and `cgc.vbs` |
+| `scripts` | small stubs, `spike2.vbs` and `cgc.vbs`, for a table that loads its system script itself (the plugin holds the scripts) |
 | `rom-builder` | the standalone ROM Builder for Windows (`Build ROM set.cmd`): the same sets as the app's Add a game |
 | `source/vpx-plugin` | the plugin's source (GPLv3+) |
 | `VPMU.exe` (Windows), `vpmu` (Linux), `VPMU.app` (macOS) | the VPMU app (below) |
@@ -44,7 +44,7 @@ The plugin folder:
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` | `plugin.cfg` |
 | ANGLE, which draws the SPIKE 2 games' screens, and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` (OpenGL ES on Direct3D 11) | none: the system's EGL and OpenGL ES | `libEGL.dylib`, `libGLESv2.dylib`, `ANGLE-NOTICES.txt` (OpenGL ES on Metal) |
 
-It needs Visual Pinball X 10.8.1 or 10.9 (10.9 is 10.8.1's new name): VPX 10.8 and older have no plugins. Tested
+It needs Visual Pinball X 10.9 or newer. Tested
 on Windows and on Linux x64 (VPX standalone). The Linux packages need glibc 2.38 or newer (Debian 13, Ubuntu 24.04
 and later; on a Raspberry Pi, Raspberry Pi OS based on Debian 13). The macOS packages need macOS 14 or newer, as
 VPX does; the plugin has been tested on Apple silicon (an M1 Pro), not yet on an Intel Mac.
@@ -189,7 +189,7 @@ Start Visual Pinball X once and quit it first: VPX makes its settings folder on 
 
 - Windows: run `VPMU-<version>-windows-x64-setup.exe`. It finds VPX, shows where each file goes and turns VPMU on.
   It asks where the VPMU app, its ROM Builder and its viewer go (your Programs folder, or any folder you pick, such
-  as one beside VPX); the plugin and its scripts go where VPX loads them. Updates keep that folder. It is not
+  as one beside VPX); the plugin and the two script stubs go where VPX loads them. Updates keep that folder. It is not
   signed, so Windows may say "Windows protected your PC": click "More info", then "Run anyway". To remove VPMU:
   Settings > Apps > VPMU (a VPMU you had copied in by hand comes back).
 - Linux: unpack the package and run `sh install.sh` in its folder; `sh install.sh --uninstall` removes VPMU.
@@ -207,13 +207,13 @@ The installers need no administrator rights and change only VPMU's own files and
 
 VPMU goes in your own VPX folder, not in VPX's program folder (VPX loads plugins and scripts from both). That way no
 administrator rights are needed, VPX's own PinMAME stays as VPX ships it, and a VPX update or reinstall leaves VPMU
-alone. The folder is named after the VPX version: `10.9` for VPX 10.9, `10.8` for a build called 10.8.1.
+alone. The folder is named after the VPX version: `10.9` for VPX 10.9.
 
 | | Windows | Linux (VPX standalone, x64 or ARM64) | macOS (arm64 or x64) |
 |---|---|---|---|
 | your VPX folder | `%APPDATA%\VPinballX\10.9` | `~/.local/share/VPinballX/10.9` | `~/Library/Application Support/VPinballX/10.9` |
 | its `plugins\vpmu` folder | the package's `plugins\vpmu` folder, all of it | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` | the package's `plugins/vpmu` folder, all of it |
-| its `scripts` folder | `spike2.vbs`, `cgc.vbs` | `spike2.vbs`, `cgc.vbs` | `spike2.vbs`, `cgc.vbs` |
+| its `scripts` folder | `spike2.vbs`, `cgc.vbs` (the stubs) | `spike2.vbs`, `cgc.vbs` (the stubs) | `spike2.vbs`, `cgc.vbs` (the stubs) |
 
 1. Make the `plugins\vpmu` and `scripts` folders if they are not there, and copy the files in.
 2. Windows: ANGLE comes in the package's `plugins\vpmu` (`libEGL.dll`, `libGLESv2.dll`), so it is copied with the
@@ -234,6 +234,13 @@ Good to know:
 - Keep one copy of each file. VPX looks in its program folder first: a `plugins\vpmu` there is loaded and yours is
   skipped, and a `spike2.vbs` or `cgc.vbs` beside the table or in VPX's own `Scripts` folder is used before yours.
   (VPX's program folder works too, if you prefer it.)
+- The system scripts, `spike2.vbs` and `cgc.vbs`, are in the plugin: when a table names its game, the plugin adds
+  the one the game needs to the table's script (see "Making a table"). The package's `spike2.vbs` and `cgc.vbs` are
+  small stubs for a table that loads the file itself (`LoadVPMALT "", "spike2.vbs", 3.61`, the older start of a
+  table's script): a stub has the plugin run its own copy. Such a table runs as before for now, but support for it
+  will eventually stop: VPX shows a notice each time it starts (VPX's plugin settings, VPMU, "Table Update Notice",
+  turns it off). The installers put the stubs in place of the copy VPX finds first (one that was there before
+  VPMU's first install is kept, and uninstalling puts it back).
 - A `memmaps` folder in `plugins\vpmu` works as the one in `plugins\pinmame` does.
 - The SPIKE 2 games' video clips play through the system's own H.264 decoder; none is included. Windows has one
   (Media Foundation's; only an "N" edition lacks it: install Microsoft's Media Feature Pack). On Linux it is FFmpeg's
@@ -272,13 +279,15 @@ service buttons, End opens and shuts the coin door, M mutes, F11 full screen. Es
 ## Making a table
 
 What a table's script needs to run these machines on VPMU. The system scripts' headers
-(`scripts/spike2/spike2.vbs`, `scripts/cgc/cgc.vbs`) list each machine's switches, coils, lamps and mechs, and
+(`scripts/spike2/spike2.vbs`, `scripts/cgc/cgc.vbs`: the plugin has them built in) list each machine's switches,
+coils, lamps and mechs, and
 [src/spike2/README.md](src/spike2/README.md) and [src/cgc/README.md](src/cgc/README.md) have each title's details.
 
 ### Every table
 
-- **`LoadVPMALT`, not `LoadVPM`**, with `B2ScGameName` naming the backglass. With `LoadVPM`, B2S.Server is the
-  controller, and it starts VPX's own PinMAME, which cannot run these machines.
+- **`B2ScGameName`** names the backglass. A table that loads its system script itself loads it with **`LoadVPMALT`,
+  not `LoadVPM`**: with `LoadVPM`, B2S.Server is the controller, and it starts VPX's own PinMAME, which cannot run
+  these machines.
 - **`cGameName`** is the set's name, as Add a game gives it.
 - **A timer named `PinMAMETimer`**: core.vbs runs the emulation from it. Without it a SPIKE 2 game stops 10 ms in,
   with no picture.
@@ -294,8 +303,11 @@ What a table's script needs to run these machines on VPMU. The system scripts' h
 
 ### SPIKE 2
 
-- Load `spike2.vbs`: `LoadVPMALT "", "spike2.vbs", 3.61`. It makes the controller itself: VPX's own PinMAME's when
-  that has the set, VPMU's when it has not. `Const Spike2UseVPMU = True` always uses VPMU (`False`: never).
+- Make VPMU's controller and name the game on one line, after loading `controller.vbs`:
+  `Set Controller = CreateObject("VPMU.Controller") : Controller.GameName = cGameName`. Naming the game adds
+  `spike2.vbs`, which the plugin holds, to the table's script, so the lines after it can use its names. A table
+  that loads `spike2.vbs` itself (`LoadVPMALT "", "spike2.vbs", 3.61`) still runs, through the stub, for now;
+  support for it will eventually stop, and VPX shows a notice that its script is out of date.
 - Do not declare the cabinet switches (`swCoin1`, `swStartButton` and the rest): the titles number them differently,
   and `spike2.vbs` sets them from `cGameName`.
 - Numbers are the factory manual's. Switches by Switch Reference; the CPU board's own inputs are 101-132 (the DIP
@@ -313,11 +325,11 @@ What a table's script needs to run these machines on VPMU. The system scripts' h
 
 ### Chicago Gaming and Pedretti Gaming
 
-- Pulp Fiction loads `cgc.vbs` (`LoadVPMALT "", "cgc.vbs", 3.61`). Cactus Canyon, the WPC remakes,
+- Pulp Fiction starts as a SPIKE 2 table does: naming the game adds `cgc.vbs`. Cactus Canyon, the WPC remakes,
   FunHouse 2.0 and Tales of the Arabian Nights keep the Williams game's numbers and load `WPC.VBS`; Whirlwind: Total
   Chaos keeps them too (`whirl_l3`'s) and loads `S11.VBS`.
-- These scripts leave the controller to controller.vbs, which makes VPX's own PinMAME's: the table makes VPMU's
-  instead (below).
+- `WPC.VBS` and `S11.VBS` are VPX's own and leave the controller to controller.vbs, which makes VPX's own PinMAME's:
+  the table makes VPMU's instead (below).
 - Pulp Fiction's briefcase is mech 0. FunHouse 2.0 shows the kit's LCD panels as displays 0 (1280x390) and 1
   (480x800); a new machine starts at the kit's select screen (Rudy's Nightmare or the classic game).
 - Cactus Canyon's Saloon kit (1.1.7, and 1.15 when its CODE adjustment picks the kit's rules): the door is
@@ -332,7 +344,7 @@ What a table's script needs to run these machines on VPMU. The system scripts' h
 
 ### The start of the script
 
-A SPIKE 2 table:
+A SPIKE 2 table (and Pulp Fiction):
 
 ```vbscript
 Const cGameName = "jpark_116h"      ' the set
@@ -344,10 +356,10 @@ ExecuteGlobal GetTextFile("controller.vbs")
 If Err Then MsgBox "You need the controller.vbs in order to run this table, available in the vp10 package"
 On Error Goto 0
 
-LoadVPMALT "", "spike2.vbs", 3.61
+Set Controller = CreateObject("VPMU.Controller") : Controller.GameName = cGameName   ' adds spike2.vbs (Pulp Fiction: cgc.vbs)
 ```
 
-A Chicago Gaming or Pedretti Gaming table puts these lines after loading `controller.vbs`, before `LoadVPMALT`. VPX
+A Chicago Gaming or Pedretti Gaming table that loads `WPC.VBS` or `S11.VBS` puts these lines after loading `controller.vbs`, before `LoadVPMALT`. VPX
 turns a `CreateObject("...")` written in the script into its plugin's object, but not one inside an `ExecuteGlobal`
 string: so a function makes the controller, and controller.vbs's `LoadVPinMAME` is replaced by one that uses it.
 
@@ -358,7 +370,7 @@ ExecuteGlobal "Sub LoadVPinMAME(VPMver, VBSfile, VBSver)" & vbNewLine & _
     "If Err Then MsgBox ""Can't load VPMU: is the VPMU plugin installed and enabled?"" & vbNewLine & Err.Description" & vbNewLine & _
     "End Sub"
 
-LoadVPMALT "", "WPC.VBS", 3.60      ' Pulp Fiction: LoadVPMALT "", "cgc.vbs", 3.61
+LoadVPMALT "", "WPC.VBS", 3.60      ' Whirlwind: Total Chaos: "S11.VBS"
 ```
 
 ## Building

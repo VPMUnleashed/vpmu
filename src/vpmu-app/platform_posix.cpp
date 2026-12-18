@@ -165,8 +165,17 @@ bool on_network(const fs::path&) { return false; }
 std::vector<fs::path> shortcut_targets()
 {
    std::vector<fs::path> out;
+   for (const Shortcut& s : shortcuts())
+      if (s.named_for_vpx)
+         out.push_back(s.target);
+   return out;
+}
+
+std::vector<Shortcut> shortcuts()
+{
+   std::vector<fs::path> files;
 #ifndef __APPLE__
-   // the applications menus' entries whose file or name mentions pinball or VPX: the program their Exec starts
+   // the applications menus' entries and the desktop's
    std::vector<fs::path> dirs;
    const std::string xdg = env("XDG_DATA_HOME");
    dirs.push_back((xdg.empty() ? home() / ".local" / "share" : path_u8(xdg)) / "applications");
@@ -178,53 +187,93 @@ std::vector<fs::path> shortcut_targets()
       for (const fs::path& f : list_dir(dir, false))
       {
          const std::string n = lower(u8(f.filename()));
-         if (n.size() < 8 || n.substr(n.size() - 8) != ".desktop")
-            continue;
-         std::string text;
-         if (!read_file(f, text) || text.size() > 65536)
-            continue;
-         std::string name, exec;
-         for (std::string line : split(text, '\n'))
-         {
-            if (!line.empty() && line.back() == '\r')
-               line.pop_back();
-            if (line.rfind("Name=", 0) == 0 && name.empty())
-               name = lower(line.substr(5));
-            else if (line.rfind("Exec=", 0) == 0 && exec.empty())
-               exec = trim(line.substr(5));
-         }
-         const bool mentions = n.find("pinball") != std::string::npos || n.find("vpx") != std::string::npos
-            || name.find("pinball") != std::string::npos || name.find("vpx") != std::string::npos;
-         if (!mentions || exec.empty())
-            continue;
-         // the first word of Exec (quoted or not), past "env VAR=value ..."
-         std::vector<std::string> words;
-         std::string w;
-         bool quoted = false;
-         for (size_t i = 0; i < exec.size(); i++)
-         {
-            const char ch = exec[i];
-            if (ch == '"')
-               quoted = !quoted;
-            else if (ch == '\\' && quoted && i + 1 < exec.size())
-               w += exec[++i];
-            else if (ch == ' ' && !quoted)
-            {
-               if (!w.empty())
-                  words.push_back(w);
-               w.clear();
-            }
-            else
-               w += ch;
-         }
-         if (!w.empty())
-            words.push_back(w);
-         size_t k = 0;
-         if (k < words.size() && (words[k] == "env" || words[k] == "/usr/bin/env"))
-            for (k++; k < words.size() && words[k].find('=') != std::string::npos; k++) {}
-         if (k < words.size() && !words[k].empty() && words[k][0] == '/')
-            out.push_back(path_u8(words[k]));
+         if (n.size() >= 8 && n.substr(n.size() - 8) == ".desktop")
+            files.push_back(f);
       }
+#endif
+   return shortcuts_in(files);
+}
+
+std::vector<Shortcut> shortcuts_in(const std::vector<fs::path>& files)
+{
+   // each .desktop entry: the program its Exec starts, and its arguments
+   std::vector<Shortcut> out;
+   for (const fs::path& f : files)
+   {
+      const std::string n = lower(u8(f.filename()));
+      std::string text;
+      if (!read_file(f, text) || text.size() > 65536)
+         continue;
+      std::string name, exec, path;
+      bool entry = false;   // in [Desktop Entry] (an action's Exec is not the entry's)
+      for (std::string line : split(text, '\n'))
+      {
+         if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+         if (!line.empty() && line[0] == '[')
+            entry = line == "[Desktop Entry]";
+         else if (!entry)
+            continue;
+         else if (line.rfind("Name=", 0) == 0 && name.empty())
+            name = lower(line.substr(5));
+         else if (line.rfind("Exec=", 0) == 0 && exec.empty())
+            exec = trim(line.substr(5));
+         else if (line.rfind("Path=", 0) == 0 && path.empty())
+            path = trim(line.substr(5));
+      }
+      if (exec.empty())
+         continue;
+      // the program: the first word of Exec (quoted or not), past "env VAR=value ..."; then its arguments, without
+      // the field codes (%f, %U, ...) the menu fills in
+      const std::vector<std::string> words = split_command_line(exec);
+      size_t k = 0;
+      if (k < words.size() && (words[k] == "env" || words[k] == "/usr/bin/env"))
+         for (k++; k < words.size() && words[k].find('=') != std::string::npos; k++) {}
+      if (k >= words.size() || words[k].empty() || words[k][0] != '/')
+         continue;
+      Shortcut s;
+      s.link = f;
+      s.target = path_u8(words[k]);
+      for (size_t j = k + 1; j < words.size(); j++)
+         if (!(words[j].size() == 2 && words[j][0] == '%'))
+            s.args.push_back(words[j]);
+      if (!path.empty())
+         s.dir = path_u8(path);
+      s.named_for_vpx = n.find("pinball") != std::string::npos || n.find("vpx") != std::string::npos
+         || name.find("pinball") != std::string::npos || name.find("vpx") != std::string::npos;
+      out.push_back(std::move(s));
+   }
+   return out;
+}
+
+std::vector<Started> running_vpx_commands()
+{
+   std::vector<Started> out;
+#ifndef __APPLE__
+   if (DIR* d = opendir("/proc"))
+   {
+      while (const dirent* e = readdir(d))
+      {
+         if (e->d_name[0] < '0' || e->d_name[0] > '9')
+            continue;
+         const std::string proc = std::string("/proc/") + e->d_name;
+         std::string comm, cmdline;
+         if (!read_file(proc + "/comm", comm) || !starts_with_i(comm, "VPinballX") || !read_file(proc + "/cmdline", cmdline))
+            continue;
+         Started s;
+         for (const std::string& a : split(cmdline, '\0'))
+            s.args.push_back(a);
+         if (!s.args.empty() && s.args.back().empty())   // cmdline ends with a NUL
+            s.args.pop_back();
+         std::error_code ec;
+         s.dir = fs::read_symlink(proc + "/cwd", ec);
+         std::error_code ec2;
+         if (const fs::path exe = fs::read_symlink(proc + "/exe", ec2); !ec2 && !s.args.empty())
+            s.args[0] = u8(exe);
+         out.push_back(std::move(s));
+      }
+      closedir(d);
+   }
 #endif
    return out;
 }

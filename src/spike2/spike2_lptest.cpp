@@ -25,7 +25,8 @@
 // is read where it is. With the set's name alone the library and folders come from <exe>.ini beside
 // the exe (library=, vpm=, roms=, nvram=, and env=NAME=VALUE lines set for the library when the
 // environment has none), else as the VPMU plugin finds them in VPX: VPX's own setting for it
-// ([Plugin.VPMU] PinMAMEPath in the newest %APPDATA%\VPinballX\<version>\VPinballX.ini, else the
+// ([Plugin.VPMU] PinMAMEPath in the settings file VPX is started with: --vpx-ini <file>, else the ones
+// chosen in the VPMU app, else the newest %APPDATA%\VPinballX\<version>\VPinballX.ini; else the
 // pinmame folder there), then Visual PinMAME's (its install folder and its folder settings); the
 // library from vpmu64.dll or pinmame64.dll beside the exe if none is named. A viewer also gives each
 // title what its table always does (cabinet_for: switches at rest, motors) before the command line's
@@ -554,30 +555,70 @@ std::string library_near(const std::string &here)
 	return {};
 }
 
-// VPX's own settings, as the VPMU plugin reads them in VPX: [Plugin.VPMU] PinMAMEPath in the newest
-// %APPDATA%\VPinballX\<version>\VPinballX.ini, else the pinmame folder beside it (VPX's preferences)
-void vpx_folders(folders &f)
+// [Plugin.VPMU] PinMAMEPath in one of VPX's settings files; empty when it has none
+std::string vpmu_pinmame_path(const std::filesystem::path &ini)
+{
+	std::ifstream in(ini);
+	bool section = false;
+	for (std::string line; std::getline(in, line);) {
+		line = trim(line);
+		if (!line.empty() && line[0] == '[') {
+			std::string name = line;
+			for (char &c : name) c = char(std::tolower(uint8_t(c)));
+			section = name == "[plugin.vpmu]";
+			continue;
+		}
+		const size_t eq = line.find('=');
+		if (!section || eq == std::string::npos) continue;
+		std::string key = trim(line.substr(0, eq));
+		for (char &c : key) c = char(std::tolower(uint8_t(c)));
+		const std::string value = trim(line.substr(eq + 1));
+		if (key == "pinmamepath" && !value.empty()) return value;
+	}
+	return {};
+}
+
+// The settings files chosen in the VPMU app for the Visual Pinball X it starts (vpx-ini-1, vpx-ini-2, ... in its
+// settings file: VPMU_SETTINGS, else %LOCALAPPDATA%\VPMU\settings.ini)
+std::vector<std::filesystem::path> chosen_inis()
+{
+	std::filesystem::path file;
+	if (const char *s = std::getenv("VPMU_SETTINGS"); s && *s) file = s;
+	else if (const char *l = std::getenv("LOCALAPPDATA"); l && *l) file = std::filesystem::path(l) / "VPMU" / "settings.ini";
+	std::map<int, std::filesystem::path> found;
+	std::ifstream in(file);
+	for (std::string line; std::getline(in, line);) {
+		line = trim(line);
+		const size_t eq = line.find('=');
+		if (eq == std::string::npos) continue;
+		std::string key = trim(line.substr(0, eq));
+		for (char &c : key) c = char(std::tolower(uint8_t(c)));
+		if (key.rfind("vpx-ini-", 0) != 0 || key.size() == 8) continue;
+		const int n = std::atoi(key.c_str() + 8);
+		if (n > 0 && !found.count(n)) { const std::string v = trim(line.substr(eq + 1)); found[n] = std::filesystem::path(std::u8string(v.begin(), v.end())); } // UTF-8, as the app writes it
+	}
+	std::vector<std::filesystem::path> out;
+	for (const auto &[n, f] : found) out.push_back(f);
+	return out;
+}
+
+// VPX's own settings, as the VPMU plugin reads them in VPX: [Plugin.VPMU] PinMAMEPath in the settings file VPX is
+// started with (-ini <file>: the ones given, else the ones chosen in the VPMU app), else in the newest
+// %APPDATA%\VPinballX\<version>\VPinballX.ini; else the pinmame folder in that user folder (VPX's preferences)
+void vpx_folders(folders &f, const std::vector<std::filesystem::path> &given)
 {
 	std::error_code ec;
+	const std::vector<std::filesystem::path> inis = given.empty() ? chosen_inis() : given;
+	for (const std::filesystem::path &ini : inis) {
+		const std::string value = vpmu_pinmame_path(ini);
+		if (!value.empty()) { f.vpm = value; f.vpm_from = ini.string() + " [Plugin.VPMU]"; return; }
+	}
 	for (const std::filesystem::path &dir : vpx_user_dirs()) {
 		const std::filesystem::path ini = dir / "VPinballX.ini";
-		std::ifstream in(ini);
-		if (!in) continue;
-		bool section = false;
-		for (std::string line; std::getline(in, line);) {
-			line = trim(line);
-			if (!line.empty() && line[0] == '[') {
-				std::string name = line;
-				for (char &c : name) c = char(std::tolower(uint8_t(c)));
-				section = name == "[plugin.vpmu]";
-				continue;
-			}
-			const size_t eq = line.find('=');
-			if (!section || eq == std::string::npos) continue;
-			std::string key = trim(line.substr(0, eq));
-			for (char &c : key) c = char(std::tolower(uint8_t(c)));
-			const std::string value = trim(line.substr(eq + 1));
-			if (key == "pinmamepath" && !value.empty()) { f.vpm = value; f.vpm_from = ini.string() + " [Plugin.VPMU]"; return; }
+		if (inis.empty()) {
+			if (!std::filesystem::is_regular_file(ini, ec)) continue;
+			const std::string value = vpmu_pinmame_path(ini);
+			if (!value.empty()) { f.vpm = value; f.vpm_from = ini.string() + " [Plugin.VPMU]"; return; }
 		}
 		if (std::filesystem::is_directory(dir / "pinmame", ec)) { f.vpm = (dir / "pinmame").string(); f.vpm_from = "VPX's preferences folder"; return; }
 		return; // the newest VPX's settings decide, as in VPX
@@ -613,6 +654,7 @@ int main(int argc, char **argv)
 		for (int k = values_of(a); k > 0 && i + 1 < argc; k--) options.push_back(argv[++i]);
 	}
 	folders where;
+	std::vector<std::filesystem::path> vpx_inis; // --vpx-ini: the settings files VPX is started with
 	std::string set;
 	if (names.size() == 3) { where.library = names[0]; where.vpm = names[1]; set = names[2]; where.vpm_from = "the command line"; }
 	else if (names.size() == 1) set = names[0];
@@ -622,9 +664,10 @@ int main(int argc, char **argv)
 		                     "       [--seconds N] [--frames <dir>] [--wav <file>]\n"
 		                     "       [--coin <switch>] [--coins N] [--coin-at <s>] [--start <switch>] [--start-at <s>]\n"
 		                     "       [--press <s>:<switch>[:<ms>]]... [--window] [--mute] [--background] [--flippers <L>:<R>[:<UL>:<UR>]]\n"
-		                     "       [--launch <switch>] [--door <switch>] [--service <Select switch>] [--pulse <ms>]\n"
+		                     "       [--launch <switch>] [--door <switch>] [--service <Select switch>] [--pulse <ms>] [--vpx-ini <file>]...\n"
 		                     "Folders not given come from %s.ini beside the exe (library=, vpm=, roms=, nvram=, env=NAME=VALUE),\n"
-		                     "then from VPX's setting for the VPMU plugin ([Plugin.VPMU] PinMAMEPath), then from Visual PinMAME's.\n"
+		                     "then from VPX's setting for the VPMU plugin ([Plugin.VPMU] PinMAMEPath in the settings file VPX is started\n"
+		                     "with: --vpx-ini, else the ones chosen in the VPMU app, else VPinballX.ini), then from Visual PinMAME's.\n"
 		                     "The library: vpmu64.dll beside the exe, else VPMU's plugin (plugins\\vpmu below the exe, the folder\n"
 		                     "VPMU's setup names in vpmu-setup.ini beside the exe, the newest %%APPDATA%%\\VPinballX\\<version>\\plugins\\vpmu).\n",
 		                     self, self, self);
@@ -636,6 +679,7 @@ int main(int argc, char **argv)
 		else if (a == "--vpm") { where.vpm = options[i + 1]; where.vpm_from = "the command line"; }
 		else if (a == "--roms") where.roms = options[i + 1];
 		else if (a == "--nvram") where.nvram = options[i + 1];
+		else if (a == "--vpx-ini") vpx_inis.push_back(std::filesystem::path(options[i + 1])); // as main's argv has it (the ANSI code page)
 		else { i += size_t(values_of(a)); continue; }
 		options.erase(options.begin() + std::ptrdiff_t(i), options.begin() + std::ptrdiff_t(i) + 2);
 		i--;
@@ -655,7 +699,7 @@ int main(int argc, char **argv)
 		if (where.library.empty()) where.library = library_near(here);
 		// then VPX's own setting for the plugin, then Visual PinMAME's; its folder settings only with
 		// its own folder: never another PinMAME folder's NVRAM sent to Visual PinMAME's
-		if (where.vpm.empty()) vpx_folders(where);
+		if (where.vpm.empty()) vpx_folders(where, vpx_inis);
 		if (where.vpm.empty()) visual_pinmame_folders(where);
 	}
 	if (where.library.empty() || where.vpm.empty()) {

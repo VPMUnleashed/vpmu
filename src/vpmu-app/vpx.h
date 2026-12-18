@@ -68,6 +68,23 @@ struct VpxInstall
 // Where the app's VPX comes from
 enum class VpxFrom { None, CommandLine, Chosen, Setup, Found };
 
+// Where VPX's settings files come from: VPX's own VPinballX.ini alone; named on the command line (--vpx-ini); chosen
+// in the app; found: the files VPX's shortcuts or a running VPX name with -ini, then VPX's own
+enum class IniFrom { Vpx, CommandLine, Chosen, Found };
+
+// A settings file VPX starts with: its own VPinballX.ini, or the file VPX's -ini option names (a front-end's, a
+// shortcut's). VPMU's plugin reads its settings from the one VPX was started with
+struct SettingsFile
+{
+   fs::path file;
+   std::string from;               // how it was found, in words ("you chose it", "a shortcut starts VPX with it: ...")
+   bool exists = false;
+   std::string error;              // why it could not be read (it is there)
+   std::string vpmu_enable;        // [Plugin.VPMU] Enable
+   std::string vpmu_pinmame;       // [Plugin.VPMU] PinMAMEPath
+   std::string vpx_pinmame;        // [Plugin.PinMAME] PinMAMEPath
+};
+
 struct Vpx
 {
    fs::path app;                   // VPX's program folder (macOS: VPinballX.app); empty if not found
@@ -84,14 +101,19 @@ struct Vpx
    std::vector<std::string> not_looked;   // where the search did not look, and why (VpxSearch)
 
    fs::path user;                  // VPX's user folder (%APPDATA%\VPinballX\<10.x>, ...)
-   fs::path ini;                   // its VPinballX.ini; empty if VPX was never started
+   fs::path ini;                   // the settings file VPMU goes by (the first of settings that is there); empty if none
+   fs::path vpx_ini;               // VPX's own VPinballX.ini (its user folder's, else beside it); empty if VPX was never started
    bool user_given = false;
+   // every settings file VPX starts with, the one VPMU goes by first: the files named on the command line, else the
+   // ones chosen in the app, else the ones VPX's shortcuts and a running VPX name (-ini), and VPX's own
+   std::vector<SettingsFile> settings;
+   IniFrom ini_from = IniFrom::Vpx;
 
    std::vector<fs::path> plugins;  // the VPMU plugin folders, in the order VPX meets them (the first one is used)
    std::vector<fs::path> other_ids;// plugin folders with VPMU's id but no library for this system
    SetupState setup;
 
-   std::string vpmu_enable;        // [Plugin.VPMU] Enable
+   std::string vpmu_enable;        // [Plugin.VPMU] Enable (in ini)
    std::string vpmu_pinmame;       // [Plugin.VPMU] PinMAMEPath
    std::string vpx_pinmame;        // [Plugin.PinMAME] PinMAMEPath (VPX's own PinMAME plugin)
    PinmameFolders pinmame;
@@ -102,6 +124,8 @@ struct Vpx
    std::vector<Script> scripts;
 
    fs::path plugin() const { return plugins.empty() ? fs::path() : plugins.front(); }
+   // The settings files that are there (the ones VPMU reads and its fixes change)
+   std::vector<fs::path> setting_files() const;
    // The user keeps the sets with the tables (VPX 10.9's layout): most tables found have a roms folder of their own
    bool sets_with_tables() const;
    int tables_with_roms() const;
@@ -113,6 +137,7 @@ struct Overrides
 {
    fs::path user;                  // --vpx-user
    fs::path app;                   // --vpx-app
+   std::vector<fs::path> inis;     // --vpx-ini (each)
 };
 
 // The computer is searched for VPX only when no folder of its is known (the command line's, the one chosen, the setup's);
@@ -123,7 +148,14 @@ std::string vpx_from_text(const Vpx& x);
 // VPX's tables (Vpx::tables): under the program folder's and user folder's Tables, and the folders and tables named
 // by its settings (VPinballX.ini's recent tables, LoadDir, TableFolders); a folder holding a .vpx is a table's and is
 // not looked into further. not_looked: those that did not answer (a server that is gone)
-std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, const fs::path& ini, std::vector<std::string>* not_looked = nullptr);
+std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, const std::vector<fs::path>& inis, std::vector<std::string>* not_looked = nullptr);
+
+// The settings file VPX's -ini option names in its arguments (split_command_line, common.h; VPX takes -ini and /ini,
+// any letter case, the last one counts), relative to the folder it starts in; empty if none
+fs::path ini_option(const std::vector<std::string>& args, const fs::path& start_dir);
+// The settings files VPX is started with besides its own: those its shortcuts (desktop, Start menu, applications
+// menu) and a running VPX name with -ini, when they start the VPX in app; each with how it was found
+std::vector<std::pair<fs::path, std::string>> started_with_ini(const fs::path& app);
 
 // Every Visual Pinball X on this computer, the best first: one VPMU runs in, the newest, then the one used last (it
 // is running, or VPX's recent tables are in it). Windows: the .vpx file association, Visual PinMAME, shortcuts on
@@ -156,6 +188,14 @@ bool vpx_in_folder(const fs::path& dir, VpxInstall& found, std::string& why);
 // The VPX folder the user chose in the app (remembered for this user, in settings_file()); empty if none
 fs::path chosen_vpx();
 bool choose_vpx(const fs::path& dir, std::string& error);   // an empty dir forgets the choice
+// The settings files the user chose in the app (VPX's -ini files), the same way; none chosen: VPMU finds them
+std::vector<fs::path> chosen_inis();
+bool choose_inis(const std::vector<fs::path>& files, std::string& error);   // none forgets the choice
+// A file the user names as VPX's settings: false and why if it is not one (a folder, not there, not UTF-8 text)
+bool settings_file_ok(const fs::path& file, std::string& why);
+// The settings files VPMU's Windows setup turns VPMU on in, for the VPX in app (VPMU --find-vpx): the ones the app
+// uses for it that are there (chosen, else found with -ini, and VPX's own)
+std::vector<fs::path> settings_for_setup(const fs::path& app);
 fs::path settings_file();          // %LOCALAPPDATA%\VPMU\settings.ini, ~/.config/VPMU/settings.ini, ~/Library/Application Support/VPMU/settings.ini
 
 const char* library_key();         // plugin.cfg's key for this system: windows.x64, linux.x64, macos.arm64, ...

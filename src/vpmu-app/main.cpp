@@ -3,13 +3,14 @@
 // VPMU app: what a player opens. Games (which ones VPMU runs, which ones they have, add one, watch one), Check (is
 // everything right, and its fixes) and About (version, licences, Check for updates).
 //
-//    VPMU [--vpx-user <folder>] [--vpx-app <folder>]       the window
+//    VPMU [--vpx-user <folder>] [--vpx-app <folder>] [--vpx-ini <file>...]   the window
 //    VPMU <file|folder>...                                   the window, Add a game with them (dropped on the program)
 //    VPMU --report [--out <file>] [...]                      the Check page's report, with the games' sets
 //    VPMU --games [...]                                      the games and their sets' status, one a line
 //    VPMU --fix <enable|pinmame|roms|unquarantine|repair> [...]
 //    VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [...]
 //    VPMU --use-vpx <folder|auto>                            the Visual Pinball X VPMU uses from now on (auto: the one found)
+//    VPMU --use-ini <file|auto> [--use-ini <file>...]        the settings files VPX starts with, from now on (auto: VPMU finds them)
 //    VPMU --find-vpx [--state <file>] [--out <file>]         the Visual Pinball X VPMU's setup offers, and how it was found
 //    VPMU --check-update                                     asks GitHub for VPMU's latest release
 //    VPMU --update [...]                                     downloads it, checks it, and installs it for this VPX
@@ -17,10 +18,13 @@
 //
 // --vpx-user names VPX's user folder (the one holding VPinballX.ini) and --vpx-app its program folder, as the
 // installers take them; else the VPX chosen with --use-vpx (or in the window) is used, else the one VPMU's setup
-// installed for, else the best one found on this computer.
+// installed for, else the best one found on this computer. --vpx-ini names a settings file VPX starts with (its -ini
+// option's file; one --vpx-ini each); else the ones chosen with --use-ini (or in the window) are used, else VPX's own
+// VPinballX.ini and the files its shortcuts and a running VPX name with -ini.
 //
 // --find-vpx is the setup's search (installer/windows/VPMU.iss runs it, with its state file): lines "<how it was found>",
-// then the last one, "vpx=<folder>", with no folder when there is none.
+// a line "ini=<file>" for each settings file VPX starts with that is there, then the last one, "vpx=<folder>", with
+// no folder when there is none.
 //
 // --build makes a game's set from the game's software (Add a game, without the window): one file, a Pedretti
 // kit's files (a --build each), or a folder of them. The sets go in the --out folder, else as the user's setup has them:
@@ -58,20 +62,23 @@ struct Options
    Overrides where;
    bool report = false, games = false, version = false, help = false, go_on = false, check_update = false, update = false, find_vpx = false;
    std::string fix, out, bad, use_vpx, state;
-   std::vector<std::string> build, software;
+   std::vector<std::string> build, software, use_ini;
 };
 
 const char* const usage_text =
-   "usage: VPMU [--vpx-user <folder>] [--vpx-app <folder>] [<file|folder>...]\n"
-   "       VPMU --report [--out <file>] [--vpx-user <folder>] [--vpx-app <folder>]\n"
-   "       VPMU --games [--vpx-user <folder>] [--vpx-app <folder>]\n"
-   "       VPMU --fix <enable|pinmame|roms|unquarantine|repair> [--vpx-user <folder>] [--vpx-app <folder>]\n"
-   "       VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [--vpx-user <folder>] [--vpx-app <folder>]\n"
+   "usage: VPMU [<where>] [<file|folder>...]\n"
+   "       VPMU --report [--out <file>] [<where>]\n"
+   "       VPMU --games [<where>]\n"
+   "       VPMU --fix <enable|pinmame|roms|unquarantine|repair> [<where>]\n"
+   "       VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [<where>]\n"
    "       VPMU --use-vpx <folder|auto>\n"
+   "       VPMU --use-ini <file|auto> [--use-ini <file>...]\n"
    "       VPMU --find-vpx [--state <file>] [--out <file>]\n"
    "       VPMU --check-update\n"
-   "       VPMU --update [--vpx-user <folder>] [--vpx-app <folder>]\n"
-   "       VPMU --version\n";
+   "       VPMU --update [<where>]\n"
+   "       VPMU --version\n"
+   "<where>: [--vpx-user <folder>] [--vpx-app <folder>] [--vpx-ini <file>...] (VPX's user folder, program folder,\n"
+   "         and each settings file it starts with: the file its -ini option names)\n";
 
 // Where a folder's build keeps its record while it runs (rombuild::Builder::records_dir)
 fs::path build_records()
@@ -101,6 +108,10 @@ Options parse(int argc, char** argv)
          o.where.user = path_u8(argv[++i]);
       else if (a == "--vpx-app" && has_value)
          o.where.app = path_u8(argv[++i]);
+      else if (a == "--vpx-ini" && has_value)
+         o.where.inis.push_back(path_u8(argv[++i]));
+      else if (a == "--use-ini" && has_value)
+         o.use_ini.push_back(argv[++i]);
       else if (a == "--out" && has_value)
          o.out = argv[++i];
       else if (a == "--fix" && has_value)
@@ -302,7 +313,41 @@ int use_vpx_command(const Options& o)
    return 0;
 }
 
-// --find-vpx: what VPMU's setup offers as the Visual Pinball X to install for. The setup waits for the last line
+// --use-ini: the settings files VPX starts with, from now on (the window's "Change..." for them), or auto: VPMU finds
+// them (VPX's own, and the files its shortcuts and a running VPX name with -ini)
+int use_ini_command(const Options& o)
+{
+   std::string error;
+   std::vector<fs::path> files;
+   if (!(o.use_ini.size() == 1 && o.use_ini[0] == "auto"))
+      for (const std::string& f : o.use_ini)
+      {
+         fs::path p = path_u8(f);
+         std::error_code ec;
+         if (p.is_relative())
+            p = fs::absolute(p, ec);
+         if (!settings_file_ok(p, error))
+         {
+            std::fprintf(stderr, "VPMU: not used: %s\n", error.c_str());
+            return 1;
+         }
+         files.push_back(p.lexically_normal());
+      }
+   if (!choose_inis(files, error))
+   {
+      std::fprintf(stderr, "VPMU: %s\n", error.c_str());
+      return 1;
+   }
+   const Vpx x = locate_vpx({});
+   std::string text = files.empty() ? "VPMU finds Visual Pinball X's settings itself:" : "VPMU goes by these settings files:";
+   for (const SettingsFile& s : x.settings)
+      text += "\n  " + u8(s.file) + " (" + s.from + (s.exists ? "" : "; not there") + ")";
+   print(text + (x.settings.empty() ? " none found\n" : "\n"));
+   return 0;
+}
+
+// --find-vpx: what VPMU's setup offers as the Visual Pinball X to install for, and the settings files it turns VPMU
+// on in. The setup waits for the last line
 int find_vpx_command(const Options& o)
 {
    std::vector<std::string> log;
@@ -310,6 +355,9 @@ int find_vpx_command(const Options& o)
    std::string text;
    for (const std::string& l : log)
       text += l + "\n";
+   if (!dir.empty())
+      for (const fs::path& f : settings_for_setup(dir))
+         text += "ini=" + u8(f) + "\n";
    text += "vpx=" + u8(dir) + "\n";
    if (o.out.empty())
       print(text);
@@ -410,6 +458,8 @@ int command_line(const Options& o)
       return build_command(o);
    if (!o.use_vpx.empty())
       return use_vpx_command(o);
+   if (!o.use_ini.empty())
+      return use_ini_command(o);
    if (o.find_vpx)
       return find_vpx_command(o);
    if (o.check_update || o.update)
@@ -533,7 +583,7 @@ int window(const Options& o)
    IMGUI_CHECKVERSION();
    ImGui::CreateContext();
    ImGuiIO& io = ImGui::GetIO();
-   io.IniFilename = nullptr;   // no window layout is kept: VPMU's one setting, the VPX chosen, is in settings_file()
+   io.IniFilename = nullptr;   // no window layout is kept: VPMU's settings, the VPX and its settings files chosen, are in settings_file()
    io.LogFilename = nullptr;
    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
    setup_style(scale);
@@ -547,8 +597,9 @@ int window(const Options& o)
    {
       App app(o.where);
       app.set_open_url([](const std::string& url) { SDL_OpenURL(url.c_str()); });
-      // Add a game's Files... and Folder...: the system's dialogs, which answer on a thread of their own
-      app.set_picker([win](bool folder, std::function<void(std::vector<std::string>)> done) {
+      // the system's dialogs (Add a game's Files... and Folder..., VPX's folder, its settings files), which answer on a
+      // thread of their own
+      app.set_picker([win](App::Pick what, std::function<void(std::vector<std::string>)> done) {
          using Done = std::function<void(std::vector<std::string>)>;
          auto* answer = new Done(std::move(done));
          const SDL_DialogFileCallback picked = [](void* userdata, const char* const* list, int) {
@@ -559,8 +610,13 @@ int window(const Options& o)
             (*f)(std::move(paths));
             delete f;
          };
-         if (folder)
+         if (what == App::Pick::Folder)
             SDL_ShowOpenFolderDialog(picked, answer, win, nullptr, false);
+         else if (what == App::Pick::Settings)
+         {
+            static const SDL_DialogFileFilter filters[] = { { "Settings files", "ini" }, { "All files", "*" } };
+            SDL_ShowOpenFileDialog(picked, answer, win, filters, 2, nullptr, true);
+         }
          else
          {
             static const SDL_DialogFileFilter filters[] = { { "The game's software", "zip;7z;iso;spk;bin;img;raw;code" }, { "All files", "*" } };
@@ -628,7 +684,7 @@ int main(int argc, char** argv)
    const Options o = parse(argc, argv);
    rombuild::Builder::records_dir = build_records();
    if (o.report || o.games || o.version || o.help || !o.fix.empty() || !o.bad.empty() || !o.build.empty() || o.go_on || !o.use_vpx.empty()
-      || o.check_update || o.update || o.find_vpx)
+      || !o.use_ini.empty() || o.check_update || o.update || o.find_vpx)
    {
       plat::attach_console();
       return command_line(o);

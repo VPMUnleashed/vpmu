@@ -43,8 +43,30 @@ std::vector<fs::path> fixed_drives();
 // Windows: a path on another computer (\\server\..., or a drive letter that stands for one), by its name alone:
 // nothing is asked of the other computer. Elsewhere false
 bool on_network(const fs::path& p);
-// The programs that shortcuts start, for the shortcuts whose name mentions pinball or VPX. Windows: the .lnk files
-// on the desktops and in the Start menus; Linux: the applications menus' .desktop entries (their Exec); macOS: none
+// A running VPX's command line (its arguments; argv[0] the program) and the folder it started in (empty if not known)
+struct Started
+{
+   std::vector<std::string> args;
+   fs::path dir;
+};
+// The command lines of the running VPX programs that can be read (Windows: the user's own; Linux: /proc; macOS: none)
+std::vector<Started> running_vpx_commands();
+
+// A shortcut: the program it starts, its arguments, the folder it starts in, and its own name
+struct Shortcut
+{
+   fs::path link;                  // the .lnk or .desktop file
+   fs::path target;
+   std::vector<std::string> args;  // its arguments, split as the program gets them
+   fs::path dir;                   // its working folder; empty if it names none
+   bool named_for_vpx = false;     // its name mentions pinball or VPX
+};
+// The shortcuts on the desktops and in the menus. Windows: the .lnk files on the desktops and in the Start menus
+// (two folders down); Linux: the applications menus' and the desktop's .desktop entries (their Exec); macOS: none
+std::vector<Shortcut> shortcuts();
+// The same for some shortcut files (.lnk; .desktop), any name; the ones that can not be read are left out
+std::vector<Shortcut> shortcuts_in(const std::vector<fs::path>& files);
+// The programs that shortcuts start, for the shortcuts whose name mentions pinball or VPX
 std::vector<fs::path> shortcut_targets();
 
 // Starts a program (argv[0] its path). wait: returns when it ends, with its exit code; else it runs on its own.

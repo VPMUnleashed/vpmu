@@ -1,5 +1,7 @@
-; VPMU's Windows installer (Inno Setup 6). It puts the VPX plugin and the system scripts where Visual Pinball X
-; loads them, turns the plugin on in VPinballX.ini, and keeps whatever VPMU was there before, so that uninstalling
+; VPMU's Windows installer (Inno Setup 6). It puts the VPX plugin and the system scripts' stubs (spike2.vbs, cgc.vbs:
+; the plugin holds the scripts, a stub has it run its copy for a table that loads the file itself) where Visual Pinball X
+; loads them, turns the plugin on in VPinballX.ini (or in each settings file VPX is started with: its -ini option's
+; file, as a front-end or a shortcut gives it), and keeps whatever VPMU was there before, so that uninstalling
 ; puts it back. VPMU's own files go in a folder the user picks (on the first install; updates keep it): the VPMU
 ; app (VPMU.exe), the viewer (vpmu_view.exe), the ROM Builder, a copy of this setup for the app's repairs (setup\)
 ; and the list of the files it installed with their hashes (vpmu-files.sha256), which the app checks them by.
@@ -13,9 +15,14 @@
 ; Command line, besides Inno Setup's own (/SILENT, /VERYSILENT, /DIR=, /LOG=, ...):
 ;   /VPXAPP=<folder>   Visual Pinball X's program folder (the one holding VPinballX_BGFX64.exe or _GL64.exe)
 ;   /VPXUSER=<folder>  its user folder (%APPDATA%\VPinballX\<version>); given alone, no program folder is looked for
+;   /VPXINI=<file>[|<file>...]  the settings files VPX is started with (-ini <file>), in place of the ones the VPMU
+;                      app names and of VPinballX.ini; files that are not there are left out. Kept as the app's choice
+;                      (as a file picked with "Settings file..." is), unless the app gave them (/INIFROMAPP=1)
+;   /VPXINIPICK=<file> as if <file> was picked with "Settings file..." on the Visual Pinball X page (the tests)
 ;   /REOPEN=1          open the app when done (its repairs and updates: it quits for the setup, which replaces it)
-;   /DETECTVPX=<file>  writes the Visual Pinball X folder the setup finds to <file> (vpx=<folder>) and quits,
-;                      installing nothing (exit code 1: Setup did not run); /LOG= lists all it found
+;   /DETECTVPX=<file>  writes the Visual Pinball X folder the setup finds to <file> (vpx=<folder>, after a line
+;                      ini=<file> for each settings file the app names for it) and quits, installing nothing (exit
+;                      code 1: Setup did not run); /LOG= lists all it found
 
 #ifndef Src
   #error Define Src: the unpacked VPMU Windows package (the folder holding VPMU.exe, vpmu_view.exe, plugins\vpmu, scripts and rom-builder)
@@ -28,6 +35,12 @@
 #endif
 #if FileExists(Src + "\plugins\vpmu\vpmu_view.exe")
   #error The package's plugins\vpmu holds vpmu_view.exe: the viewer goes beside VPMU.exe (the older layout)
+#endif
+#if !FileExists(Src + "\scripts\spike2.vbs") || !FileExists(Src + "\scripts\cgc.vbs")
+  #error The package has no scripts\spike2.vbs or scripts\cgc.vbs: the stubs (src/vpx-plugin/stubs)
+#endif
+#if FileSize(Src + "\scripts\spike2.vbs") > 8192 || FileSize(Src + "\scripts\cgc.vbs") > 8192
+  #error The package's scripts hold the full system scripts: those are in the plugin, and scripts holds only the stubs (src/vpx-plugin/stubs)
 #endif
 #define CfgVersion ReadIni(Src + "\plugins\vpmu\plugin.cfg", "configuration", "version", "")
 #if CfgVersion == ""
@@ -161,9 +174,16 @@ const
 
 var
   VpxPage: TInputDirWizardPage;
-  PlanLabel: TNewStaticText;
-  // The plan: what goes where (ComputePlan)
-  VpxDir, VpxExe, UserDir, IniPath, PluginTarget, OldVersion, OtherCopies, PlanError: String;
+  PlanLabel, IniHint: TNewStaticText;
+  IniButton: TNewButton;
+  // The plan: what goes where (ComputePlan). IniFiles: the settings files VPMU is turned on in, IniPath the first;
+  // MissingInis: the ones named that are not there (a line each)
+  VpxDir, VpxExe, UserDir, IniPath, PluginTarget, OldVersion, OtherCopies, PlanError, MissingInis: String;
+  IniFiles: TStringList;
+  // the VPMU app's answer (--find-vpx): its VPX folder, and the settings files it names for it ('|' between them)
+  FoundVpx, FoundInis: String;
+  // the settings file picked on the VPX page ("Settings file..."), or with /VPXINIPICK= (the tests: as if picked)
+  PickedIni: String;
   VpxMajor, VpxMinor, VpxRev: Integer;
   ScriptNames, ScriptTargets: array of String;
   // Uninstall: what was put back
@@ -411,8 +431,7 @@ begin
     Result := Other + ': not a Windows program VPMU can run in. Pick the folder that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe.';
 end;
 
-{ The newest %APPDATA%\VPinballX\<10.x> that holds a VPinballX.ini (10.<MinMinor> and up; 10.8: the first versions
-  with plugins) }
+{ The newest %APPDATA%\VPinballX\<10.x> that holds a VPinballX.ini (10.<MinMinor> and up; VPMU needs 10.9 or newer) }
 function NewestUserDirFrom(MinMinor: Integer): String;
 var
   F: TFindRec;
@@ -451,6 +470,95 @@ begin
     Result := AddBackslash(UDir) + 'VPinballX.ini'
   else if (AppDir <> '') and FileExists(AddBackslash(AppDir) + 'VPinballX.ini') then
     Result := AddBackslash(AppDir) + 'VPinballX.ini';
+end;
+
+{ A settings file for IniFiles, once: one that is not there goes in MissingInis (VPX makes the file -ini names when it
+  quits; Setup does not make one) }
+procedure AddIni(F: String);
+var
+  I: Integer;
+begin
+  F := Unquote(F);
+  if F = '' then
+    Exit;
+  F := ExpandFileName(F);
+  for I := 0 to IniFiles.Count - 1 do
+    if CompareText(IniFiles[I], F) = 0 then
+      Exit;
+  if not FileExists(F) then
+  begin
+    if Pos(F + #13#10, MissingInis) = 0 then
+    begin
+      MissingInis := MissingInis + F + #13#10;
+      Log('Settings file not there, left out: ' + F);
+    end;
+    Exit;
+  end;
+  IniFiles.Add(F);
+end;
+
+{ Each of the files in a list separated by | }
+procedure AddInis(List: String);
+var
+  P: Integer;
+begin
+  List := List + '|';
+  P := Pos('|', List);
+  while P > 0 do
+  begin
+    AddIni(Copy(List, 1, P - 1));
+    Delete(List, 1, P);
+    P := Pos('|', List);
+  end;
+end;
+
+function JoinInis(): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to IniFiles.Count - 1 do
+  begin
+    if I > 0 then
+      Result := Result + '|';
+    Result := Result + IniFiles[I];
+  end;
+end;
+
+{ The VPMU app's own settings (VPMU_SETTINGS, else %LOCALAPPDATA%\VPMU\settings.ini: src/vpmu-app/vpx.cpp settings_file) }
+function AppSettingsFile(): String;
+begin
+  Result := GetEnv('VPMU_SETTINGS');
+  if Result = '' then
+    Result := ExpandConstant('{localappdata}\VPMU\settings.ini');
+end;
+
+{ The settings files VPMU was turned on in become the app's choice (vpx-ini-1, vpx-ini-2, ...), its other keys kept:
+  its checks and fixes go to the same files }
+procedure KeepAppChoice();
+var
+  Raw: AnsiString;
+  Lines: TStringList;
+  I: Integer;
+  F: String;
+begin
+  F := AppSettingsFile;
+  Lines := TStringList.Create;
+  try
+    if LoadStringFromFile(F, Raw) then
+      Lines.Text := UTF8Decode(Raw);
+    for I := Lines.Count - 1 downto 0 do
+      if (Trim(Lines[I]) = '') or (CompareText(Copy(Lines[I], 1, 8), 'vpx-ini-') = 0) then
+        Lines.Delete(I);
+    for I := 0 to IniFiles.Count - 1 do
+      Lines.Add('vpx-ini-' + IntToStr(I + 1) + '=' + IniFiles[I]);
+    if WriteKeys(F, Lines) then
+      Log('The VPMU app goes by these settings files now (' + F + '): ' + JoinInis)
+    else
+      Log('Could not write ' + F + ': the VPMU app finds the settings files itself');
+  finally
+    Lines.Free;
+  end;
 end;
 
 { A folder VPX takes for VPMU: its plugin.cfg has the id VPMU and the Windows x64 library it names is there }
@@ -540,6 +648,8 @@ begin
   VpxExe := '';
   UserDir := '';
   IniPath := '';
+  IniFiles.Clear;
+  MissingInis := '';
   PluginTarget := '';
   OldVersion := '';
   OtherCopies := '';
@@ -559,9 +669,9 @@ begin
         PlanError := 'There is no Visual Pinball X in this folder. Pick the folder that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe.';
       Exit;
     end;
-    if (VpxMajor > 0) and ((VpxMajor < 10) or ((VpxMajor = 10) and ((VpxMinor < 8) or ((VpxMinor = 8) and (VpxRev < 1))))) then
+    if (VpxMajor > 0) and ((VpxMajor < 10) or ((VpxMajor = 10) and (VpxMinor < 9))) then
     begin
-      PlanError := 'This is Visual Pinball X ' + VersionText(VpxMajor, VpxMinor, VpxRev) + '. VPMU needs 10.8.1 or newer: older versions have no plugins.';
+      PlanError := 'This is Visual Pinball X ' + VersionText(VpxMajor, VpxMinor, VpxRev) + '. VPMU needs 10.9 or newer.';
       Exit;
     end;
     UserDir := ExpandConstant('{param:VPXUSER|}');
@@ -579,7 +689,7 @@ begin
   begin
     UserDir := ExpandConstant('{param:VPXUSER|}');
     if UserDir = '' then
-      UserDir := NewestUserDirFrom(8);
+      UserDir := NewestUserDirFrom(9);
     if UserDir = '' then
     begin
       PlanError := 'Setup did not find Visual Pinball X. Click Browse and pick its folder (the one that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe).';
@@ -587,13 +697,28 @@ begin
     end;
   end;
   UserDir := RemoveBackslashUnlessRoot(UserDir);
-  IniPath := IniFor(VpxDir, UserDir);
-  if IniPath = '' then
+  // the settings files: the ones named with /VPXINI; else the ones the VPMU app names for this VPX (its choice, or
+  // VPinballX.ini and the files VPX's shortcuts start it with); else VPinballX.ini. And the one picked on the page
+  if ExpandConstant('{param:VPXINI|}') <> '' then
+    AddInis(ExpandConstant('{param:VPXINI|}'))
+  else if (FoundInis <> '') and (FoundVpx <> '') and SameFolder(FoundVpx, VpxDir) then
+    AddInis(FoundInis)
+  else
+    AddIni(IniFor(VpxDir, UserDir));
+  if PickedIni <> '' then
+    AddIni(PickedIni);
+  if IniFiles.Count = 0 then
   begin
-    PlanError := 'Start Visual Pinball X once and close it, then run Setup again.' + #13#10#13#10 +
-      'Visual Pinball X makes its settings folder (' + UserDir + ') on its first start, and brings over the settings of an older version into it: Setup leaves that to it.';
+    if MissingInis <> '' then
+      PlanError := 'The settings file Visual Pinball X is started with is not there:' + #13#10 + MissingInis + #13#10 +
+        'Visual Pinball X makes it when it quits: start it with that file once and close it, then run Setup again.'
+    else
+      PlanError := 'Start Visual Pinball X once and close it, then run Setup again.' + #13#10#13#10 +
+        'Visual Pinball X makes its settings folder (' + UserDir + ') on its first start, and brings over the settings of an older version into it: Setup leaves that to it. ' +
+        'If a front-end or a shortcut starts Visual Pinball X with -ini <file>, click Settings file... and pick that file.';
     Exit;
   end;
+  IniPath := IniFiles[0];
   Found := TStringList.Create;
   try
     if VpxDir <> '' then
@@ -620,8 +745,10 @@ begin
       PlanError := ScriptTargets[0]
     else if not CanWriteIn(ScriptTargets[1]) then
       PlanError := ScriptTargets[1]
-    else if not CanWriteIn(ExtractFileDir(IniPath)) then
-      PlanError := ExtractFileDir(IniPath);
+    else
+      for I := 0 to IniFiles.Count - 1 do
+        if (PlanError = '') and not CanWriteIn(ExtractFileDir(IniFiles[I])) then
+          PlanError := ExtractFileDir(IniFiles[I]);
     if PlanError <> '' then
       PlanError := 'Setup cannot write in ' + PlanError + '.' + #13#10#13#10 +
         'That folder needs administrator rights. Start Setup again as administrator, or move that VPMU copy out of Visual Pinball X''s program folder.';
@@ -662,6 +789,9 @@ end;
 
 { What the plan does, for the wizard page and the Ready page }
 function PlanText(NewLine, Space: String): String;
+var
+  I: Integer;
+  S: String;
 begin
   if PlanError <> '' then
   begin
@@ -671,8 +801,21 @@ begin
   Result := VpxText(VpxMajor, VpxMinor, VpxRev) + ' (' + ExtractFileName(VpxExe) + ')';
   if VpxDir = '' then
     Result := 'Visual Pinball X (its program folder was not found: Setup can still install VPMU)';
-  Result := Result + NewLine + Space + 'Settings: ' + IniPath + NewLine + NewLine +
-    'VPMU goes in:' + NewLine + Space + PluginTarget + NewLine;
+  if IniFiles.Count = 1 then
+    Result := Result + NewLine + Space + 'Settings: ' + IniPath
+  else
+  begin
+    Result := Result + NewLine + Space + 'Settings files:';
+    for I := 0 to IniFiles.Count - 1 do
+      Result := Result + NewLine + Space + Space + IniFiles[I];
+  end;
+  if MissingInis <> '' then
+  begin
+    S := MissingInis;
+    StringChangeEx(S, #13#10, NewLine + Space + Space, True);
+    Result := Result + NewLine + Space + 'Not there, so left out:' + NewLine + Space + Space + Trim(S);
+  end;
+  Result := Result + NewLine + NewLine + 'VPMU goes in:' + NewLine + Space + PluginTarget + NewLine;
   if OldVersion <> '' then
   begin
     Result := Result + Space + 'VPMU ' + OldVersion + ' is there now: Setup updates it';
@@ -685,22 +828,25 @@ begin
   Result := Result + 'Its scripts (spike2.vbs, cgc.vbs) go in:' + NewLine + Space + ScriptTargets[0] + NewLine;
   if not SameFolder(ScriptTargets[0], ScriptTargets[1]) then
     Result := Result + Space + ScriptTargets[1] + NewLine;
-  Result := Result + NewLine + 'VPMU is turned on in VPinballX.ini (a copy of it is kept first).';
+  if IniFiles.Count = 1 then
+    Result := Result + NewLine + 'VPMU is turned on in ' + ExtractFileName(IniPath) + ' (a copy of it is kept first).'
+  else
+    Result := Result + NewLine + 'VPMU is turned on in each settings file (a copy of each is kept first).';
 end;
 
-{ A running VPX that writes IniPath when it quits (VPX saves its settings then); '' if none }
+{ A running VPX that writes Ini when it quits (VPX saves its settings then); '' if none }
 function RunningVpxUsing(Ini: String): String;
 var
   Locator, Service, Procs, P: Variant;
   I: Integer;
-  Path, Name, ExeDir: String;
+  Path, Name, ExeDir, CommandLine: String;
   MS, LS: Cardinal;
 begin
   Result := '';
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Service := Locator.ConnectServer('.', 'root\CIMV2');
-    Procs := Service.ExecQuery('SELECT Name, ExecutablePath FROM Win32_Process WHERE Name LIKE ''VPinballX%''');
+    Procs := Service.ExecQuery('SELECT Name, ExecutablePath, CommandLine FROM Win32_Process WHERE Name LIKE ''VPinballX%''');
     for I := 0 to Procs.Count - 1 do
     begin
       P := Procs.ItemIndex(I);
@@ -722,6 +868,17 @@ begin
         Result := Path;
         Exit;
       end;
+      // one started with -ini <this file>
+      try
+        CommandLine := P.CommandLine;
+      except
+        CommandLine := '';
+      end;
+      if (Ini <> '') and (Pos(Lowercase(Ini), Lowercase(CommandLine)) > 0) then
+      begin
+        Result := Path;
+        Exit;
+      end;
       if not GetVersionNumbers(Path, MS, LS) then
       begin
         Result := Path;
@@ -736,6 +893,17 @@ begin
   except
     Log('Could not list the running programs: ' + GetExceptionMessage);
   end;
+end;
+
+{ A running VPX that writes one of IniFiles when it quits; '' if none }
+function RunningVpxForPlan(): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to IniFiles.Count - 1 do
+    if Result = '' then
+      Result := RunningVpxUsing(IniFiles[I]);
 end;
 
 { ---------- VPinballX.ini: [Plugin.VPMU] Enable = 1, PinMAMEPath as VPX's PinMAME has it ---------- }
@@ -850,7 +1018,7 @@ begin
 end;
 
 { The two keys, and nothing else: the file is read and written as the UTF-8 VPX writes, line endings kept }
-function TurnOnVpmu(var Why: String): Boolean;
+function TurnOnVpmu(IniFile: String; var Why: String): Boolean;
 var
   Raw: AnsiString;
   Text, NL, Bom, PinmamePath, Copied: String;
@@ -859,7 +1027,7 @@ var
   I: Integer;
 begin
   Result := False;
-  if not LoadStringFromFile(IniPath, Raw) then
+  if not LoadStringFromFile(IniFile, Raw) then
   begin
     Why := 'it cannot be read';
     Exit;
@@ -890,7 +1058,7 @@ begin
       Changed := True;
     if not Changed then
     begin
-      Log('VPinballX.ini already turns VPMU on: left as it is');
+      Log(IniFile + ' already turns VPMU on: left as it is');
       Result := True;
       Exit;
     end;
@@ -906,14 +1074,14 @@ begin
   finally
     Lines.Free;
   end;
-  Copied := IniPath + '.before-vpmu-' + GetDateTimeString('yyyymmdd-hhnnss', #0, #0);
-  if not FileCopy(IniPath, Copied, True) then
+  Copied := IniFile + '.before-vpmu-' + GetDateTimeString('yyyymmdd-hhnnss', #0, #0);
+  if not FileCopy(IniFile, Copied, True) then
   begin
     Why := 'its copy ' + Copied + ' could not be made';
     Exit;
   end;
-  Log('VPinballX.ini kept as ' + Copied);
-  Result := SaveStringToFile(IniPath, UTF8Encode(Bom + Text), False);
+  Log(IniFile + ' kept as ' + Copied);
+  Result := SaveStringToFile(IniFile, UTF8Encode(Bom + Text), False);
   if not Result then
     Why := 'it cannot be written';
 end;
@@ -1104,7 +1272,8 @@ begin
   end;
 end;
 
-{ The app's answer, once all of it is there: what it found, a line each (logged), then vpx=<folder> }
+{ The app's answer, once all of it is there: what it found, a line each (logged), a line ini=<file> for each settings
+  file it names (FoundInis), then vpx=<folder> }
 function SearchAnswer(var Dir: String): Boolean;
 var
   Raw: AnsiString;
@@ -1124,9 +1293,19 @@ begin
     S := Lines[Lines.Count - 1];
     if Pos('vpx=', S) <> 1 then
       Exit;
+    FoundInis := '';
     for I := 0 to Lines.Count - 2 do
-      Log('Visual Pinball X: ' + Lines[I]);
+      if Pos('ini=', Lines[I]) = 1 then
+      begin
+        if FoundInis <> '' then
+          FoundInis := FoundInis + '|';
+        FoundInis := FoundInis + Copy(Lines[I], 5, Length(Lines[I]));
+        Log('Its settings: ' + Copy(Lines[I], 5, Length(Lines[I])));
+      end
+      else
+        Log('Visual Pinball X: ' + Lines[I]);
     Dir := Copy(S, 5, Length(S));
+    FoundVpx := Dir;
     Log('Visual Pinball X to install for: ' + Dir);
     Result := True;
   finally
@@ -1186,17 +1365,29 @@ end;
   the tests and for support }
 function InitializeSetup(): Boolean;
 var
-  F: String;
+  F, D, S: String;
   Lines: TStringList;
+  P: Integer;
 begin
   Result := True;
+  IniFiles := TStringList.Create;
   F := ExpandConstant('{param:DETECTVPX|}');
   if F = '' then
     Exit;
   Lines := TStringList.Create;
   try
     StartSearch(DetectStateFile);
-    Lines.Add('vpx=' + FinishSearch);
+    D := FinishSearch;
+    S := FoundInis + '|';
+    P := Pos('|', S);
+    while P > 0 do
+    begin
+      if P > 1 then
+        Lines.Add('ini=' + Copy(S, 1, P - 1));
+      Delete(S, 1, P);
+      P := Pos('|', S);
+    end;
+    Lines.Add('vpx=' + D);
     WriteKeys(F, Lines);
   finally
     Lines.Free;
@@ -1208,6 +1399,23 @@ procedure VpxDirChanged(Sender: TObject);
 begin
   ComputePlan(VpxPage.Values[0], False);
   PlanLabel.Caption := PlanText(#13#10, '    ');
+end;
+
+{ "Settings file...": the file a front-end or a shortcut starts VPX with (-ini <file>); VPMU is turned on in it too }
+procedure IniButtonClick(Sender: TObject);
+var
+  F: String;
+begin
+  F := PickedIni;
+  if F = '' then
+    F := IniPath;
+  if GetOpenFileName('The settings file Visual Pinball X is started with (-ini <file>)', F, ExtractFileDir(F),
+    'Settings files (*.ini)|*.ini|All files|*.*', 'ini') then
+  begin
+    PickedIni := F;
+    Log('Settings file picked: ' + F);
+    VpxDirChanged(nil);
+  end;
 end;
 
 procedure InitializeWizard();
@@ -1225,12 +1433,30 @@ begin
   if (Dir = '') and (ExpandConstant('{param:VPXUSER|}') = '') then
     StartSearch(StateFile);   // its answer: TakeSearch, when the page before VpxPage is left
   VpxPage.Values[0] := Dir;
+  PickedIni := ExpandConstant('{param:VPXINIPICK|}');
+  IniButton := TNewButton.Create(VpxPage);
+  IniButton.Parent := VpxPage.Surface;
+  IniButton.Caption := 'Settings file...';
+  IniButton.Left := 0;
+  IniButton.Top := VpxPage.Edits[0].Top + VpxPage.Edits[0].Height + ScaleY(8);
+  IniButton.Width := ScaleX(110);
+  IniButton.Height := VpxPage.Buttons[0].Height;
+  IniButton.OnClick := @IniButtonClick;
+  IniHint := TNewStaticText.Create(VpxPage);
+  IniHint.Parent := VpxPage.Surface;
+  IniHint.AutoSize := False;
+  IniHint.WordWrap := True;
+  IniHint.Left := IniButton.Width + ScaleX(10);
+  IniHint.Top := IniButton.Top;
+  IniHint.Width := VpxPage.SurfaceWidth - IniHint.Left;
+  IniHint.Height := IniButton.Height + ScaleY(8);
+  IniHint.Caption := 'Only if a front-end or a shortcut starts Visual Pinball X with -ini <file>: pick that file, and VPMU is turned on in it too.';
   PlanLabel := TNewStaticText.Create(VpxPage);
   PlanLabel.Parent := VpxPage.Surface;
   PlanLabel.AutoSize := False;
   PlanLabel.WordWrap := True;
   PlanLabel.Left := 0;
-  PlanLabel.Top := VpxPage.Edits[0].Top + VpxPage.Edits[0].Height + ScaleY(14);
+  PlanLabel.Top := IniButton.Top + IniButton.Height + ScaleY(14);
   PlanLabel.Width := VpxPage.SurfaceWidth;
   PlanLabel.Height := VpxPage.SurfaceHeight - PlanLabel.Top;
   VpxPage.Edits[0].OnChange := @VpxDirChanged;
@@ -1272,7 +1498,7 @@ begin
   end;
   if CurPageID = wpReady then
   begin
-    Running := RunningVpxUsing(IniPath);
+    Running := RunningVpxForPlan;
     if Running <> '' then
     begin
       SuppressibleMsgBox('Visual Pinball X is running. Close it, then click Install again.' + #13#10#13#10 + Running, mbError, MB_OK, IDOK);
@@ -1308,7 +1534,7 @@ begin
     Log('Not installed: ' + Why);
     Exit;
   end;
-  Running := RunningVpxUsing(IniPath);
+  Running := RunningVpxForPlan;
   if Running <> '' then
   begin
     Result := 'Visual Pinball X is running (' + Running + '). Close it, then run Setup again.';
@@ -1326,7 +1552,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   State: TStringList;
-  Why, Hashes: String;
+  Why, Hashes, Failed: String;
   I: Integer;
 begin
   if CurStep <> ssPostInstall then
@@ -1342,6 +1568,7 @@ begin
     State.Add('vpx=' + VpxDir);
     State.Add('user=' + UserDir);
     State.Add('ini=' + IniPath);
+    State.Add('inis=' + JoinInis);
     State.Add('plugin=' + PluginTarget);
     for I := 0 to ScriptCount - 1 do
       State.Add(ScriptNames[I] + '=' + ScriptTargets[I]);
@@ -1350,14 +1577,21 @@ begin
   finally
     State.Free;
   end;
-  if TurnOnVpmu(Why) then
-    Log('VPMU is turned on in ' + IniPath)
-  else
-  begin
-    Log('VPinballX.ini not changed: ' + Why);
-    SuppressibleMsgBox('VPMU is installed, but Setup could not turn it on in ' + IniPath + ' (' + Why + ').' + #13#10#13#10 +
+  Failed := '';
+  for I := 0 to IniFiles.Count - 1 do
+    if TurnOnVpmu(IniFiles[I], Why) then
+      Log('VPMU is turned on in ' + IniFiles[I])
+    else
+    begin
+      Log(IniFiles[I] + ' not changed: ' + Why);
+      Failed := Failed + IniFiles[I] + ' (' + Why + ')' + #13#10;
+    end;
+  if Failed <> '' then
+    SuppressibleMsgBox('VPMU is installed, but Setup could not turn it on in:' + #13#10 + Failed + #13#10 +
       'Turn it on in Visual Pinball X''s plugin settings, or set [Plugin.VPMU] Enable = 1 in that file.', mbInformation, MB_OK, IDOK);
-  end;
+  // a file picked on the page, or named with /VPXINI by hand: the app goes by the same files
+  if (PickedIni <> '') or ((ExpandConstant('{param:VPXINI|}') <> '') and (ExpandConstant('{param:INIFROMAPP|0}') <> '1')) then
+    KeepAppChoice;
 end;
 
 { ---------- Uninstall ---------- }
@@ -1368,9 +1602,13 @@ var
 begin
   Result := True;
   InitNames;
+  IniFiles := TStringList.Create;
   IniPath := ReadKey(StateFile, 'ini');
   VpxDir := ReadKey(StateFile, 'vpx');
-  Running := RunningVpxUsing(IniPath);
+  AddInis(ReadKey(StateFile, 'inis'));
+  if IniFiles.Count = 0 then
+    IniFiles.Add(IniPath);
+  Running := RunningVpxForPlan;
   if Running <> '' then
   begin
     if not UninstallSilent then

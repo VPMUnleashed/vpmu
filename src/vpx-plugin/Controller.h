@@ -27,6 +27,8 @@ public:
    void SetOnDestroyHandler(void (*handler)(Controller*)) { m_onDestroyHandler = handler; }
    void SetOnGameStartHandler(void (*handler)(Controller*)) { m_onGameStartHandler = handler; }
    void SetOnGameEndHandler(void (*handler)(Controller*)) { m_onGameEndHandler = handler; }
+   // Called when the script names a game the library has (GameName), before the call returns to the script
+   void SetOnGameNamedHandler(void (*handler)(Controller*)) { m_onGameNamedHandler = handler; }
    bool GetIsPlugin() const { return true; }
 
    string GetVersion() const;
@@ -221,6 +223,7 @@ private:
    void (*m_onDestroyHandler)(Controller*) = nullptr;
    void (*m_onGameStartHandler)(Controller*) = nullptr;
    void (*m_onGameEndHandler)(Controller*) = nullptr;
+   void (*m_onGameNamedHandler)(Controller*) = nullptr;
 
    bool m_cheat = false;
 

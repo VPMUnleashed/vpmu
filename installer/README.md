@@ -13,7 +13,7 @@ README.md's "Installing in Visual Pinball X", checked, and can undo them:
 ## What they do
 
 1. Find Visual Pinball X: its user folder (`%APPDATA%\VPinballX\<version>`, `~/.local/share/VPinballX/<version>`,
-   `~/Library/Application Support/VPinballX/<version>`: the newest 10.8 or later that has a `VPinballX.ini`) and its
+   `~/Library/Application Support/VPinballX/<version>`: the newest 10.9 or later that has a `VPinballX.ini`) and its
    program folder. On Windows the setup finds the program folder as the app does (`src/vpmu-app/README.md`, "Which
    Visual Pinball X"): the one chosen in the app, else the last install's, else the best one found (a running VPX,
    VPX's recent tables, shortcuts, the `.vpx` file association, Visual PinMAME's registration, the usual folders on
@@ -26,10 +26,19 @@ README.md's "Installing in Visual Pinball X", checked, and can undo them:
    in its program folder first, and takes a system script from its program folder (root, `user`, `scripts`,
    `tables`) before the user folder (root, `user`, `scripts`). So a VPMU or a `spike2.vbs`/`cgc.vbs` that is already
    in one of those places is updated where it is (any letter case); otherwise they go in the user folder's
-   `plugins/vpmu` and `scripts`.
+   `plugins/vpmu` and `scripts`. The plugin holds VPMU's system scripts and adds the one a table's game needs when
+   the table names its game (VPX's `RunScript`). The packages' `scripts` are only stubs, `spike2.vbs` and `cgc.vbs`,
+   for a table that loads the file itself (the older start of a table's script): a stub has the plugin run its own
+   copy (`VPMU.SystemScripts`), and VPX shows a notice that the table's script is out of date.
 3. Turn the plugin on: in `VPinballX.ini`, `[Plugin.VPMU]` `Enable = 1`, and `PinMAMEPath` as VPX's PinMAME has it
    when VPMU has none. Nothing else in the file changes: its bytes, line ends and text encoding stay as they were. A
-   copy, `VPinballX.ini.before-vpmu-<date>-<time>`, is kept first, when something changes.
+   copy, `VPinballX.ini.before-vpmu-<date>-<time>`, is kept first, when something changes. VPX started with
+   `-ini <file>` (a front-end or a shortcut does) reads that file instead: then the same is done in each file named
+   (Windows `/VPXINI=<file>|<file>`, or the files the app names for that VPX, or one picked with "Settings file..."
+   on the setup's Visual Pinball X page, which VPX's own file is turned on with; Linux and macOS `--vpx-ini <file>`,
+   one each). Files named that are not there are left out (VPX makes them when it quits), and none there is refused.
+   Files the user named become the app's choice too (`vpx-ini-1=`, ... in its settings file; not when the app
+   named them: `/INIFROMAPP=1`, `--ini-from-app`).
 4. Keep what was there: the first install copies a VPMU and system scripts already in place (installed by hand)
    to `<backup>/before-setup`, and uninstalling puts them back exactly. Later installs are upgrades of the setup's
    own files and keep nothing.
@@ -86,9 +95,11 @@ and its `install.sh`, for the same VPX folders.
 
 - Command line, besides Inno Setup's own (`/SILENT`, `/VERYSILENT`, `/DIR=`, `/LOG=`, ...): `/VPXAPP=<folder>`, VPX's
   program folder, and `/VPXUSER=<folder>`, its user folder (given alone: no program folder is looked for);
-  `/REOPEN=1` opens the app when done (the app's repairs and updates); `/DETECTVPX=<file>` writes the VPX folder the
-  setup finds (`vpx=<folder>`) and quits, installing nothing (its `/LOG=` lists every VPX found, and the places not
-  looked in).
+  `/REOPEN=1` opens the app when done (the app's repairs and updates); `/VPXINI=<file>[|<file>...]` the settings
+  files VPX is started with, `/INIFROMAPP=1` that the app gave them, `/VPXINIPICK=<file>` as if picked with
+  "Settings file..." (the tests); `/DETECTVPX=<file>` writes the VPX folder the setup finds (`vpx=<folder>`, after an
+  `ini=<file>` line for each settings file the app names for it) and quits, installing nothing (its `/LOG=` lists
+  every VPX found, and the places not looked in).
 - `RedirectionGuard=no`: a link the user made (a junction or symbolic link to VPX, its plugins or the roms folder) is
   followed. Inno Setup 6.7 turns on Windows' RedirectionGuard for a setup unless told not to, and what the setup
   starts inherits it: VPMU opened from the setup then said that the sets behind a link were missing (VPMU 1.2.11 and
@@ -98,7 +109,7 @@ and its `install.sh`, for the same VPX folders.
   for the app to be closed first.
 - The setup is not signed (owner, 2026-12-08). SmartScreen says "Windows protected your PC" for a while after each
   release: "More info", then "Run anyway". The packages' `SHA256SUMS.txt` lists the setup.
-- VPX 10.8.1 or newer, 64-bit (x64): any `VPinballX*.exe` whose own header says x64, whatever its name
+- VPX 10.9 or newer, 64-bit (x64): any `VPinballX*.exe` whose own header says x64, whatever its name
   (`VPinballX_BGFX64.exe`, `VPinballX_GL64.exe`, or a copy renamed `VPinballX.exe` for a front-end). VPX's standalone
   player (its windows-standalone download, 10.9 on) has no version in the program: its version is the first line of
   its `docs\Changelog.txt` ("VP 10.9.0 Changelog"); without that it is taken as 10.9 or newer, with the newest VPX
@@ -145,7 +156,10 @@ copy as the package has them; its `--report` finds the files as installed, a dam
 puts it back from the kept copy; its `--fix enable` makes the same `VPinballX.ini` bytes as the installer in each
 ini case; the setup refuses while the app is open (Windows); an update while the app runs, and another program's
 `vpmu.desktop` (Linux). The VPX the Windows setup offers: the one chosen in the app, else the last install's, else (with
-`-ExpectVpx`) this PC's; and its RedirectionGuard off. With a test build of the app, its update: from a release in a folder whose file is the new
+`-ExpectVpx`) this PC's; and its RedirectionGuard off. The settings files VPX is started with: two named, one not
+there (that one left out, VPX's own left as it is, the app's choice kept with its other settings, the app installed
+going by them); one picked; the app's own (not made its choice); none there (refused); a VPX running from another
+folder with `-ini` that file (refused). With a test build of the app, its update: from a release in a folder whose file is the new
 setup or package, a file whose SHA-256 is not the listed one refused and removed, the listed one installed over the
 older setup's VPMU for the same VPX (the scratch VPX named: never the PC's own). `Test-Setup.ps1` adds and removes a
 VPMU entry in Settings > Apps while it runs, and stops at once while any Visual Pinball X runs (the app's settings fixes
@@ -163,6 +177,9 @@ VPX's standalone player taken (a 1.2.5 package with the new app): Windows 11, 16
 picked and the viewer beside the app (a 1.2.6 package laid out as 1.2.7's, with the new app and viewer): Windows 11,
 209 checks; the app tests, Windows 75, Linux (WSL) 64. 2026-12-16, VPX looked for by the app with places that do not
 answer left out, and RedirectionGuard off (a 1.2.11 package with the new app): Windows 11, 214 checks; the app tests,
-Windows 102, Linux (WSL) 77.
+Windows 102, Linux (WSL) 77. 2026-12-18, the stubs in VPX's scripts folder and VPX 10.9 or newer (a 1.2.14 package
+with the stubs, the RunScript plugin and library, and the new app; VPX 10.9.0 Rev 7328): Windows 11, 214 checks;
+Linux (WSL), 102 checks each with the same three; the app tests, Windows 102 (VPX 10.9.0 Rev 7328 and 7267, and
+10.8.1 refused), Linux (WSL) 77.
 Not yet run: a real VPX loading the installed plugin, and macOS's own `sh` and `awk` (the Mac app is built only by
 CI).

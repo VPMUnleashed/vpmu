@@ -132,8 +132,8 @@
   Or a folder: the sets of all the game's software in it and its subfolders (see above).
 
 .PARAMETER OutDir
-  Where <set>.zip goes. Default: the roms folder of VPX's PinMAME plugin (PinMAMEPath in
-  VPinballX.ini), else the folder of the image (or the folder given).
+  Where <set>.zip goes. Default: the roms folder of VPX's PinMAME plugin (PinMAMEPath in the
+  VPinballX.ini of VPX 10.9 or newer), else the folder of the image (or the folder given).
 
 .PARAMETER Continue
   With a folder: go on where the earlier build of the same folder into the same output folder left
@@ -5548,12 +5548,24 @@ if (-not ('PinmameRomSet.Builder' -as [type])) {
   Add-Type -TypeDefinition $source -ReferencedAssemblies System.Core.dll, System.Windows.Forms.dll, System.Drawing.dll, System.IO.Compression.dll -Language CSharp
 }
 
-# The roms folder of VPX's PinMAME plugin, when VPinballX.ini names one
+# The roms folder of VPX's PinMAME plugin, when VPX's settings name one: the VPinballX.ini of the
+# newest %APPDATA%\VPinballX\<version> folder that has one, VPX 10.9 or newer
 function Get-DefaultRomsDir([string]$image) {
-  $ini = Join-Path $env:APPDATA 'VPinballX\10.8\VPinballX.ini'
-  if (Test-Path $ini) {
+  $ini = $null
+  $newest = $null
+  $base = if ($env:APPDATA) { Join-Path $env:APPDATA 'VPinballX' } else { '' }
+  if ($base -and (Test-Path -LiteralPath $base -PathType Container)) {
+    foreach ($dir in Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue) {
+      if ($dir.Name -notmatch '^\d{1,4}\.\d{1,4}$') { continue }
+      $version = [Version]$dir.Name
+      if ($version -lt [Version]'10.9' -or ($newest -and $version -le $newest)) { continue }
+      $file = Join-Path $dir.FullName 'VPinballX.ini'
+      if (Test-Path -LiteralPath $file -PathType Leaf) { $ini = $file; $newest = $version }
+    }
+  }
+  if ($ini) {
     $section = ''
-    foreach ($line in Get-Content $ini) {
+    foreach ($line in Get-Content -LiteralPath $ini) {
       if ($line -match '^\s*\[(.+)\]\s*$') { $section = $Matches[1]; continue }
       if ($section -eq 'Plugin.PinMAME' -and $line -match '^\s*PinMAMEPath\s*=\s*(.+?)\s*$' -and $Matches[1]) {
         return (Join-Path $Matches[1] 'roms')

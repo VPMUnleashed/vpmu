@@ -1,0 +1,37 @@
+# Writes OUT, a header holding the system scripts the plugin adds to a table's script (SystemScript.cpp), from
+#    cmake -DOUT=<header> -DSCRIPTS=<system>|<file>|<system>|<file>... -P EmbedScripts.cmake
+# Each script is a byte array (no string literal: MSVC limits those to 16 KB each); a system whose file is not in the
+# tree is left out, and the plugin then adds no script for its games.
+string(REPLACE "|" ";" _list "${SCRIPTS}")
+list(LENGTH _list _n)
+set(_out "// Written by EmbedScripts.cmake from the tree's scripts folder: do not edit\n#pragma once\n#include <cstddef>\n\n")
+string(APPEND _out "namespace PinMAME::EmbeddedScripts {\n\nstruct Script { const char* system; const char* file; const unsigned char* data; size_t size; };\n\n")
+set(_entries "")
+set(_i 0)
+while(_i LESS _n)
+   list(GET _list ${_i} _system)
+   math(EXPR _j "${_i} + 1")
+   list(GET _list ${_j} _file)
+   math(EXPR _i "${_i} + 2")
+   if(NOT EXISTS "${_file}")
+      continue()
+   endif()
+   file(READ "${_file}" _hex HEX)
+   string(LENGTH "${_hex}" _len)
+   math(EXPR _size "${_len} / 2")
+   # 0x.., 24 a line
+   string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _bytes "${_hex}")
+   string(REGEX REPLACE "((0x[0-9a-f][0-9a-f],){24})" "\\1\n   " _bytes "${_bytes}")
+   get_filename_component(_name "${_file}" NAME)
+   string(APPEND _out "static const unsigned char ${_system}_data[${_size}] = {\n   ${_bytes}\n};\n\n")
+   string(APPEND _entries "   { \"${_system}\", \"${_name}\", ${_system}_data, ${_size} },\n")
+endwhile()
+string(APPEND _out "static const Script scripts[] = {\n${_entries}   { nullptr, nullptr, nullptr, 0 }\n};\n\n}\n")
+# rewritten only when it changes, so the plugin is not rebuilt for nothing
+if(EXISTS "${OUT}")
+   file(READ "${OUT}" _old)
+   if(_old STREQUAL _out)
+      return()
+   endif()
+endif()
+file(WRITE "${OUT}" "${_out}")

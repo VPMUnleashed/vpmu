@@ -248,7 +248,9 @@ jobs:
             # the viewer beside the app (whose Watch starts it with the plugin's library), not in the plugin folder
             cp build-view/Release/vpmu_view.exe "$pkg/"
           fi
-          cp scripts/spike2/spike2.vbs scripts/cgc/cgc.vbs "$pkg/scripts/"
+          # the plugin holds spike2.vbs and cgc.vbs (built in): the scripts folder gets only the stubs, for a table that
+          # loads the file itself (the setup refuses a package whose scripts are the full ones)
+          cp src/vpx-plugin/stubs/spike2.vbs src/vpx-plugin/stubs/cgc.vbs "$pkg/scripts/"
           cp rom-builder/* "$pkg/rom-builder/"
           cp -r src/vpx-plugin "$pkg/source/vpx-plugin"
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "$pkg/"
@@ -430,7 +432,9 @@ jobs:
           mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/rom-builder" "$pkg/source"
           for f in plugin.cfg plugin-vpmu.dylib libvpmu.dylib; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
           cp _deps/angle/libEGL.dylib _deps/angle/libGLESv2.dylib _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"
-          cp scripts/spike2/spike2.vbs scripts/cgc/cgc.vbs "$pkg/scripts/"
+          # the plugin holds spike2.vbs and cgc.vbs (built in): the scripts folder gets only the stubs, for a table that
+          # loads the file itself (the setup refuses a package whose scripts are the full ones)
+          cp src/vpx-plugin/stubs/spike2.vbs src/vpx-plugin/stubs/cgc.vbs "$pkg/scripts/"
           cp rom-builder/* "$pkg/rom-builder/"
           cp -r src/vpx-plugin "$pkg/source/vpx-plugin"
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "$pkg/"

@@ -370,10 +370,7 @@ std::vector<std::string> update_command(const Vpx& x, const fs::path& file, bool
       const fs::path here = plat::exe_path().parent_path();
       if (!x.setup.file.empty() && x.setup.file.parent_path() == here)
          cmd.push_back("/DIR=" + u8(here));
-      if (!x.user.empty())
-         cmd.push_back("/VPXUSER=" + u8(x.user));
-      if (!x.app.empty())
-         cmd.push_back("/VPXAPP=" + u8(x.app));
+      add_installer_folders(cmd, x);
       return cmd;
    }
    // Linux, macOS: the package unpacked beside it, and its install.sh
@@ -401,15 +398,6 @@ std::vector<std::string> update_command(const Vpx& x, const fs::path& file, bool
       return {};
    }
    cmd = { "/bin/sh", u8(top / "install.sh"), "--yes" };
-   if (!x.user.empty())
-   {
-      cmd.push_back("--vpx-user");
-      cmd.push_back(u8(x.user));
-   }
-   if (!x.app.empty())
-   {
-      cmd.push_back("--vpx-app");
-      cmd.push_back(u8(x.app));
-   }
+   add_installer_folders(cmd, x);
    return cmd;
 }

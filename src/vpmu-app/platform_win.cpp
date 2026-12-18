@@ -262,7 +262,16 @@ bool on_network(const fs::path& p)
 
 std::vector<fs::path> shortcut_targets()
 {
-   // the .lnk files whose name mentions pinball or VPX, on the desktops and in the Start menus (two folders deep)
+   std::vector<fs::path> out;
+   for (const Shortcut& s : shortcuts())
+      if (s.named_for_vpx)
+         out.push_back(s.target);
+   return out;
+}
+
+std::vector<Shortcut> shortcuts()
+{
+   // the .lnk files on the desktops and in the Start menus (two folders down)
    std::vector<fs::path> links;
    std::function<void(const fs::path&, int)> collect = [&](const fs::path& dir, int depth) {
       std::error_code ec;
@@ -276,17 +285,23 @@ std::vector<fs::path> shortcut_targets()
             continue;
          }
          const std::string n = lower(u8(p.filename()));
-         if (n.size() > 4 && n.substr(n.size() - 4) == ".lnk" && (n.find("pinball") != std::string::npos || n.find("vpx") != std::string::npos))
+         if (n.size() > 4 && n.substr(n.size() - 4) == ".lnk" && links.size() < 4000)
             links.push_back(p);
       }
    };
    for (const KNOWNFOLDERID* id : { &FOLDERID_Desktop, &FOLDERID_PublicDesktop, &FOLDERID_Programs, &FOLDERID_CommonPrograms })
       if (const fs::path base = known_folder(*id); !base.empty())
          collect(base, 2);
-   std::vector<fs::path> out;
+   return shortcuts_in(links);
+}
+
+std::vector<Shortcut> shortcuts_in(const std::vector<fs::path>& links)
+{
+   std::vector<Shortcut> out;
    if (links.empty())
       return out;
-   // read with the shell's own shortcut object, on a thread of its own (COM is set up per thread)
+   // read with the shell's own shortcut object, on a thread of its own (COM is set up per thread). Only what the
+   // shortcut holds is read: it is not resolved (a target on a server that is off is not asked for)
    std::thread([&] {
       const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
       IShellLinkW* link = nullptr;
@@ -295,11 +310,23 @@ std::vector<fs::path> shortcut_targets()
          IPersistFile* file = nullptr;
          if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&file))) && file)
          {
+            std::vector<wchar_t> args(32768);
             for (const fs::path& l : links)
             {
-               wchar_t target[MAX_PATH * 2] {};
-               if (SUCCEEDED(file->Load(l.c_str(), STGM_READ)) && SUCCEEDED(link->GetPath(target, static_cast<int>(std::size(target)), nullptr, 0)) && *target)
-                  out.emplace_back(target);
+               wchar_t target[MAX_PATH * 2] {}, dir[MAX_PATH * 2] {};
+               if (FAILED(file->Load(l.c_str(), STGM_READ)) || FAILED(link->GetPath(target, static_cast<int>(std::size(target)), nullptr, 0)) || !*target)
+                  continue;
+               Shortcut s;
+               s.link = l;
+               s.target = target;
+               args[0] = 0;
+               if (SUCCEEDED(link->GetArguments(args.data(), static_cast<int>(args.size()))))
+                  s.args = split_command_line(narrow(args.data()));
+               if (SUCCEEDED(link->GetWorkingDirectory(dir, static_cast<int>(std::size(dir)))) && *dir)
+                  s.dir = dir;
+               const std::string n = lower(u8(l.filename()));
+               s.named_for_vpx = n.find("pinball") != std::string::npos || n.find("vpx") != std::string::npos;
+               out.push_back(std::move(s));
             }
             file->Release();
          }
@@ -308,6 +335,55 @@ std::vector<fs::path> shortcut_targets()
       if (SUCCEEDED(init))
          CoUninitialize();
    }).join();
+   return out;
+}
+
+std::vector<Started> running_vpx_commands()
+{
+   // a process's command line: NtQueryInformationProcess's ProcessCommandLineInformation (Windows 8.1 and up), which
+   // the limited query right reads for the user's own processes
+   struct UnicodeText
+   {
+      USHORT length, maximum;
+      PWSTR buffer;
+   };
+   using Query = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+   constexpr ULONG command_line_information = 60;
+   std::vector<Started> out;
+   const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+   const Query query = ntdll ? reinterpret_cast<Query>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryInformationProcess"))) : nullptr;
+   if (!query)
+      return out;
+   const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+   if (snap == INVALID_HANDLE_VALUE)
+      return out;
+   PROCESSENTRY32W e { sizeof(e) };
+   for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e))
+   {
+      if (!starts_with_i(narrow(e.szExeFile), "VPinballX"))
+         continue;
+      const HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID);
+      if (!p)
+         continue;
+      std::vector<unsigned char> buf(65536 + sizeof(UnicodeText));
+      ULONG got = 0;
+      if (query(p, command_line_information, buf.data(), static_cast<ULONG>(buf.size()), &got) >= 0)
+      {
+         const UnicodeText* t = reinterpret_cast<const UnicodeText*>(buf.data());
+         if (t->buffer && t->length)
+         {
+            Started s;
+            s.args = split_command_line(narrow(std::wstring_view(t->buffer, t->length / sizeof(wchar_t))));
+            wchar_t exe[MAX_PATH * 2];
+            DWORD n = static_cast<DWORD>(std::size(exe));
+            if (!s.args.empty() && QueryFullProcessImageNameW(p, 0, exe, &n))
+               s.args[0] = narrow(std::wstring_view(exe, n));
+            out.push_back(std::move(s));
+         }
+      }
+      CloseHandle(p);
+   }
+   CloseHandle(snap);
    return out;
 }
 

@@ -4,7 +4,9 @@
   a setup-installed older VPMU, repair, uninstall and the restore of what was there before, and the refusals; VPMU's
   own folder as the user picks it; the VPMU app it installs (VPMU.exe) and the viewer beside it (vpmu_view.exe, which
   older VPMU had in the plugin folder), the hash list and the copy of the setup the app repairs from, and the app's own
-  checks, repair and "Turn VPMU on" against the setup's (the same ini bytes).
+  checks, repair and "Turn VPMU on" against the setup's (the same ini bytes). The settings files VPX is started with
+  (-ini <file>): named with /VPXINI, picked on the page (/VPXINIPICK, as the "Settings file..." button does), named
+  by the app (/DETECTVPX's ini= lines), and kept as the app's choice.
 
 .DESCRIPTION
   Every case builds its own VPX in -Work: a program folder (a copy of -VpxExe, for its version, and a stand-in
@@ -29,7 +31,7 @@ param(
   [Parameter(Mandatory)] [string]$OldSetup,    # an older version's setup (built by the same VPMU.iss)
   [Parameter(Mandatory)] [string]$Package,     # the unpacked package $Setup was built from (with VPMU.exe)
   [Parameter(Mandatory)] [string]$OldPackage,  # the unpacked older package (also the "installed by hand" VPMU)
-  [Parameter(Mandatory)] [string]$VpxExe,      # a 64-bit VPinballX*.exe, 10.8.1 or newer: only its version is read
+  [Parameter(Mandatory)] [string]$VpxExe,      # a 64-bit VPinballX*.exe, 10.9 or newer: only its version is read
   [Parameter(Mandatory)] [string]$Work,        # an empty folder, or one this script made before (emptied first)
   [string]$TestApp = '',                       # optional: a test build of VPMU.exe (VPMU_UPDATE_TEST), for the update
   [string]$ExpectVpx = ''                      # optional: the VPX folder the setup must find on this PC
@@ -157,13 +159,14 @@ function New-Case([string]$Name, $Ini, [switch]$NoApp) {
   $c
 }
 
-function Invoke-Setup([string]$Exe, [string]$Case, [switch]$NoApp, [string]$App = '', [string]$Dir = '') {
+function Invoke-Setup([string]$Exe, [string]$Case, [switch]$NoApp, [string]$App = '', [string]$Dir = '', [string[]]$More = @()) {
   $n = @(Get-ChildItem "$Case\logs" -Filter 'setup-*.log' -ErrorAction SilentlyContinue).Count + 1
   if (-not $App) { $App = "$Case\app" }
   if (-not $Dir) { $Dir = "$Case\programs\VPMU" }
   $a = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$Dir`"", "/LOG=`"$Case\logs\setup-$n.log`"",
     "/VPXUSER=`"$Case\user`"")
   if (-not $NoApp) { $a += "/VPXAPP=`"$App`"" }
+  $a += $More
   $p = Start-Process -FilePath $Exe -ArgumentList $a -Wait -PassThru
   $p.ExitCode
 }
@@ -180,6 +183,7 @@ function Invoke-Uninstall([string]$Case, [string]$Dir = "$Case\programs\VPMU") {
 }
 
 function Get-IniBytes([string]$Path) { [IO.File]::ReadAllBytes($Path) }
+function ReadAll([string]$Path) { if (Test-Path -LiteralPath $Path) { [IO.File]::ReadAllText($Path, $Utf8) } else { '' } }
 function Test-IniIs([string]$Case, [string]$Path, [string]$Expected) {
   $got = [IO.File]::ReadAllBytes($Path)
   $want = $Utf8.GetBytes($Expected)
@@ -345,7 +349,7 @@ $x64Header = $armHeader.Clone(); $x64Header[0x44] = 0x64; $x64Header[0x45] = 0x8
 foreach ($k in @(
     @{ Name = 'vpx-32-bit'; Exe = 'VPinballX_GL.exe'; From = "$env:WINDIR\SysWOW64\PING.EXE"; Says = 'VPinballX_GL.exe: this is the 32-bit' },
     @{ Name = 'vpx-arm64'; Exe = 'VPinballX_BGFX.exe'; Bytes = $armHeader; Says = 'VPinballX_BGFX.exe: this is Visual Pinball X for ARM64' },
-    @{ Name = 'vpx-too-old'; Exe = 'VPinballX64.exe'; From = "$env:WINDIR\System32\PING.EXE"; Says = '10.8.1 or newer' },
+    @{ Name = 'vpx-too-old'; Exe = 'VPinballX64.exe'; From = "$env:WINDIR\System32\PING.EXE"; Says = 'VPMU needs 10.9 or newer' },
     @{ Name = 'vpx-settings-folder'; Says = 'settings folder' })) {
   $c = New-Case $k.Name (Get-IniText $null '') -NoApp
   $app = "$c\app"
@@ -563,6 +567,92 @@ Check $c 'else the one the setup installed for before' ($found -eq "$c\app") "fo
 # the links a user made are theirs to follow, for the setup and for the app it starts (RedirectionGuard=no)
 $log = [IO.File]::ReadAllText("$c\setup.log")
 Check $c 'Windows'' RedirectionGuard stays off' ($log -match 'RedirectionGuard status for current process: Not enabling') $log
+# the settings files chosen in the app are named for its VPX (ini= lines before vpx=)
+$cab = "$c\cab files\cabinet é.ini"
+New-Item -ItemType Directory -Force (Split-Path $cab) | Out-Null
+[IO.File]::WriteAllText($cab, (Get-IniText $null ''), $Utf8)
+[IO.File]::WriteAllText($env:VPMU_SETTINGS, "vpx-app=$one`nvpx-ini-1=$cab`nvpx-ini-2=$c\not there.ini`n", $Utf8)
+$found = Invoke-Detect $c "$c\programs"
+$lines = @(Get-Content "$c\vpx.txt" -Encoding utf8)
+Check $c 'the settings files chosen in the app are named, the ones there only' (($found -eq $one) -and (($lines -join '|') -eq "ini=$cab|vpx=$one")) ($lines -join "`n")
+Check $c 'the setup''s log lists them' ([IO.File]::ReadAllText("$c\setup.log") -match [regex]::Escape("Its settings: $cab"))
+Remove-Item -LiteralPath $env:VPMU_SETTINGS
+
+# 13. The settings files VPX is started with (-ini <file>, as a front-end or a shortcut gives it)
+# 13a. Named with /VPXINI (one there, one not): VPMU is turned on in the one there only, and VPX's own is left as it
+#      is; they become the app's choice (its other settings kept), and the app installed goes by them
+$own0 = Get-IniText $null $Pm
+$c = New-Case 'ini-named' $own0
+$cab = "$c\cab files\cabinet é.ini"
+$gone = "$c\cab files\not there.ini"
+New-Item -ItemType Directory -Force (Split-Path $cab) | Out-Null
+$cab0 = Get-IniText @('Enable = 0') ''
+[IO.File]::WriteAllText($cab, $cab0, $Utf8)
+[IO.File]::WriteAllText($env:VPMU_SETTINGS, "vpx-app=$c\app`nvpx-ini-1=$c\old.ini`n", $Utf8)
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c -More @("/VPXINI=`"$cab|$gone`"")) -eq 0)
+Test-IniIs $c $cab ($cab0.Replace("[Plugin.VPMU]`r`nEnable = 0`r`n", "[Plugin.VPMU]`r`nEnable = 1`r`n"))
+Check $c 'VPX''s own VPinballX.ini left as it is' ([IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8) -eq $own0)
+Check $c 'a copy of the file named kept, as it was' (@(Get-ChildItem (Split-Path $cab) -Filter 'cabinet é.ini.before-vpmu-*').Count -eq 1)
+$log = Get-Content "$c\logs\setup-1.log" -Raw
+Check $c 'the log says the file not there is left out' ($log -match [regex]::Escape("Settings file not there, left out: $gone"))
+Check $c 'the state file lists the file' ((ReadAll "$c\programs\VPMU\vpmu-setup.ini") -match [regex]::Escape("inis=$cab"))
+$keys = [IO.File]::ReadAllText($env:VPMU_SETTINGS, $Utf8)
+Check $c 'the app''s choice: the file, its other settings kept' (($keys -match [regex]::Escape("vpx-ini-1=$cab")) -and ($keys -notmatch 'vpx-ini-2') -and ($keys -match [regex]::Escape("vpx-app=$c\app"))) $keys
+$r = Invoke-App "$c\programs\VPMU\VPMU.exe" @('--report')
+Check $c 'the app goes by it' (($r.Text -match [regex]::Escape("Settings: $cab (you chose it)")) -and ($r.Text -match '\[ok\] enable:')) $r.Text
+Check $c 'uninstall finished' (Invoke-Uninstall $c)
+Test-Clean $c
+Remove-Item -LiteralPath $env:VPMU_SETTINGS
+
+# 13b. Picked on the page (/VPXINIPICK: what "Settings file..." does): VPMU is turned on in VPX's own and in it
+$c = New-Case 'ini-picked' $own0
+$cab = "$c\cabinet.ini"
+[IO.File]::WriteAllText($cab, $cab0, $Utf8)
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c -More @("/VPXINIPICK=`"$cab`"")) -eq 0)
+Test-IniIs $c $cab ($cab0.Replace("[Plugin.VPMU]`r`nEnable = 0`r`n", "[Plugin.VPMU]`r`nEnable = 1`r`n"))
+Check $c 'VPX''s own turned on too' ((ReadAll "$c\user\VPinballX.ini") -match "\[Plugin.VPMU\]`r`nEnable = 1`r`nPinMAMEPath = $([regex]::Escape($Pm))")
+Check $c 'the plan lists both' ((Get-Content "$c\logs\setup-1.log" -Raw) -match 'Settings files:')
+$keys = [IO.File]::ReadAllText($env:VPMU_SETTINGS, $Utf8)
+Check $c 'the app''s choice: both' (($keys -match [regex]::Escape("vpx-ini-1=$c\user\VPinballX.ini")) -and ($keys -match [regex]::Escape("vpx-ini-2=$cab"))) $keys
+Check $c 'uninstall finished' (Invoke-Uninstall $c)
+Test-Clean $c
+Remove-Item -LiteralPath $env:VPMU_SETTINGS
+
+# 13c. The app's own /VPXINI (/INIFROMAPP=1, as its repairs give it): not made its choice
+$c = New-Case 'ini-from-app' $own0
+$cab = "$c\cabinet.ini"
+[IO.File]::WriteAllText($cab, $cab0, $Utf8)
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c -More @("/VPXINI=`"$cab`"", '/INIFROMAPP=1')) -eq 0)
+Test-IniIs $c $cab ($cab0.Replace("[Plugin.VPMU]`r`nEnable = 0`r`n", "[Plugin.VPMU]`r`nEnable = 1`r`n"))
+Check $c 'the app''s settings not written' (-not (Test-Path -LiteralPath $env:VPMU_SETTINGS))
+Check $c 'uninstall finished' (Invoke-Uninstall $c)
+Test-Clean $c
+
+# 13d. None of the files named is there: setup refuses, saying so, and changes nothing
+$c = New-Case 'ini-none' $own0
+$code = Invoke-Setup $Setup $c -More @("/VPXINI=`"$c\not there.ini`"")
+Check $c "setup refuses (exit code $code)" ($code -ne 0)
+Check $c 'the log says why' ((Get-Content "$c\logs\setup-1.log" -Raw) -match 'is started with is not there')
+Check $c 'nothing installed, VPX''s own as it was' (-not (Test-Path "$c\user\plugins") -and ([IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8) -eq $own0) -and -not (Test-Path $UninstKey))
+
+# 13e. A VPX started with -ini <a file named> runs from another folder: setup refuses (VPX writes the file when it
+#      quits). The stand-in: the app tests' program, named as VPX, waiting
+$tests = if ($TestApp) { Join-Path (Split-Path $TestApp) 'vpmu_app_tests.exe' } else { '' }
+if ($tests -and (Test-Path -LiteralPath $tests)) {
+  $c = New-Case 'ini-running' $own0
+  $cab = "$c\cabinet.ini"
+  [IO.File]::WriteAllText($cab, $cab0, $Utf8)
+  New-Item -ItemType Directory "$c\other vpx" | Out-Null
+  Copy-Item -LiteralPath $tests "$c\other vpx\VPinballX_stand-in.exe"
+  $standIn = Start-Process -FilePath "$c\other vpx\VPinballX_stand-in.exe" -ArgumentList '--pretend-vpx', '60', '-ini', "`"$cab`"" -PassThru -WindowStyle Hidden
+  try {
+    Start-Sleep -Milliseconds 500
+    $code = Invoke-Setup $Setup $c -More @("/VPXINI=`"$cab`"")
+    Check $c "setup refuses (exit code $code)" ($code -ne 0)
+    Check $c 'the log names the running VPX' ((Get-Content "$c\logs\setup-1.log" -Raw) -match 'VPinballX_stand-in\.exe')
+    Check $c 'the file as it was' ([IO.File]::ReadAllText($cab, $Utf8) -eq $cab0)
+  } finally { Stop-Process -Id $standIn.Id -ErrorAction SilentlyContinue; $standIn.WaitForExit(5000) | Out-Null }
+}
 if ($ExpectVpx) {
   $c = Join-Path $Work 'detect-vpx'
   New-Item -ItemType Directory -Force $c | Out-Null

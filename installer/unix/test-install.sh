@@ -2,7 +2,7 @@
 # Tests install.sh on Linux against scratch VPX folders (a scratch HOME each), and its macOS paths through
 # VPMU_TEST_OS=macos: install, upgrade over a hand-installed and a setup-installed older VPMU, uninstall and the
 # restore of what was there before, and the refusals; the app, its menu entry, the hash list and the kept package
-# the app repairs from. Nothing outside <work> is touched.
+# the app repairs from; the settings files VPX is started with (--vpx-ini). Nothing outside <work> is touched.
 #
 #   sh test-install.sh <new linux-x64 package> <old linux-x64 package> <new macos-arm64 package> <work folder> [<app>
 #      [<test app>]]
@@ -349,6 +349,41 @@ if [ -n "$TESTAPP" ]; then
 	check $C 'uninstall exit 0' run "$H" "$U/vpmu-setup/install.sh" --uninstall
 	check $C 'plugin folder removed' absent "$U/plugins/vpmu"
 fi
+
+# 11. The settings files VPX is started with (--vpx-ini: a front-end's or a launcher's -ini <file>): VPMU is turned on
+#     in the ones there, VPX's own is left as it is, and they become the app's choice (its other settings kept)
+C=ini-named
+ini_text - "$PM" >"$W/ini-own"
+ini_text 'Enable = 0' '' >"$W/ini-cab"
+ini_text 'Enable = 1' '' >"$W/ini-cab-on"
+H=$(new_home $C "$W/ini-own")
+U=$H/.local/share/VPinballX/10.9
+CAB="$W/$C/cab files/cabinet é.ini"
+mkdir -p "$W/$C/cab files"
+cp "$W/ini-cab" "$CAB"
+K=$W/$C/settings.ini
+printf 'vpx-app=/x\nvpx-ini-1=/old.ini\n' >"$K"
+export VPMU_SETTINGS="$K"
+check $C 'install exit 0' sh -c "HOME='$H' XDG_DATA_HOME= sh '$W/pkg-new/install.sh' --yes --vpx-ini '$CAB' --vpx-ini '$W/$C/not there.ini' >'$W/$C/out.txt'"
+check $C 'VPMU turned on in the file named' same "$W/ini-cab-on" "$CAB"
+check $C "VPX's own left as it is" same "$W/ini-own" "$U/VPinballX.ini"
+check $C 'a copy of the file kept, as it was' sh -c "cmp -s '$W/ini-cab' '$CAB'.before-vpmu-*"
+check $C 'the plan names it, and the file not there' sh -c "grep -qF 'Settings:  $CAB' '$W/$C/out.txt' && grep -qF 'not there, so left out' '$W/$C/out.txt'"
+check $C 'the state lists it' has_line "$U/vpmu-setup/installed.txt" "ini-1=$CAB"
+check $C "the app's choice: it, its other settings kept" sh -c "grep -qxF 'vpx-ini-1=$CAB' '$K' && grep -qxF 'vpx-app=/x' '$K' && ! grep -q 'old.ini' '$K'"
+rm -f "$K"
+check $C '--ini-from-app (the app repairs): exit 0' run "$H" "$W/pkg-new/install.sh" --yes --vpx-ini "$CAB" --ini-from-app
+check $C "and the app's settings are not written" absent "$K"
+check $C 'uninstall exit 0' run "$H" "$U/vpmu-setup/install.sh" --uninstall
+check $C 'plugin folder removed' absent "$U/plugins/vpmu"
+unset VPMU_SETTINGS
+
+# 12. None of the files named is there: refused, nothing changed
+C=ini-none
+H=$(new_home $C "$W/ini-own")
+U=$H/.local/share/VPinballX/10.9
+check $C 'install refused, saying so' sh -c "! HOME='$H' XDG_DATA_HOME= sh '$W/pkg-new/install.sh' --yes --vpx-ini '$W/$C/not there.ini' 2>'$W/$C/err.txt' && grep -q 'is started with is not there' '$W/$C/err.txt'"
+check $C "nothing installed, VPX's own as it was" sh -c "[ ! -e '$U/plugins' ] && cmp -s '$W/ini-own' '$U/VPinballX.ini'"
 
 echo
 echo "$((PASS + FAIL)) checks, $FAIL failed"

@@ -196,7 +196,7 @@ struct App::UpdateRun
 };
 
 App::App(const Overrides& o)
-   : m_overrides(o), m_picked(std::make_shared<Picked>()), m_vpx_picked(std::make_shared<Picked>())
+   : m_overrides(o), m_picked(std::make_shared<Picked>()), m_vpx_picked(std::make_shared<Picked>()), m_ini_picked(std::make_shared<Picked>())
 {
    refresh();
 }
@@ -392,6 +392,7 @@ void App::draw(float width, float height)
    draw_repair_popup();
    draw_build_popups();
    draw_vpx_popup();
+   draw_ini_popup();
    draw_update_popup();
    ImGui::End();
 }
@@ -579,7 +580,7 @@ void App::draw_vpx_popup()
    ImGui::EndDisabled();
    ImGui::SameLine();
    if (ImGui::Button("Choose folder...") && m_picker)
-      m_picker(true, [box = m_vpx_picked](std::vector<std::string> paths) {
+      m_picker(Pick::Folder, [box = m_vpx_picked](std::vector<std::string> paths) {
          std::lock_guard<std::mutex> lock(box->m);
          box->paths = std::move(paths);
          box->has = true;
@@ -594,6 +595,122 @@ void App::draw_vpx_popup()
          ImGui::CloseCurrentPopup();
       }
       ImGui::SetItemTooltip("Forgets your choice: VPMU picks one itself again");
+   }
+   ImGui::SameLine();
+   if (ImGui::Button("Cancel"))
+      ImGui::CloseCurrentPopup();
+   ImGui::EndPopup();
+}
+
+// ---------- Visual Pinball X's settings files: the ones in use, and choosing others ----------
+
+void App::use_inis(const std::vector<fs::path>& files)
+{
+   std::string error;
+   if (!choose_inis(files, error))
+   {
+      message("Not changed: " + error, true);
+      return;
+   }
+   message(files.empty() ? "Looking for Visual Pinball X's settings..." : "Looking at the settings you chose...");
+   refresh([this, chosen = !files.empty()] {
+      std::string names;
+      for (const SettingsFile& s : m_vpx.settings)
+         names += (names.empty() ? "" : ", ") + u8(s.file);
+      message(chosen ? "VPMU goes by the settings you chose now: " + names + ". Its checks and fixes are for them."
+                     : "VPMU finds Visual Pinball X's settings itself again: " + (names.empty() ? std::string("none found") : names) + ".");
+   });
+}
+
+void App::draw_ini_popup()
+{
+   // the file dialog's answer: each settings file joins the list
+   std::vector<std::string> picked;
+   {
+      std::lock_guard<std::mutex> lock(m_ini_picked->m);
+      if (m_ini_picked->has)
+         picked = m_ini_picked->paths;
+      m_ini_picked->has = false;
+   }
+   for (const std::string& p : picked)
+   {
+      const fs::path f = path_u8(p);
+      std::string why;
+      if (!settings_file_ok(f, why))
+      {
+         m_ini_error = why;
+         continue;
+      }
+      m_ini_error.clear();
+      if (std::none_of(m_ini_list.begin(), m_ini_list.end(), [&f](const auto& e) { return iequals(u8(e.first.lexically_normal()), u8(f.lexically_normal())); }))
+         m_ini_list.push_back({ f, "you chose it" });
+   }
+   if (m_ask_ini)
+   {
+      m_ask_ini = false;
+      m_ini_error.clear();
+      m_ini_list.clear();
+      for (const SettingsFile& s : m_vpx.settings)
+         m_ini_list.push_back({ s.file, s.exists ? s.from : s.from + "; not there" });
+      ImGui::OpenPopup("Visual Pinball X's settings");
+   }
+   ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 42, 0));
+   if (!ImGui::BeginPopupModal("Visual Pinball X's settings", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+      return;
+   ImGui::TextWrapped("Visual Pinball X reads its settings from VPinballX.ini in its settings folder, unless it is started with "
+                      "-ini <file>: a front-end or a shortcut may name another file. VPMU is turned on in the file Visual Pinball X "
+                      "starts with, and its tables and PinMAME folder are read from it. List the files your Visual Pinball X "
+                      "starts with: VPMU checks them, and its fixes change each.");
+   ImGui::Spacing();
+   if (m_ini_list.empty())
+      ImGui::TextColored(amber, "No settings file: add the one Visual Pinball X starts with.");
+   int remove = -1;
+   for (size_t i = 0; i < m_ini_list.size(); i++)
+   {
+      ImGui::PushID(static_cast<int>(i));
+      ImGui::Bullet();
+      ImGui::TextUnformatted(u8(m_ini_list[i].first).c_str());
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Remove"))
+         remove = static_cast<int>(i);
+      ImGui::Indent(ImGui::GetFrameHeight());
+      help_text(m_ini_list[i].second.c_str());
+      ImGui::Unindent(ImGui::GetFrameHeight());
+      ImGui::PopID();
+   }
+   if (remove >= 0)
+      m_ini_list.erase(m_ini_list.begin() + remove);
+   if (!m_ini_error.empty())
+      ImGui::TextColored(red, "%s", m_ini_error.c_str());
+   ImGui::Spacing();
+   ImGui::BeginDisabled(m_ini_list.empty());
+   if (ImGui::Button("Use these"))
+   {
+      std::vector<fs::path> files;
+      for (const auto& e : m_ini_list)
+         files.push_back(e.first);
+      use_inis(files);
+      ImGui::CloseCurrentPopup();
+   }
+   ImGui::EndDisabled();
+   ImGui::SetItemTooltip("VPMU remembers them, for its checks, its fixes, its games and its setup");
+   ImGui::SameLine();
+   if (ImGui::Button("Add a file...") && m_picker)
+      m_picker(Pick::Settings, [box = m_ini_picked](std::vector<std::string> paths) {
+         std::lock_guard<std::mutex> lock(box->m);
+         box->paths = std::move(paths);
+         box->has = true;
+      });
+   ImGui::SetItemTooltip("The file Visual Pinball X's -ini names (a front-end's or a shortcut's settings show it), or its VPinballX.ini");
+   if (m_vpx.ini_from == IniFrom::Chosen)
+   {
+      ImGui::SameLine();
+      if (ImGui::Button("Let VPMU find them"))
+      {
+         use_inis({});
+         ImGui::CloseCurrentPopup();
+      }
+      ImGui::SetItemTooltip("Forgets your choice: VPMU goes by Visual Pinball X's own VPinballX.ini, and the files its shortcuts name with -ini");
    }
    ImGui::SameLine();
    if (ImGui::Button("Cancel"))
@@ -901,14 +1018,14 @@ void App::draw_add_game()
    ImGui::InputTextWithHint("##software", "a file, a kit's files (separated by ;), or a folder", m_software, sizeof(m_software));
    ImGui::SameLine();
    if (ImGui::Button("Files...") && m_picker)
-      m_picker(false, [box = m_picked](std::vector<std::string> paths) {
+      m_picker(Pick::Software, [box = m_picked](std::vector<std::string> paths) {
          std::lock_guard<std::mutex> lock(box->m);
          box->paths = std::move(paths);
          box->has = true;
       });
    ImGui::SameLine();
    if (ImGui::Button("Folder...") && m_picker)
-      m_picker(true, [box = m_picked](std::vector<std::string> paths) {
+      m_picker(Pick::Folder, [box = m_picked](std::vector<std::string> paths) {
          std::lock_guard<std::mutex> lock(box->m);
          box->paths = std::move(paths);
          box->has = true;
@@ -1307,6 +1424,11 @@ void App::fix(const std::string& id)
    if (id == "choose-vpx")
    {
       m_ask_vpx = true;
+      return;
+   }
+   if (id == "choose-ini")
+   {
+      m_ask_ini = true;
       return;
    }
    std::string text;

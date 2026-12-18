@@ -37,6 +37,10 @@ bool apply_fix(const std::string& fix, const Vpx& x, std::string& message);
 // this app, so the app quits once it started it; from the window its progress shows and it opens the app again,
 // from the command line nothing shows. Its log: repair_log()
 std::vector<std::string> repair_command(const Vpx& x, bool from_window);
+// The installers' options for this VPX (a repair's, an update's): its user and program folders, and its settings
+// files when they are not VPX's own alone (Windows: /VPXUSER=, /VPXAPP=, /VPXINI=<file>|<file>; install.sh:
+// --vpx-user, --vpx-app, --vpx-ini each)
+void add_installer_folders(std::vector<std::string>& cmd, const Vpx& x);
 fs::path repair_log();
 bool vpx_running(std::string& which);
 

@@ -10,10 +10,31 @@
 set_directory_properties(PROPERTIES COMPILE_DEFINITIONS "" COMPILE_OPTIONS "")
 
 file(GLOB _vpmu_plugin_sources ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/*.h)
-add_library(vpmu_plugin MODULE ${_vpmu_plugin_sources})
+
+# the system scripts the plugin adds to a table's script when the table names its game (SystemScript.cpp), built
+# into the plugin from the tree's scripts folder. VPX's scripts folder gets only stubs/'s small spike2.vbs and cgc.vbs,
+# which have the plugin run its copy for a table that loads the file itself (VPMU.SystemScripts, the setups put them)
+set(_vpmu_inc ${CMAKE_CURRENT_BINARY_DIR}/include)
+set(_vpmu_scripts "")
+set(_vpmu_script_files "")
+foreach(_s spike2 cgc)
+   set(_f ${CMAKE_SOURCE_DIR}/scripts/${_s}/${_s}.vbs)
+   if(EXISTS ${_f})
+      string(APPEND _vpmu_scripts "|${_s}|${_f}")
+      list(APPEND _vpmu_script_files ${_f})
+   endif()
+endforeach()
+string(REGEX REPLACE "^\\|" "" _vpmu_scripts "${_vpmu_scripts}")
+message(STATUS "VPMU plugin: system scripts built in: ${_vpmu_script_files}")
+add_custom_command(OUTPUT ${_vpmu_inc}/vpmu_system_scripts.h
+   COMMAND ${CMAKE_COMMAND} -DOUT=${_vpmu_inc}/vpmu_system_scripts.h "-DSCRIPTS=${_vpmu_scripts}" -P ${CMAKE_CURRENT_SOURCE_DIR}/EmbedScripts.cmake
+   DEPENDS ${_vpmu_script_files} ${CMAKE_CURRENT_SOURCE_DIR}/EmbedScripts.cmake
+   COMMENT "Building the system scripts into the VPMU plugin"
+   VERBATIM)
+
+add_library(vpmu_plugin MODULE ${_vpmu_plugin_sources} ${_vpmu_inc}/vpmu_system_scripts.h)
 
 # the plugin includes "pinmame/libpinmame.h" and "pinmame/PinMAMEPlugin.h": this tree's own
-set(_vpmu_inc ${CMAKE_CURRENT_BINARY_DIR}/include)
 configure_file(${CMAKE_SOURCE_DIR}/src/libpinmame/libpinmame.h ${_vpmu_inc}/pinmame/libpinmame.h COPYONLY)
 configure_file(${CMAKE_SOURCE_DIR}/src/libpinmame/PinMAMEPlugin.h ${_vpmu_inc}/pinmame/PinMAMEPlugin.h COPYONLY)
 target_include_directories(vpmu_plugin PRIVATE

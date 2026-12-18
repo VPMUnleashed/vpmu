@@ -70,6 +70,78 @@ std::vector<std::string> split(std::string_view s, char sep)
    }
 }
 
+std::vector<std::string> split_command_line(std::string_view line)
+{
+   std::vector<std::string> out;
+   std::string arg;
+   bool in_arg = false, quoted = false;
+   for (size_t i = 0; i < line.size(); i++)
+   {
+      const char c = line[i];
+      if ((c == ' ' || c == '\t' || c == '\r' || c == '\n') && !quoted)
+      {
+         if (in_arg)
+            out.push_back(arg);
+         arg.clear();
+         in_arg = false;
+         continue;
+      }
+      in_arg = true;
+#ifdef _WIN32
+      if (c == '\\')
+      {
+         // backslashes before a quote: each pair is one, and an odd one makes the quote a character
+         size_t n = 0;
+         while (i < line.size() && line[i] == '\\')
+         {
+            n++;
+            i++;
+         }
+         if (i < line.size() && line[i] == '"')
+         {
+            arg.append(n / 2, '\\');
+            if (n % 2)
+               arg += '"';
+            else
+               quoted = !quoted;
+         }
+         else
+         {
+            arg.append(n, '\\');
+            i--;
+         }
+         continue;
+      }
+      if (c == '"')
+      {
+         if (quoted && i + 1 < line.size() && line[i + 1] == '"')   // "" in quotes: a quote character
+         {
+            arg += '"';
+            i++;
+         }
+         else
+            quoted = !quoted;
+         continue;
+      }
+#else
+      if (c == '\\' && quoted && i + 1 < line.size())
+      {
+         arg += line[++i];
+         continue;
+      }
+      if (c == '"')
+      {
+         quoted = !quoted;
+         continue;
+      }
+#endif
+      arg += c;
+   }
+   if (in_arg)
+      out.push_back(arg);
+   return out;
+}
+
 bool read_file(const fs::path& p, std::string& data)
 {
    std::ifstream f(p, std::ios::binary);

@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <set>
 
 namespace
@@ -42,15 +43,15 @@ bool folder_version(const std::string& name, int& major, int& minor)
    return true;
 }
 
-// The newest <base>/<10.x> (10.<min_minor> and up; 10.8: the first versions with plugins), one with a VPinballX.ini first
-fs::path newest_user_dir(int min_minor = 8)
+// The newest <base>/<10.x> (10.9 and up: VPMU needs 10.9 or newer), one with a VPinballX.ini first
+fs::path newest_user_dir()
 {
    fs::path best;
    int bh = -1, bma = 0, bmi = 0;
    for (const fs::path& d : list_dir(vpx_user_base(), true))
    {
       int ma = 0, mi = 0;
-      if (!folder_version(u8(d.filename()), ma, mi) || !(ma > 10 || (ma == 10 && mi >= min_minor)))
+      if (!folder_version(u8(d.filename()), ma, mi) || !(ma > 10 || (ma == 10 && mi >= 9)))
          continue;
       const int has = is_file(d / "VPinballX.ini") ? 1 : 0;
       if (has > bh || (has == bh && (ma > bma || (ma == bma && mi > bmi))))
@@ -66,7 +67,7 @@ fs::path newest_user_dir(int min_minor = 8)
 
 bool too_old(const int v[])
 {
-   return v[0] < 10 || (v[0] == 10 && (v[1] < 8 || (v[1] == 8 && v[2] < 1)));
+   return v[0] < 10 || (v[0] == 10 && v[1] < 9);
 }
 
 // A folder as a key: the same folder written differently is one (letter case ignored where the system ignores it)
@@ -243,7 +244,7 @@ bool vpx_at(const fs::path& dir, VpxInstall& in)
       for (int i = 0; i < 4; i++)
          in.version[i] = e.version[i];
       if (in.version[0] > 0 && too_old(in.version))
-         in.problem = "it is Visual Pinball X " + in.version_text() + ": VPMU needs 10.8.1 or newer (older versions have no plugins)";
+         in.problem = "it is Visual Pinball X " + in.version_text() + ": VPMU needs 10.9 or newer";
       return true;
    }
    if (!e.x86.empty())
@@ -263,7 +264,7 @@ bool vpx_at(const fs::path& dir, VpxInstall& in)
       if (lower(u8(dir.extension())) != ".app" || !starts_with_i(u8(dir.filename()), "VPinballX") || !is_dir(dir))
          return false;
       if (plist_version(dir, in.version) && too_old(in.version))
-         in.problem = "it is Visual Pinball X " + in.version_text() + ": VPMU needs 10.8.1 or newer";
+         in.problem = "it is Visual Pinball X " + in.version_text() + ": VPMU needs 10.9 or newer";
       return true;
    }
    for (const char* name : { "VPinballX_BGFX", "VPinballX_GL", "VPinballX" })
@@ -411,15 +412,18 @@ VpxClues vpx_clues()
    for (const std::string& r : plat::running_vpx())
       if (const fs::path p = path_u8(r); p.is_absolute())
          c.running.push_back(p);
-   // VPX's recent tables and folders, from its settings: the newest version's first, the last table first
+   // VPX's recent tables and folders, from its settings: the ones chosen in the app first (VPX's -ini files), then the
+   // newest version's, the last table first
    std::vector<std::pair<int, fs::path>> inis;
+   for (const fs::path& f : chosen_inis())
+      inis.push_back({ 1 << 30, f });
    for (const fs::path& d : list_dir(vpx_user_base(), true))
    {
       int ma = 0, mi = 0;
       if (folder_version(u8(d.filename()), ma, mi) && is_file(d / "VPinballX.ini"))
          inis.push_back({ ma * 1000 + mi, d / "VPinballX.ini" });
    }
-   std::sort(inis.begin(), inis.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+   std::stable_sort(inis.begin(), inis.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
    for (const auto& [v, file] : inis)
    {
       IniFile ini;
@@ -684,7 +688,11 @@ fs::path chosen_vpx()
    return s.empty() ? fs::path() : path_u8(s);
 }
 
-bool choose_vpx(const fs::path& dir, std::string& error)
+namespace
+{
+
+// VPMU's own settings, changed: change() gets them as they are, and they are written back
+bool change_settings(const std::function<void(std::map<std::string, std::string>&)>& change, std::string& error)
 {
    const fs::path f = settings_file();
    if (f.empty())
@@ -693,10 +701,7 @@ bool choose_vpx(const fs::path& dir, std::string& error)
       return false;
    }
    std::map<std::string, std::string> keys = read_keys(f);
-   if (dir.empty())
-      keys.erase("vpx-app");
-   else
-      keys["vpx-app"] = u8(dir);
+   change(keys);
    std::string text;
    for (const auto& [k, v] : keys)
       text += k + "=" + v + "\n";
@@ -708,6 +713,223 @@ bool choose_vpx(const fs::path& dir, std::string& error)
       return false;
    }
    return true;
+}
+
+// The key of the n-th settings file chosen (1, 2, ...)
+std::string ini_key(size_t n)
+{
+   return "vpx-ini-" + std::to_string(n);
+}
+
+} // namespace
+
+bool choose_vpx(const fs::path& dir, std::string& error)
+{
+   return change_settings([&dir](std::map<std::string, std::string>& keys) {
+      if (dir.empty())
+         keys.erase("vpx-app");
+      else
+         keys["vpx-app"] = u8(dir);
+   }, error);
+}
+
+std::vector<fs::path> chosen_inis()
+{
+   std::vector<fs::path> out;
+   const fs::path f = settings_file();
+   if (f.empty())
+      return out;
+   const std::map<std::string, std::string> keys = read_keys(f);
+   for (size_t n = 1;; n++)
+   {
+      const auto it = keys.find(ini_key(n));
+      if (it == keys.end())
+         break;
+      if (!trim(it->second).empty())
+         out.push_back(path_u8(trim(it->second)));
+   }
+   return out;
+}
+
+bool choose_inis(const std::vector<fs::path>& files, std::string& error)
+{
+   return change_settings([&files](std::map<std::string, std::string>& keys) {
+      for (auto it = keys.begin(); it != keys.end();)
+         it = it->first.rfind("vpx-ini-", 0) == 0 ? keys.erase(it) : std::next(it);
+      for (size_t i = 0; i < files.size(); i++)
+         keys[ini_key(i + 1)] = u8(files[i]);
+   }, error);
+}
+
+bool settings_file_ok(const fs::path& file, std::string& why)
+{
+   if (file.empty())
+   {
+      why = "no file named";
+      return false;
+   }
+   if (is_dir(file))
+   {
+      why = u8(file) + " is a folder: choose the settings file in it (VPinballX.ini, or the file VPX is started with -ini)";
+      return false;
+   }
+   if (!is_file(file))
+   {
+      why = u8(file) + " is not there";
+      return false;
+   }
+   IniFile ini;
+   if (!read_ini(file, ini, why))
+   {
+      why = u8(file) + ": " + why;
+      return false;
+   }
+   return true;
+}
+
+fs::path ini_option(const std::vector<std::string>& args, const fs::path& start_dir)
+{
+   // the last -ini counts, as VPX takes them in turn; its value is a path as VPX reads one (spaces and quotes trimmed)
+   fs::path found;
+   for (size_t i = 0; i + 1 < args.size(); i++)
+      if (iequals(args[i], "-ini") || iequals(args[i], "/ini"))
+      {
+         std::string v = trim(args[++i]);
+         if (v.size() >= 2 && v.front() == '"' && v.back() == '"')
+            v = v.substr(1, v.size() - 2);
+         if (!v.empty())
+            found = path_u8(v);
+      }
+   if (found.empty())
+      return {};
+   if (found.is_relative())
+   {
+      if (start_dir.empty())
+         return {};
+      found = start_dir / found;
+   }
+   return found.lexically_normal();
+}
+
+std::vector<std::pair<fs::path, std::string>> started_with_ini(const fs::path& app)
+{
+   std::vector<std::pair<fs::path, std::string>> out;
+   if (app.empty())
+      return out;
+   // a program of that VPX: in its folder (macOS: in its VPinballX.app)
+   const std::string app_key = path_key(app);
+   auto in_app = [&app_key](const fs::path& exe) {
+      if constexpr (plat::os == plat::Os::MacOS)
+      {
+         const std::string k = path_key(exe);
+         return k.size() > app_key.size() && k.compare(0, app_key.size(), app_key) == 0 && k[app_key.size()] == '/';
+      }
+      else
+         return !exe.empty() && path_key(exe.parent_path()) == app_key;
+   };
+   auto add = [&out](const fs::path& f, const std::string& how) {
+      if (f.empty())
+         return;
+      for (const auto& [g, h] : out)
+         if (path_key(g) == path_key(f))
+            return;
+      out.push_back({ f, how });
+   };
+   for (const plat::Started& s : plat::running_vpx_commands())
+      if (!s.args.empty() && in_app(path_u8(s.args[0])))
+         add(ini_option(std::vector<std::string>(s.args.begin() + 1, s.args.end()), s.dir), "the running Visual Pinball X was started with it");
+   for (const plat::Shortcut& s : plat::shortcuts())
+      if (in_app(s.target))
+         add(ini_option(s.args, s.dir.empty() ? s.target.parent_path() : s.dir),
+            "a shortcut starts Visual Pinball X with it: " + u8(s.link.stem()));
+   return out;
+}
+
+namespace
+{
+
+// VPX's own settings file: its user folder's VPinballX.ini, else (Windows) the one beside it, VPX's older layout, as
+// VPX takes them when no -ini names one; empty if there is neither
+fs::path own_ini(const fs::path& app, const fs::path& user)
+{
+   if (!user.empty() && is_file(user / "VPinballX.ini"))
+      return user / "VPinballX.ini";
+   if (plat::os == plat::Os::Windows && !app.empty() && is_file(app / "VPinballX.ini"))
+      return app / "VPinballX.ini";
+   return {};
+}
+
+// The settings files VPX starts with (Vpx::settings), and where they come from: given (the command line's), else
+// chosen in the app, else the ones VPX's shortcuts and a running VPX name, then VPX's own
+std::vector<SettingsFile> settings_files(const fs::path& app, const fs::path& vpx_ini, const std::vector<fs::path>& given, IniFrom& from)
+{
+   std::vector<SettingsFile> out;
+   auto add = [&out](const fs::path& f, const std::string& how) {
+      for (const SettingsFile& s : out)
+         if (path_key(s.file) == path_key(f))
+            return;
+      SettingsFile s;
+      s.file = f;
+      s.from = how;
+      s.exists = is_file(f);
+      IniFile ini;
+      if (s.exists && read_ini(f, ini, s.error))
+      {
+         s.vpmu_enable = ini.get("Plugin.VPMU", "Enable");
+         s.vpmu_pinmame = ini.get("Plugin.VPMU", "PinMAMEPath");
+         s.vpx_pinmame = ini.get("Plugin.PinMAME", "PinMAMEPath");
+      }
+      out.push_back(s);
+   };
+   from = IniFrom::Vpx;
+   const std::vector<fs::path> chosen = given.empty() ? chosen_inis() : std::vector<fs::path>();
+   if (!given.empty() || !chosen.empty())
+   {
+      from = given.empty() ? IniFrom::Chosen : IniFrom::CommandLine;
+      for (const fs::path& f : given.empty() ? chosen : given)
+         add(f, given.empty() ? "you chose it" : "named on the command line");
+      return out;
+   }
+   // found: looked at by itself, as the shortcuts may be on a drive or a server that does not answer
+   const auto found = look_at_all<std::vector<std::pair<fs::path, std::string>>>({ [app](const auto&) { return started_with_ini(app); } }, clue_time, clue_time);
+   if (found[0])
+      for (const auto& [f, how] : *found[0])
+      {
+         from = IniFrom::Found;
+         add(f, how);
+      }
+   if (!vpx_ini.empty())
+      add(vpx_ini, from == IniFrom::Found ? "Visual Pinball X's own, when it starts without -ini" : "Visual Pinball X's own");
+   return out;
+}
+
+} // namespace
+
+std::vector<fs::path> Vpx::setting_files() const
+{
+   std::vector<fs::path> out;
+   for (const SettingsFile& s : settings)
+      if (s.exists)
+         out.push_back(s.file);
+   return out;
+}
+
+std::vector<fs::path> settings_for_setup(const fs::path& app)
+{
+   // VPX's user folder as the setup takes it: by VPX's version, else (VPX's standalone player without a version) the
+   // newest 10.9 or later that has a VPinballX.ini
+   fs::path user;
+   VpxInstall in;
+   if (!app.empty() && vpx_at(app, in) && in.version[0] > 0)
+      user = vpx_user_base() / (std::to_string(in.version[0]) + "." + std::to_string(in.version[1]));
+   else if (!app.empty())
+      user = newest_user_dir();
+   IniFrom from;
+   std::vector<fs::path> out;
+   for (const SettingsFile& s : settings_files(app, own_ini(app, user), {}, from))
+      if (s.exists)
+         out.push_back(s.file);
+   return out;
 }
 
 namespace
@@ -748,7 +970,7 @@ void find_pinmame(Vpx& x)
    if (!x.vpmu_pinmame.empty())
    {
       p.vpm = path_u8(x.vpmu_pinmame);
-      p.from = "[Plugin.VPMU] PinMAMEPath in VPinballX.ini";
+      p.from = "[Plugin.VPMU] PinMAMEPath in " + (x.ini.empty() ? std::string("VPinballX.ini") : u8(x.ini.filename()));
       return;
    }
 #ifdef _WIN32
@@ -884,7 +1106,7 @@ void tables_in(const fs::path& dir, int depth, int& budget, std::vector<TableFol
 
 } // namespace
 
-std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, const fs::path& ini_file, std::vector<std::string>* not_looked)
+std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, const std::vector<fs::path>& inis, std::vector<std::string>* not_looked)
 {
    // where they are, each folder once, as deep as the deepest of its mentions
    std::vector<std::pair<fs::path, int>> from;
@@ -902,10 +1124,12 @@ std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, 
    for (const fs::path& base : { app, user })
       if (!base.empty())
          add(find_ci_dir(base, "Tables"), 3);
-   IniFile ini;
-   std::string why;
-   if (!ini_file.empty() && read_ini(ini_file, ini, why))
+   for (const fs::path& ini_file : inis)
    {
+      IniFile ini;
+      std::string why;
+      if (ini_file.empty() || !read_ini(ini_file, ini, why))
+         continue;
       auto table_file = [&](const std::string& s) {
          if (const fs::path p = path_u8(trim(s)); !trim(s).empty() && p.has_parent_path())
             add(p.parent_path(), 0);
@@ -1180,11 +1404,8 @@ Vpx locate_vpx(const Overrides& o, bool others)
    // Windows: a VPX without a version is VPX's standalone player without its Changelog, 10.9 or newer
    const bool standalone = plat::os == plat::Os::Windows && !x.exe.empty() && !x.version_known();
    if (x.user.empty())
-      x.user = newest_user_dir(standalone ? 9 : 8);
-   if (!x.user.empty() && is_file(x.user / "VPinballX.ini"))
-      x.ini = x.user / "VPinballX.ini";
-   else if (plat::os == plat::Os::Windows && !x.app.empty() && is_file(x.app / "VPinballX.ini"))
-      x.ini = x.app / "VPinballX.ini";
+      x.user = newest_user_dir();
+   x.vpx_ini = own_ini(x.app, x.user);
    if ((plat::os != plat::Os::Windows || standalone) && !x.version_known() && !x.user.empty())
    {
       int ma = 0, mi = 0;
@@ -1195,20 +1416,19 @@ Vpx locate_vpx(const Overrides& o, bool others)
       }
    }
 
-   // its settings
-   if (!x.ini.empty())
-   {
-      IniFile ini;
-      std::string why;
-      if (read_ini(x.ini, ini, why))
+   // its settings: the files VPX starts with (its own, or those -ini names); VPMU goes by the first one that is there
+   x.settings = settings_files(x.app, x.vpx_ini, o.inis, x.ini_from);
+   for (const SettingsFile& s : x.settings)
+      if (s.exists)
       {
-         x.vpmu_enable = ini.get("Plugin.VPMU", "Enable");
-         x.vpmu_pinmame = ini.get("Plugin.VPMU", "PinMAMEPath");
-         x.vpx_pinmame = ini.get("Plugin.PinMAME", "PinMAMEPath");
+         x.ini = s.file;
+         x.vpmu_enable = s.vpmu_enable;
+         x.vpmu_pinmame = s.vpmu_pinmame;
+         x.vpx_pinmame = s.vpx_pinmame;
+         break;
       }
-   }
    find_pinmame(x);
-   x.tables = find_tables(x.app, x.user, x.ini, &x.tables_not_looked);
+   x.tables = find_tables(x.app, x.user, x.setting_files(), &x.tables_not_looked);
 
    // the VPMU copies, in VPX's order: its program folder's plugins, then the user folder's
    if (!x.app_plugins.empty())

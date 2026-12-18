@@ -152,6 +152,8 @@ void Controller::SetGameName(const string& name)
    if (status == PINMAME_STATUS_OK)
    {
       //m_hidden = false;
+      if (m_onGameNamedHandler)
+         m_onGameNamedHandler(this);
    }
    else if (status == PINMAME_STATUS_GAME_ALREADY_RUNNING)
    {

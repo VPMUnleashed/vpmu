@@ -24,6 +24,10 @@ bool iequals(std::string_view a, std::string_view b);   // ASCII case-insensitiv
 std::string trim(std::string_view s);                   // drops characters up to ' ' at both ends (Pascal's Trim)
 bool starts_with_i(std::string_view s, std::string_view prefix);
 std::vector<std::string> split(std::string_view s, char sep);
+// A command line's arguments: spaces separate them, double quotes keep spaces in one (and are dropped), as Windows'
+// C runtime splits one (its rules for backslashes before a quote included); posix: a backslash in quotes keeps the
+// next character, as a .desktop entry's Exec has it
+std::vector<std::string> split_command_line(std::string_view line);
 
 bool read_file(const fs::path& p, std::string& data);
 bool write_file(const fs::path& p, std::string_view data);  // in place (the file keeps its owner and permissions)

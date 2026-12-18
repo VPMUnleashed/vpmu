@@ -166,8 +166,8 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
       if (plat::os == plat::Os::Windows || plat::os == plat::Os::MacOS)
          t += x.version_known() ? " " + x.version_text() : "";
       t += " in " + P(x.app) + (from.empty() ? "" : " (" + from + ")");
-      if (plat::os == plat::Os::MacOS && x.version_known() && (x.version[0] < 10 || (x.version[0] == 10 && (x.version[1] < 8 || (x.version[1] == 8 && x.version[2] < 1)))))
-         add(out, "vpx", Level::Problem, "Visual Pinball X", t + ": VPMU needs 10.8.1 or newer", choose, choose_label);
+      if (plat::os == plat::Os::MacOS && x.version_known() && (x.version[0] < 10 || (x.version[0] == 10 && x.version[1] < 9)))
+         add(out, "vpx", Level::Problem, "Visual Pinball X", t + ": VPMU needs 10.9 or newer", choose, choose_label);
       else
          add(out, "vpx", x.app_why.rfind("the folder you chose", 0) == 0 ? Level::Warn : Level::Ok, "Visual Pinball X", t, choose, choose_label);
    }
@@ -178,19 +178,37 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
       add(out, "vpx", Level::Info, "Visual Pinball X", "its program folder was not found: only its settings folder is checked"
          + (x.app_why.empty() ? std::string() : ". " + x.app_why), choose, choose_label);
 
-   // its settings
+   // its settings: the files VPX starts with (its own VPinballX.ini, or the ones -ini names); others can be chosen
+   // (not when the command line names them)
+   const char* ini_fix = x.ini_from == IniFrom::CommandLine ? "" : "choose-ini";
+   std::vector<std::string> listed, missing;
+   for (const SettingsFile& sf : x.settings)
+   {
+      listed.push_back(P(sf.file) + " (" + sf.from + ")");
+      if (!sf.exists)
+         missing.push_back(P(sf.file));
+   }
    if (x.ini.empty())
    {
-      add(out, "settings", Level::Problem, "Visual Pinball X's settings",
-         "there is no VPinballX.ini" + (x.user.empty() ? std::string() : " in " + P(x.user))
-            + ". Start Visual Pinball X once and close it: it makes its settings folder on its first start");
+      std::string t = x.settings.empty()
+         ? "there is no VPinballX.ini" + (x.user.empty() ? std::string() : " in " + P(x.user)) + ". Start Visual Pinball X once and close it: it makes its settings folder on its first start"
+         : join(missing, "; ") + (missing.size() > 1 ? " are" : " is") + " not there";
+      if (x.ini_from != IniFrom::CommandLine)
+         t += ". If you start Visual Pinball X with -ini <file> (a front-end or a shortcut does), choose that file";
+      add(out, "settings", Level::Problem, "Visual Pinball X's settings", t, ini_fix, "Choose...");
       return out;
    }
-   std::string s = "Settings: " + P(x.ini);
-   if (plat::os != plat::Os::Windows && x.version_known() && (x.version[0] < 10 || (x.version[0] == 10 && x.version[1] < 8)))
-      add(out, "settings", Level::Problem, "Visual Pinball X's settings", s + ": a version before 10.8, which has no plugins");
+   std::string s = "Settings: " + join(listed, "; ");
+   if (plat::os != plat::Os::Windows && x.version_known() && (x.version[0] < 10 || (x.version[0] == 10 && x.version[1] < 9)))
+      add(out, "settings", Level::Problem, "Visual Pinball X's settings", s + ": a version before 10.9: VPMU needs 10.9 or newer", ini_fix, "Change...");
+   else if (!missing.empty())
+      add(out, "settings", Level::Warn, "Visual Pinball X's settings",
+         s + ". Not there: " + join(missing, "; ") + " (Visual Pinball X makes the file -ini names when it quits)", ini_fix, "Change...");
    else
-      add(out, "settings", Level::Ok, "Visual Pinball X's settings", s);
+      add(out, "settings", Level::Ok, "Visual Pinball X's settings", s, ini_fix, "Change...");
+   // a file's name in a check: its path when there are several
+   const bool several = x.setting_files().size() > 1;
+   auto name_of = [several](const SettingsFile& sf) { return several ? P(sf.file) : u8(sf.file.filename()); };
 
    // the VPMU copy VPX loads first
    const std::string want = VPMU_VERSION;
@@ -251,12 +269,23 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
    else
       add(out, "shadow", Level::Ok, "Other VPMU copies", "none");
 
-   // [Plugin.VPMU] Enable
-   if (x.vpmu_enable == "1" || iequals(x.vpmu_enable, "true"))
-      add(out, "enable", Level::Ok, "VPMU turned on", "[Plugin.VPMU] Enable = " + x.vpmu_enable);
+   // [Plugin.VPMU] Enable, in each settings file
+   std::vector<std::string> off;
+   for (const SettingsFile& sf : x.settings)
+   {
+      if (!sf.exists)
+         continue;
+      if (!sf.error.empty())
+         off.push_back(name_of(sf) + " can not be read: " + sf.error);
+      else if (sf.vpmu_enable.empty())
+         off.push_back(name_of(sf) + " does not turn VPMU on");
+      else if (sf.vpmu_enable != "1" && !iequals(sf.vpmu_enable, "true"))
+         off.push_back(name_of(sf) + " has [Plugin.VPMU] Enable = " + sf.vpmu_enable);
+   }
+   if (off.empty())
+      add(out, "enable", Level::Ok, "VPMU turned on", "[Plugin.VPMU] Enable = " + x.vpmu_enable + (several ? " in each settings file" : ""));
    else
-      add(out, "enable", Level::Problem, "VPMU turned on",
-         x.vpmu_enable.empty() ? "VPinballX.ini does not turn VPMU on" : "VPinballX.ini has [Plugin.VPMU] Enable = " + x.vpmu_enable, "enable", "Turn VPMU on");
+      add(out, "enable", Level::Problem, "VPMU turned on", join(off, "; "), "enable", "Turn VPMU on");
 
    // the PinMAME folder
    if (x.pinmame.vpm.empty())
@@ -271,6 +300,18 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
          "VPMU uses " + P(x.pinmame.vpm) + " (" + x.pinmame.from + "), VPX's PinMAME plugin " + x.vpx_pinmame, "pinmame", "Use PinMAME's for VPMU too");
    else
       add(out, "pinmame", Level::Ok, "PinMAME folder", P(x.pinmame.vpm) + " (" + x.pinmame.from + ")");
+   // settings files that give VPMU different PinMAME folders: the games VPMU finds depend on how VPX is started
+   std::vector<std::string> folders;
+   bool differ = false;
+   for (const SettingsFile& sf : x.settings)
+      if (sf.exists && !sf.vpmu_pinmame.empty())
+      {
+         differ = differ || !same_path(path_u8(sf.vpmu_pinmame), x.pinmame.vpm);
+         folders.push_back(P(sf.file) + ": " + sf.vpmu_pinmame);
+      }
+   if (differ)
+      add(out, "pinmame-differ", Level::Warn, "PinMAME folders",
+         "the settings files give VPMU different PinMAME folders (" + join(folders, "; ") + "): the games and sets VPMU finds depend on how Visual Pinball X is started. This page goes by the first one");
 
    // the roms folders: the tables' own (VPX 10.9's layout), and the shared one
    const fs::path roms = x.pinmame.first_roms();
@@ -294,12 +335,12 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
          add(out, "roms", Level::Problem, "roms folder", P(roms) + " is not there", "roms", "Make it");
    }
 
-   // the scripts VPX finds first
+   // the scripts VPX finds first: VPMU's stubs, which have the plugin run its own copy for a table that loads the file itself
    for (const Script& sc : x.scripts)
    {
       const std::string want_hash = x.setup.hashes.empty() ? std::string() : expected_hash(x, "scripts/" + sc.name);
       if (sc.found.empty())
-         add_repair(out, x, "scripts", Level::Problem, sc.name.c_str(), "VPX does not find " + sc.name);
+         add_repair(out, x, "scripts", Level::Problem, sc.name.c_str(), "VPX does not find " + sc.name + ": a table that loads it itself does not start");
       else if (!want_hash.empty() && sha256_file(sc.found) != want_hash)
          add_repair(out, x, "scripts", Level::Problem, sc.name.c_str(),
             "VPX finds " + P(sc.found) + " first: it is not the one VPMU " + x.setup.get("version") + " installed"
@@ -398,14 +439,34 @@ std::vector<std::string> repair_command(const Vpx& x, bool from_window)
          cmd.push_back("/VERYSILENT");
          cmd.push_back("/SUPPRESSMSGBOXES");
       }
+   }
+   else
+      cmd = { "/bin/sh", u8(x.setup.kept / "install.sh"), "--yes" };
+   add_installer_folders(cmd, x);
+   return cmd;
+}
+
+void add_installer_folders(std::vector<std::string>& cmd, const Vpx& x)
+{
+   // the settings files, when they are not VPX's own alone (the installers turn VPMU on in VPX's own by themselves)
+   const std::vector<fs::path> inis = x.ini_from == IniFrom::Vpx ? std::vector<fs::path>() : x.setting_files();
+   if constexpr (plat::os == plat::Os::Windows)
+   {
       if (!x.user.empty())
          cmd.push_back("/VPXUSER=" + u8(x.user));
       if (!x.app.empty())
          cmd.push_back("/VPXAPP=" + u8(x.app));
+      if (!inis.empty())
+      {
+         std::string s;
+         for (const fs::path& f : inis)
+            s += (s.empty() ? "" : "|") + u8(f);   // '|' is in no Windows path
+         cmd.push_back("/VPXINI=" + s);
+         cmd.push_back("/INIFROMAPP=1");   // the app's own: the setup does not make them its choice
+      }
    }
    else
    {
-      cmd = { "/bin/sh", u8(x.setup.kept / "install.sh"), "--yes" };
       if (!x.user.empty())
       {
          cmd.push_back("--vpx-user");
@@ -416,8 +477,14 @@ std::vector<std::string> repair_command(const Vpx& x, bool from_window)
          cmd.push_back("--vpx-app");
          cmd.push_back(u8(x.app));
       }
+      for (const fs::path& f : inis)
+      {
+         cmd.push_back("--vpx-ini");
+         cmd.push_back(u8(f));
+      }
+      if (!inis.empty())
+         cmd.push_back("--ini-from-app");   // the app's own: install.sh does not make them its choice
    }
-   return cmd;
 }
 
 bool apply_fix(const std::string& fix, const Vpx& x, std::string& message)
@@ -430,15 +497,33 @@ bool apply_fix(const std::string& fix, const Vpx& x, std::string& message)
    }
    if (fix == "enable" || fix == "pinmame")
    {
-      bool changed = false;
-      std::string why;
-      const bool ok = fix == "enable" ? turn_on_vpmu(x.ini, changed, why) : copy_pinmame_path(x.ini, changed, why);
-      if (!ok)
+      // in each settings file VPX starts with
+      const std::vector<fs::path> files = x.setting_files();
+      if (files.empty())
       {
-         message = "VPinballX.ini could not be changed: " + why;
+         message = "Visual Pinball X has no settings file to change";
          return false;
       }
-      message = changed ? "VPinballX.ini changed (its copy as it was is beside it, .before-vpmu-<date>)" : "VPinballX.ini needed no change";
+      auto name = [&files](const fs::path& f) { return files.size() > 1 ? P(f) : u8(f.filename()); };
+      std::vector<std::string> changed_files, failed;
+      for (const fs::path& f : files)
+      {
+         bool changed = false;
+         std::string why;
+         const bool ok = fix == "enable" ? turn_on_vpmu(f, changed, why) : copy_pinmame_path(f, changed, why);
+         if (!ok)
+            failed.push_back(name(f) + " could not be changed: " + why);
+         else if (changed)
+            changed_files.push_back(name(f));
+      }
+      const std::string copies = changed_files.size() > 1 ? "a copy of each as it was is beside it" : "its copy as it was is beside it";
+      const std::string done = changed_files.empty() ? std::string() : join(changed_files, ", ") + " changed (" + copies + ", .before-vpmu-<date>)";
+      if (!failed.empty())
+      {
+         message = join(failed, "; ") + (done.empty() ? "" : "; " + done);
+         return false;
+      }
+      message = !done.empty() ? done : files.size() > 1 ? "the settings files needed no change" : name(files[0]) + " needed no change";
       return true;
    }
    if (fix == "roms")
@@ -522,7 +607,10 @@ std::string make_report(const Vpx& x, const std::vector<Check>& checks, const st
             + (in.problem.empty() ? std::string() : "; " + in.problem);
    if (!x.not_looked.empty())
       r += "\nNot looked in for Visual Pinball X: " + join(x.not_looked, "; ");
-   r += "\nSettings: " + (x.ini.empty() ? std::string("(none)") : P(x.ini)) + "\n";
+   r += "\nSettings: " + (x.settings.empty() ? std::string("(none)") : std::string());
+   for (size_t i = 0; i < x.settings.size(); i++)
+      r += (i ? "; " : "") + P(x.settings[i].file) + " (" + x.settings[i].from + (x.settings[i].exists ? "" : "; not there") + ")";
+   r += "\n";
    r += "VPMU plugin: " + (x.plugins.empty() ? std::string("(none)") : P(x.plugin()) + " (" + plugin_version(x.plugin()) + ")") + "\n";
    r += "Installed by: " + (x.setup.file.empty() ? std::string("(not by its setup)") : P(x.setup.file) + " (VPMU " + x.setup.get("version") + ")") + "\n";
    r += "PinMAME folder: " + (x.pinmame.vpm.empty() ? std::string("(none)") : P(x.pinmame.vpm) + " (" + x.pinmame.from + ")") + "\n";
