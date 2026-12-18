@@ -744,8 +744,8 @@ libpinmame build expects.)
   other 42 ROMs the LE's, and it lacks the LE's upper playfield and outlane up post (10).
   Teenage Mutant Ninja Turtles' pizza disc runs from two motor LED lines numbered as
   lamps, SPIN DISC CW 143 and CCW 144: a table reads them as lamps (levels). (A host's
-  `PinmameGetMech` reads them with `HandleMechanics` non-zero - lptest
-  `--mechs N` prints them.) A motor LED with a lamp's number (Star Wars' fork ramp motor: enable,
+  `PinmameGetMech` reads them whatever `HandleMechanics` says, but for a mech the table set up
+  itself with it at 0 - lptest `--mechs N` prints them.) A motor LED with a lamp's number (Star Wars' fork ramp motor: enable,
   forward and backward at 191-193; John Wick's car: Car Motor Enable, Control 1A and 2A at 588-590,
   between Car Motor Home 45 and Away 44) is that lamp. **Black Knight: Sword of Rage's flail** is node
   9's motor channel 0 with no ends: `51 00 00 00 00 ... 04 03 1f 00 20` (its lines Flail Motor A1 / A0
@@ -1275,7 +1275,10 @@ libpinmame build expects.)
   the Coffin Flash (192) for good. With it on, the library is that board: the table closes Hammer Magnet
   Detect (83) while a ball is on the magnet, and the library answers with the two status bits (85 looking,
   86 magnet on) and Grab Success (84), the ball still there after the grab time. GetMech(1) is the magnet
-  for the table: 0 idle, 1 looking for a ball, 2 on. The game then holds the ball about 1.5 s, lowers the
+  for the table: 0 idle, 1 looking for a ball, 2 on. 84-86 are the board's answers to the game and never
+  show in `Controller.Switch`; the log's `switch closures` lines count them (85 = the game armed it, 86 and
+  84 = it caught a ball). The game arms it about a second after the lock lights, not in a multiball. The game
+  then holds the ball about 1.5 s, lowers the
   coffin (24, with the Hammer, 14), wants Coffin Magnet Down (68), puts the magnet out, and counts the
   lock at Coffin Lock 1-3 (69-71); the third lock starts Coffin Multiball and opens Coffin Lock (15).
   A playfield with no place for the ball keeps Disable Coffin Magnet at Yes. Six balls in the trough; the magnets on

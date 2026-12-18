@@ -1197,6 +1197,44 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 		}
 		return;
 	}
+	case 0x60: { // a quadrature counter: [input A][input B][counter 0-7] -> [steps since the last read, s8]
+		// As pinnode 1.33.0 (0x3324 -> 0x44e8; the count at 0x4294): each pass of its loop the board
+		// reads the two inputs and steps the counter by its table of (A, B) then and now: +1 for
+		// 00 -> 01 -> 11 -> 10 (B then A, wire levels), -1 the other way, +2 if both changed at once.
+		// The read gives the count and clears it; inputs other than the counter's last ones set it
+		// up anew, at 0, from the levels now. Batman 66 sends 60 05 06 00 (its Batmobile spinner's
+		// optos 1 and 2, switches 73 and 74) each time it sees one of them change, adds up the size
+		// of each count - each unit a spin scored (0x2d52c), a burst of them one Batmobile spinner
+		// hit (0x2db20) - and keeps the sign apart; answered with 0 it never saw a spin (2026-12-17).
+		// Here the size is the number of changes since the last read and only the sign the board's
+		// (or the last one, when that adds up to 0). A table's changes reach this board in order for
+		// each switch, but two switches changed in the same millisecond of the core's look come in
+		// switch order (VPX runs a frame's physics in a burst): taken as the board takes them, a
+		// spin of 16 steps counted 12 in our harness. The machine reads the count at each change,
+		// so it gets 1 a change on the machine too; it differs only for an encoder that rocks back
+		// and forth faster than the game reads it. The board counts its debounced inputs (2 ms
+		// here); this counts each change as it comes, before the levels the game is shown stand
+		// their 40 / 17 ms
+		const uint8_t counter = n >= 3 ? data[2] : 0;
+		if (n >= 2 && counter < QUADRATURE_COUNTERS && data[0] < 64 && data[1] < 64) {
+			quadrature &q = m_quadrature[node][counter];
+			if (q.a != data[0] || q.b != data[1]) {
+				q = quadrature();
+				q.a = data[0];
+				q.b = data[1];
+				quadrature_step(node, q.a);
+				quadrature_step(node, q.a); // the levels now, then and now: no step
+				q.count = 0;
+				q.steps = 0;
+			}
+			if (q.count) q.way = q.count > 0 ? 1 : -1;
+			const uint8_t r = uint8_t(q.steps * q.way);
+			q.count = 0;
+			q.steps = 0;
+			if (data_len == 1) { node_bus_reply(&r, 1); return; }
+		}
+		break;
+	}
 	case 0x61: { // an external sensor on a pinnode: [input base][threshold, u16] -> [u16][s16]
 		// Bond's wheel angle sensor (0x3ab498): the first value is a 10-bit absolute angle with
 		// fault flags in bits 10-11 (0x400 counted as "weak"; the game drops a sample with either),
@@ -1692,6 +1730,7 @@ void spike2_devices::set_switch(uint8_t node, uint8_t position, bool closed, uin
 		uint16_t &pending = m_sw_pending[n][p];
 		if (!pending) m_sw_raw_ns[n][p] = now_ns;
 		pending = pending < MAX_PENDING ? uint16_t(pending + 1) : uint16_t(pending - 1); // full: a pair goes
+		quadrature_step(n, p);
 	}
 	inputs_update(n, now_ns); // and the change, when no level stands in its way
 	run_reflexes(n, now_ns);
@@ -1831,6 +1870,22 @@ void spike2_devices::service_reset(uint8_t node)
 {
 	m_service[node & 127] = service();
 	std::memset(m_debounce[node & 127], 1, sizeof(m_debounce[node & 127]));
+	for (quadrature &q : m_quadrature[node & 127]) q = quadrature();
+}
+
+// A change of an input steps the quadrature counters on it (see 0x60). The state is the counter's
+// (B, A) wire levels before and now, two bits each; a counter whose two inputs are the same is off
+void spike2_devices::quadrature_step(uint8_t node, uint8_t input)
+{
+	static constexpr int8_t STEP[16] = { 0, 1, -1, 2, -1, 0, 2, 1, 1, 2, 0, -1, 2, -1, 1, 0 }; // pinnode 1.33.0 0x6fac
+	const uint8_t n = node & 127;
+	for (quadrature &q : m_quadrature[n]) {
+		if (q.a == q.b || (input != q.a && input != q.b)) continue;
+		const auto level = [&](uint8_t p) { return uint8_t(switch_closed(n, p) == switch_active_high(n, p)); };
+		q.state = uint8_t(((q.state << 2) | (level(q.b) << 1) | level(q.a)) & 15);
+		q.count = int8_t(std::clamp(q.count + STEP[q.state], -127, 127));
+		if (q.steps < 127) q.steps++;
+	}
 }
 
 // Switches are active low on the wire unless the title marks them active high

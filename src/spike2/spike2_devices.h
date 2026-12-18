@@ -506,6 +506,13 @@ private:
 	angle_sensor m_angle[128];
 	uint16_t angle_sample(uint8_t node) const;
 	void angle_watch(uint8_t node, uint64_t now_ns);
+	// A pinnode's quadrature counters (0x60; Batman 66's Batmobile spinner, two optos): eight a board,
+	// each on two inputs A and B, counting every change of them until the game reads the count (see
+	// 0x60). count is the board's own signed figure, steps the changes, way the last direction
+	struct quadrature { uint8_t a = 0, b = 0, state = 0, steps = 0; int8_t count = 0, way = 1; };
+	static constexpr uint32_t QUADRATURE_COUNTERS = 8;
+	quadrature m_quadrature[128][QUADRATURE_COUNTERS] = {};
+	void quadrature_step(uint8_t node, uint8_t input);
 	// A magnet sensor board's magnet (0x50 with six bytes; Metallica Remastered's coffin): the board
 	// looks for a ball, grabs and holds it by itself, and tells the game on its own inputs 1-3. The
 	// table gives it the ball (input 0) and takes the magnet from the mech (motor_at)

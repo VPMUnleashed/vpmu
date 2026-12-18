@@ -36,6 +36,9 @@ void mech_emuExit(void) {
   if (locals.mechTimer) { timer_remove(locals.mechTimer); locals.mechTimer = NULL; }
   locals.emuRunning = FALSE;
 }
+int mech_isSet(int mechNo) {
+  return mechNo >= 0 && mechNo < MECH_MAXMECH && locals.mechData[mechNo].sol1 != 0;
+}
 int mech_getPos(int mechNo) {
   return locals.mechData[mechNo].pos;
 }
