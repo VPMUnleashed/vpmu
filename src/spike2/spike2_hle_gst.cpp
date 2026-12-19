@@ -24,6 +24,8 @@
 #include "spike2_video.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -72,6 +74,9 @@ struct pipeline
 	int handed = -1;              // the picture the sink handed the game: its reference goes when the handoff returns
 	bool at_end = false, eos_posted = false;
 	uint64_t frames = 0;
+	bool async = false, first_picture = true;
+	uint32_t pending = 0;
+	uint64_t poll_us = 0, play_us = 0;
 	std::vector<buffer> pool;
 };
 
@@ -85,6 +90,87 @@ struct seek_event { double rate; uint32_t format, flags, start_type, stop_type; 
 
 struct gst_state
 {
+	using clock = std::chrono::steady_clock;
+	struct sample {
+		const char *op;
+		uint32_t id, pending;
+		uint64_t us, cost, pts_ns, frame, latency;
+		bool async;
+	};
+	size_t depth = 0, dropped = 0;
+	std::string output;
+	clock::time_point epoch;
+	std::vector<sample> samples;
+	// Location changes may arrive while the previous decoder is in a long
+	// H.264 call. Its input is owned by the clip or mapped for the lifetime
+	// of this machine. Only the guest thread accesses this list. Shutdown
+	// destroys it (joining every worker) before the mappings are released.
+	std::vector<std::unique_ptr<spike2_clip>> retiring;
+
+	void collect()
+	{
+		retiring.erase(std::remove_if(retiring.begin(), retiring.end(),
+			[](const auto &clip) { return clip->stopped(); }), retiring.end());
+	}
+
+	void release_clip(pipeline &p)
+	{
+		if (!p.clip) return;
+		if (!p.async) { p.clip.reset(); return; }
+		p.clip->request_stop();
+		collect();
+		// Bound memory on a storm of replacements. Only that case has to
+		// wait for an in-flight decode. Never detach a worker.
+		if (retiring.size() >= 4) retiring.erase(retiring.begin());
+		retiring.push_back(std::move(p.clip));
+	}
+
+	gst_state()
+	{
+#ifdef _WIN64
+		depth = 2;
+#endif
+		if (const char *e = std::getenv("VPMU_VIDEO_AHEAD")) {
+			char *end = nullptr;
+			const long n = std::strtol(e, &end, 10);
+			if (end != e && !*end && n >= 0) depth = size_t(std::min(8L, n));
+		}
+		const char *file = std::getenv("VPMU_VIDEO_STATS");
+		if (file && *file) {
+			output = file;
+			samples.reserve(65536);
+			epoch = clock::now();
+		}
+	}
+
+	uint64_t timestamp() const
+	{
+		if (output.empty()) return 0;
+		return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - epoch).count());
+	}
+
+	void record(const char *op, const pipeline &p, uint64_t cost, uint64_t pts = 0, uint64_t latency = 0)
+	{
+		if (output.empty()) return;
+		if (samples.size() >= samples.capacity()) { ++dropped; return; }
+		samples.push_back({op, p.addr, p.pending, timestamp(), cost, pts, p.frames, latency, p.async});
+	}
+
+	~gst_state()
+	{
+		if (output.empty()) return;
+		FILE *out = std::fopen(output.c_str(), "w");
+		if (!out) return;
+		std::fputs("time_us,pipeline,op,host_us,pts_ns,frame,latency_us,pending,async\n", out);
+		for (const auto &s : samples)
+			std::fprintf(out, "%llu,%u,%s,%llu,%llu,%llu,%llu,%u,%u\n", (unsigned long long)s.us,
+				s.id, s.op, (unsigned long long)s.cost, (unsigned long long)s.pts_ns, (unsigned long long)s.frame,
+				(unsigned long long)s.latency, s.pending, unsigned(s.async));
+		const auto us = std::chrono::duration_cast<std::chrono::microseconds>(epoch.time_since_epoch()).count();
+		std::fprintf(out, "# dropped=%zu epoch_us=%lld\n", dropped, (long long)us);
+		std::fclose(out);
+	}
+
 	std::map<uint32_t, element> elements;
 	std::map<uint32_t, std::unique_ptr<pipeline>> pipelines;
 	std::map<uint32_t, pad> pads;
@@ -229,6 +315,9 @@ void retire(call &c, uint32_t addr)
 		if (bi != G->buses.end()) for (uint32_t msg : bi->second.queue) message_done(c, msg); // never delivered
 		G->buses.erase(p.bus);
 	}
+	const uint64_t start = G->timestamp();
+	G->release_clip(p);
+	G->record("retire", p, G->timestamp() - start);
 	G->pipelines.erase(it);
 }
 
@@ -238,7 +327,13 @@ void do_seek(call &c, pipeline &p, double rate, uint32_t start_type, uint64_t st
 	const uint64_t target = start_type == SEEK_TYPE_SET ? start : position(p, c.now_ns());
 	if (rate > 0) p.rate = rate;
 	release_ready(p, c);
+	const uint64_t begin = G->timestamp();
 	p.clip->seek(target);
+	p.first_picture = true;
+	p.play_us = begin;
+	p.pending = 0;
+	p.poll_us = 0;
+	G->record("seek", p, G->timestamp() - begin, target);
 	p.at_end = p.eos_posted = false;
 	restart_clock(p, c.now_ns(), target);
 	note(c, short_name(p.location) + " seek to " + std::to_string(target / 1000000) + " ms, rate " + std::to_string(p.rate));
@@ -248,6 +343,7 @@ void do_seek(call &c, pipeline &p, double rate, uint32_t start_type, uint64_t st
 bool open_clip(call &c, pipeline &p)
 {
 	if (p.clip) return true;
+	const uint64_t begin = G->timestamp();
 	// the clip read where it lies (a set file), as filesrc reads it: a copy of it whole would be read
 	// here, on the machine's thread - Led Zeppelin's songs (80-400 MB from the set's disk) stopped the
 	// machine for 6.5-18 s at each one's start, the flippers, slings and pops with it
@@ -262,6 +358,7 @@ bool open_clip(call &c, pipeline &p)
 	else if (!cfg.read_file || !cfg.read_file(p.location, bytes)) error = "cannot read \"" + p.location + "\"";
 	else if (!clip->open(std::move(bytes), error)) error = p.location + ": " + error;
 	if (!error.empty()) {
+		G->record("open_error", p, G->timestamp() - begin);
 		c.hle().log("gst: " + error);
 		message m;
 		m.type = MESSAGE_ERROR;
@@ -270,6 +367,10 @@ bool open_clip(call &c, pipeline &p)
 		return false;
 	}
 	p.clip = std::move(clip);
+	p.async = false;
+	p.first_picture = true;
+	p.pending = 0;
+	p.poll_us = 0;
 	// the pictures come from the system's H.264 decoder: which one, or why there is none, once
 	if (!G->decoder_told) {
 		G->decoder_told = true;
@@ -297,6 +398,7 @@ bool open_clip(call &c, pipeline &p)
 		p.pool.push_back(b);
 	}
 	p.ready = p.handed = -1;
+	G->record("open", p, G->timestamp() - begin);
 	p.at_end = p.eos_posted = false;
 	restart_clock(p, c.now_ns(), 0);
 	note(c, p.location + " - " + std::to_string(p.clip->width()) + "x" + std::to_string(p.clip->height()) + ", " +
@@ -326,13 +428,29 @@ void stream(call &c, uint32_t pipeline_addr)
 		buffer &b = p.pool[size_t(free_slot)];
 		uint8_t *dst = c.mem().host(b.picture, b.bytes);
 		uint64_t pts = 0;
-		if (dst && p.clip->decode_next(dst, pts)) {
+		const uint64_t begin = G->timestamp();
+		spike2_clip::decode_stats stats;
+		const auto status = dst ? p.clip->poll_next(dst, pts, p.first_picture && !G->output.empty() ? &stats : nullptr) : spike2_clip::result::end;
+		p.poll_us += G->timestamp() - begin;
+		if (status == spike2_clip::result::pending) {
+			// Yield just this guest pthread. No buffer acquired, no advance of
+			// the stream clock, and no end-of-stream message while decoding.
+			++p.pending;
+			c.wait_until(now + 1000000, true);
+			return;
+		}
+		if (status == spike2_clip::result::picture) {
+			G->record("picture", p, p.poll_us, pts);
+			if (p.first_picture && p.async) G->record("decoded", p, stats.work_us, pts, stats.queued_us);
 			p.ready = free_slot;
 			p.ready_pts = pts;
 			c.mem().write32(b.addr + BUF_REFCOUNT, 1);
 		} else {
+			G->record(dst ? "end" : "bad_buffer", p, p.poll_us);
 			p.at_end = true;
 		}
+		p.pending = 0;
+		p.poll_us = 0;
 	}
 	if (p.ready < 0) { // the end: EOS once the last picture's time is over
 		const uint64_t end_ns = p.base_ns + uint64_t(double(p.clip->duration_ns() > p.segment_ns ? p.clip->duration_ns() - p.segment_ns : 0) / p.rate);
@@ -362,6 +480,11 @@ void stream(call &c, uint32_t pipeline_addr)
 	if (!sink.handoff_fn) { c.wait_until(now + 1000000, true); return; } // nobody listens: the picture goes back next time
 	uint32_t sink_pad = 0;
 	for (const auto &pd : G->pads) if (pd.second.element == p.sink) sink_pad = pd.first;
+	if (p.first_picture) {
+		if (!G->retiring.empty()) G->collect();
+		G->record("first", p, 0, p.ready_pts, G->timestamp() - p.play_us);
+		p.first_picture = false;
+	}
 	c.worker_call(sink.handoff_fn, { p.sink, b.addr, sink_pad, sink.handoff_data });
 }
 
@@ -454,7 +577,13 @@ void spike2_hle_register_gst(spike2_hle &hle)
 			if (name == "location" && e != G->elements.end()) {
 				c.mem().read_string(value, e->second.location, 512);
 				pipeline *p = pipeline_of(obj);
-				if (p && p->location != e->second.location) { p->location = e->second.location; release_ready(*p, c); p->clip.reset(); }
+				if (p && p->location != e->second.location) {
+					p->location = e->second.location;
+					release_ready(*p, c);
+					const uint64_t begin = G->timestamp();
+					G->release_clip(*p);
+					G->record("replace", *p, G->timestamp() - begin);
+				}
 			}
 			if (c.hle().cfg().trace) c.hle().log("gst: g_object_set(" + (e != G->elements.end() ? e->second.name : std::string("?")) + ", " + name + ")");
 		}
@@ -653,9 +782,21 @@ void spike2_hle_register_gst(spike2_hle &hle)
 		const uint32_t was = p->state;
 		const uint64_t now = c.now_ns();
 		if (want < STATE_NULL || want > STATE_PLAYING) { c.ret(CHANGE_FAILURE); return; }
+		const bool opened = !p->clip;
 		if (want >= STATE_PAUSED && !open_clip(c, *p)) { c.ret(CHANGE_FAILURE); return; }
 		if (was == STATE_PLAYING && want != STATE_PLAYING) p->paused_at_ns = position(*p, now);
-		if (want <= STATE_READY) rewind(c, *p);
+		if (want != STATE_PLAYING && p->clip) p->clip->pause_ahead();
+		if (want <= STATE_READY) {
+			rewind(c, *p);
+			p->pending = 0;
+			p->poll_us = 0;
+		}
+		if (want == STATE_PLAYING && (was != STATE_PLAYING || opened)) {
+			p->play_us = G->timestamp();
+			p->first_picture = true;
+			if (G->depth) p->async = p->clip->start_ahead(G->depth, !G->output.empty());
+			G->record("play", *p, G->timestamp() - p->play_us);
+		}
 		if (want == STATE_PLAYING && was != STATE_PLAYING) restart_clock(*p, now, p->paused_at_ns);
 		p->state = want;
 		// a message for each step, as the pipeline goes through the states between

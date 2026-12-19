@@ -126,6 +126,10 @@ static struct {
   UINT32 coilPulses[SPIKE2_MAXCOILS];
   int coilOf[CORE_MODOUT_SOL_MAX + 1]; /* and back: the coil of solenoid s, -1 for none */
   int flipCoil[2];        /* left, right: the flipper's coil, -1 for none */
+  int edgeFlips[2];
+  int buttonIndex[2];     /* lower buttons in sw[], -1 if absent */
+  UINT32 lastScanUs;
+  int renderPoll;
   int startSw;
   int interlockSw;        /* the coin door interlock (Aerosmith 123, Deadpool 124), -1 for none */
   int dipSw[8];           /* the CPU board's DIP switches 1-8, -1 for none */
@@ -316,10 +320,63 @@ static void spike2_swChanged(int m)
   }
 }
 
+#ifdef LIBPINMAME
+extern void vpmu_edge(const char *stage, int number, int state);
+#endif
+static void spike2_publish_flippers(void)
+{
+  UINT32 bits = 0;
+  if (locals.flipCoil[0] >= 0 && spike2_pinmame_coil_level(locals.flipCoil[0])) bits |= CORE_LLFLIPSOLBITS;
+  if (locals.flipCoil[1] >= 0 && spike2_pinmame_coil_level(locals.flipCoil[1])) bits |= CORE_LRFLIPSOLBITS;
+  coreGlobals.solenoids2 = (coreGlobals.solenoids2 & ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS)) | bits;
+#ifdef LIBPINMAME
+  {
+    int i;
+    for (i = 0; i < 2; ++i) {
+      const int on = (bits & (i ? CORE_LRFLIPSOLBITS : CORE_LLFLIPSOLBITS)) != 0;
+      if (locals.edgeFlips[i] != on) {
+        locals.edgeFlips[i] = on;
+        vpmu_edge("coil", i ? 46 : 48, on);
+      }
+    }
+  }
+#endif
+}
+
+/* A single millisecond of guest time may upload a whole scene. On the
+   emulation thread, service a single stable change during that burst.
+   Leave bounced edges, partially written levels and timed pulses to the
+   normal scan. Never advance guest timers or decrement swWait here. */
+static void spike2_render_poll(void)
+{
+  int side, changed = 0;
+  for (side = 0; side < 2; ++side) {
+    const int i = locals.buttonIndex[side];
+    UINT32 changes;
+    UINT8 closed;
+    if (i < 0 || locals.swWait[i] || locals.swAgain[i]) continue;
+    changes = spike2_swChanges[locals.swM[i]];
+    if (changes - locals.swSeen[i] != 1) continue;
+    if ((UINT32)(spike2_pinmame_wall_us() - locals.lastScanUs) < 1000) return;
+    closed = core_getSw(locals.sw[i]) ? 1 : 0;
+    if (closed == locals.swState[i] || changes != spike2_swChanges[locals.swM[i]]) continue;
+    locals.swState[i] = closed;
+    locals.swSeen[i] = changes;
+#ifdef LIBPINMAME
+    vpmu_edge("render", locals.sw[i], closed);
+    vpmu_edge("read", locals.sw[i], closed);
+#endif
+    spike2_pinmame_set_switch(locals.sw[i], closed);
+    changed = 1;
+  }
+  if (changed) spike2_publish_flippers();
+}
+
 static void spike2_sync_switches_coils(void)
 {
   int i;
   UINT32 sols = 0;
+  if (locals.renderPoll) locals.lastScanUs = spike2_pinmame_wall_us();
   for (i = 0; i < locals.nsw; i++) {
     UINT32 changes, ahead, us, looks;
     UINT8 closed;
@@ -342,6 +399,9 @@ static void spike2_sync_switches_coils(void)
     locals.swAgain[i] = 0;
     if (moved) {
       locals.swState[i] = closed;
+#ifdef LIBPINMAME
+      vpmu_edge("read", locals.sw[i], closed);
+#endif
       spike2_pinmame_set_switch(locals.sw[i], closed);
       /* three changes or more: the last now, the presses before it from the next look on */
       locals.swSeen[i] = ahead >= 3 ? locals.swSeen[i] + 1 : changes;
@@ -351,6 +411,9 @@ static void spike2_sync_switches_coils(void)
       us = ahead >= 2 ? spike2_swAtUs[locals.swM[i]][(changes - 1) & 1] - spike2_swAtUs[locals.swM[i]][changes & 1] : 0;
       looks = (us + 500) / (1000000 / SPIKE2_IO_HZ);
       locals.swState[i] = !closed;
+#ifdef LIBPINMAME
+      vpmu_edge("read", locals.sw[i], !closed);
+#endif
       spike2_pinmame_set_switch(locals.sw[i], !closed);
       locals.swSeen[i]++;
       locals.swWait[i] = (UINT8)(looks <= 1 ? 0 : (looks > SPIKE2_MAXWAIT ? SPIKE2_MAXWAIT : looks) - 1);
@@ -368,9 +431,8 @@ static void spike2_sync_switches_coils(void)
     }
   }
   coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
-  coreGlobals.solenoids2 &= ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | SPIKE2_GAMEONBIT);
-  if (locals.flipCoil[0] >= 0 && spike2_pinmame_coil_level(locals.flipCoil[0])) coreGlobals.solenoids2 |= CORE_LLFLIPSOLBITS;
-  if (locals.flipCoil[1] >= 0 && spike2_pinmame_coil_level(locals.flipCoil[1])) coreGlobals.solenoids2 |= CORE_LRFLIPSOLBITS;
+  spike2_publish_flippers();
+  coreGlobals.solenoids2 &= ~(UINT32)SPIKE2_GAMEONBIT;
   /* GAME ON: the flippers enabled. The game puts the flippers' rules on the boards - with the slings'
      and pops' - while a ball is in play, and takes them off when it drains, at a tilt and when the
      game ends, so a table switches its own slings and pops with it (vpmNudge.SolGameOn) */
@@ -665,6 +727,9 @@ static void spike2_snd_update(int num, INT16 **buffer, int length)
     if (fifo.pending) { /* sound again soon after running dry: the machine had stalled */
       fifo.pending = fifo.grew = 0;
       fifo.stalls++;
+#ifdef LIBPINMAME
+      vpmu_edge("audio_resume", locals.frames, fifo.gap);
+#endif
       fifo.calm = 0;
     }
   }
@@ -689,6 +754,9 @@ static void spike2_snd_update(int num, INT16 **buffer, int length)
       if (fifo.primed) { /* ran dry: wait for a longer mark, once the machine has started */
         fifo.primed = 0;
         fifo.dry++;
+#ifdef LIBPINMAME
+        vpmu_edge("audio_dry", locals.frames, fifo.mark);
+#endif
         fifo.pending = 1;
         fifo.gap = 0;
         if (locals.frames >= SPIKE2_SETTLE * 60 && fifo.mark < rate / 8) {
@@ -820,9 +888,12 @@ static void spike2_map_switches(void)
     for (j = 0; j < 4; j++) if (spike2_name_is(name, service[j])) locals.serviceSw[j] = number;
   }
   /* what is closed at rest - the trough with its balls, the coin door interlock - starts closed in PinMAME too */
+  locals.buttonIndex[0] = locals.buttonIndex[1] = -1;
   for (i = 0; i < locals.nsw; i++) core_setSw(locals.sw[i], locals.swState[i]);
   for (i = 0; i < locals.nsw; i++) {
     locals.swM[i] = spike2_sw2m(locals.sw[i]) & 127;
+    if (locals.sw[i] == spike2_game()->sw.flip[0]) locals.buttonIndex[0] = i;
+    if (locals.sw[i] == spike2_game()->sw.flip[1]) locals.buttonIndex[1] = i;
     locals.swSeen[i] = spike2_swChanges[locals.swM[i]];
     locals.swAgain[i] = 0;
     locals.swWait[i] = 0;
@@ -1159,6 +1230,30 @@ static MACHINE_INIT(spike2)
   }
   spike2_pinmame_set_model(spike2_game()->model);
   spike2_parent_coil_numbers();
+  {
+    /* the blocks translated in earlier runs, kept beside the NVRAM as <set>.jit.nv, to translate ahead */
+    char name[64];
+    mame_file *file;
+    snprintf(name, sizeof(name), "%s.jit", Machine->gamedrv->name);
+    file = mame_fopen(name, 0, FILETYPE_NVRAM, 0);
+    if (file) {
+      const UINT64 size = mame_fsize(file);
+      UINT8 *block = size && size < (128u << 20) ? (UINT8 *)malloc((size_t)size) : NULL;
+      if (block) spike2_pinmame_set_blocks(block, (unsigned)mame_fread(file, block, (size_t)size));
+      free(block);
+      mame_fclose(file);
+    }
+  }
+  {
+    const char *poll = getenv("VPMU_RENDER_POLL");
+#if defined(_WIN64) && defined(LIBPINMAME)
+    locals.renderPoll = !poll || strcmp(poll, "0") != 0;
+#else
+    locals.renderPoll = poll && !strcmp(poll, "1");
+#endif
+    if (options.record_name || options.playback_name) locals.renderPoll = 0;
+    spike2_pinmame_set_render_poll(locals.renderPoll ? spike2_render_poll : NULL);
+  }
   if (!spike2_pinmame_start(spike2_game()->folder, spike2_game()->boards, files, count, set, nvBlock, nvSize, error, sizeof(error))) {
     usrintf_showmessage_secs(30, "Spike 2: the game program does not start: %s", error);
     return;
@@ -1189,6 +1284,22 @@ static MACHINE_STOP(spike2)
       } else
         free(block);
     }
+  }
+  {
+    /* the list of translated blocks, when this run added to it */
+    const unsigned size = spike2_pinmame_blocks(NULL, 0);
+    UINT8 *block = size ? (UINT8 *)malloc(size) : NULL;
+    if (block && spike2_pinmame_blocks(block, size) == size) {
+      char name[64];
+      mame_file *file;
+      snprintf(name, sizeof(name), "%s.jit", Machine->gamedrv->name);
+      file = mame_fopen(name, 0, FILETYPE_NVRAM, 1);
+      if (file) {
+        mame_fwrite(file, block, size);
+        mame_fclose(file);
+      }
+    }
+    free(block);
   }
   locals.running = 0;
   core_swChangedHook = NULL;

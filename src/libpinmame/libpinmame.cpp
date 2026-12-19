@@ -13,6 +13,8 @@
 #include <mutex>
 #include <condition_variable>
 #include <chrono>
+#include <cstdlib>
+#include <cstdio>
 #include <map>
 
 #if (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64) || defined(__ia64__) || defined(__x86_64__)
@@ -990,8 +992,56 @@ extern "C" void OnStateChange(const int state)
  * OnSolenoid
  ******************************************************/
 
+// Optional switch-to-coil study. Only edges are recorded, with the same
+// steady clock as Spike 2 video stats. Do not write files during a flip.
+namespace {
+struct EdgeRecord { long long us; const char *stage; int number, state; };
+std::mutex edgeMutex;
+std::atomic<bool> edgeEnabled{false};
+std::atomic<int> edgeInputs[2]{};
+std::vector<EdgeRecord> edges;
+std::string edgePath;
+size_t edgeDropped = 0;
+
+void beginEdges()
+{
+	const char *path = std::getenv("VPMU_EDGE_STATS");
+	if (!path || !*path) return;
+	std::lock_guard lock(edgeMutex);
+	edgePath = path;
+	edgeDropped = 0;
+	for (auto &input : edgeInputs) input.store(0);
+	edges.clear();
+	edges.reserve(65536);
+	edgeEnabled.store(true);
+}
+
+void finishEdges()
+{
+	if (!edgeEnabled.exchange(false)) return;
+	std::lock_guard lock(edgeMutex);
+	if (FILE *out = std::fopen(edgePath.c_str(), "w")) {
+		std::fputs("time_us,stage,number,state\n", out);
+		for (auto &e : edges) std::fprintf(out, "%lld,%s,%d,%d\n", e.us, e.stage, e.number, e.state);
+		std::fprintf(out, "# dropped=%zu\n", edgeDropped);
+		std::fclose(out);
+	}
+}
+}
+
+extern "C" void vpmu_edge(const char *stage, int number, int state)
+{
+	if (!edgeEnabled.load(std::memory_order_relaxed)) return;
+	const auto now = std::chrono::steady_clock::now().time_since_epoch();
+	std::lock_guard lock(edgeMutex);
+	if (!edgeEnabled.load(std::memory_order_relaxed)) return;
+	if (edges.size() == edges.capacity()) { ++edgeDropped; return; }
+	edges.push_back({std::chrono::duration_cast<std::chrono::microseconds>(now).count(), stage, number, state});
+}
+
 extern "C" void OnSolenoid(const int solenoid, const int state)
 {
+	if (solenoid == 46 || solenoid == 48 || solenoid == 33) vpmu_edge("notify", solenoid, state);
 	if (!_p_Config->cb_OnSolenoidUpdated)
 		return;
 
@@ -1547,6 +1597,7 @@ PINMAMEAPI PINMAME_STATUS PinmameRun(const char* const p_name)
 	vp_init();
 	_nvramInit = 0; // like VPM on a game change: the first PinmameGetChangedNVRAM only takes the new baseline
 
+	beginEdges();
 	_p_gameThread = new std::thread(StartGame, gameNum);
 
 	return PINMAME_STATUS_OK;
@@ -1620,6 +1671,7 @@ PINMAMEAPI void PinmameStop()
 	_timeToQuit = 1;
 
 	_p_gameThread->join();
+	finishEdges();
 
 	delete _p_gameThread;
 	_p_gameThread = nullptr;
@@ -1672,6 +1724,7 @@ PINMAMEAPI void PinmameSetSwitch(const int swNo, const int state)
 	if (!IsEmulationRunning())
 		return;
 
+	vpmu_edge("set", swNo, state);
 	vp_putSwitch(swNo, state ? 1 : 0);
 }
 
@@ -1685,8 +1738,10 @@ PINMAMEAPI void PinmameSetSwitches(const PinmameSwitchState* const p_states, con
 	if (!IsEmulationRunning())
 		return;
 
-	for (int i = 0; i < numSwitches; ++i)
+	for (int i = 0; i < numSwitches; ++i) {
+		vpmu_edge("set", p_states[i].swNo, p_states[i].state);
 		vp_putSwitch(p_states[i].swNo, p_states[i].state ? 1 : 0);
+	}
 }
 
 /******************************************************
@@ -1775,6 +1830,9 @@ PINMAMEAPI int PinmameGetChangedSolenoids(PinmameSolenoidState* const p_changedS
 	const int count = vp_getChangedSolenoids(chgSols);
 	if (count > 0)
 		memcpy(p_changedStates, chgSols, count * sizeof(PinmameSolenoidState));
+	if (edgeEnabled.load(std::memory_order_relaxed))
+		for (int i = 0; i < count; ++i)
+			vpmu_edge("poll", p_changedStates[i].solNo, p_changedStates[i].state);
 	return count;
 }
 
@@ -2399,23 +2457,34 @@ static void GetSolenoid1VPMState(void* callContext, void* pResult)
    const int srcId = static_cast<StateMapping*>(callContext)->srcId;
    *static_cast<uint8_t*>(pResult) = (coreGlobals.solenoids & srcId) != 0 ? 1 : 0;
 }
+static void logMappedCoil(int mask, int value)
+{
+   if (!edgeEnabled.load(std::memory_order_relaxed)) return;
+   if (mask != CORE_LLFLIPSOLBITS && mask != CORE_LRFLIPSOLBITS) return;
+   const bool left = mask == CORE_LLFLIPSOLBITS;
+   if (edgeInputs[left].exchange(value) != value)
+      vpmu_edge("mapped", left ? 48 : 46, value);
+}
 static void GetSolenoid2State(void* callContext, void* pResult)
 {
    assert(_isRunning == 1);
    const int srcId = static_cast<StateMapping*>(callContext)->srcId;
    *static_cast<float*>(pResult) = (coreGlobals.solenoids2 & srcId) != 0 ? 1.f : 0.f;
+   logMappedCoil(srcId, *static_cast<float*>(pResult) != 0.f);
 }
 static void GetSolenoid2VPMState(void* callContext, void* pResult)
 {
    assert(_isRunning == 1);
    const int srcId = static_cast<StateMapping*>(callContext)->srcId;
    *static_cast<uint8_t*>(pResult) = (coreGlobals.solenoids2 & srcId) != 0 ? 1 : 0;
+   logMappedCoil(srcId, *static_cast<uint8_t*>(pResult) != 0);
 }
 static void GetFlipperSolenoid2VPMState(void* callContext, void* pResult)
 {
    assert(_isRunning == 1);
    const int srcId = static_cast<StateMapping*>(callContext)->srcId;
    *static_cast<uint8_t*>(pResult) = (coreGlobals.solenoids2 & srcId) != 0 ? 0xFF : 0;
+   logMappedCoil(srcId, *static_cast<uint8_t*>(pResult) != 0);
 }
 static void GetCustomSolenoidState(void* callContext, void* pResult)
 {
@@ -2480,6 +2549,7 @@ static void SetSwitchState(void* callContext, const void* pResult)
    assert(_isRunning == 1);
    const int srcId = static_cast<StateMapping*>(callContext)->srcId;
    // Like PinmameSetSwitch / VPinMAME: through the switch log, so it is recorded (and played back) like the other host switches
+   vpmu_edge("set", srcId, *static_cast<const uint8_t*>(pResult) != 0);
    core_setHostSw(static_cast<int16_t>(srcId), *static_cast<const uint8_t*>(pResult) != 0);
 }
 static void GetDIPSwitchState(void* callContext, void* pResult)

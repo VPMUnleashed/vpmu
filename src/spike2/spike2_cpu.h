@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 class spike2_cpu
 {
@@ -59,6 +60,17 @@ public:
 
 	// Compiled code from a range whose contents changed must go
 	void invalidate(uint32_t addr, uint32_t len);
+
+	// Translating ahead. A game runs code for the first time all through play - at Start, at each new mode - and
+	// translating it then stalls the machine (D&D: about a second at Start). So the blocks translated are remembered
+	// from run to run: where each starts, with the processor mode bits the translation depends on, its length and a
+	// checksum of its code - no code. set_blocks() gives the list kept from earlier runs, before the machine starts;
+	// warm() spends up to budget_us translating listed blocks whose code is in memory and still has that checksum
+	// (guest_ms, the machine's clock, spaces the passes over the list) and returns how many it translated; blocks()
+	// is the list to keep for the next run, empty when it has not changed. x64 hosts only; VPMU_JITWARM=0 turns it off.
+	void set_blocks(const uint8_t *data, size_t size);
+	std::vector<uint8_t> blocks() const;
+	int warm(int budget_us, uint64_t guest_ms);
 
 	// SVC: the comment field, with the PC already past the instruction
 	void set_swi(std::function<void (uint32_t)> handler) { m_swi = std::move(handler); }

@@ -137,6 +137,7 @@ public:
 		// Optional primary LCD storage owned by the embedding machine. It must
 		// remain writable and at a stable address until emulation stops.
 		std::span<uint8_t> lcd_storage;
+		void (*render_poll)() = nullptr;
 	};
 
 	struct config

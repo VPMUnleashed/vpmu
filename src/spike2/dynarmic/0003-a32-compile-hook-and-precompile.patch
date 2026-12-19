@@ -1,0 +1,77 @@
+diff --git a/src/dynarmic/backend/x64/a32_interface.cpp b/src/dynarmic/backend/x64/a32_interface.cpp
+index 3938ddd..0ecd8bd 100644
+--- a/src/dynarmic/backend/x64/a32_interface.cpp
++++ b/src/dynarmic/backend/x64/a32_interface.cpp
+@@ -201,6 +201,19 @@ private:
+         return GetBasicBlock(A32::LocationDescriptor{GetCurrentLocation()}.SetSingleStepping(true)).entrypoint;
+     }
+
++public:
++    Jit::CompileHook compile_hook;
++
++    bool Precompile(std::uint64_t descriptor) {
++        constexpr size_t PRECOMPILE_MINIMUM_CODESIZE = 16 * 1024 * 1024;
++        const IR::LocationDescriptor location{descriptor};
++        if (emitter.GetBasicBlock(location) || block_of_code.SpaceRemaining() < PRECOMPILE_MINIMUM_CODESIZE)
++            return false;
++        GetBasicBlock(location);
++        return true;
++    }
++
++private:
+     A32EmitX64::BlockDescriptor GetBasicBlock(IR::LocationDescriptor descriptor) {
+         auto block = emitter.GetBasicBlock(descriptor);
+         if (block)
+@@ -227,6 +240,8 @@ private:
+         }
+         Optimization::IdentityRemovalPass(ir_block);
+         Optimization::VerificationPass(ir_block);
++        if (compile_hook)
++            compile_hook(descriptor.Value(), A32::LocationDescriptor{ir_block.Location()}.PC(), A32::LocationDescriptor{ir_block.EndLocation()}.PC());
+         return emitter.Emit(ir_block);
+     }
+
+@@ -336,6 +351,15 @@ void Jit::ClearExclusiveState() {
+     impl->ClearExclusiveState();
+ }
+
++void Jit::SetCompileHook(CompileHook hook) {
++    impl->compile_hook = std::move(hook);
++}
++
++bool Jit::Precompile(std::uint64_t descriptor) {
++    ASSERT(!is_executing);
++    return impl->Precompile(descriptor);
++}
++
+ void Jit::DumpDisassembly() const {
+     impl->DumpDisassembly();
+ }
+diff --git a/src/dynarmic/interface/A32/a32.h b/src/dynarmic/interface/A32/a32.h
+index e1c5b40..36a42d5 100644
+--- a/src/dynarmic/interface/A32/a32.h
++++ b/src/dynarmic/interface/A32/a32.h
+@@ -7,6 +7,7 @@
+
+ #include <cstddef>
+ #include <cstdint>
++#include <functional>
+ #include <memory>
+ #include <string>
+ #include <vector>
+@@ -89,5 +90,15 @@ public:
+         return is_executing;
+     }
+
++    /**
++     * Translating ahead of time. The hook is told of every block as it is translated: its location descriptor
++     * and the guest addresses it covers. Precompile translates the block at a descriptor a hook gave earlier
++     * (the caller checks the code there is still the same) and returns true if that made a new block.
++     * Precompile cannot be called while executing.
++     */
++    using CompileHook = std::function<void(std::uint64_t descriptor, std::uint32_t pc, std::uint32_t end_pc)>;
++    void SetCompileHook(CompileHook hook);
++    bool Precompile(std::uint64_t descriptor);
++
+     /// Debugging: Dump a disassembly all compiled code to the console.
+     void DumpDisassembly() const;

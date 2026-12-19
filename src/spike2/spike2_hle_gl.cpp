@@ -25,6 +25,7 @@
 // here, so a bind of the one binds the other.
 
 #include "spike2_hle.h"
+#include "spike2_s3tc.h"
 
 #include <algorithm>
 #if defined(_M_X64) || defined(__SSE2__)
@@ -407,55 +408,13 @@ inline host_api &gl(call &c)
 // (under ANGLE) only in whole 4x4 blocks, so it goes up decoded to RGBA
 bool s3tc_format(GLenum f) { return f >= 0x83F0 && f <= 0x83F3; }
 
-void s3tc_decode(GLenum format, const uint8_t *src, size_t size, uint32_t w, uint32_t h, std::vector<uint8_t> &out)
-{
-	const bool dxt1 = format <= 0x83F1;
-	const uint32_t block = dxt1 ? 8 : 16, bw = (w + 3) / 4, bh = (h + 3) / 4;
-	out.assign(size_t(w) * h * 4, 0);
-	auto rgb565 = [](uint32_t c, uint8_t *o) { o[0] = uint8_t((c >> 11) * 255 / 31); o[1] = uint8_t(((c >> 5) & 63) * 255 / 63); o[2] = uint8_t((c & 31) * 255 / 31); o[3] = 255; };
-	for (uint32_t by = 0; by < bh; by++)
-		for (uint32_t bx = 0; bx < bw; bx++) {
-			const size_t at = (size_t(by) * bw + bx) * block;
-			if (!src || at + block > size) return;
-			const uint8_t *b = src + at, *col = dxt1 ? b : b + 8;
-			const uint32_t c0 = col[0] | col[1] << 8, c1 = col[2] | col[3] << 8;
-			uint8_t pal[4][4];
-			rgb565(c0, pal[0]);
-			rgb565(c1, pal[1]);
-			const bool four = !dxt1 || c0 > c1;
-			for (int k = 0; k < 3; k++) {
-				pal[2][k] = uint8_t(four ? (2 * pal[0][k] + pal[1][k]) / 3 : (pal[0][k] + pal[1][k]) / 2);
-				pal[3][k] = uint8_t(four ? (pal[0][k] + 2 * pal[1][k]) / 3 : 0);
-			}
-			pal[2][3] = 255;
-			pal[3][3] = four || format == 0x83F0 ? 255 : 0; // DXT1 with alpha: the fourth colour is transparent
-			const uint32_t idx = col[4] | col[5] << 8 | col[6] << 16 | uint32_t(col[7]) << 24;
-			uint8_t alpha[16];
-			if (format == 0x83F2) // DXT3: four bits a pixel
-				for (int i = 0; i < 16; i++) alpha[i] = uint8_t(((b[i / 2] >> (4 * (i & 1))) & 15) * 17);
-			else if (format == 0x83F3) { // DXT5: two end points and three-bit indexes
-				uint8_t a[8] = { b[0], b[1] };
-				if (a[0] > a[1]) for (int i = 1; i < 7; i++) a[i + 1] = uint8_t(((7 - i) * a[0] + i * a[1]) / 7);
-				else { for (int i = 1; i < 5; i++) a[i + 1] = uint8_t(((5 - i) * a[0] + i * a[1]) / 5); a[6] = 0; a[7] = 255; }
-				uint64_t bits = 0;
-				for (int i = 0; i < 6; i++) bits |= uint64_t(b[2 + i]) << (8 * i);
-				for (int i = 0; i < 16; i++) alpha[i] = a[(bits >> (3 * i)) & 7];
-			}
-			for (uint32_t py = 0; py < 4; py++)
-				for (uint32_t px = 0; px < 4; px++) {
-					const uint32_t x = bx * 4 + px, y = by * 4 + py;
-					if (x >= w || y >= h) continue;
-					const int i = int(py * 4 + px);
-					const uint8_t *p = pal[(idx >> (2 * i)) & 3];
-					uint8_t *o = &out[(size_t(y) * w + x) * 4];
-					o[0] = p[0]; o[1] = p[1]; o[2] = p[2];
-					o[3] = dxt1 ? p[3] : alpha[i];
-				}
-		}
-}
-
 // SPIKE2_GLCHECK=1: the host's GL error after the calls that upload, attach and draw, logged once a kind
 const bool g_glcheck = std::getenv("SPIKE2_GLCHECK") != nullptr;
+
+inline void render_poll(call &c)
+{
+	if (auto poll = c.hle().cfg().display.render_poll) poll();
+}
 
 void check(call &c, const char *what, const std::string &detail = std::string())
 {
@@ -893,11 +852,12 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 		const uint32_t size = c.arg(6);
 		const uint8_t *data = c.arg(7) ? c.mem().host(c.arg(7), size, false) : nullptr;
 		if (s3tc_format(format)) {
-			s3tc_decode(format, data, size, c.arg(3), c.arg(4), S->rgba);
+			spike2_s3tc::decode(format, data, size, c.arg(3), c.arg(4), S->rgba);
 			gl(c).glTexImage2D(c.arg(0), GLint(c.arg(1)), GL_RGBA, GLsizei(c.arg(3)), GLsizei(c.arg(4)), GLint(c.arg(5)), GL_RGBA, GL_UNSIGNED_BYTE, S->rgba.data());
 		} else
 			gl(c).glCompressedTexImage2D(c.arg(0), GLint(c.arg(1)), format, GLsizei(c.arg(3)), GLsizei(c.arg(4)), GLint(c.arg(5)), GLsizei(size), data);
-		check(c, "glCompressedTexImage2D", hexs(c.arg(2)) + " " + std::to_string(c.arg(3)) + "x" + std::to_string(c.arg(4)) + " level " + std::to_string(c.arg(1)));
+		if (g_glcheck) check(c, "glCompressedTexImage2D", hexs(c.arg(2)) + " " + std::to_string(c.arg(3)) + "x" + std::to_string(c.arg(4)) + " level " + std::to_string(c.arg(1)));
+		render_poll(c);
 	});
 	hle.add_handler("glCompressedTexSubImage2D", [](call &c) {
 		// (target, level, xoffset, yoffset, width, height, format, imageSize, data)
@@ -906,12 +866,13 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 		const uint32_t size = c.arg(7);
 		const uint8_t *data = c.mem().host(c.arg(8), size, false);
 		if (s3tc_format(format)) {
-			s3tc_decode(format, data, size, c.arg(4), c.arg(5), S->rgba);
+			spike2_s3tc::decode(format, data, size, c.arg(4), c.arg(5), S->rgba);
 			gl(c).glTexSubImage2D(c.arg(0), GLint(c.arg(1)), GLint(c.arg(2)), GLint(c.arg(3)), GLsizei(c.arg(4)), GLsizei(c.arg(5)), GL_RGBA, GL_UNSIGNED_BYTE, S->rgba.data());
 		} else
 			gl(c).glCompressedTexSubImage2D(c.arg(0), GLint(c.arg(1)), GLint(c.arg(2)), GLint(c.arg(3)), GLsizei(c.arg(4)), GLsizei(c.arg(5)), format,
 				GLsizei(size), data);
-		check(c, "glCompressedTexSubImage2D", hexs(c.arg(6)));
+		if (g_glcheck) check(c, "glCompressedTexSubImage2D", hexs(c.arg(6)));
+		render_poll(c);
 	});
 	hle.add_handler("glCreateProgram", [](call &c) { c.ret(gl(c).glCreateProgram()); });
 	hle.add_handler("glCreateShader", [](call &c) { c.ret(gl(c).glCreateShader(c.arg(0))); });
@@ -933,7 +894,11 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 	hle.add_handler("glDetachShader", [](call &c) { gl(c).glDetachShader(c.arg(0), c.arg(1)); });
 	hle.add_handler("glDisable", [](call &c) { gl(c).glDisable(c.arg(0)); });
 	hle.add_handler("glDisableVertexAttribArray", [](call &c) { gl(c).glDisableVertexAttribArray(c.arg(0)); });
-	hle.add_handler("glDrawArrays", [](call &c) { gl(c).glDrawArrays(c.arg(0), GLint(c.arg(1)), GLsizei(c.arg(2))); check(c, "glDrawArrays"); });
+	hle.add_handler("glDrawArrays", [](call &c) {
+		gl(c).glDrawArrays(c.arg(0), GLint(c.arg(1)), GLsizei(c.arg(2)));
+		check(c, "glDrawArrays");
+		render_poll(c);
+	});
 	hle.add_handler("glDrawBuffers", [](call &c) { gl(c).glDrawBuffers(GLsizei(c.arg(0)), gpt<GLenum>(c, c.arg(1))); });
 	auto indices = [](call &c, host_api &a, uint32_t p) -> const void * {
 		// an offset into the bound element buffer, or the game's own memory
@@ -945,6 +910,7 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 		host_api &a = gl(c);
 		a.glDrawElements(c.arg(0), GLsizei(c.arg(1)), c.arg(2), indices(c, a, c.arg(3)));
 		check(c, "glDrawElements");
+		render_poll(c);
 	});
 	hle.add_handler("glDrawRangeElements", [indices](call &c) {
 		// (mode, start, end, count, type, indices)

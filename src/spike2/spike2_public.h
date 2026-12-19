@@ -51,6 +51,15 @@ typedef struct spike2_file
 int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *files, unsigned count, const char *set,
                          const unsigned char *nvram, unsigned nvram_size, char *error, unsigned error_size);
 void spike2_pinmame_stop(void);
+/* Optional emulation-thread input check between expensive LCD operations. */
+void spike2_pinmame_set_render_poll(void (*poll)(void));
+
+/* Translating ahead (spike2_cpu.h): the list of translated blocks kept from the machine's earlier runs, given before
+   spike2_pinmame_start() (NULL or 0 for none), and the list to keep after this one, taken before spike2_pinmame_stop()
+   the way spike2_pinmame_nvram() is: the size, copied to dst if it fits; 0 when the list has not changed. It holds
+   addresses, lengths and checksums, no code */
+void spike2_pinmame_set_blocks(const unsigned char *data, unsigned size);
+unsigned spike2_pinmame_blocks(unsigned char *dst, unsigned capacity);
 
 /* Where the subsystem's log goes besides stderr - PinMAME's own log under libpinmame, which VPX
    keeps: the start, the boards, the game's first LCD picture, a stop, NVRAM; with SPIKE2_LOG=1 in
