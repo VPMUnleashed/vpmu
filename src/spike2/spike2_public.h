@@ -123,6 +123,9 @@ int spike2_pinmame_led_address(unsigned index, char *text, unsigned size);
    channel, -1 for none */
 int spike2_pinmame_coil_motor(unsigned index);
 int spike2_pinmame_led_motor(unsigned index);
+/* 1 when this LED channel drives a motor rather than a light (spike2_devices::led_drives_motor): known
+   once the game has set the motor up */
+int spike2_pinmame_led_drives_motor(unsigned index);
 
 /* The LCD: its latest picture as RGBA (its size as spike2_pinmame_set_lcd() set it, top row first) into
    rgba when it is not NULL; returns how many frames the game has shown, 0 before the first */

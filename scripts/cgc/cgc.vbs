@@ -1,8 +1,15 @@
 'Chicago Gaming: Pulp Fiction (2020)
 
-'Load it as any system script, with the set name defined first:
+'The start of a table's script, with the set name defined first:
 '   Const cGameName = "pulpf_102"
-'   LoadVPM "", "cgc.vbs", 3.61
+'   ExecuteGlobal GetTextFile("controller.vbs")
+'   Set Controller = CreateObject("VPMU.Controller") : Controller.GameName = cGameName
+'VPMU (VPMUnleashed's VPX plugin, id VPMU) has this script built in: naming the game adds it to the
+'table's script, so the lines after that one can use its names. B2ScGameName names the backglass.
+'A table that loads this script itself (LoadVPMALT "", "cgc.vbs", 3.61, the older start) still runs,
+'through the stub in VPX's scripts folder, for now; support for it will eventually stop, and VPX shows a
+'notice that its script is out of date. That start needs LoadVPMALT: with LoadVPM, B2S.Server is the
+'controller and starts VPX's own PinMAME.
 
 'Switch numbers are the manual's (section 2, the switch tables). Optos read as a ball would close a
 'switch: closed while something blocks the beam - the trough 2-5, its jam 1, the subway 6-11, the

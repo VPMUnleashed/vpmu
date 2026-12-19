@@ -214,6 +214,8 @@ static double perfect_interleave;
 
 // PinMame: time fence global offset
 volatile double time_fence_global_offset = 0.0;
+// PinMAME: the most lag behind a time fence the emulation catches up (see cpu_timeslice)
+#define TIME_FENCE_MAX_CATCHUP 0.1
 void (*cpu_publish_outputs)(int force) = NULL;
 
 // PinMAME: while nonzero, the external time fence is IGNORED. Set by the OSD for the duration of the FastFrames measurement window
@@ -1086,6 +1088,12 @@ static void cpu_timeslice(void)
 	if (options.time_fence != 0.0 && !time_fence_bypass && time_fence_is_supported())
 	{
 		const double now = timer_get_time();
+		// Behind the fence by more than TIME_FENCE_MAX_CATCHUP (the emulation stalled: a slow disk, a busy host),
+		// the rest of the lag is dropped, as the throttle drops it when there is no fence. Caught up, it would run
+		// the machine flat out for as long, and the sound made on the way reaches the host that much faster than
+		// it plays: VPX 10.9 queues it, every sound that much late from then on, and past 1 s drops all it holds
+		if (options.time_fence + time_fence_global_offset - now > TIME_FENCE_MAX_CATCHUP)
+			time_fence_global_offset = now + TIME_FENCE_MAX_CATCHUP - options.time_fence;
 		if (now - options.time_fence - time_fence_global_offset >= 0.)
 		{
 #if defined(LIBPINMAME)

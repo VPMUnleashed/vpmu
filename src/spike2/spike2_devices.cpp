@@ -1327,6 +1327,16 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 			m.result = 0;
 			m.moving_owed = false;
 		}
+		// bytes 7-9 name the channel's drive lines on this board: 7 the enable as 0x80 | line (none without
+		// 0x80), 8 and 9 the lines of its two directions. Batman 66's crane: b3 35 34 - Motor B Enable (9-LP-51),
+		// Control 2A (53), Control 1A (52); its turntable b0 31 32. The board drives them; they are not lights,
+		// whatever Light Reference numbers the game's table gives them (led_drives_motor)
+		if (n >= 10) {
+			led_channel *lines = &m_led[(size_t(node & 127) * LED_BANKS) * LED_CHANNELS];
+			if ((data[7] & 0x80) && (data[7] & 0x7f) < LED_CHANNELS) lines[data[7] & 0x7f].drive_line = true;
+			if (data[8] != data[9])
+				for (int k = 8; k <= 9; k++) if (data[k] < LED_CHANNELS) lines[data[k]].drive_line = true;
+		}
 		if (!m.logged) {
 			if (m.input_a < 0 && m.input_b < 0 && n >= 10) motor_find_optos(node, m, data + 8, 2, now_ns);
 			std::string optos;
@@ -2930,6 +2940,15 @@ int spike2_devices::toy_driven_by(const output_info &o, bool coil) const
 	return -1;
 }
 
+bool spike2_devices::led_drives_motor(const output_info &led) const
+{
+	if (led.position >= LED_BANKS * LED_CHANNELS) return false;
+	const led_channel &c = m_led[(size_t(led.node & 127) * LED_BANKS) * LED_CHANNELS + led.position];
+	// the LED table's motor class (0x80, spike2.c's SPIKE2_LED_MOTOR) too: the Mandalorian's mini playfield and
+	// Razor Crest lines share 173/174, and only the first is set up. Two drive lines on one number stay as they were
+	return (led.kind & 0x80) || c.motor || c.drive_line || toy_driven_by(led, false) >= 0;
+}
+
 // ---------------------------------------------------------------- coils
 //
 // Spike 1's NODEBUS_Coil and NODEBUS_CoilConfig: times are board ticks (see NODE_TICK_HZ), powers a
@@ -2944,9 +2963,9 @@ int spike2_devices::toy_driven_by(const output_info &o, bool coil) const
 //            nothing before 2026-11-27, with byte 2 alone read. Spike 2's bytes 33 and 34 (the
 //            spike2docs notes' 34 and 35, counting the driver as 1) name inputs the board drives:
 //            "fired" while the coil the rule fired runs, "locked out" while its lockout runs (King
-//            Kong's Punchback Fired Virtual). A switch byte is 0x40 | input, with 0x80 for a 1 on
-//            the wire: when the input reads 1, for a trigger; set to 1, for an input the board
-//            drives. [coil] alone takes the rule off.
+//            Kong's Punchback Fired Virtual); see rule_inputs() for their levels. A switch byte is
+//            0x40 | input, with 0x80 for a 1 on the wire when the input triggers the rule (for an
+//            input the board drives, 0x80 changes nothing). [coil] alone takes the rule off.
 //            The second power runs for the second time after the pulse - a post, a magnet, a
 //            diverter the switch fires and lets go of at once (Metallica Remastered's Loop Up Post,
 //            750 ms on either loop's rollover; Avengers' Tower Magnet, 5.5 s on Tower Opto 1; Rush's
@@ -3035,6 +3054,11 @@ void spike2_devices::coil_reflex(uint8_t node, const uint8_t *data, uint32_t len
 	coil &c = m_coil[node][data[0]];
 	const uint32_t switches = len >= 47 ? 21 : 17; // where the switch bytes start (see above)
 	for (uint32_t k = 0; k < 3; k++) c.trigger[k] = data[switches + 2 + k];
+	// Spike 2's switch bytes 8 and 9 fire the coil too (pinnode 1.33.0 and 1.41.0 in the bench,
+	// 2026-12-18): D&D 1.11 arms its cube magnet so, at a game's start on the Right Loop (42 in byte
+	// 8) - before, that rule never fired
+	c.trigger[3] = switches == 21 ? data[switches + 8] : 0;
+	c.trigger[4] = switches == 21 ? data[switches + 9] : 0;
 	c.eos = data[switches + 5];
 	c.stop = data[switches + 6];
 	c.reflex = std::any_of(std::begin(c.trigger), std::end(c.trigger), [](uint8_t t) { return (t & REFLEX_USED) != 0; });
@@ -3148,15 +3172,27 @@ void spike2_devices::run_reflexes(uint8_t node, uint64_t now_ns)
 	}
 }
 
-// The inputs the rules drive: "fired" while the coil a rule fired runs (its pulse, and its hold),
-// "locked out" until its lockout has run; each at its rule's level
+// The inputs the rules drive, at the levels the board drives them on the wire. Its own code
+// (pinnode-LPC1313 1.33.0, Deadpool's, and 1.41.0, D&D 1.11's: the 0x41 handler and the per-tick
+// driver service run in our bench, the 0x11 report read back, 2026-12-18):
+// - "fired" (byte 33) reads 1 from the rule's arming on, and 0 from a fire by the rule's trigger until
+//   the coil's run ends: its pulse and its second power, timed or held while the trigger is. The CPU
+//   firing the coil itself (0x40, short or whole) or taking the rule off ends it at once; a run the
+//   CPU starts never drives it (from_rule)
+// - "locked out" (byte 34) reads 1 from such a fire until the lockout has run, 0 after it
+// Bit 0x80 of either byte changes nothing; 0x40 marks it used. The games' switch tables say which
+// change they act on: D&D 1.11 on Magnet Virtual CB reading 0, the run's start - its cube magnet's
+// own hold comes 60 ticks later, inside the rule's 1.6 s second power after its 0.9 s pulse - and
+// King Kong, Godzilla, Jurassic Park, Avengers and JAWS on their Fired Virtual inputs reading 1, the
+// run's end. Before 2026-12-18 the level went with bit 0x80, so D&D's hold came a second after the
+// rule had let go, and King Kong's (e6, e7) and Avengers' (e0) acted on the fire
 void spike2_devices::rule_inputs(uint8_t node, uint64_t now_ns)
 {
 	for (const coil &c : m_coil[node & 127]) {
 		const bool runs = c.from_rule && (now_ns < c.phase1_end_ns || c.holding || now_ns < c.phase2_end_ns);
 		const bool locked = c.from_rule && now_ns < c.holdoff_end_ns;
-		if (c.fired_input & REFLEX_USED) set_input_level(node, c.fired_input & REFLEX_POSITION, runs == ((c.fired_input & REFLEX_INVERT) != 0), now_ns);
-		if (c.locked_input & REFLEX_USED) set_input_level(node, c.locked_input & REFLEX_POSITION, locked == ((c.locked_input & REFLEX_INVERT) != 0), now_ns);
+		if (c.fired_input & REFLEX_USED) set_input_level(node, c.fired_input & REFLEX_POSITION, !runs, now_ns);
+		if (c.locked_input & REFLEX_USED) set_input_level(node, c.locked_input & REFLEX_POSITION, locked, now_ns);
 	}
 }
 

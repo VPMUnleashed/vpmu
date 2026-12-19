@@ -422,6 +422,12 @@ int spike2_pinmame_led_motor(unsigned index)
 	return d && index < d->leds().size() ? d->toy_driven_by(d->leds()[index], false) : -1;
 }
 
+int spike2_pinmame_led_drives_motor(unsigned index)
+{
+	const spike2_devices *d = devices();
+	return d && index < d->leds().size() && d->led_drives_motor(d->leds()[index]) ? 1 : 0;
+}
+
 void spike2_pinmame_counters(char *dst, unsigned size)
 {
 	if (!dst || !size) return;

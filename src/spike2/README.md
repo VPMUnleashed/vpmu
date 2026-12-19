@@ -206,7 +206,10 @@ emulated at the system-call level.
     with one coil (23): its rule names both switches, `5c 5d` (69, 70), and before 2026-11-27, with
     byte 23 alone read, the right pop (70) fired nothing. No other rule seen uses 24 or 25 (every
     harness log here, 2026-11-27). Metallica Remastered's Loop Up Post (29) is the other: `48 49`,
-    either loop's rollover (78, 79) raises the one post.
+    either loop's rollover (78, 79) raises the one post. Bytes 29 and 30 fire the coil too (the
+    board's own code, pinnode 1.33.0 and 1.41.0 in the bench, 2026-12-18; 28, 31 and 32 do not): D&D
+    1.11 arms its cube magnet at a game's start with the Right Loop (`42`) in byte 29 and nothing in
+    23-25 - read before 2026-12-18 as no trigger at all, so that magnet never caught a ball.
     **The second power** (byte 4) runs for the second time (5-6) after the pulse, as the short `0x40`
     runs it - except a flipper's, which holds while its trigger stays active. The game marks a
     flipper's rule: its flipper code (D&D 1.11 at 0x4186e4) puts 5 in byte 44 with an EOS switch and in
@@ -243,9 +246,19 @@ emulated at the system-call level.
     A switch byte is 0x40 | input, with 0x80 when the input counts at a 1 on the wire - which the
     board reads as it is: a closed switch 0, an active-high one 1 (King Kong's Kick Target, 0xc5,
     fired on its release before 2026-10-12). Bytes 33 and 34 (the spike2docs notes' 34 and 35)
-    name inputs the board drives itself: "fired" while the coil the rule fired runs, "locked out"
-    while its lockout runs, 0x80 for a 1 then - King Kong's Punchback Fired Virtual (0xe6, node 9
-    input 38, its Kick Target rule) and Spider Magnet Fired Virtual. `SPIKE2_NODECMDS=41` logs them.
+    name inputs the board drives itself - King Kong's Punchback Fired Virtual (0xe6, node 9 input 38,
+    its Kick Target rule) and Spider Magnet Fired Virtual, D&D's Magnet Virtual CB (0xe0, node 9
+    input 32, its cube magnet). `SPIKE2_NODECMDS=41` logs them. Their levels are the board's own
+    (pinnode 1.33.0 and 1.41.0 run in the bench, their 0x11 reply read back, 2026-12-18): "fired"
+    reads 1 from the rule's arming and 0 from a fire by its trigger until the coil's run ends - the
+    pulse and the second power, timed or held - and "locked out" reads 1 from that fire until the
+    lockout has run, 0 after; 0x80 changes neither, a run the CPU starts (0x40) drives neither, and
+    the CPU firing the coil itself or taking the rule off ends "fired" at once.
+    The games' switch tables say which edge they act on: D&D 1.11 on CB reading 0, the run's start -
+    60 ticks later (about 1 s) it holds the ball itself, inside the rule's second power (0.9 s at 0xff,
+    then 1.6 s at 0x30) - and King Kong, Godzilla, Jurassic Park, Avengers and JAWS on their Fired
+    Virtual inputs reading 1, the run's end. Before 2026-12-18 the level went with 0x80: D&D's hold
+    came a second after the rule had let go, and the cube dropped its ball.
     0x41 with the coil alone takes its rule off: the game does so for every flipper, sling and pop
     when a ball drains, at a tilt and when the game ends, and arms them again with the whole rule at
     the next ball's start (King Kong 1.00, our harness: node 8's coils 0, 2, 3, 5, 6, 7 and node 9's
@@ -628,7 +641,16 @@ libpinmame build expects.)
   board and drops its frames), and may share the lamps' numbers: Foo Fighters' speaker lights (node
   7), 220-288 in the game, are over its flashers (220-233) and the shooter lane's lights (235-237),
   and their zeros overwrote those lamps every frame until 2026-11-14 (`spike2_pinmame_led_fitted()`);
-  fitted since 2026-12-16, they have numbers of their own (above). The driver takes up to
+  fitted since 2026-12-16, they have numbers of their own (above). A board motor's drive lines are
+  LED channels too, and some titles number them as cabinet lamps: Batman 66's turntable and crane
+  lines (node 9, 48-53) are 1-6, its Coin Enable, START, tournament START and Action Button R/G/B;
+  Elvira's motors are 1-5, Stranger Things 1.12's screen ramp 1-2, Aerosmith 1.15's motor 1-3. They
+  came after the cabinet board's in the game's table, so their levels kept those lamps dark (2026-12-19,
+  users' "the Action Button never lights"). A line the board drives (a motor channel's set-up names
+  it, 0x51 / 0x57 bytes 7-9: the enable as 0x80 | line, the two directions), a motor command's (0x50),
+  a toy's lines and the LED table's motor class (0x80) now give way to a light on the same number; two
+  lights, or two drive lines (the Mandalorian's mini playfield and Razor Crest, 173/174), on one number
+  are as before (the last one's level). The driver takes up to
   1024 channels (Foo Fighters has 721, 512 were kept before: its upper playfield's lamps 180-196
   and 204 and flasher 232 never came out).
 - **Jurassic Park's Pro** is `jpark_116` (1.16.0, 2026-11-27; Stern's `jurassic_park_pro` card: its own program,

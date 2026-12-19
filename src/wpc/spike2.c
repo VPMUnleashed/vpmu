@@ -135,6 +135,7 @@ static struct {
   unsigned nLeds;
   unsigned audioRate;
   int ledLamp[SPIKE2_MAXLEDS]; /* the lamp number of LED channel k, 0 for none */
+  int ledShares[SPIKE2_MAXLEDS]; /* the next LED channel with channel k's lamp number (a ring), -1 when k has it alone */
   int motorLed[SPIKE2_MAXMOTORLEDS]; /* the LED channel that drives motor n (its Motor Reference number), -1 for none */
   int mech[SPIKE2_MAXMOTORLEDS]; /* mech n as of the last frame: the host asks from its own thread */
   unsigned frames;        /* PinMAME frames the machine has run (the log's heartbeat) */
@@ -387,6 +388,20 @@ static INTERRUPT_GEN(spike2_io)
   if (locals.running) spike2_sync_switches_coils();
 }
 
+/* a lamp number several LED channels have: a board motor's drive line there gives way to a light, so the
+   lamp is the light's. Batman 66's turntable and crane lines are 1-6, its Coin Enable, START, tournament
+   START and Action Button R/G/B; Elvira's motors 1-5, Stranger Things 1.12's screen ramp 1-2, Aerosmith
+   1.15's motor 1-3. Each channel wrote the lamp in turn, so the motor's lines, after the cabinet's in the
+   game's table, kept those lamps dark. Two lights, or two drive lines, on one number: the last one's level */
+static int spike2_led_gives_way(int i)
+{
+  int j;
+  if (locals.ledShares[i] < 0 || !spike2_pinmame_led_drives_motor((unsigned)i)) return 0;
+  for (j = locals.ledShares[i]; j != i; j = locals.ledShares[j])
+    if (!spike2_pinmame_led_drives_motor((unsigned)j)) return 1;
+  return 0;
+}
+
 static void spike2_sync_io(void)
 {
   int i;
@@ -398,7 +413,7 @@ static void spike2_sync_io(void)
   memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
   for (i = 0; i < (int)locals.nLeds; i++) {
     const int lamp = locals.ledLamp[i] - 1;
-    if (lamp >= 0) {
+    if (lamp >= 0 && !spike2_led_gives_way(i)) {
       const unsigned level = spike2_pinmame_led_level(i);
       coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = level / 255.0f;
       if (level) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
@@ -784,6 +799,14 @@ static void spike2_map_outputs(void)
     locals.ledLamp[i] = !motor && spike2_pinmame_led_fitted(i) && number >= 1 && number <= coreGlobals.nLamps ? number : 0;
     locals.nLeds = i + 1;
   }
+  /* the channels that have one lamp number, linked in a ring (spike2_led_gives_way) */
+  for (i = 0; i < (int)locals.nLeds; i++) {
+    int j;
+    locals.ledShares[i] = -1;
+    if (!locals.ledLamp[i]) continue;
+    for (j = (i + 1) % (int)locals.nLeds; j != i; j = (j + 1) % (int)locals.nLeds)
+      if (locals.ledLamp[j] == locals.ledLamp[i]) { locals.ledShares[i] = j; break; }
+  }
   /* through GAME ON (33) at least, so it is a physical output too */
   coreGlobals.nSolenoids = cust ? SPIKE2_FIRSTCUSTSOL - 1 + cust : SPIKE2_GAMEONSOL;
   coreGlobals.nGI = 0;
@@ -988,6 +1011,8 @@ static void spike2_write_devices(void)
                  number < 1 ? "no Light Reference number: not a PinMAME lamp" : "past the lamps PinMAME counts");
       }
       if (kind & SPIKE2_LED_MOTOR) spike2_device_note(r, "a motor's drive line");
+      if (locals.ledLamp[i] && spike2_led_gives_way(i))
+        spike2_device_note(r, "a board motor's drive line: lamp %d shows the light that has its number too", locals.ledLamp[i]);
     }
     if (toy >= 0 && toy < motors) spike2_device_note(r, "it drives %s: the library moves that, and mech %d is its place", about[toy], toy);
   }

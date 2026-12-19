@@ -1,11 +1,13 @@
 'Stern Spike 2 (2017-)
 
-'Load it as any system script, with the set name defined first (a Const anywhere in the table
+'The start of a table's script, with the set name defined first (a Const anywhere in the table
 'script will do, as VBScript sets constants before it runs any code):
 '   Const cGameName = "dpool_116h"      (Deadpool LE 1.16.0; Aerosmith LE 1.15.0 is aero_115h,
 '                                        Dungeons & Dragons LE 1.01.0 dnd_101h)
-'   LoadVPM "", "spike2.vbs", 3.61
-'The titles number their cabinet switches differently, so this script picks swCoin1, swStartButton
+'   ExecuteGlobal GetTextFile("controller.vbs")
+'   Set Controller = CreateObject("VPMU.Controller") : Controller.GameName = cGameName
+'VPMU has this script built in: naming the game adds it to the table's script, so the lines after
+'that one can use its names. The titles number their cabinet switches differently, so this script picks swCoin1, swStartButton
 'and the rest from cGameName; a table must not declare them itself.
 
 'Switch numbers are the factory manual's Switch Reference numbers, which the game's switch test
@@ -41,14 +43,16 @@
 
 'Display: the 1360x768 LCD is PinMAME display 0.
 
-'The controller: VPX's own PinMAME or VPMU (VPMUnleashed's VPX plugin, id VPMU, which runs these systems
-'only). LoadVPMALT loads this script before it makes the controller, so this script's LoadVPinMAME is the
-'one it calls, and a table needs no edit for VPMU: VPX's own PinMAME runs the game when it has the set,
-'VPMU when it has not. A table that wants one of them says so, with a Const like cGameName's:
-'   Const Spike2UseVPMU = True          (VPMU; False: VPX's own PinMAME)
-'A table with its own VPMUController function (the earlier way to ask for VPMU) gets VPMU too. VPMU needs
-'LoadVPMALT, with B2ScGameName for the backglass: with LoadVPM, B2S.Server is the controller and starts
-'VPX's own PinMAME. Display links name the plugin that runs the game: ctrl://VPMU/display?id=0 for VPMU.
+'The controller: VPMU's (VPMUnleashed's VPX plugin, id VPMU, which runs these systems only), made and
+'named on one line as above. B2ScGameName names the backglass. Display links name the plugin that runs
+'the game: ctrl://VPMU/display?id=0.
+'A table that loads this script itself (LoadVPMALT "", "spike2.vbs", 3.61, the older start) still runs,
+'through the stub in VPX's scripts folder, for now; support for it will eventually stop, and VPX shows a
+'notice that its script is out of date. There LoadVPMALT loads this script before it makes the
+'controller, so this script's LoadVPinMAME is the one it calls: VPX's own PinMAME runs the game when it
+'has the set, VPMU when it has not (Const Spike2UseVPMU = True asks for VPMU, False for VPX's own
+'PinMAME; a table with its own VPMUController function gets VPMU too). That start needs LoadVPMALT: with
+'LoadVPM, B2S.Server is the controller and starts VPX's own PinMAME.
 
 Option Explicit
 LoadCore
