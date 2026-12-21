@@ -39,12 +39,17 @@ int main(int argc, char **argv)
 	s.log = [&](const std::string &line) { notes.push_back(line); };
 	auto has = [&](const char *what) { return s.summary().find(what) != std::string::npos; };
 	auto noted = [&](const char *what) { for (const auto &n : notes) if (n.find(what) != std::string::npos) return true; return false; };
-	auto peak = [&](size_t frames) { // the mix's loudest sample over that many frames
-		std::vector<int16_t> pcm(frames * 2);
-		s.mix(pcm.data(), frames);
-		int p = 0;
-		for (int16_t v : pcm) p = std::max(p, std::abs(int(v)));
-		return p;
+	auto mixed = [&](size_t frames) { std::vector<int16_t> pcm(frames * 2); s.mix(pcm.data(), frames); return pcm; };
+	auto peak_of = [](const std::vector<int16_t> &pcm) { int p = 0; for (int16_t v : pcm) p = std::max(p, std::abs(int(v))); return p; };
+	auto peak = [&](size_t frames) { return peak_of(mixed(frames)); }; // the mix's loudest sample over that many frames
+	auto rail_runs = [](const std::vector<int16_t> &pcm) { // three samples or more in a row at full scale on a channel: clipping
+		int runs = 0;
+		for (int c = 0; c < 2; c++)
+			for (size_t i = c, n = 0; i < pcm.size(); i += 2) {
+				n = (pcm[i] >= 32767 || pcm[i] <= -32767) ? n + 1 : 0;
+				if (n == 3) runs++;
+			}
+		return runs;
 	};
 	std::string why;
 	// the classic pack first, as a stick may list it: the kit's still plays
@@ -97,6 +102,28 @@ int main(int argc, char **argv)
 	bool previews = false;
 	for (int k = 0; k < 12; k++) { s.command("#STOPALL"); s.command("223"); previews = previews || noted("PREVIEW"); }
 	check(!previews && has(" 223(sfx)"), "cue 223, four takes: all decode, none a preview");
+	// the machine's volume: 25 is full scale; the kit's buttons go to 100, and higher is louder, limited at
+	// full scale. The same cues from the start at each volume (after a second of silence, the limiter at rest)
+	auto play = [&](int volume, std::initializer_list<const char *> cues, size_t frames) {
+		s.command("#STOPALL");
+		mixed(44100);
+		s.command("#XLVOL" + std::to_string(volume));
+		for (const char *c : cues) s.command(c);
+		return mixed(frames);
+	};
+	const auto at13 = play(13, { "6" }, 88200), at25 = play(25, { "6" }, 88200);
+	const int p13 = peak_of(at13), p25 = peak_of(at25);
+	check(p13 > 0 && std::abs(p13 * 25 - p25 * 13) < 25 * 13, "#XLVOL13 plays it at 13/25 of 25's level");
+	// past full scale (cues at once near full level) the mix is limited, not clipped: no flat tops. A voice
+	// twice and an effect three times, started together, add up in step: past full scale even at 25
+	const auto many = play(25, { "6", "621", "621", "225", "225", "225" }, 88200);
+	std::printf("     at once: %s; peak %d, %d stretches at full scale\n", s.summary().c_str(), peak_of(many), rail_runs(many));
+	check(rail_runs(many) == 0, "a voice twice and an effect three times at once, full volume: no stretch of samples at full scale");
+	for (const int volume : { 71, 99 }) {
+		const auto loud = play(volume, { "6", "621", "225" }, 88200);
+		std::printf("     #XLVOL%d: peak %d, %d stretches at full scale\n", volume, peak_of(loud), rail_runs(loud));
+		check(rail_runs(loud) == 0 && peak_of(loud) > p25, ("#XLVOL" + std::to_string(volume) + ": the theme, a voice and an effect louder than at 25, no stretch at full scale").c_str());
+	}
 	std::printf("%s\n%s\n", s.summary().c_str(), g_failed ? "FAILED" : "all passed");
 	return g_failed ? 1 : 0;
 }

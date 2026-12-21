@@ -1,7 +1,7 @@
 # VPMU
 
-**VPMU runs Stern SPIKE 2, Chicago Gaming's and Pedretti Gaming's machines in Visual Pinball X, as a plugin of its
-own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
+**VPMU runs Stern SPIKE 2, Chicago Gaming's, Pedretti Gaming's, Spooky Pinball's and American Pinball's machines in
+Visual Pinball X, as a plugin of its own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
 emulator framework and libpinmame) with only these machines: no other PinMAME game, CPU or sound chip. VPX's own
 PinMAME keeps running every other machine.
 
@@ -28,7 +28,6 @@ and macOS `.tar.gz`s (`macos-arm64` for Apple silicon, `macos-x64` for Intel), b
 |---|---|
 | `plugins/vpmu` | the VPX plugin folder (below) |
 | `scripts` | small stubs, `spike2.vbs` and `cgc.vbs`, for a table that loads its system script itself (the plugin holds the scripts) |
-| `rom-builder` | the standalone ROM Builder for Windows (`Build ROM set.cmd`): the same sets as the app's Add a game |
 | `source/vpx-plugin` | the plugin's source (GPLv3+) |
 | `VPMU.exe` (Windows), `vpmu` (Linux), `VPMU.app` (macOS) | the VPMU app (below) |
 | `vpmu_view.exe` (Windows) | the viewer: a game without VPX (see "Watching a game without VPX") |
@@ -42,6 +41,7 @@ The plugin folder:
 | the emulator (PinMAME's core and the machines below) | `vpmu64.dll` | `libvpmu.so` | `libvpmu.dylib` |
 | the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` | `plugin-vpmu.dylib` |
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` | `plugin.cfg` |
+| what starts Spooky Pinball's and American Pinball's games | `spooky_host.exe`, `proc_host.py`, `ftd2xx.dll` (VPMU's own stand-in for the board's USB library), `pinproc.pyd` and its licences | not yet | not yet |
 | ANGLE, which draws the SPIKE 2 games' screens, and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` (OpenGL ES on Direct3D 11) | none: the system's EGL and OpenGL ES | `libEGL.dylib`, `libGLESv2.dylib`, `ANGLE-NOTICES.txt` (OpenGL ES on Metal) |
 
 It needs Visual Pinball X 10.9 or newer. Tested
@@ -152,6 +152,7 @@ Gaming's WPC-95 emulator with the original Williams ROM. How it works: [src/cgc/
 | Medieval Madness (Chicago Gaming remake, 3.0.0) | `mmr_300` |
 | Monster Bash (Chicago Gaming remake, 1.0.3 B6) | `mbr_103` |
 | Pulp Fiction (1.02) | `pulpf_102` |
+| Pulp Fiction (1.04) | `pulpf_104` |
 
 ### Pedretti Gaming
 
@@ -171,6 +172,29 @@ around it emulated. How it works: [src/cgc/README.md](src/cgc/README.md).
 | Tales of the Arabian Nights (Pedretti remake, 0.9.92) | `totanr_0992` |
 | Whirlwind: Total Chaos (0.70) | `whirltc_070` |
 
+### Spooky Pinball
+
+Spooky Pinball's games run on a PC in the cabinet, their screen a Unity program. VPMU starts the game as Spooky ships it,
+in the background, under a small host program of its own, and emulates the board behind it: the Warden (Evil Dead) or
+Multimorphic's P-ROC (Alice Cooper's Nightmare Castle). Windows only for now. Each game's switches, coils, servos
+and lamps: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c) and [src/wpc/proc.c](src/wpc/proc.c).
+
+| Machine | Set |
+|---|---|
+| Alice Cooper's Nightmare Castle (1.1.0.5) | `acnc_1105` |
+| Evil Dead (2026.10.30) | `evildead_261030` |
+
+### American Pinball
+
+American Pinball's games are Python programs on a PC, with Multimorphic's P3-ROC board, which VPMU emulates. It runs the
+game as its maker ships it, on Python 2.7, and shows both of Houdini's screens. Windows only for now. Each game's
+switches, coils, servos and lamps: [src/wpc/proc.c](src/wpc/proc.c).
+
+| Machine | Set |
+|---|---|
+| Hot Wheels (21.10.24) | `hotwheels_211024` |
+| Houdini (21.10.25) | `houdini_211025` |
+
 ## Making a ROM set
 
 You need the game's software for your machine, which you obtain yourself. Open the VPMU app, click **Add a game**
@@ -180,6 +204,18 @@ against the set's CRCs; given a folder, it makes a set from each game's software
 the window: `VPMU --build <file or folder> [--out <folder>]` ([src/vpmu-app/README.md](src/vpmu-app/README.md)).
 It also makes Stern SPIKE 1 sets, which PinMAME plays (Visual PinMAME, or VPX's own PinMAME plugin), not VPMU.
 
+Spooky Pinball's and American Pinball's games need parts VPMU does not ship. Add a game says what it would fetch, from
+where and how much, and asks first: Unity's player from Unity's own server, and Python's parts from their makers, each
+checked by its SHA-256. They go once in VPMU's plugin folder (`unity` and `python`), and in no set. Three of the updates are encrypted: Add a game asks for the key, which you obtain yourself.
+VPMU has none, uses the one you type for that build only and keeps it nowhere.
+
+| Game | The update you give | Key | Fetched once, after you agree |
+|---|---|---|---|
+| Evil Dead | `2026.10.30.ed` | no | Unity 2022.3.6f1's player (18 MB, from Unity) |
+| Alice Cooper's Nightmare Castle | `ac-gamecode.pkg` | yes | Unity 2019.3.0b10's player (11 MB), Python 2.7 and its packages (31 MB, from python.org, PyPI and libsdl-org) |
+| Houdini | `houdini-gamecode_21.10.25.pkg` | yes | Python 2.7 and its packages (32 MB) |
+| Hot Wheels | `hotwheels-gamecode_21.10.24.pkg` | yes | Python 2.7 and its packages (32 MB, unless Houdini's set is made already) |
+
 A code version VPMU has no set for still gives a zip, named after the game's folder, but VPMU will not run it. Never
 share a set: it is the makers' software.
 
@@ -188,10 +224,11 @@ share a set: it is the makers' software.
 Start Visual Pinball X once and quit it first: VPX makes its settings folder on its first start. Then:
 
 - Windows: run `VPMU-<version>-windows-x64-setup.exe`. It finds VPX, shows where each file goes and turns VPMU on.
-  It asks where the VPMU app, its ROM Builder and its viewer go (your Programs folder, or any folder you pick, such
+  It asks where the VPMU app and its viewer go (your Programs folder, or any folder you pick, such
   as one beside VPX); the plugin and the two script stubs go where VPX loads them. Updates keep that folder. It is not
   signed, so Windows may say "Windows protected your PC": click "More info", then "Run anyway". To remove VPMU:
-  Settings > Apps > VPMU (a VPMU you had copied in by hand comes back).
+  Settings > Apps > VPMU (a VPMU you had copied in by hand comes back; the `unity` and `python` folders that Add a
+  game made in the plugin folder stay, and you can delete them).
 - Linux: unpack the package and run `sh install.sh` in its folder; `sh install.sh --uninstall` removes VPMU.
 - macOS: unpack the package and double-click `Install VPMU.command` (or run `sh install.sh` in Terminal). If macOS
   says it cannot check the file, open System Settings > Privacy & Security and click "Open Anyway".
@@ -242,7 +279,7 @@ Good to know:
   turns it off). The installers put the stubs in place of the copy VPX finds first (one that was there before
   VPMU's first install is kept, and uninstalling puts it back).
 - A `memmaps` folder in `plugins\vpmu` works as the one in `plugins\pinmame` does.
-- The SPIKE 2 games' video clips play through the system's own H.264 decoder; none is included. Windows has one
+- The SPIKE 2 games' and Hot Wheels' video clips play through the system's own H.264 decoder; none is included. Windows has one
   (Media Foundation's; only an "N" edition lacks it: install Microsoft's Media Feature Pack). On Linux it is FFmpeg's
   libavcodec (`libavcodec.so.58` or newer): VPX standalone's own copy, so there is nothing to install; otherwise the
   system's. Debian, SteamOS and Batocera have it; Ubuntu 24.04: `sudo apt install libavcodec60`; Arch:
@@ -342,6 +379,28 @@ coils, lamps and mechs, and
   ([src/cgc/TOTAN_LAMPS.md](src/cgc/TOTAN_LAMPS.md)) and its shaker motor is solenoid 51. A new machine opens its service
   menu first: Escape (7) twice goes on to attract, once.
 
+### Spooky Pinball and American Pinball
+
+- These tables load no system script of VPMU's, and neither `LoadVPM` nor `LoadVPMALT`: they make the controller
+  themselves (below) and read `ChangedLamps`, `ChangedSolenoids` and `GetMech` from a timer. A table that also loads
+  `core.vbs` for its other parts sets `UseSolenoids = 0` and `UseLamps = 0`.
+- Numbers are the game's own: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c) (Evil Dead) and
+  [src/wpc/proc.c](src/wpc/proc.c) (the others) list switches, coils, lamps and servos, game by game. An RGB LED is
+  three lamps. GAME ON is solenoid 33. The servos are mechs.
+- Switches are logical: True is a ball there or a button pressed, optos too. After `Run`, set each trough switch a
+  ball rests on once.
+- The game's screen is display 0; Houdini's marquee is display 1. Evil Dead shows its loading screen for a minute or
+  more on a slow disk, and START does nothing before it ends.
+
+```vbscript
+ExecuteGlobal GetTextFile("controller.vbs")
+Set Controller = CreateObject("VPMU.Controller")
+Controller.GameName = "evildead_261030"
+Controller.HandleMechanics = 1    ' GetMech(n): the servos
+Controller.SolMask(2) = 2         ' coils and lamps as levels: the RGB lights need them
+Controller.Run
+```
+
 ### The start of the script
 
 A SPIKE 2 table (and Pulp Fiction):
@@ -393,7 +452,9 @@ cmake -S . -B build -G "Visual Studio 18 2026" -A x64 ^
 cmake --build build --config Release --target vpmu_plugin
 ```
 
-The three files land in `build\Release`, and nothing else does (the intermediate libraries go to `build\lib`). At
+The plugin folder's files land in `build\Release`, with one build tool, `proc_msi_files.exe` (the intermediate libraries go to `build\lib`). Configuring downloads
+libpinproc, pypinproc and Python 2.7's installer (for its headers), each checked by its SHA-256, to build
+`pinproc.pyd`; `-DPINMAME_PROC=OFF -DPINMAME_SPOOKY=OFF` builds without Spooky Pinball's and American Pinball's games. At
 run time the library loads ANGLE (`libEGL.dll`, `libGLESv2.dll`; not part of this repository) from beside itself.
 The VPMU workflow's Windows package builds ANGLE from its sources (vcpkg's `angle` port, ANGLE chromium/7258; https://chromium.googlesource.com/angle/angle) and ships it with its licences in `ANGLE-NOTICES.txt`. `vpmu_view.exe` is built from `src/spike2/spike2_lptest.cpp` and `spike2_lpview.cpp` with `SPIKE2_LPTEST_VIEW`
 defined, linked with gdi32, winmm and user32 (the workflow's "Viewer" step).
@@ -462,8 +523,8 @@ development packages that file lists (the workflow's "App" step installs them).
 ## Licence
 
 - The SPIKE 2 sources (`src/spike2`, `src/wpc/spike2.*`, `scripts/spike2`, `cmake/spike2.cmake`) and the Chicago
-  Gaming sources, Pedretti Gaming's included (`src/cgc`, `src/wpc/cgc*`, `scripts/cgc`, `cmake/cgc.cmake`), are
-  BSD-3-Clause, under the BSD licence at the end of [LICENSE](LICENSE).
+  Gaming sources, Pedretti Gaming's included (`src/cgc`, `src/wpc/cgc*`, `scripts/cgc`, `cmake/cgc.cmake`), and the
+  Spooky Pinball and P-ROC sources (`src/spooky`, `src/proc`, `src/wpc/spooky.*`, `src/wpc/proc.*`), are BSD-3-Clause, under the BSD licence at the end of [LICENSE](LICENSE).
 - PinMAME's core is under [LICENSE](LICENSE): files marked `license:BSD-3-Clause` are BSD; the others stay under the
   older MAME-style terms there (non-commercial, source freely available, and a derivative must use a name of its
   own).
@@ -471,6 +532,7 @@ development packages that file lists (the workflow's "App" step installs them).
 - Third-party components compiled in, and what is used from the system at run time:
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Stern, SPIKE, Chicago Gaming, Pedretti Gaming, PinSound and the game titles are trademarks of their owners, used
+Stern, SPIKE, Chicago Gaming, Pedretti Gaming, PinSound, Spooky Pinball, American Pinball, Multimorphic, P-ROC, Unity
+and the game titles are trademarks of their owners, used
 here only to name the machines this software runs. This project is not affiliated with or endorsed by Stern
-Pinball, Inc., Chicago Gaming Company or Pedretti Gaming.
+Pinball, Inc., Chicago Gaming Company, Pedretti Gaming, Spooky Pinball or American Pinball.

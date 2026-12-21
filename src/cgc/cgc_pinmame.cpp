@@ -16,6 +16,7 @@
 #include "cgc_hle.h"
 #include "cgc_linux.h"
 #include "cgc_memory.h"
+#include "cgc_pf_program.h"
 #include "cgc_set.h"
 #include "cgc_totan.h"
 #include "cgc_wpc.h"
@@ -449,11 +450,25 @@ int pf_pinmame_start(const cgc_file *files, unsigned count, const char *set,
 
 	cgc_linux::config cfg;
 	std::set<std::string> loaded;
+	const pf_program *program = nullptr;
+	uint32_t program_crc = 0;
 	for (unsigned i = 0; i < count; i++)
 		if (files[i].name && files[i].data && files[i].path && *files[i].path) {
 			cfg.files.push_back({ files[i].path, files[i].data, size_t(files[i].size) });
 			loaded.insert(cfg.files.back().path);
+			if (std::strcmp(files[i].path, "/home/ubuntu/pin/pin") == 0) {
+				program_crc = pf_crc32(files[i].data, size_t(files[i].size));
+				program = pf_program_for(program_crc);
+			}
 		}
+	// which release it is: where it keeps what the devices read (cgc_pf_program.h)
+	if (!program) {
+		char b[96];
+		std::snprintf(b, sizeof(b), "the game program (CRC %08x) is not a Pulp Fiction release the subsystem knows", program_crc);
+		copy_text(b, error, error_size);
+		return 0;
+	}
+	m->os.devices().pf_set_program(*program);
 	// the rest from the set, mapped: the sound banks, read as the game reads them
 	if (set && *set) {
 		std::string reason;
@@ -514,7 +529,7 @@ int pf_pinmame_start(const cgc_file *files, unsigned count, const char *set,
 }
 
 // Pulp Fiction's game state for a memory map (PinmameSetMemMap), which names fixed addresses. The
-// program (1.02) keeps a game's ball, its player up and that player's score in a block it allocates
+// addresses below are 1.02's; each release's are in cgc_pf_program.h. The program keeps a game's ball, its player up and that player's score in a block it allocates
 // as a game starts, not at the same address from one start of the program to the next. So a few
 // words are answered at PF_STATE, in the program's first page, which a Linux program never has
 // mapped, from where the program has them:
@@ -534,25 +549,23 @@ int pf_pinmame_start(const cgc_file *files, unsigned count, const char *set,
 namespace {
 
 constexpr uint32_t PF_STATE = 0x1000, PF_STATE_SIZE = 0x20;
-constexpr uint32_t PF_GAME_STATE = 0x4503b4, PF_GAME_STATE_GAME = 2;
-constexpr uint32_t PF_GAME_BLOCK = 0x4503b8, PF_GAME_SCORE = 0x1c3c, PF_PLAYERS = 0x456c24;
-constexpr uint32_t PF_PLAYER_SCORE = 0x451c28, PF_PLAYER_SIZE = 0x17f8;
+constexpr uint32_t PF_GAME_STATE_GAME = 2;
 
-void pf_state(cgc_memory &mem, uint32_t *state)
+void pf_state(cgc_memory &mem, const pf_program &p, uint32_t *state)
 {
 	std::memset(state, 0, PF_STATE_SIZE);
 	uint32_t program_state = 0, block = 0, players = 0, ball = 0, up = 0;
-	mem.read_shared(PF_GAME_STATE, &program_state, 4);
-	mem.read_shared(PF_GAME_BLOCK, &block, 4);
+	mem.read_shared(p.state, &program_state, 4);
+	mem.read_shared(p.game_block, &block, 4);
 	const bool game = program_state == PF_GAME_STATE_GAME && block && mem.read_shared(block, &ball, 4)
 		&& mem.read_shared(block + 4, &up, 4) && up < 4;
-	if (game) mem.read_shared(PF_PLAYERS, &players, 4);
+	if (game) mem.read_shared(p.players, &players, 4);
 	state[0] = program_state == PF_GAME_STATE_GAME ? 0 : 1;
 	state[1] = game ? ball + 1 : 0;
 	state[2] = game ? up + 1 : 0;
 	for (uint32_t n = 0; n < 4; n++) {
 		if (game && n >= players) continue; // not in this game
-		const uint32_t at = game && n == up ? block + PF_GAME_SCORE : PF_PLAYER_SCORE + n * PF_PLAYER_SIZE;
+		const uint32_t at = game && n == up ? block + p.game_score : p.player_score + n * p.player_size;
 		mem.read_shared(at, &state[4 + n], 4);
 	}
 }
@@ -565,7 +578,7 @@ unsigned pf_pinmame_read_memory(unsigned address, unsigned char *buffer, unsigne
 	if (!buffer || !size || !g_machine) return 0;
 	if (address >= PF_STATE && uint64_t(address) + size <= PF_STATE + PF_STATE_SIZE) {
 		uint32_t state[PF_STATE_SIZE / 4];
-		pf_state(g_machine->memory, state);
+		pf_state(g_machine->memory, g_machine->os.devices().pf_program_running(), state);
 		std::memcpy(buffer, reinterpret_cast<const unsigned char *>(state) + (address - PF_STATE), size);
 		return size;
 	}
@@ -591,6 +604,17 @@ unsigned pf_pinmame_fram(unsigned char *dst, unsigned capacity)
 	const std::vector<uint8_t> &fram = g_machine->os.devices().pf_fram();
 	if (dst && fram.size() <= capacity) std::memcpy(dst, fram.data(), fram.size());
 	return unsigned(fram.size());
+}
+
+int pf_pinmame_tables(unsigned *words, unsigned *coil_test, unsigned *lamp_test)
+{
+	const std::lock_guard<std::mutex> lock(g_machine_lock);
+	if (!g_machine) return 0;
+	const pf_program &p = g_machine->os.devices().pf_program_running();
+	if (words) *words = p.words;
+	if (coil_test) *coil_test = p.coil_test;
+	if (lamp_test) *lamp_test = p.lamp_test;
+	return 1;
 }
 
 const char *pf_pinmame_switch_name(int index)

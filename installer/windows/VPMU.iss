@@ -3,12 +3,12 @@
 ; loads them, turns the plugin on in VPinballX.ini (or in each settings file VPX is started with: its -ini option's
 ; file, as a front-end or a shortcut gives it), and keeps whatever VPMU was there before, so that uninstalling
 ; puts it back. VPMU's own files go in a folder the user picks (on the first install; updates keep it): the VPMU
-; app (VPMU.exe), the viewer (vpmu_view.exe), the ROM Builder, a copy of this setup for the app's repairs (setup\)
+; app (VPMU.exe, which also makes the ROM sets: Add a game), the viewer (vpmu_view.exe), a copy of this setup for
+; the app's repairs (setup\)
 ; and the list of the files it installed with their hashes (vpmu-files.sha256), which the app checks them by.
 ; No administrator rights. installer/README.md has the rules it follows and how it is tested.
 ;
-; Built from an unpacked Windows package (the folder holding VPMU.exe, vpmu_view.exe, plugins\vpmu, scripts and
-; rom-builder):
+; Built from an unpacked Windows package (the folder holding VPMU.exe, vpmu_view.exe, plugins\vpmu and scripts):
 ;   iscc /DSrc=<package folder> [/DAppVersion=1.2.3] [/DOutputDir=<folder>] [/DOutputName=<name>] VPMU.iss
 ; AppVersion defaults to plugin.cfg's version, OutputName to VPMU-v<AppVersion>-windows-x64-setup.
 ;
@@ -25,7 +25,7 @@
 ;                      code 1: Setup did not run); /LOG= lists all it found
 
 #ifndef Src
-  #error Define Src: the unpacked VPMU Windows package (the folder holding VPMU.exe, vpmu_view.exe, plugins\vpmu, scripts and rom-builder)
+  #error Define Src: the unpacked VPMU Windows package (the folder holding VPMU.exe, vpmu_view.exe, plugins\vpmu and scripts)
 #endif
 #if !FileExists(Src + "\VPMU.exe")
   #error The package has no VPMU.exe (the VPMU app)
@@ -118,9 +118,9 @@ VersionInfoDescription=VPMU Setup
 VersionInfoCompany=VPMUnleashed
 
 [Messages]
-WelcomeLabel2=This adds [name/ver] to Visual Pinball X: Stern SPIKE 2, Chicago Gaming's and Pedretti Gaming's machines, as a plugin beside VPX's own PinMAME, which stays as it is.%n%nNo ROMs come with it: the VPMU app makes a ROM set from your machine's software (Add a game).%n%nClose Visual Pinball X and the VPMU app before you continue.
-SelectDirDesc=Where should the VPMU app, its ROM Builder and its viewer go?
-SelectDirLabel3=Setup puts the VPMU app, its ROM Builder and its viewer in this folder. The plugin and its scripts go where Visual Pinball X loads them, as the last page showed.
+WelcomeLabel2=This adds [name/ver] to Visual Pinball X: Stern SPIKE 2, Chicago Gaming's, Pedretti Gaming's, Spooky Pinball's and American Pinball's machines, as a plugin beside VPX's own PinMAME, which stays as it is.%n%nNo ROMs come with it: the VPMU app makes a ROM set from your machine's software (Add a game).%n%nClose Visual Pinball X and the VPMU app before you continue.
+SelectDirDesc=Where should the VPMU app and its viewer go?
+SelectDirLabel3=Setup puts the VPMU app and its viewer in this folder. The plugin and its scripts go where Visual Pinball X loads them, as the last page showed.
 FinishedLabel=VPMU is installed and turned on in Visual Pinball X.%n%nNext, open VPMU (in the Start menu): it shows the games VPMU runs and their ROM sets, makes a game's set from your machine's software (Add a game), and checks that all is in place. Then open a table made for VPMU.
 FinishedLabelNoIcons=VPMU is installed and turned on in Visual Pinball X.%n%nNext, open VPMU (VPMU.exe in VPMU's folder): it shows the games VPMU runs and their ROM sets, makes a game's set from your machine's software (Add a game), and checks that all is in place. Then open a table made for VPMU.
 
@@ -133,7 +133,6 @@ Source: "{srcexe}"; DestDir: "{app}\setup"; DestName: "VPMU-setup.exe"; Flags: e
 Source: "{#Src}\plugins\vpmu\*"; DestDir: "{code:PluginDir}"; Flags: ignoreversion
 Source: "{#Src}\scripts\spike2.vbs"; DestDir: "{code:ScriptDir|spike2.vbs}"; Flags: ignoreversion
 Source: "{#Src}\scripts\cgc.vbs"; DestDir: "{code:ScriptDir|cgc.vbs}"; Flags: ignoreversion
-Source: "{#Src}\rom-builder\*"; DestDir: "{app}\rom-builder"; Flags: ignoreversion
 Source: "{#Src}\source\*"; DestDir: "{app}\source"; Flags: ignoreversion recursesubdirs
 Source: "{#Src}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Src}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
@@ -143,10 +142,17 @@ Source: "{#Src}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 ; an older VPMU's viewer, which was in the plugin folder: it goes beside the app now (kept with the files that were
 ; there before the first setup, BackupBeforeFirstInstall)
 Type: files; Name: "{code:PluginDir}\vpmu_view.exe"
+; the standalone ROM Builder an older VPMU put beside the app, and its Start menu entry: the app makes the sets now
+; (Add a game). Its own four files only, then the folder if that leaves it empty
+Type: files; Name: "{app}\rom-builder\Build ROM set.cmd"
+Type: files; Name: "{app}\rom-builder\Build-RomSet.ps1"
+Type: files; Name: "{app}\rom-builder\Make-Spike1RomDef.ps1"
+Type: files; Name: "{app}\rom-builder\README.md"
+Type: dirifempty; Name: "{app}\rom-builder"
+Type: files; Name: "{group}\VPMU ROM Builder.lnk"
 
 [Icons]
 Name: "{group}\VPMU"; Filename: "{app}\VPMU.exe"; Comment: "The games VPMU runs, their ROM sets, and VPMU's checks"
-Name: "{group}\VPMU ROM Builder"; Filename: "{app}\rom-builder\Build ROM set.cmd"; WorkingDir: "{app}\rom-builder"; Comment: "Make a ROM set from your machine's software"
 Name: "{group}\VPMU README"; Filename: "{win}\notepad.exe"; Parameters: """{app}\README.md"""
 Name: "{group}\VPMU on GitHub"; Filename: "https://github.com/VPMUnleashed/vpmu"
 Name: "{group}\Uninstall VPMU"; Filename: "{uninstallexe}"
@@ -755,7 +761,7 @@ begin
   end;
 end;
 
-{ Why VPMU's own folder (the app, the viewer, the ROM Builder) cannot be Dir; '' if it can. Not one of Visual
+{ Why VPMU's own folder (the app and the viewer) cannot be Dir; '' if it can. Not one of Visual
   Pinball X's own folders (its program folder, its settings folder, a plugin folder: a folder in one is fine), and
   one Setup can write in: it asks for no administrator rights, which Program Files needs }
 function AppDirProblem(Dir: String): String;
@@ -1510,7 +1516,7 @@ end;
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
   Result := PlanText(NewLine, Space) + NewLine + NewLine +
-    'The VPMU app, its viewer, the ROM Builder, the README and the uninstaller go in:' + NewLine + Space + WizardDirValue;
+    'The VPMU app, its viewer, the README and the uninstaller go in:' + NewLine + Space + WizardDirValue;
 end;
 
 { Runs on every install, silent ones included: the last check, then the backup, before any file is copied }

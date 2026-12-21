@@ -1,0 +1,76 @@
+// license:BSD-3-Clause
+
+// PinMAME Spooky subsystem - what the driver (src/wpc/spooky.c) calls. C linkage, so the C driver
+// and the C++ subsystem meet here and nowhere else.
+//
+// The subsystem holds the Warden board (spooky_warden.h), a loopback link the game's host process
+// connects to, and that process: the game, as Spooky ships it, under our Unity host (spooky_host.exe,
+// beside the library), started as a child of this one and stopped with it.
+
+#ifndef INC_SPOOKY_PUBLIC
+#define INC_SPOOKY_PUBLIC
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef void (*spooky_log_fn)(const char *line);
+
+/* A set is a folder or <set>.zip (stored, as the ROM builder writes it). It holds the game's files as the
+   cabinet has them below /game/code (game/code/...) and Unity's player for each system that is not the
+   game's own, below player/<system>/: for Windows player/windows/ (UnityPlayer.dll, MonoBleedingEdge/,
+   Managed/ - the Windows base class library). Spooky's games are Linux builds: Linux runs the game's own
+   player, and macOS's will be player/macos/. One zip serves every system. On Windows a zip that stores every file
+   (as the ROM builder writes it) runs as it is, read where it lies: nothing is unpacked, and Unity's player is
+   copied once out of it to beside VPMU. Elsewhere, and for a zip that compresses its files, the zip is unpacked
+   once into the folder beside it, which a mark file ties to that zip; a changed zip is unpacked again. A folder
+   with no mark is the user's own and is used as it is. What the game writes (its /game but code/) goes in the state folder. */
+typedef struct {
+	const char *set;        /* the set's folder, or where a zip is unpacked to: <roms>\<set> */
+	const char *zip;        /* <set>.zip, or NULL */
+	const char *state;      /* the folder for what the game writes (PinMAME's nvram\<set>); NULL: the set's game\ */
+	const char *player;     /* the game's own player folder below /game (code/uptest), main_Data's */
+	const char *folders;    /* the cabinet's folders below /game the game writes in, space-separated: made when not there */
+	int width, height;      /* the game's window */
+	int fullscreen;
+	const char *unity_args; /* more for Unity's command line, or NULL */
+	const char *unity;      /* the Unity version the game was made with (2022.3.6f1): on Windows its player is kept once
+	                           beside VPMU, in unity\<version>\, and a set that holds none is run with that one */
+} spooky_start_info;
+
+void spooky_pinmame_set_log(spooky_log_fn log);
+/* the board powered, the link open and the game started. 0 with the reason in error when not */
+int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_size);
+/* the game stopped (it is the child's job: nothing of it outlives the machine), the link closed */
+void spooky_pinmame_stop(void);
+/* 1 while the game process runs, or while the set is unpacked before it; the reason it does not in reason */
+int spooky_pinmame_running(char *reason, int reason_size);
+/* while a zip set is unpacked: how far, 0-100, and what in a few words; -1 otherwise */
+int spooky_pinmame_preparing(char *what, int what_size);
+
+/* the board's I/O, from the machine's thread: the game's bytes in, the board's out, time on */
+void spooky_pinmame_pump(double now_ms);
+void spooky_pinmame_set_switch(int number, int active, double now_ms);
+unsigned spooky_pinmame_output(int number);     /* 0-255 */
+int spooky_pinmame_output_used(int number);
+int spooky_pinmame_servo(int number);           /* the output's servo angle, -1 for none */
+int spooky_pinmame_servo360(int number);        /* a continuous servo's value, -1 for none */
+int spooky_pinmame_stepper_mm(void);
+int spooky_pinmame_led_count(void);
+void spooky_pinmame_led(int index, unsigned char rgb[3], double now_ms);
+int spooky_pinmame_cabinet_lights(void);
+int spooky_pinmame_flippers_enabled(void);
+/* the k-th flipper rule the game put on the board (0-7): 1 and its switches and coils, 0 for none */
+int spooky_pinmame_flipper_rule(int k, int *button, int *high, int *low, int *eos);
+/* the game's LCD, from the machine's thread: its newest frame scaled into dst, width x height 32-bit pixels
+   (0x00RRGGBB, PinMAME's 32-bit colour), rows dst_pitch pixels apart, top first. 1: a new frame is in dst;
+   0: none new, dst untouched; -1: none yet, or one written over while read (dropped; dst may hold part) */
+int spooky_pinmame_frame(unsigned int *dst, int dst_pitch, int width, int height);
+/* one line: the link, what went each way, the board's counts */
+void spooky_pinmame_counters(char *buffer, int size);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

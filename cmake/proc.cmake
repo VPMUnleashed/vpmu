@@ -1,0 +1,277 @@
+# ---------------------------------------------------------------------------
+#  Optional P-ROC subsystem (src/proc)
+#
+#  OFF by default. -DPINMAME_PROC=ON registers src/wpc/proc.c's games and the
+#  P-ROC CPU, and builds the P-ROC and P3-ROC board model, its link to the
+#  game's process and the start of the game's processes (proc_public.h) into
+#  the PinMAME library. Beside the library: on Windows VPMU's stand-in for
+#  FTDI's D2XX library, ftd2xx.dll (the game's own libpinproc loads it and
+#  reaches the board through it), and the game's Python host, proc_host.py.
+#  A game's Unity display runs under Spooky's host (spooky_host.exe:
+#  -DPINMAME_SPOOKY=ON builds it). And pinproc.pyd, libpinproc's Python
+#  module for the game's Python (Python 2.7, 64-bit): libpinproc and
+#  pypinproc as their makers publish them (MIT; the commits Spooky's games
+#  were made with), built against our ftd2xx.dll and Python 2.7's headers and
+#  import library. Those come out of python.org's installer (fetched, its
+#  SHA-256 checked, read by proc_msi_files: nothing is installed), or from
+#  PINMAME_PROC_PYTHON27, a Python 2.7 that holds include/ and libs/.
+#  PINMAME_PROC_PYTHON27_MSI: the installer when it is already here. Offline:
+#  FETCHCONTENT_SOURCE_DIR_LIBPINPROC and _PYPINPROC, their sources.
+#  On Linux libpinproc calls libftdi1: VPMU's stand-in for it (src/proc/ftdi)
+#  is built into pinproc.so, against PINMAME_PROC_PYTHON27, VPMU's own build of
+#  Python 2.7 (python.org publishes none for Linux; include/python2.7/), and
+#  without one there is no pinproc.so. The board and its link: Windows, Linux
+#  and macOS; the stand-in, the module and the start of the game's processes:
+#  Windows and Linux (macOS not yet).
+#
+#  The subsystem is its own OBJECT library (C++17), like Spooky's.
+#
+#  Usage in a top-level CMakeLists:
+#      include(${CMAKE_SOURCE_DIR}/cmake/proc.cmake)
+#      pinmame_enable_proc(<target>)
+# ---------------------------------------------------------------------------
+
+option(PINMAME_PROC "Build the P-ROC subsystem (src/proc)" OFF)
+set(PINMAME_PROC_PYTHON27 "" CACHE PATH "A Python 2.7 (64-bit) for pinproc: Windows, one holding include/ and libs/python27.lib (empty: python.org's installer's); Linux, VPMU's own build holding include/python2.7/ (empty: no pinproc.so)")
+set(PINMAME_PROC_PYTHON27_MSI "" CACHE FILEPATH "python-2.7.18.amd64.msi, already downloaded; empty: fetched from python.org")
+
+set(_PINMAME_PROC_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
+
+set(_PINMAME_PROC_SOURCES
+   src/proc/av/av_audio.cpp
+   src/proc/av/av_decode.c
+   src/proc/av/av_display.cpp
+   src/proc/av/av_draw.cpp
+   src/proc/av/av_files.cpp
+   src/proc/av/av_scene.cpp
+   src/proc/av/av_video.cpp
+   src/proc/proc_av.cpp
+   src/proc/proc_board.cpp
+   src/proc/proc_game.cpp
+   src/proc/proc_link.cpp
+   src/proc/proc_pinmame.cpp
+)
+
+function(_pinmame_proc_add_libraries reference_target)
+   list(TRANSFORM _PINMAME_PROC_SOURCES PREPEND ${_PINMAME_PROC_LIST_DIR}/../)
+   add_library(proc OBJECT ${_PINMAME_PROC_SOURCES})
+   set_target_properties(proc PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+   if(MSVC)
+      get_target_property(_rt ${reference_target} MSVC_RUNTIME_LIBRARY)
+      if(_rt)
+         set_target_properties(proc PROPERTIES MSVC_RUNTIME_LIBRARY "${_rt}")
+      endif()
+      target_compile_options(proc PRIVATE /EHsc /W4 /wd4100 /Zc:__cplusplus)
+      target_compile_definitions(proc PRIVATE _CRT_SECURE_NO_WARNINGS)
+   endif()
+
+   # the USB chip's library, as libpinproc on Windows loads it: our own, beside the PinMAME library
+   if(WIN32)
+      add_library(proc_ftd2xx SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftd2xx/ftd2xx_vpmu.cpp)
+      set_target_properties(proc_ftd2xx PROPERTIES
+         OUTPUT_NAME ftd2xx
+         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
+      )
+      if(MSVC)
+         # no runtime to install beside it
+         set_target_properties(proc_ftd2xx PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+         target_compile_options(proc_ftd2xx PRIVATE /EHsc /W4)
+         target_compile_definitions(proc_ftd2xx PRIVATE _CRT_SECURE_NO_WARNINGS)
+      endif()
+      target_link_libraries(proc_ftd2xx PRIVATE ws2_32)
+      if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+         _pinmame_proc_add_pinproc()
+      endif()
+   elseif(UNIX AND NOT APPLE)
+      # the USB chip's library, as libpinproc on Linux calls it (libftdi1): our own, built into pinproc.so
+      add_library(proc_ftdi STATIC ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftdi/ftdi_vpmu.cpp)
+      target_include_directories(proc_ftdi PUBLIC ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftdi)
+      set_target_properties(proc_ftdi PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+      target_compile_options(proc_ftdi PRIVATE -Wall -Wextra)
+      if(PINMAME_PROC_PYTHON27)
+         _pinmame_proc_add_pinproc()
+      else()
+         message(STATUS "P-ROC: no PINMAME_PROC_PYTHON27 (VPMU's Python 2.7 for Linux), so no pinproc.so: a P-ROC game finds no board")
+      endif()
+   endif()
+endfunction()
+
+# pinproc.pyd (Windows, 64-bit) or pinproc.so (Linux): libpinproc and pypinproc, untouched, against our
+# ftd2xx.dll or libftdi1 stand-in and Python 2.7
+function(_pinmame_proc_add_pinproc)
+   include(FetchContent)
+   # SOURCE_SUBDIR: their own build files are not run
+   FetchContent_Declare(libpinproc
+      URL https://github.com/preble/libpinproc/archive/bd0046c14467802722f4a64637c75b1584a07876.tar.gz
+      URL_HASH SHA256=e70b12bbaadde4aafbe3c9cc1a871571e3a6f5b9f9580c9cd3404d64eff9bf24
+      DOWNLOAD_EXTRACT_TIMESTAMP ON
+      SOURCE_SUBDIR _not_built_by_cmake
+   )
+   FetchContent_Declare(pypinproc
+      URL https://github.com/preble/pypinproc/archive/9f6c0d7ecc97cf217c304eb54f65aa2686e4386f.tar.gz
+      URL_HASH SHA256=413f16450f15adc6515ebf2ca3734449edf7d92c0f073ea372a5caf8730e7947
+      DOWNLOAD_EXTRACT_TIMESTAMP ON
+      SOURCE_SUBDIR _not_built_by_cmake
+   )
+   FetchContent_MakeAvailable(libpinproc pypinproc)
+   set(_lp ${libpinproc_SOURCE_DIR})
+   set(_pp ${pypinproc_SOURCE_DIR})
+   set(_src ${_PINMAME_PROC_LIST_DIR}/../src)
+
+   # Python 2.7's headers and import library
+   if(NOT WIN32)
+      set(_py ${PINMAME_PROC_PYTHON27})
+      if(NOT EXISTS ${_py}/include/python2.7/Python.h)
+         message(FATAL_ERROR "PINMAME_PROC_PYTHON27 (${_py}) has no include/python2.7/Python.h")
+      endif()
+      add_custom_target(proc_python27)
+   elseif(PINMAME_PROC_PYTHON27)
+      set(_py ${PINMAME_PROC_PYTHON27})
+      if(NOT EXISTS ${_py}/include/Python.h OR NOT EXISTS ${_py}/libs/python27.lib)
+         message(FATAL_ERROR "PINMAME_PROC_PYTHON27 (${_py}) has no include/Python.h or libs/python27.lib")
+      endif()
+      add_custom_target(proc_python27)
+   else()
+      set(_msi_sha256 b74a3afa1e0bf2a6fc566a7b70d15c9bfabba3756fb077797d16fffa27800c05)
+      set(_msi ${PINMAME_PROC_PYTHON27_MSI})
+      if(NOT _msi)
+         set(_msi ${CMAKE_BINARY_DIR}/_deps/python27/python-2.7.18.amd64.msi)
+         if(NOT EXISTS ${_msi})
+            message(STATUS "P-ROC: fetching python-2.7.18.amd64.msi from python.org (pinproc.pyd's headers)")
+            file(DOWNLOAD https://www.python.org/ftp/python/2.7.18/python-2.7.18.amd64.msi ${_msi}
+               EXPECTED_HASH SHA256=${_msi_sha256} TLS_VERIFY ON STATUS _st)
+         endif()
+      endif()
+      file(SHA256 ${_msi} _got)
+      if(NOT _got STREQUAL _msi_sha256)
+         message(FATAL_ERROR "${_msi} is not python.org's python-2.7.18.amd64.msi (its SHA-256 differs)")
+      endif()
+      set(_py ${CMAKE_BINARY_DIR}/_deps/python27/files)
+      # the tool: the ROM builder's MSI reader, with zlib's inflate
+      set(_z ${_PINMAME_PROC_LIST_DIR}/../ext/zlib)
+      add_executable(proc_msi_files ${_src}/proc/tools/msi_files.cpp ${_src}/vpmu-app/rombuild/msi.cpp
+         ${_z}/adler32.c ${_z}/crc32.c ${_z}/inffast.c ${_z}/inflate.c ${_z}/inftrees.c ${_z}/zutil.c)
+      target_include_directories(proc_msi_files PRIVATE ${_src}/vpmu-app/rombuild ${_src}/vpmu-app ${_z})
+      set_target_properties(proc_msi_files PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+      target_compile_definitions(proc_msi_files PRIVATE _CRT_SECURE_NO_WARNINGS)
+      add_custom_command(OUTPUT ${_py}/include/Python.h ${_py}/libs/python27.lib
+         COMMAND proc_msi_files ${_msi} ${_py} include/ libs/python27.lib LICENSE.txt
+         DEPENDS proc_msi_files ${_msi}
+         COMMENT "Python 2.7's headers and import library, out of python.org's installer"
+         VERBATIM)
+      add_custom_target(proc_python27 DEPENDS ${_py}/include/Python.h ${_py}/libs/python27.lib)
+   endif()
+
+   # libpinproc, its FTDI calls to our ftd2xx.dll (Windows) or our libftdi1 stand-in (Linux)
+   add_library(proc_libpinproc STATIC ${_lp}/src/pinproc.cpp ${_lp}/src/PRDevice.cpp ${_lp}/src/PRHardware.cpp)
+   # pypinproc, the module
+   add_library(proc_pinproc MODULE ${_pp}/pypinproc.cpp ${_pp}/dmdutil.cpp ${_pp}/dmd.c)
+   add_dependencies(proc_pinproc proc_python27)
+   if(WIN32)
+      set(_module pinproc.pyd)
+      target_include_directories(proc_libpinproc PUBLIC ${_lp}/include PRIVATE ${_src}/proc/ftd2xx)
+      target_include_directories(proc_pinproc PRIVATE ${_py}/include)
+      target_link_directories(proc_pinproc PRIVATE ${_py}/libs)   # pyconfig.h asks for python27.lib
+      target_link_libraries(proc_pinproc PRIVATE proc_libpinproc proc_ftd2xx)
+   else()
+      # Python's symbols come from the program that loads the module (VPMU's Python is one static program)
+      set(_module pinproc.so)
+      target_include_directories(proc_libpinproc PUBLIC ${_lp}/include)
+      target_include_directories(proc_pinproc PRIVATE ${_py}/include/python2.7)
+      target_link_libraries(proc_libpinproc PRIVATE proc_ftdi)
+      target_link_libraries(proc_pinproc PRIVATE proc_libpinproc proc_ftdi)
+      set_target_properties(proc_libpinproc PROPERTIES POSITION_INDEPENDENT_CODE ON)
+      # Python finds the module by its init function: seen from outside, as Python's own modules are (the
+      # tree builds with hidden symbols)
+      set_target_properties(proc_pinproc PROPERTIES C_VISIBILITY_PRESET default CXX_VISIBILITY_PRESET default)
+      # their code is C++ of 2009 and C: string literals as char *, unused results
+      target_compile_options(proc_libpinproc PRIVATE -Wno-write-strings -Wno-unused-result)
+      target_compile_options(proc_pinproc PRIVATE -Wno-write-strings -Wno-unused-result -fno-strict-aliasing)
+   endif()
+   string(REPLACE "pinproc" "" _suffix ${_module})
+   set_target_properties(proc_pinproc PROPERTIES
+      OUTPUT_NAME pinproc PREFIX "" SUFFIX ${_suffix}
+      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
+      RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
+   )
+   foreach(_t proc_libpinproc proc_pinproc)
+      # no runtime to install beside it, and never Python's debug build (_DEBUG would ask for python27_d). Their
+      # code is C++ of 2009 (string literals as char *): C++14, not strict
+      set_target_properties(${_t} PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded CXX_STANDARD 14 CXX_STANDARD_REQUIRED ON)
+      if(MSVC)
+         target_compile_options(${_t} PRIVATE /EHsc /W1 /O2 /permissive)
+         target_compile_definitions(${_t} PRIVATE _CRT_SECURE_NO_WARNINGS)
+      endif()
+   endforeach()
+   # their notices, as their sources give them: libpinproc's header, pypinproc's README
+   file(READ ${_lp}/include/pinproc.h _h)
+   string(FIND "${_h}" "*/" _end)
+   if(_end GREATER 0)
+      math(EXPR _end "${_end} + 2")
+      string(SUBSTRING "${_h}" 0 ${_end} _lp_notice)
+   endif()
+   string(FIND "${_lp_notice}" "The MIT License" _mit)
+   file(READ ${_pp}/README.markdown _r)
+   string(FIND "${_r}" "## License" _at)
+   if(_at LESS 0 OR _mit LESS 0)
+      message(FATAL_ERROR "libpinproc's or pypinproc's licence notice is not where it was: check them")
+   endif()
+   string(SUBSTRING "${_r}" ${_at} -1 _pp_notice)
+   file(WRITE ${CMAKE_BINARY_DIR}/_deps/${_module}.LICENSE.txt
+      "${_module} is libpinproc (https://github.com/preble/libpinproc, bd0046c) and pypinproc\n"
+      "(https://github.com/preble/pypinproc, 9f6c0d7), built unchanged.\n\nlibpinproc:\n\n${_lp_notice}\n\npypinproc:\n\n${_pp_notice}")
+   add_custom_command(TARGET proc_pinproc POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/_deps/${_module}.LICENSE.txt $<TARGET_FILE_DIR:proc_pinproc>
+      VERBATIM)
+endfunction()
+
+function(pinmame_enable_proc target)
+   if(NOT PINMAME_PROC)
+      return()
+   endif()
+   if(NOT TARGET proc)
+      _pinmame_proc_add_libraries(${target})
+   endif()
+   # src/wpc/proc.c is PinMAME's half - machine driver, CPU interface, game data, I/O - built with the
+   # consumer's own settings, wrapped in #if HAS_PROC as src/wpc/driver.c and src/cpuintrf.c test as well
+   target_sources(${target} PRIVATE
+      ${_PINMAME_PROC_LIST_DIR}/../src/wpc/proc.c
+      $<TARGET_OBJECTS:proc>
+   )
+   # the game's Python host, beside the library that starts it: when the library is built, and again whenever
+   # the host changes (an edit to it alone relinks nothing)
+   add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/proc_host.py $<TARGET_FILE_DIR:${target}>
+      VERBATIM)
+   if(NOT TARGET proc_host_py)
+      set(_host ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/proc_host.py)
+      add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/$<CONFIG>/proc_host.py
+         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_host} ${CMAKE_BINARY_DIR}/$<CONFIG>/proc_host.py
+         DEPENDS ${_host}
+         VERBATIM)
+      add_custom_target(proc_host_py DEPENDS ${CMAKE_BINARY_DIR}/$<CONFIG>/proc_host.py)
+   endif()
+   add_dependencies(${target} proc_host_py)
+   if(WIN32)
+      set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ws2_32 iphlpapi)
+      add_dependencies(${target} proc_ftd2xx)
+      if(TARGET proc_pinproc)
+         add_dependencies(${target} proc_pinproc)
+      endif()
+      if(NOT PINMAME_SPOOKY)
+         message(WARNING "PINMAME_PROC without PINMAME_SPOOKY: no spooky_host.exe, so a P-ROC game's Unity display does not start")
+      endif()
+   elseif(NOT APPLE)
+      find_package(Threads REQUIRED)
+      set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES Threads::Threads ${CMAKE_DL_LIBS})
+      if(TARGET proc_pinproc)
+         add_dependencies(${target} proc_pinproc)
+      endif()
+      if(NOT PINMAME_SPOOKY)
+         message(WARNING "PINMAME_PROC without PINMAME_SPOOKY: no libspooky_host.so, so a P-ROC game's Unity display does not start")
+      endif()
+   endif()
+   target_compile_definitions(${target} PRIVATE HAS_PROC=1)
+endfunction()

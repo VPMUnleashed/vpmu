@@ -2,7 +2,7 @@
 # license:BSD-3-Clause
 """Builds Pulp Fiction's PinMAME ROM set from its extracted root filesystem.
 
-    make_pf_romset.py <rootfs> <roms folder> [--set pulpf_102] [--block <file>] [--zip]
+    make_pf_romset.py <rootfs> <roms folder> [--set pulpf_102|pulpf_104] [--block <file>] [--zip]
 
 The set is a folder, <roms folder>/<set>/, of hard links (copies where a link cannot be made) to
 the files the game reads, each under root/ at its path on the BeagleBone: the program, its PRU
@@ -52,6 +52,17 @@ FILES = [
     "/usr/share/alsa/pcm/dmix.conf",
     "/usr/share/alsa/pcm/dsnoop.conf",
 ]
+# what a later program loads besides: 1.04's for Scorbit (its SDK, found through /etc/ld.so.cache,
+# and the two libraries it was linked against beside it). Not its key files
+# (home/ubuntu/pin/scorbit/scorbit_key.txt, /root/.local/state/scorbit/hardware-key.json): they are
+# the machine's own
+EXTRA = {
+    "pulpf_104": [
+        "/lib/arm-linux-gnueabihf/libcrypto.so.1.0.0",
+        "/opt/scorbit/lib/libscorbit_sdk.so.2",
+        "/usr/local/lib/libjansson.so.4",
+    ],
+}
 # the sound banks: every one in data/ (the speech bank in use follows a setting)
 BANKS = "/home/ubuntu/pin/data"
 
@@ -103,7 +114,7 @@ def main():
     ap.add_argument("--zip", action="store_true", help="also write <roms folder>/<set>.zip")
     a = ap.parse_args()
 
-    guests = list(FILES)
+    guests = list(FILES) + EXTRA.get(a.set, [])
     banks_host = host_path(a.rootfs, BANKS)
     guests += sorted(BANKS + "/" + n for n in os.listdir(banks_host) if n.endswith(".bnk"))
 

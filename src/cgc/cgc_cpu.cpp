@@ -93,10 +93,13 @@ public:
 		case E::Yield: case E::WaitForEvent: case E::WaitForInterrupt:
 			m_cpu.end_slice();
 			return;
-		case E::UndefinedInstruction: {
+		// one the core does not have, or decodes as unpredictable (the ARMv8 SHA-1 instructions): on
+		// the BeagleBone's Cortex-A8 either is undefined, so the program may catch it as SIGILL
+		case E::UndefinedInstruction: case E::UnpredictableInstruction: {
 			uint32_t word = 0;
 			m_cpu.m_mem.read(pc, &word, 4);
-			m_cpu.fault("undefined instruction " + hex(word) + " at " + hex(pc));
+			if (m_cpu.m_undefined && m_cpu.m_undefined(pc, word)) { m_cpu.end_slice(); return; }
+			m_cpu.fault(std::string(e == E::UndefinedInstruction ? "undefined" : "unpredictable") + " instruction " + hex(word) + " at " + hex(pc));
 			return;
 		}
 		case E::Breakpoint: m_cpu.fault("breakpoint at " + hex(pc)); return;

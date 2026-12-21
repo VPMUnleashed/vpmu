@@ -1,0 +1,541 @@
+// license:BSD-3-Clause
+
+// libspooky_host.so -- preloaded (LD_PRELOAD) under a Spooky Pinball Unity game's own Linux player, byte for byte as
+// Spooky ships it, by the library (spooky_pinmame.cpp). It answers, BELOW the game, what the cabinet's Linux would:
+//
+//   1. The cabinet's /game. The game names its files by absolute /game paths; every file call with such a path
+//      (open, stat, opendir, mkdir, rename, ...) is given the set's folder instead: SPOOKY_HOST_GAME_ROOT is /game,
+//      SPOOKY_HOST_CODE (when set) is /game/code. Other paths are left alone.
+//   2. The board's serial device. A device named in SPOOKY_HOST_LINKS is a pseudo-terminal (so Mono's serial
+//      port gets a real tty: termios, poll) whose other end a thread of ours carries over TCP to the library,
+//      first sending the link's token. Its modem lines (TIOCMGET/SET/BIS/BIC) are answered here, as a tty pair
+//      has none. The host's own serial ports (/dev/ttyS*, ttyUSB*, ttyACM*, ttyAMA*, /dev/serial/) and any other
+//      /dev/spooky* are not there for the game: a device the cabinet has and this machine does not.
+//   3. Programs. Nothing the game starts runs: the cabinet's shell commands (bash -c "touch ...", a reboot) are
+//      logged and end at once with exit code 0, as on the Windows host (its inert /bin/bash). An exec in the
+//      game's own process fails instead (ENOENT), so the game never stops being the game.
+//   4. The machine's end. SPOOKY_HOST_LIFELINE is a pipe whose other end the library holds: when it closes (the
+//      library stops the game, or its process is gone), the game's whole process group ends.
+//
+//   SPOOKY_HOST_LINKS   "/dev/WARDEN=tcp:127.0.0.1:49070@11520#token;..."  (@bps: the UART's pace for the game's
+//                       bytes, optional; #token: the first line sent on the link, optional)
+//   SPOOKY_HOST_LOG     log file;  SPOOKY_HOST_TRACE=1 also logs every /game path mapped
+//
+// Not here yet: the LCD's frames (SPOOKY_HOST_FRAMES; on Windows the host reads them at the buffer swap).
+
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/inotify.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+#include <utime.h>
+
+#define EXPORT __attribute__((visibility("default")))
+#define REAL(name) ((__typeof__(&name))real_of(#name, (void **)&real_##name))
+
+// --- the real functions, found once
+static void *real_of(const char *name, void **slot)
+{
+	if (!*slot) *slot = dlsym(RTLD_NEXT, name);
+	return *slot;
+}
+
+// --- settings and the log
+static char g_root[PATH_MAX], g_code[PATH_MAX];
+static int g_trace;
+static int g_log = -1;
+static pid_t g_game_pid;
+static struct timespec g_t0;
+static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static int (*real_open)(const char *, int, ...);
+
+static void logf_(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void logf_(const char *fmt, ...)
+{
+	if (g_log < 0) return;
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	char line[1200];
+	int n = snprintf(line, sizeof line, "%9.3f [%ld] ", (t.tv_sec - g_t0.tv_sec) + (t.tv_nsec - g_t0.tv_nsec) / 1e9, (long)getpid());
+	va_list ap;
+	va_start(ap, fmt);
+	n += vsnprintf(line + n, sizeof line - (size_t)n - 1, fmt, ap);
+	va_end(ap);
+	if (n > (int)sizeof line - 2) n = (int)sizeof line - 2;
+	line[n++] = '\n';
+	pthread_mutex_lock(&g_log_mu);
+	ssize_t w = write(g_log, line, (size_t)n);
+	(void)w;
+	pthread_mutex_unlock(&g_log_mu);
+}
+
+// --- 1. /game: the set's folder in place of the cabinet's. buf holds the new path when one is made
+static const char *map_path(const char *p, char *buf, size_t n)
+{
+	if (!p || p[0] != '/' || !g_root[0]) return p;
+	const char *q = p;
+	while (q[1] == '/') q++;   // "//game" too (Unity's file:////game/... URLs)
+	if (strncmp(q, "/game", 5) != 0 || (q[5] != '\0' && q[5] != '/')) return p;
+	const char *rest = q + 5;
+	if (g_code[0] && strncmp(rest, "/code", 5) == 0 && (rest[5] == '\0' || rest[5] == '/'))
+		snprintf(buf, n, "%s%s", g_code, rest + 5);
+	else
+		snprintf(buf, n, "%s%s", g_root, rest);
+	if (g_trace) logf_("[map] %s -> %s", p, buf);
+	return buf;
+}
+#define MAPPED(var, p) char var##_buf[PATH_MAX + 64]; const char *var = map_path((p), var##_buf, sizeof var##_buf)
+
+// --- 2. the board's serial devices
+#define MAX_LINKS 4
+#define MAX_PORTS 16
+struct link { char dev[64], host[64]; int port; int bps; char token[96]; };
+static struct link g_links[MAX_LINKS];
+static int g_link_count;
+struct port { int slave; int master; int modem; int used; const struct link *link; };
+static struct port g_ports[MAX_PORTS];
+static pthread_mutex_t g_ports_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void parse_links(const char *s)
+{
+	while (s && *s && g_link_count < MAX_LINKS) {
+		const char *end = strchr(s, ';');
+		const size_t len = end ? (size_t)(end - s) : strlen(s);
+		char one[256];
+		snprintf(one, sizeof one, "%.*s", (int)len, s);
+		struct link *l = &g_links[g_link_count];
+		memset(l, 0, sizeof *l);
+		char *eq = strchr(one, '=');
+		if (eq && strncmp(eq + 1, "tcp:", 4) == 0) {
+			*eq = '\0';
+			snprintf(l->dev, sizeof l->dev, "%.*s", (int)sizeof l->dev - 1, one);
+			char *addr = eq + 5, *hash = strchr(addr, '#'), *at, *colon;
+			if (hash) { *hash = '\0'; snprintf(l->token, sizeof l->token, "%.*s", (int)sizeof l->token - 1, hash + 1); }
+			at = strchr(addr, '@');
+			if (at) { *at = '\0'; l->bps = atoi(at + 1); }
+			colon = strrchr(addr, ':');
+			if (colon) { *colon = '\0'; l->port = atoi(colon + 1); }
+			snprintf(l->host, sizeof l->host, "%.*s", (int)sizeof l->host - 1, addr);
+			if (l->dev[0] && l->port > 0) g_link_count++;
+		}
+		s = end ? end + 1 : NULL;
+	}
+}
+
+static const struct link *link_for(const char *path)
+{
+	for (int i = 0; i < g_link_count; i++)
+		if (strcmp(path, g_links[i].dev) == 0) return &g_links[i];
+	return NULL;
+}
+
+// a device the cabinet has and this machine must not give the game
+static int hidden_device(const char *p)
+{
+	if (strncmp(p, "/dev/serial/", 12) == 0 || strncmp(p, "/dev/spooky", 11) == 0) return 1;
+	static const char *const tty[] = { "/dev/ttyS", "/dev/ttyUSB", "/dev/ttyACM", "/dev/ttyAMA" };
+	for (size_t i = 0; i < sizeof tty / sizeof tty[0]; i++)
+		if (strncmp(p, tty[i], strlen(tty[i])) == 0) return 1;
+	return 0;
+}
+
+static struct port *port_of(int fd)
+{
+	for (int i = 0; i < MAX_PORTS; i++)
+		if (g_ports[i].used && g_ports[i].slave == fd) return &g_ports[i];
+	return NULL;
+}
+
+static double now_s(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+struct bridge { int master; const struct link *link; };
+
+// the pseudo-terminal's master <-> the library's TCP port, until either end closes
+static void *bridge_thread(void *arg)
+{
+	struct bridge b = *(struct bridge *)arg;
+	free(arg);
+	int s = -1;
+	for (int tries = 0; tries < 40 && s < 0; tries++) {
+		s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		struct sockaddr_in a;
+		memset(&a, 0, sizeof a);
+		a.sin_family = AF_INET;
+		a.sin_port = htons((uint16_t)b.link->port);
+		inet_pton(AF_INET, b.link->host, &a.sin_addr);
+		if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) { close(s); s = -1; usleep(50000); }
+	}
+	if (s < 0) { logf_("[serial] %s: the link at %s:%d does not answer", b.link->dev, b.link->host, b.link->port); close(b.master); return NULL; }
+	int one = 1;
+	setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+	if (b.link->token[0]) {
+		char line[128];
+		const int n = snprintf(line, sizeof line, "%s\n", b.link->token);
+		if (send(s, line, (size_t)n, MSG_NOSIGNAL) != n) { close(s); close(b.master); return NULL; }
+	}
+	logf_("[serial] %s: linked to %s:%d", b.link->dev, b.link->host, b.link->port);
+	unsigned char buf[4096];
+	double busy_until = 0;   // the UART's pace: when the bytes sent so far would have left the wire
+	for (;;) {
+		struct pollfd p[2] = { { b.master, POLLIN, 0 }, { s, POLLIN, 0 } };
+		if (poll(p, 2, 200) < 0) { if (errno == EINTR) continue; break; }
+		if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+			const ssize_t n = read(b.master, buf, sizeof buf);
+			if (n <= 0) break;   // EIO: the game closed its end
+			if (b.link->bps > 0) {
+				const double t = now_s();
+				if (busy_until > t) usleep((useconds_t)((busy_until - t) * 1e6));
+				busy_until = (busy_until > t ? busy_until : t) + (double)n / b.link->bps;
+			}
+			if (send(s, buf, (size_t)n, MSG_NOSIGNAL) != n) break;
+		}
+		if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+			const ssize_t n = recv(s, buf, sizeof buf, 0);
+			if (n <= 0) break;   // the library closed the link
+			for (ssize_t done = 0; done < n;) {
+				const ssize_t w = write(b.master, buf + done, (size_t)(n - done));
+				if (w < 0 && errno == EINTR) continue;
+				if (w <= 0) { done = n; break; }
+				done += w;
+			}
+		}
+	}
+	close(s);
+	close(b.master);
+	pthread_mutex_lock(&g_ports_mu);
+	for (int i = 0; i < MAX_PORTS; i++)
+		if (g_ports[i].used && g_ports[i].master == b.master) g_ports[i].used = 0;
+	pthread_mutex_unlock(&g_ports_mu);
+	logf_("[serial] %s: the link is closed", b.link->dev);
+	return NULL;
+}
+
+static int serial_open(const struct link *l, int flags)
+{
+	const int m = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+	char name[64];
+	if (m < 0 || grantpt(m) != 0 || unlockpt(m) != 0 || ptsname_r(m, name, sizeof name) != 0) {
+		const int e = errno;
+		if (m >= 0) close(m);
+		errno = e ? e : EIO;
+		return -1;
+	}
+	struct termios t;
+	if (tcgetattr(m, &t) == 0) { cfmakeraw(&t); tcsetattr(m, TCSANOW, &t); }
+	const int s = REAL(open)(name, (flags & ~(O_CREAT | O_TRUNC | O_EXCL)) | O_NOCTTY);
+	if (s < 0) { const int e = errno; close(m); errno = e; return -1; }
+	if (tcgetattr(s, &t) == 0) { cfmakeraw(&t); tcsetattr(s, TCSANOW, &t); }
+	pthread_mutex_lock(&g_ports_mu);
+	struct port *slot = NULL;
+	for (int i = 0; i < MAX_PORTS && !slot; i++)
+		if (!g_ports[i].used) slot = &g_ports[i];
+	if (slot) { slot->slave = s; slot->master = m; slot->modem = 0; slot->used = 1; slot->link = l; }
+	pthread_mutex_unlock(&g_ports_mu);
+	struct bridge *b = malloc(sizeof *b);
+	pthread_t th;
+	if (!slot || !b || (b->master = m, b->link = l, pthread_create(&th, NULL, bridge_thread, b)) != 0) {
+		free(b);
+		close(s);
+		close(m);
+		if (slot) slot->used = 0;
+		errno = EIO;
+		return -1;
+	}
+	pthread_detach(th);
+	logf_("[serial] open %s (flags %#x): pseudo-terminal %s", l->dev, (unsigned)flags, name);
+	return s;
+}
+
+// open's common part: the board's device, a hidden one, or the path (mapped)
+static int open_common(int dirfd, const char *p, int flags, mode_t mode, int at)
+{
+	if (p && p[0] == '/') {
+		const struct link *l = link_for(p);
+		if (l) return serial_open(l, flags);
+		if (hidden_device(p)) { logf_("[serial] open %s: no link (not fitted)", p); errno = ENOENT; return -1; }
+	}
+	MAPPED(q, p);
+	static int (*real_openat)(int, const char *, int, ...);
+	if (at) return REAL(openat)(dirfd, q, flags, mode);
+	return REAL(open)(q, flags, mode);
+}
+
+static mode_t mode_of(int flags, va_list ap)
+{
+	return (flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE ? (mode_t)va_arg(ap, int) : 0;
+}
+
+EXPORT int open(const char *p, int flags, ...)
+{
+	va_list ap; va_start(ap, flags); const mode_t m = mode_of(flags, ap); va_end(ap);
+	return open_common(AT_FDCWD, p, flags, m, 0);
+}
+EXPORT int open64(const char *p, int flags, ...)
+{
+	va_list ap; va_start(ap, flags); const mode_t m = mode_of(flags, ap); va_end(ap);
+	return open_common(AT_FDCWD, p, flags | O_LARGEFILE, m, 0);
+}
+EXPORT int openat(int d, const char *p, int flags, ...)
+{
+	va_list ap; va_start(ap, flags); const mode_t m = mode_of(flags, ap); va_end(ap);
+	return open_common(d, p, flags, m, 1);
+}
+EXPORT int openat64(int d, const char *p, int flags, ...)
+{
+	va_list ap; va_start(ap, flags); const mode_t m = mode_of(flags, ap); va_end(ap);
+	return open_common(d, p, flags | O_LARGEFILE, m, 1);
+}
+EXPORT int __open_2(const char *p, int flags) { return open_common(AT_FDCWD, p, flags, 0, 0); }
+EXPORT int __open64_2(const char *p, int flags) { return open_common(AT_FDCWD, p, flags | O_LARGEFILE, 0, 0); }
+EXPORT int __openat_2(int d, const char *p, int flags) { return open_common(d, p, flags, 0, 1); }
+EXPORT int __openat64_2(int d, const char *p, int flags) { return open_common(d, p, flags | O_LARGEFILE, 0, 1); }
+EXPORT int creat(const char *p, mode_t m) { return open_common(AT_FDCWD, p, O_CREAT | O_WRONLY | O_TRUNC, m, 0); }
+EXPORT int creat64(const char *p, mode_t m) { return open_common(AT_FDCWD, p, O_CREAT | O_WRONLY | O_TRUNC | O_LARGEFILE, m, 0); }
+
+EXPORT int close(int fd)
+{
+	static int (*real_close)(int);
+	pthread_mutex_lock(&g_ports_mu);
+	struct port *pt = port_of(fd);
+	if (pt) pt->slave = -1;   // its bridge ends when the master sees the end
+	pthread_mutex_unlock(&g_ports_mu);
+	return REAL(close)(fd);
+}
+
+EXPORT int ioctl(int fd, unsigned long req, ...)
+{
+	static int (*real_ioctl)(int, unsigned long, ...);
+	va_list ap;
+	va_start(ap, req);
+	void *arg = va_arg(ap, void *);
+	va_end(ap);
+	if (req == TIOCMGET || req == TIOCMSET || req == TIOCMBIS || req == TIOCMBIC) {
+		pthread_mutex_lock(&g_ports_mu);
+		struct port *pt = port_of(fd);
+		if (pt && arg) {
+			int *v = (int *)arg;
+			if (req == TIOCMGET) *v = pt->modem | TIOCM_DSR | TIOCM_CTS | TIOCM_CAR;
+			else if (req == TIOCMSET) pt->modem = *v & (TIOCM_DTR | TIOCM_RTS);
+			else if (req == TIOCMBIS) pt->modem |= *v & (TIOCM_DTR | TIOCM_RTS);
+			else pt->modem &= ~(*v & (TIOCM_DTR | TIOCM_RTS));
+			pthread_mutex_unlock(&g_ports_mu);
+			return 0;
+		}
+		pthread_mutex_unlock(&g_ports_mu);
+	}
+	return REAL(ioctl)(fd, req, arg);
+}
+
+// --- 1. the other file calls with a path
+EXPORT FILE *fopen(const char *p, const char *m) { static FILE *(*real_fopen)(const char *, const char *); MAPPED(q, p); return REAL(fopen)(q, m); }
+EXPORT FILE *fopen64(const char *p, const char *m) { static FILE *(*real_fopen64)(const char *, const char *); MAPPED(q, p); return REAL(fopen64)(q, m); }
+EXPORT FILE *freopen(const char *p, const char *m, FILE *f) { static FILE *(*real_freopen)(const char *, const char *, FILE *); MAPPED(q, p); return REAL(freopen)(q, m, f); }
+EXPORT FILE *freopen64(const char *p, const char *m, FILE *f) { static FILE *(*real_freopen64)(const char *, const char *, FILE *); MAPPED(q, p); return REAL(freopen64)(q, m, f); }
+
+EXPORT int stat(const char *p, struct stat *st) { static int (*real_stat)(const char *, struct stat *); MAPPED(q, p); return REAL(stat)(q, st); }
+EXPORT int lstat(const char *p, struct stat *st) { static int (*real_lstat)(const char *, struct stat *); MAPPED(q, p); return REAL(lstat)(q, st); }
+EXPORT int stat64(const char *p, struct stat64 *st) { static int (*real_stat64)(const char *, struct stat64 *); MAPPED(q, p); return REAL(stat64)(q, st); }
+EXPORT int lstat64(const char *p, struct stat64 *st) { static int (*real_lstat64)(const char *, struct stat64 *); MAPPED(q, p); return REAL(lstat64)(q, st); }
+EXPORT int fstatat(int d, const char *p, struct stat *st, int f) { static int (*real_fstatat)(int, const char *, struct stat *, int); MAPPED(q, p); return REAL(fstatat)(d, q, st, f); }
+EXPORT int fstatat64(int d, const char *p, struct stat64 *st, int f) { static int (*real_fstatat64)(int, const char *, struct stat64 *, int); MAPPED(q, p); return REAL(fstatat64)(d, q, st, f); }
+EXPORT int statx(int d, const char *p, int f, unsigned int mask, struct statx *st) { static int (*real_statx)(int, const char *, int, unsigned int, struct statx *); MAPPED(q, p); return REAL(statx)(d, q, f, mask, st); }
+
+// glibc before 2.33 had programs call these for stat (Unity's and Mono's builds are older)
+static void *real_xstat_of(const char *name, void **slot)
+{
+	if (!*slot) *slot = dlsym(RTLD_NEXT, name);
+	if (!*slot) *slot = dlvsym(RTLD_NEXT, name, "GLIBC_2.2.5");
+	return *slot;
+}
+#define REALX(name, type) ((type)real_xstat_of(#name, (void **)&real_##name))
+EXPORT int __xstat(int v, const char *p, struct stat *st) { static void *real___xstat; MAPPED(q, p); int (*f)(int, const char *, struct stat *) = REALX(__xstat, int (*)(int, const char *, struct stat *)); if (f) return f(v, q, st); return stat(q, st); }
+EXPORT int __lxstat(int v, const char *p, struct stat *st) { static void *real___lxstat; MAPPED(q, p); int (*f)(int, const char *, struct stat *) = REALX(__lxstat, int (*)(int, const char *, struct stat *)); if (f) return f(v, q, st); return lstat(q, st); }
+EXPORT int __xstat64(int v, const char *p, struct stat64 *st) { static void *real___xstat64; MAPPED(q, p); int (*f)(int, const char *, struct stat64 *) = REALX(__xstat64, int (*)(int, const char *, struct stat64 *)); if (f) return f(v, q, st); return stat64(q, st); }
+EXPORT int __lxstat64(int v, const char *p, struct stat64 *st) { static void *real___lxstat64; MAPPED(q, p); int (*f)(int, const char *, struct stat64 *) = REALX(__lxstat64, int (*)(int, const char *, struct stat64 *)); if (f) return f(v, q, st); return lstat64(q, st); }
+EXPORT int __fxstatat(int v, int d, const char *p, struct stat *st, int fl) { static void *real___fxstatat; MAPPED(q, p); int (*f)(int, int, const char *, struct stat *, int) = REALX(__fxstatat, int (*)(int, int, const char *, struct stat *, int)); if (f) return f(v, d, q, st, fl); return fstatat(d, q, st, fl); }
+EXPORT int __fxstatat64(int v, int d, const char *p, struct stat64 *st, int fl) { static void *real___fxstatat64; MAPPED(q, p); int (*f)(int, int, const char *, struct stat64 *, int) = REALX(__fxstatat64, int (*)(int, int, const char *, struct stat64 *, int)); if (f) return f(v, d, q, st, fl); return fstatat64(d, q, st, fl); }
+
+EXPORT int access(const char *p, int m) { static int (*real_access)(const char *, int); MAPPED(q, p); return REAL(access)(q, m); }
+EXPORT int faccessat(int d, const char *p, int m, int f) { static int (*real_faccessat)(int, const char *, int, int); MAPPED(q, p); return REAL(faccessat)(d, q, m, f); }
+EXPORT int euidaccess(const char *p, int m) { static int (*real_euidaccess)(const char *, int); MAPPED(q, p); return REAL(euidaccess)(q, m); }
+EXPORT int eaccess(const char *p, int m) { static int (*real_eaccess)(const char *, int); MAPPED(q, p); return REAL(eaccess)(q, m); }
+
+EXPORT DIR *opendir(const char *p) { static DIR *(*real_opendir)(const char *); MAPPED(q, p); return REAL(opendir)(q); }
+EXPORT int scandir(const char *p, struct dirent ***list, int (*sel)(const struct dirent *), int (*cmp)(const struct dirent **, const struct dirent **))
+{ static int (*real_scandir)(const char *, struct dirent ***, int (*)(const struct dirent *), int (*)(const struct dirent **, const struct dirent **)); MAPPED(q, p); return REAL(scandir)(q, list, sel, cmp); }
+EXPORT int scandir64(const char *p, struct dirent64 ***list, int (*sel)(const struct dirent64 *), int (*cmp)(const struct dirent64 **, const struct dirent64 **))
+{ static int (*real_scandir64)(const char *, struct dirent64 ***, int (*)(const struct dirent64 *), int (*)(const struct dirent64 **, const struct dirent64 **)); MAPPED(q, p); return REAL(scandir64)(q, list, sel, cmp); }
+EXPORT int mkdir(const char *p, mode_t m) { static int (*real_mkdir)(const char *, mode_t); MAPPED(q, p); return REAL(mkdir)(q, m); }
+EXPORT int mkdirat(int d, const char *p, mode_t m) { static int (*real_mkdirat)(int, const char *, mode_t); MAPPED(q, p); return REAL(mkdirat)(d, q, m); }
+EXPORT int rmdir(const char *p) { static int (*real_rmdir)(const char *); MAPPED(q, p); return REAL(rmdir)(q); }
+EXPORT int unlink(const char *p) { static int (*real_unlink)(const char *); MAPPED(q, p); return REAL(unlink)(q); }
+EXPORT int unlinkat(int d, const char *p, int f) { static int (*real_unlinkat)(int, const char *, int); MAPPED(q, p); return REAL(unlinkat)(d, q, f); }
+EXPORT int rename(const char *a, const char *b) { static int (*real_rename)(const char *, const char *); MAPPED(qa, a); MAPPED(qb, b); return REAL(rename)(qa, qb); }
+EXPORT int renameat(int da, const char *a, int db, const char *b) { static int (*real_renameat)(int, const char *, int, const char *); MAPPED(qa, a); MAPPED(qb, b); return REAL(renameat)(da, qa, db, qb); }
+EXPORT int renameat2(int da, const char *a, int db, const char *b, unsigned int f) { static int (*real_renameat2)(int, const char *, int, const char *, unsigned int); MAPPED(qa, a); MAPPED(qb, b); return REAL(renameat2)(da, qa, db, qb, f); }
+EXPORT int link(const char *a, const char *b) { static int (*real_link)(const char *, const char *); MAPPED(qa, a); MAPPED(qb, b); return REAL(link)(qa, qb); }
+EXPORT int linkat(int da, const char *a, int db, const char *b, int f) { static int (*real_linkat)(int, const char *, int, const char *, int); MAPPED(qa, a); MAPPED(qb, b); return REAL(linkat)(da, qa, db, qb, f); }
+EXPORT int symlink(const char *target, const char *p) { static int (*real_symlink)(const char *, const char *); MAPPED(qt, target); MAPPED(q, p); return REAL(symlink)(qt, q); }
+EXPORT int symlinkat(const char *target, int d, const char *p) { static int (*real_symlinkat)(const char *, int, const char *); MAPPED(qt, target); MAPPED(q, p); return REAL(symlinkat)(qt, d, q); }
+EXPORT ssize_t readlink(const char *p, char *buf, size_t n) { static ssize_t (*real_readlink)(const char *, char *, size_t); MAPPED(q, p); return REAL(readlink)(q, buf, n); }
+EXPORT ssize_t readlinkat(int d, const char *p, char *buf, size_t n) { static ssize_t (*real_readlinkat)(int, const char *, char *, size_t); MAPPED(q, p); return REAL(readlinkat)(d, q, buf, n); }
+EXPORT char *realpath(const char *p, char *out) { static char *(*real_realpath)(const char *, char *); MAPPED(q, p); return REAL(realpath)(q, out); }
+EXPORT char *canonicalize_file_name(const char *p) { static char *(*real_canonicalize_file_name)(const char *); MAPPED(q, p); return REAL(canonicalize_file_name)(q); }
+// the forms a program built with _FORTIFY_SOURCE calls
+EXPORT char *__realpath_chk(const char *p, char *out, size_t n) { static char *(*real___realpath_chk)(const char *, char *, size_t); MAPPED(q, p); return REAL(__realpath_chk)(q, out, n); }
+EXPORT ssize_t __readlink_chk(const char *p, char *buf, size_t n, size_t bn) { static ssize_t (*real___readlink_chk)(const char *, char *, size_t, size_t); MAPPED(q, p); return REAL(__readlink_chk)(q, buf, n, bn); }
+EXPORT ssize_t __readlinkat_chk(int d, const char *p, char *buf, size_t n, size_t bn) { static ssize_t (*real___readlinkat_chk)(int, const char *, char *, size_t, size_t); MAPPED(q, p); return REAL(__readlinkat_chk)(d, q, buf, n, bn); }
+EXPORT int chdir(const char *p) { static int (*real_chdir)(const char *); MAPPED(q, p); return REAL(chdir)(q); }
+EXPORT int truncate(const char *p, off_t n) { static int (*real_truncate)(const char *, off_t); MAPPED(q, p); return REAL(truncate)(q, n); }
+EXPORT int truncate64(const char *p, off64_t n) { static int (*real_truncate64)(const char *, off64_t); MAPPED(q, p); return REAL(truncate64)(q, n); }
+EXPORT int chmod(const char *p, mode_t m) { static int (*real_chmod)(const char *, mode_t); MAPPED(q, p); return REAL(chmod)(q, m); }
+EXPORT int fchmodat(int d, const char *p, mode_t m, int f) { static int (*real_fchmodat)(int, const char *, mode_t, int); MAPPED(q, p); return REAL(fchmodat)(d, q, m, f); }
+EXPORT int utime(const char *p, const struct utimbuf *t) { static int (*real_utime)(const char *, const struct utimbuf *); MAPPED(q, p); return REAL(utime)(q, t); }
+EXPORT int utimes(const char *p, const struct timeval t[2]) { static int (*real_utimes)(const char *, const struct timeval *); MAPPED(q, p); return REAL(utimes)(q, t); }
+EXPORT int utimensat(int d, const char *p, const struct timespec t[2], int f) { static int (*real_utimensat)(int, const char *, const struct timespec *, int); MAPPED(q, p); return REAL(utimensat)(d, q, t, f); }
+EXPORT int statfs(const char *p, struct statfs *b) { static int (*real_statfs)(const char *, struct statfs *); MAPPED(q, p); return REAL(statfs)(q, b); }
+EXPORT int statfs64(const char *p, struct statfs64 *b) { static int (*real_statfs64)(const char *, struct statfs64 *); MAPPED(q, p); return REAL(statfs64)(q, b); }
+EXPORT int statvfs(const char *p, struct statvfs *b) { static int (*real_statvfs)(const char *, struct statvfs *); MAPPED(q, p); return REAL(statvfs)(q, b); }
+EXPORT int statvfs64(const char *p, struct statvfs64 *b) { static int (*real_statvfs64)(const char *, struct statvfs64 *); MAPPED(q, p); return REAL(statvfs64)(q, b); }
+EXPORT int inotify_add_watch(int fd, const char *p, uint32_t m) { static int (*real_inotify_add_watch)(int, const char *, uint32_t); MAPPED(q, p); return REAL(inotify_add_watch)(fd, q, m); }
+EXPORT void *dlopen(const char *p, int f) { static void *(*real_dlopen)(const char *, int); MAPPED(q, p); return REAL(dlopen)(q, f); }
+
+// --- 3. programs: none runs
+static void log_program(const char *how, const char *path, char *const argv[])
+{
+	char line[1024];
+	size_t n = (size_t)snprintf(line, sizeof line, "%s", path ? path : "?");
+	for (int i = 1; argv && argv[i] && n < sizeof line - 1; i++)
+		n += (size_t)snprintf(line + n, sizeof line - n, " %s", argv[i]);
+	logf_("[shell] %s %s: not run", how, line);
+}
+
+// an exec: in a child the game forked, the child ends as if the program had run and succeeded; in the game itself
+// it fails, so the game goes on
+static int no_exec(const char *how, const char *path, char *const argv[])
+{
+	log_program(how, path, argv);
+	if (getpid() != g_game_pid) _exit(0);
+	errno = ENOENT;
+	return -1;
+}
+
+EXPORT int execve(const char *p, char *const argv[], char *const envp[]) { (void)envp; return no_exec("execve", p, argv); }
+EXPORT int execv(const char *p, char *const argv[]) { return no_exec("execv", p, argv); }
+EXPORT int execvp(const char *p, char *const argv[]) { return no_exec("execvp", p, argv); }
+EXPORT int execvpe(const char *p, char *const argv[], char *const envp[]) { (void)envp; return no_exec("execvpe", p, argv); }
+EXPORT int fexecve(int fd, char *const argv[], char *const envp[]) { (void)fd; (void)envp; return no_exec("fexecve", "(a file)", argv); }
+static int no_execl(const char *how, const char *p, const char *arg, va_list ap)
+{
+	char *argv[64];
+	int n = 0;
+	argv[n++] = (char *)arg;
+	while (n < 63 && (argv[n] = va_arg(ap, char *)) != NULL) n++;
+	argv[n] = NULL;
+	return no_exec(how, p, argv);
+}
+EXPORT int execl(const char *p, const char *arg, ...) { va_list ap; va_start(ap, arg); const int r = no_execl("execl", p, arg, ap); va_end(ap); return r; }
+EXPORT int execlp(const char *p, const char *arg, ...) { va_list ap; va_start(ap, arg); const int r = no_execl("execlp", p, arg, ap); va_end(ap); return r; }
+EXPORT int execle(const char *p, const char *arg, ...) { va_list ap; va_start(ap, arg); const int r = no_execl("execle", p, arg, ap); va_end(ap); return r; }
+
+// a spawn: a child that ends at once with exit code 0
+static int no_spawn(const char *how, pid_t *pid, const char *path, char *const argv[])
+{
+	log_program(how, path, argv);
+	const pid_t c = fork();
+	if (c < 0) return errno;
+	if (c == 0) _exit(0);
+	if (pid) *pid = c;
+	return 0;
+}
+EXPORT int posix_spawn(pid_t *pid, const char *p, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at, char *const argv[], char *const envp[])
+{ (void)fa; (void)at; (void)envp; return no_spawn("posix_spawn", pid, p, argv); }
+EXPORT int posix_spawnp(pid_t *pid, const char *p, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at, char *const argv[], char *const envp[])
+{ (void)fa; (void)at; (void)envp; return no_spawn("posix_spawnp", pid, p, argv); }
+EXPORT int system(const char *cmd)
+{
+	if (!cmd) return 1;
+	logf_("[shell] system %s: not run", cmd);
+	return 0;
+}
+EXPORT FILE *popen(const char *cmd, const char *type)
+{
+	static FILE *(*real_popen)(const char *, const char *);
+	logf_("[shell] popen %s: not run", cmd ? cmd : "?");
+	return REAL(popen)("true", type);   // a stream pclose takes; its shell runs only "true"
+}
+
+// --- 4. the machine's end
+static void *lifeline_thread(void *arg)
+{
+	const int fd = (int)(intptr_t)arg;
+	char c;
+	while (read(fd, &c, 1) != 0)
+		if (errno != EINTR) break;
+	logf_("the machine is gone: the game ends");
+	kill(0, SIGKILL);   // the game's process group: the game and whatever it forked
+	return NULL;
+}
+
+// a child the game forks starts with our locks free, whatever another thread held at the fork
+static void after_fork_child(void)
+{
+	pthread_mutex_init(&g_ports_mu, NULL);
+	pthread_mutex_init(&g_log_mu, NULL);
+}
+
+__attribute__((constructor)) static void spooky_host_init(void)
+{
+	clock_gettime(CLOCK_MONOTONIC, &g_t0);
+	g_game_pid = getpid();
+	pthread_atfork(NULL, NULL, after_fork_child);
+	const char *root = getenv("SPOOKY_HOST_GAME_ROOT"), *code = getenv("SPOOKY_HOST_CODE");
+	if (root) snprintf(g_root, sizeof g_root, "%s", root);
+	if (code) snprintf(g_code, sizeof g_code, "%s", code);
+	while (g_root[0] && g_root[strlen(g_root) - 1] == '/') g_root[strlen(g_root) - 1] = '\0';
+	while (g_code[0] && g_code[strlen(g_code) - 1] == '/') g_code[strlen(g_code) - 1] = '\0';
+	const char *trace = getenv("SPOOKY_HOST_TRACE");
+	g_trace = trace && trace[0] == '1';
+	const char *log = getenv("SPOOKY_HOST_LOG");
+	if (log && *log) g_log = REAL(open)(log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+	parse_links(getenv("SPOOKY_HOST_LINKS"));
+	logf_("libspooky_host: /game = %s%s%s; %d link(s)", g_root[0] ? g_root : "(not mapped)", g_code[0] ? ", /game/code = " : "", g_code, g_link_count);
+	const char *life = getenv("SPOOKY_HOST_LIFELINE");
+	if (life && *life) {
+		const int fd = atoi(life);
+		unsetenv("SPOOKY_HOST_LIFELINE");   // the game's own: what it forks does not hold the machine
+		fcntl(fd, F_SETFD, FD_CLOEXEC);
+		pthread_t th;
+		if (fcntl(fd, F_GETFD) >= 0 && pthread_create(&th, NULL, lifeline_thread, (void *)(intptr_t)fd) == 0) pthread_detach(th);
+		else logf_("no lifeline (fd %d): the game may outlive the machine", fd);
+	}
+}

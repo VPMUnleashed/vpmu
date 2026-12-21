@@ -2598,6 +2598,39 @@ static const KnownFile cgc_pf[] = {
    { "/usr/share/alsa/pcm/dmix.conf", 0x000005ed, 0xd7b5271f },
    { "/usr/share/alsa/pcm/dsnoop.conf", 0x000005fc, 0xb5b5c090 },
 };
+// pulpf_104: 1.02's with a new program and /etc/ld.so.cache, and Scorbit's library (under the name the program loads,
+// a link to the file) with the two libraries it needs. Not in the set: the machine's own Scorbit keys
+static const KnownFile cgc_pf104[] = {
+   { "/home/ubuntu/pin/pin", 0x000e8302, 0xf0906d2c },
+   { "/home/ubuntu/pin/pru_spi.bin", 0x00000264, 0x911c0f2e },
+   { "/lib/ld-linux-armhf.so.3", 0x00017d28, 0x202cad9e },
+   { "/etc/ld.so.cache", 0x000091f9, 0x7dac98f9 },
+   { "/lib/arm-linux-gnueabihf/libc.so.6", 0x000d9514, 0x68d48bdd },
+   { "/lib/arm-linux-gnueabihf/libdl.so.2", 0x00002658, 0xc9ed76e2 },
+   { "/lib/arm-linux-gnueabihf/libgcc_s.so.1", 0x000196b8, 0xd63fa165 },
+   { "/lib/arm-linux-gnueabihf/libm.so.6", 0x00061650, 0x638ebb19 },
+   { "/lib/arm-linux-gnueabihf/libpthread.so.0", 0x00018915, 0x873e8465 },
+   { "/lib/arm-linux-gnueabihf/librt.so.1", 0x00005810, 0x57da9db9 },
+   { "/usr/lib/arm-linux-gnueabihf/libFLAC.so.8", 0x00035c38, 0xef5a2d39 },
+   { "/usr/lib/arm-linux-gnueabihf/libSDL_mixer-1.2.so.0", 0x0001f1ac, 0x7390d524 },
+   { "/usr/lib/arm-linux-gnueabihf/libasound.so.2", 0x0008e948, 0x461889b2 },
+   { "/usr/lib/arm-linux-gnueabihf/libdrm.so.2", 0x0000760c, 0xaaaf24af },
+   { "/usr/lib/arm-linux-gnueabihf/libmad.so.0", 0x000135c0, 0xe80ddfec },
+   { "/usr/lib/arm-linux-gnueabihf/libmikmod.so.2", 0x000340e8, 0xe59a373c },
+   { "/usr/lib/arm-linux-gnueabihf/libogg.so.0", 0x000045d4, 0xf5ce7271 },
+   { "/usr/lib/arm-linux-gnueabihf/libvorbis.so.0", 0x00021650, 0xf554b480 },
+   { "/usr/lib/arm-linux-gnueabihf/libvorbisfile.so.3", 0x00005664, 0x0aa139de },
+   { "/usr/local/lib/libSDL-1.2.so.0", 0x0010b6b7, 0xceb757d3 },
+   { "/usr/local/lib/libz.so.1", 0x000140cc, 0xe60c1bc1 },
+   { "/usr/share/alsa/alsa.conf", 0x000023de, 0x24c105f6 },
+   { "/usr/share/alsa/cards/aliases.conf", 0x0000057d, 0xc4ee9c1a },
+   { "/usr/share/alsa/pcm/default.conf", 0x000002fa, 0x65007604 },
+   { "/usr/share/alsa/pcm/dmix.conf", 0x000005ed, 0xd7b5271f },
+   { "/usr/share/alsa/pcm/dsnoop.conf", 0x000005fc, 0xb5b5c090 },
+   { "/lib/arm-linux-gnueabihf/libcrypto.so.1.0.0", 0x00104710, 0x2c59653f },
+   { "/opt/scorbit/lib/libscorbit_sdk.so.2", 0x00cef844, 0xd2ff3b49 },
+   { "/usr/local/lib/libjansson.so.4", 0x0002ebe8, 0xd74373c3 },
+};
 static const KnownFile cgc_cc115[] = {
    { "/home/debian/pin/pin", 0x002963a9, 0xde9f97db },
    { "/lib/ld-linux-armhf.so.3", 0x00016d20, 0xcfccd610 },
@@ -2891,7 +2924,7 @@ static const KnownFile cgc_mb[] = {
    { "/home/debian/emumm/samadj.bin", 0x00000200, 0xc169fd00 },
    { "/home/debian/emumm/mbdata/rom/mb_106b.bin", 0x00100000, 0xc7c5d855 },
 };
-const std::span<const KnownFile> cgc_roms_pf(cgc_pf), cgc_roms_cc115(cgc_cc115), cgc_roms_cc117(cgc_cc117),
+const std::span<const KnownFile> cgc_roms_pf(cgc_pf), cgc_roms_pf104(cgc_pf104), cgc_roms_cc115(cgc_cc115), cgc_roms_cc117(cgc_cc117),
    cgc_roms_mm(cgc_mm), cgc_roms_afm(cgc_afm), cgc_roms_mb(cgc_mb);
 
 // ---------- FunHouse 2.0 (src/wpc/cgcfh2.c): the program and the dynamic linker
@@ -2924,5 +2957,124 @@ static const KnownFile totan_files_[] = {
    { "/home/pi/pp/andata/usb.so", 0x043c1d70, 0x29c1c127 },
 };
 const std::span<const KnownFile> totan_files(totan_files_);
+
+// ---------- Spooky Pinball (src/wpc/spooky.c): each set's ROMs, the files that tell the game's version
+static const KnownFile ed_261030_roms[] = {
+   { "game/code/version.txt", 0x00000010, 0x9783a38c },
+   { "game/code/version_string.txt", 0x00000010, 0x9783a38c },
+   { "game/code/uptest/main.x86_64", 0x00003980, 0xe59730bb },
+   { "game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00164c00, 0xc92a97a1 },
+};
+const SpookyGame spooky_games[] = {
+   { "Evil Dead", "evildead_261030", "Evil Dead (2026.10.30)", "2026.10.30", ".ed", "uptest", "2022.3.6f1", "b9e6e7e9fa2d", ed_261030_roms },
+};
+const size_t spooky_game_count = sizeof(spooky_games) / sizeof(spooky_games[0]);
+
+// ---------- Spooky Pinball's P-ROC games (src/wpc/proc.c)
+static const KnownFile acnc_1105_roms[] = {
+   { "game/code/config/game_default_data.yaml", 0x00000ad2, 0x8703f8cc },
+   { "game/code/ACGame.py", 0x00001b22, 0x1adb445c },
+   { "game/code/mainFunctions.pyc", 0x00008665, 0xbbcf3055 },
+   { "game/code/uptest/main.x86_64", 0x00001880, 0xec1406a3 },
+   { "game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00008a00, 0xcda0ad54 },
+};
+// Python 2.7.18 and what pyprocgame games import: yaml, pygame, PIL, serial, OSC, sdl2 (and SDL2, SDL2_image,
+// SDL2_ttf under it)
+static const KitPart python27_kit[] = {
+   { "python-2.7.18.amd64.msi", "python.org", "https://www.python.org/ftp/python/2.7.18/python-2.7.18.amd64.msi", 20598784,
+      "b74a3afa1e0bf2a6fc566a7b70d15c9bfabba3756fb077797d16fffa27800c05", KitPart::python_msi },
+   { "pygame-1.9.6-cp27-cp27m-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/9b/f8/98f03e7390378c3f9627bf43e84957cb7ab6621196922821398985657cef/pygame-1.9.6-cp27-cp27m-win_amd64.whl",
+      4179999, "9ce22fb72298ea33dbb3a1c6c60a4a4e19d9698df6f3f5782eba4dada7b7736d", KitPart::wheel },
+   { "Pillow-6.2.2-cp27-cp27m-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/5e/b6/8960697526a79bd1cb4520293078be3a10d725f23f20abbee298ebdeaabd/Pillow-6.2.2-cp27-cp27m-win_amd64.whl",
+      1861441, "cbd5647097dc55e501f459dbac7f1d0402225636deeb9e0a98a8d2df649fc19d", KitPart::wheel },
+   { "PyYAML-5.4.1-cp27-cp27m-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/c5/5b/b961f4add16d941585f318051dd5410a01596d98132acab8cf8e9e18e20c/PyYAML-5.4.1-cp27-cp27m-win_amd64.whl",
+      204279, "4465124ef1b18d9ace298060f4eccc64b0850899ac4ac53294547536533800c8", KitPart::wheel },
+   { "pyserial-3.4-py2.py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/0d/e4/2a744dd9e3be04a0c0907414e2a01a7c88bb3915cbe3c8cc06e209f59c30/pyserial-3.4-py2.py3-none-any.whl",
+      193717, "e0770fadba80c31013896c7e6ef703f72e7834965954a78e71a3049488d4d7d8", KitPart::wheel },
+   { "PySDL2-0.9.5.tar.gz", "PyPI",
+      "https://files.pythonhosted.org/packages/1d/eb/3cc8e6037b704501736a5f7636f5acefa3416ae1b0cb9411afd3e25da10c/PySDL2-0.9.5.tar.gz",
+      1054624, "500eeef667a12ab2790b9fbf25f24b2e1de3bdc9d0b07fd94112ad486149e276", KitPart::sdist, "sdl2", "doc/copying.rst" },
+   { "pyOSC-0.3.5b-5294.tar.gz", "PyPI",
+      "https://files.pythonhosted.org/packages/7c/e4/6abb118cf110813a7922119ed0d53e5fe51c570296785ec2a39f37606d85/pyOSC-0.3.5b-5294.tar.gz",
+      33567, "53b21752e99cd5f35e266d45d560ccdf36f5c8856ba699674f9a8386cd3b5933", KitPart::sdist, "OSC.py", "lesser.txt" },
+   { "SDL2-2.28.4-win32-x64.zip", "GitHub (libsdl-org)", "https://github.com/libsdl-org/SDL/releases/download/release-2.28.4/SDL2-2.28.4-win32-x64.zip",
+      822803, "c247328b6e310a26188770948b9d48cc6a3b6bfe899a1e4e358baede6976984e", KitPart::sdl },
+   { "SDL2_image-2.8.12-win32-x64.zip", "GitHub (libsdl-org)",
+      "https://github.com/libsdl-org/SDL_image/releases/download/release-2.8.12/SDL2_image-2.8.12-win32-x64.zip", 1572805,
+      "a85aa359f0d7cf0c7e0586deee464982e4433e63fba407911dd802459f967f5f", KitPart::sdl },
+   { "SDL2_ttf-2.20.1-win32-x64.zip", "GitHub (libsdl-org)",
+      "https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.20.1/SDL2_ttf-2.20.1-win32-x64.zip", 775202,
+      "b6044accbbbe12cb42cd5dfd81d37707cbbaacaeb8b262e9eca53021d2f6112c", KitPart::sdl },
+};
+
+// Linux: VPMU's own build of Python 2.7.18 from python.org's source (python.org publishes none for Linux),
+// published with VPMU's release, with SQLite 3.55.0 and bzip2 1.0.8 built in (the game's procgame.dmd.animation
+// imports sqlite3 and bz2); the same packages' Linux files; SDL2 from pysdl2-dll (libsdl-org publishes no libraries
+// for Linux)
+#ifndef _WIN32
+static const KitPart python27_linux_kit[] = {
+   { "vpmu-python-2.7.18-linux-x86_64.zip", "VPMU",
+      "https://github.com/VPMUnleashed/vpmu/releases/download/python-2.7.18-linux-1/vpmu-python-2.7.18-linux-x86_64.zip",
+      5720592, "647a0e43165beebd522de190d73d7e2a2262c543b2e42503075f381a6d14e4cb", KitPart::python_zip },
+   { "pygame-1.9.6-cp27-cp27mu-manylinux1_x86_64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/d6/07/115e632437dc28cc624e92da6e1c69e7b3232cfe2f3d7e0aa3c8353cdf18/pygame-1.9.6-cp27-cp27mu-manylinux1_x86_64.whl",
+      11327616, "0480fe82cd41a43e3eea497fa2c059c72ac54cb5d003d5aa2ed06a04541c384e", KitPart::wheel },
+   { "Pillow-6.2.2-cp27-cp27mu-manylinux1_x86_64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/12/ad/61f8dfba88c4e56196bf6d056cdbba64dc9c5dfdfbc97d02e6472feed913/Pillow-6.2.2-cp27-cp27mu-manylinux1_x86_64.whl",
+      2094490, "e3a797a079ce289e59dbd7eac9ca3bf682d52687f718686857281475b7ca8e6a", KitPart::wheel },
+   { "PyYAML-5.4.1-cp27-cp27mu-manylinux1_x86_64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/ba/d4/3cf562876e0cda0405e65d351b835077ab13990e5b92912ef2bf1a2280e0/PyYAML-5.4.1-cp27-cp27mu-manylinux1_x86_64.whl",
+      574693, "bb4191dfc9306777bc594117aee052446b3fa88737cd13b7188d0e7aa8162185", KitPart::wheel },
+   python27_kit[4], python27_kit[5], python27_kit[6],   // pyserial, PySDL2, pyOSC: the same files
+   { "pysdl2_dll-2.28.4-py2.py3-none-manylinux2014_x86_64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/8e/19/c7bd736204ed2b08f0e3fc993d1d83d84a77bf69c740314498cf9a03e700/pysdl2_dll-2.28.4-py2.py3-none-manylinux2014_x86_64.whl",
+      3202509, "d77f13a0f411abb3abd6d49f8b41c1373f72b86b1973236023dc37d563c2d0db", KitPart::sdl_wheel },
+};
+#define VPMU_PYTHON27_KIT python27_linux_kit   // a Mac: build_proc refuses before it is read
+#else
+#define VPMU_PYTHON27_KIT python27_kit
+#endif
+
+// ---------- American Pinball's P-ROC games (src/wpc/proc.c): the update is the cabinet's /game/<game> folder. Their
+// sets are made on Windows only for now (build_proc)
+static const KnownFile houdini_211025_roms[] = {
+   { "game/houdini/config/houdini.yaml", 0x0000737a, 0x6544c612 },
+   { "game/houdini/config.yaml", 0x00000946, 0x40a5a929 },
+   { "game/houdini/houdini.py", 0x00000abd, 0x09960a6c },
+   { "game/houdini/houdini_main.pyc", 0x0001408a, 0x178acc7f },
+   { "game/houdini/procgame/game/skeletongame.pyc", 0x0000df60, 0x75322ba8 },
+};
+
+// What American Pinball's games import besides python27_kit: SDL2_mixer, under sdl2 (procgame's sound.py plays the
+// game's sounds, all WAV, through PySDL2's sdlmixer; the zip's optional codecs are not needed)
+static const KitPart ap_python27_more[] = {
+   { "SDL2_mixer-2.6.2-win32-x64.zip", "GitHub (libsdl-org)",
+      "https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.6.2/SDL2_mixer-2.6.2-win32-x64.zip", 538761,
+      "20dbb4f2fcff1887acd7a20a92e6425dd78e23465f6fdfe5bd3aa9e194d78cba", KitPart::sdl },
+};
+
+// Hot Wheels 21.10.24: its update is the cabinet's /game/hw, the game in hw/hotWheels (its display program,
+// a Linux one, is in the set as the maker's file; VPMU draws the display itself)
+static const KnownFile hotwheels_211024_roms[] = {
+   { "game/hw/hotWheels/config/hotWheels.yaml", 0x00008e9b, 0x743bea11 },
+   { "game/hw/hotWheels/hotWheels_main.pyc", 0x000076bb, 0x1d1b9084 },
+   { "game/hw/hotWheels/launcher.py", 0x00000179, 0x77327a85 },
+   { "game/hw/hotWheels/procgame/game/skeletongame.pyc", 0x0000e19c, 0x2532c45a },
+   { "game/hw/launcher.py", 0x00000124, 0x5bf50ec4 },
+};
+
+const ProcGame proc_games[] = {
+   { "Alice Cooper's Nightmare Castle", "acnc_1105", "Alice Cooper's Nightmare Castle (1.1.0.5)", "1.1.0.5", "ac-gamecode.pkg", "uptest",
+      "2019.3.0b10", "7955ac590a97", acnc_1105_roms, VPMU_PYTHON27_KIT },
+   { "Houdini", "houdini_211025", "Houdini (21.10.25)", "21.10.25", "houdini-gamecode_21.10.25.pkg", nullptr, nullptr, nullptr,
+      houdini_211025_roms, VPMU_PYTHON27_KIT, "houdini", "American Pinball", ap_python27_more },
+   { "Hot Wheels", "hotwheels_211024", "Hot Wheels (21.10.24)", "21.10.24", "hotwheels-gamecode_21.10.24.pkg", nullptr, nullptr, nullptr,
+      hotwheels_211024_roms, VPMU_PYTHON27_KIT, "hw", "American Pinball", ap_python27_more },
+};
+const size_t proc_game_count = sizeof(proc_games) / sizeof(proc_games[0]);
 
 } // namespace rombuild

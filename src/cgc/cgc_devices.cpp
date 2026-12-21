@@ -460,7 +460,8 @@ bool cgc_devices::pf_drm_frame(std::vector<uint8_t> &rgba, uint32_t &w, uint32_t
 }
 
 // The PRU's SPI mailbox, as `pin` RV1_0_2 uses it (its transfer routine at 0x6fd7c): the program
-// keeps the PRU memory's base in the word at 0xed580 and the mailbox is 0x2000 into it. Word 0:
+// keeps the PRU memory's base in a word (1.02: 0xed580; pf_program::pru_base) and the mailbox is
+// 0x2000 into it. Word 0:
 // bits 0-15 the byte count, 16-19 the SPI clock divider, 29 "report your version", 30 done (the
 // PRU's), 31 go (the program's). The bytes to send follow word 0; what came back is at word 0x51.
 // The program polls done 100000 times (well under a millisecond), so this runs between short CPU
@@ -473,7 +474,7 @@ bool cgc_devices::pf_drm_frame(std::vector<uint8_t> &rgba, uint32_t &w, uint32_t
 // - an 8 KB SPI FRAM (the audits and adjustments): 06 WREN, 04 WRDI, 05 RDSR, 03 READ and
 //   02 WRITE with a two-byte address
 namespace {
-constexpr uint32_t PF_PRU_BASE_PTR = 0xed580, PF_MAILBOX = 0x2000, PF_RX = 0x51 * 4;
+constexpr uint32_t PF_MAILBOX = 0x2000, PF_RX = 0x51 * 4;
 // the controller's firmware as the program will show it: REV 1.0A, built 18/8/24 12:00
 constexpr uint8_t PF_CTRL_STATUS = 0x10;
 constexpr uint8_t PF_CTRL_VERSION[8] = { 0, 24, 8, 18, 12, 0, 'A', 0 };
@@ -541,7 +542,8 @@ void cgc_devices::pf_node_packet(const uint8_t *tx, uint8_t *rx, uint32_t len)
 	std::memcpy(rx + 1, r, std::min<uint32_t>(sizeof(r), len - 1)); // a byte of the shift register first
 }
 
-// The output image (built at 0x58190, 42 bytes at 0x457bb8; bytes 0-38 go to the controller):
+// The output image (1.02: built at 0x58190, 42 bytes at 0x457bb8; pf_program::outputs; bytes 0-38
+// go to the controller):
 //   0-14   120 lamp bits                     15, 18  8 flag bits each
 //   16-17  a queued command and its value    19-21   24 more bits
 //   22-38  a 17-byte block, alternating (0xc290) between
@@ -587,7 +589,7 @@ void cgc_devices::pf_decode_block(const uint8_t *b)
 			} else if (c[0] >= 1 && c[0] <= 5) {
 				// a number, right-aligned in the program's own digits, a comma after every third digit
 				uint32_t font[10] = {};
-				if (!m_mem.read(0x7e358 + 4 * '0', font, sizeof(font))) continue;
+				if (!m_mem.read(m_pf->font + 4 * '0', font, sizeof(font))) continue;
 				uint32_t v = (uint32_t(c[1]) << 16) | (uint32_t(c[2]) << 8) | c[3];
 				uint32_t *digits = m_pf_digits[c[0]];
 				for (int k = 0; k < 7; k++) digits[k] = 0;
@@ -606,7 +608,7 @@ void cgc_devices::pf_decode_block(const uint8_t *b)
 void cgc_devices::pf_poll_coils(uint64_t now_ns)
 {
 	uint8_t c[3];
-	if (!m_mem.read(0x457bb8 + 0x27, c, 3)) return;
+	if (!m_mem.read(m_pf->outputs + 0x27, c, 3)) return;
 	for (int i = 0; i < 24; i++) {
 		const bool was = (m_pf_coils[i >> 3] >> (i & 7)) & 1, on = (c[i >> 3] >> (i & 7)) & 1;
 		if (on && !was) m_pf_coil_on_ns[i] = now_ns;
@@ -635,13 +637,13 @@ uint8_t cgc_devices::pf_lamp_level(int n) const
 	return n >= 0 && n < PF_LAMP_LEVELS ? uint8_t(std::popcount(m_pf_lamp_history[n]) * 255 / 32) : 0;
 }
 
-// A display's text through the program's own font: 128 u32 at 0x7e358 (ASCII; 0x20-0x7e used),
+// A display's text through the program's own font: 128 u32 (1.02: at 0x7e358; ASCII, 0x20-0x7e used),
 // 16 segment bits, the 17th the comma after the digit. Digit 0 is the rightmost. 0/O and 5/S share
 // a pattern: letters win when the display shows other letters
 std::string cgc_devices::pf_display_text(int d) const
 {
 	uint32_t font[128] = {};
-	if (!const_cast<cgc_memory &>(m_mem).read(0x7e358, font, sizeof(font))) return "?";
+	if (!const_cast<cgc_memory &>(m_mem).read(m_pf->font, font, sizeof(font))) return "?";
 	bool letters = false;
 	for (int k = 0; k < 7; k++)
 		for (int c = 'A'; c <= 'Z'; c++)
@@ -734,9 +736,9 @@ void cgc_devices::pf_poll(uint64_t now_ns)
 	m_pf_now_ns = now_ns;
 	static const bool swlog = std::getenv("PF_SWLOG") != nullptr;
 	if (swlog) {
-		// PF_SWLOG=1: every change of the program's switch state array (0x456714, index 0-79)
+		// PF_SWLOG=1: every change of the program's switch state array (1.02: 0x456714, index 0-79)
 		uint8_t st[80];
-		if (m_mem.read(0x456714, st, 80)) {
+		if (m_mem.read(m_pf->switch_state, st, 80)) {
 			for (int i = 0; i < 80; i++)
 				if (st[i] != m_pf_swlog[i] && m_pf_swlog_lines++ < 20000)
 					log("pf sw " + std::to_string(double(now_ns) / 1e9).substr(0, 8) + " s: index " + std::to_string(i) + " (" + pf_switch_name(i) + ") state " +
@@ -788,7 +790,7 @@ void cgc_devices::pf_poll(uint64_t now_ns)
 		wt.second = v;
 	}
 	uint32_t base = 0, w = 0;
-	if (!m_mem.read32(PF_PRU_BASE_PTR, base) || !base) return;
+	if (!m_mem.read32(m_pf->pru_base, base) || !base) return;
 	const uint32_t mb = base + PF_MAILBOX;
 	if (!m_mem.read32(mb, w) || !(w & 0x80000000u) || (w & 0x40000000u)) return;
 	const uint32_t len = std::min<uint32_t>(w & 0xffff, 0x140);
@@ -965,7 +967,7 @@ bool cgc_devices::pf_wants_mmio(const handle &h, uint64_t offset) const
 	return h.path == "/dev/mem" && (offset == 0x44e07000 || offset == 0x4804c000 || offset == 0x481ac000 || offset == 0x481ae000);
 }
 
-// Switches by the program's own index (0-79, its state array at 0x456714): 0-63 are the
+// Switches by the program's own index (0-79, its state array; 1.02: at 0x456714): 0-63 are the
 // controller board's inputs (bit i of its 8 bytes), 64-79 the cabinet matrix (bit i - 64). Names
 // come from the program's table (pf_switch_name); the manual's numbers differ above 11 - the
 // README has the whole map (e.g. Start is 64, the manual's 65; the briefcase lock 13-16 are 35-32)
@@ -994,7 +996,7 @@ std::string cgc_devices::pf_switch_name(int index) const
 	auto &mem = const_cast<cgc_memory &>(m_mem);
 	uint32_t p = 0;
 	std::string s;
-	if (index < 0 || index >= 80 || !mem.read32(0xea584 + 4 * uint32_t(index), p) || !p || !mem.read_string(p, s, 40)) return "";
+	if (index < 0 || index >= 80 || !mem.read32(m_pf->switch_names + 4 * uint32_t(index), p) || !p || !mem.read_string(p, s, 40)) return "";
 	return s;
 }
 
@@ -1006,13 +1008,13 @@ int cgc_devices::pf_switch_index_by_name(const std::string &name) const
 	return -1;
 }
 
-// The matrix's pins, from the program's own pin table (0xbcef0: 8-byte entries {GPIO bank index,
-// -, -, -, u32 mask}; the rows are entries 2 and 3, the columns' entry numbers are the words at
-// +0xe0..+0xfc) and its GPIO bank pointers (0xed51c + 4 * index)
+// The matrix's pins, from the program's own pin table (1.02: 0xbcef0; 8-byte entries {GPIO bank
+// index, -, -, -, u32 mask}; the rows are entries 2 and 3, the columns' entry numbers are the words
+// at +0xe0..+0xfc) and its GPIO bank pointers (1.02: 0xed51c + 4 * index)
 bool cgc_devices::pf_resolve_matrix()
 {
 	if (m_pf_matrix_ok) return true;
-	constexpr uint32_t PINS = 0xbcef0, BANKS = 0xed51c;
+	const uint32_t PINS = m_pf->matrix_pins, BANKS = m_pf->gpio_banks;
 	auto pin_at = [&](uint32_t entry, pf_pin &out) {
 		uint8_t idx = 0; uint32_t mask = 0, ptr = 0;
 		if (!m_mem.read(entry, &idx, 1) || !m_mem.read32(entry + 4, mask) || !m_mem.read32(BANKS + 4 * idx, ptr) || !ptr) return false;
@@ -1088,12 +1090,12 @@ std::string cgc_devices::pf_summary() const
 		(unsigned long long)m_pf_fram_reads, (unsigned long long)m_pf_fram_writes,
 		(unsigned long long)m_pf_spi_transfers, (unsigned long long)m_pf_spi_bytes, double(m_pf_dsp_bytes) / (48000.0 * 4),
 		bytes_hex(m_pf_out, 39, 39).c_str());
-	// the program's own view (0x72f50): per switch index i (0-79) a state byte at 0x456714+i and a
-	// type byte at 0x456714+2000+i; active is state 1-2, or 2-3 for type 1
+	// the program's own view (1.02: 0x72f50): per switch index i (0-79) a state byte at
+	// switch_state + i and a type byte at switch_state + 2000 + i; active is state 1-2, or 2-3 for type 1
 	std::string states, types, active;
 	uint8_t st[80] = {}, ty[80] = {};
 	auto &mem = const_cast<cgc_memory &>(m_mem);
-	if (mem.read(0x456714, st, 80) && mem.read(0x456714 + 2000, ty, 80))
+	if (mem.read(m_pf->switch_state, st, 80) && mem.read(m_pf->switch_state + 2000, ty, 80))
 		for (int i = 0; i < 80; i++) {
 			states += char('0' + (st[i] % 10));
 			types += char('0' + (ty[i] % 10));
@@ -1120,11 +1122,11 @@ std::string cgc_devices::pf_summary() const
 			p = q + 1;
 		}
 	}
-	// PF_PROCS=1: the program's cooperative procs (0x200 entries of 0x388 bytes at 0x466420: name at
+	// PF_PROCS=1: the program's cooperative procs (0x200 entries of 0x388 bytes; 1.02: at 0x466420; name at
 	// +0, flags at +0x2c - 0x10 waiting frames, 0x40 waiting ms, 4 free - and the wait count at +0x50)
 	if (std::getenv("PF_PROCS")) {
 		for (uint32_t i = 0; i < 0x200; i++) {
-			const uint32_t e = 0x466420 + i * 0x388;
+			const uint32_t e = m_pf->procs + i * 0x388;
 			char name[33] = {};
 			uint32_t flags = 0, count = 0;
 			if (!mem.read(e, name, 32) || !name[0] || !mem.read32(e + 0x2c, flags) || flags == 4) continue;
@@ -1135,5 +1137,5 @@ std::string cgc_devices::pf_summary() const
 	return std::string(b) + dump + "\npf: switches closed (program index):" + pf_closed_switches() + " (cabinet matrix reads " + std::to_string(m_pf_matrix_reads) + ")" +
 		"\npf: program switch states (index 0-79) " + states + "\npf: program switch types  (index 0-79) " + types +
 		"\npf: program sees active (index):" + (active.empty() ? std::string(" none") : active) +
-		"\npf: program's coin door (0x4503b4+0x28 = 1 when shut; 0x23bd8 / 0x24f28, switch index 67): " + [&] { uint8_t d = 0; mem.read(0x4503b4 + 0x28, &d, 1); return std::string(d ? "shut" : "OPEN"); }();
+		"\npf: program " + std::string(m_pf->version) + "; its coin door (state word + 0x28 = 1 when shut; 1.02: 0x23bd8 / 0x24f28, switch index 67): " + [&] { uint8_t d = 0; mem.read(m_pf->state + 0x28, &d, 1); return std::string(d ? "shut" : "OPEN"); }();
 }

@@ -1,0 +1,154 @@
+// license:BSD-3-Clause
+//
+// VPMU's P-ROC subsystem, the display of an American Pinball game: its scene. The display's definitions (the
+// assets folder's ROOT lists the defs/*.json files, in order) and the game's messages build a tree of objects:
+// Containers holding Rectangles, Images, Texts and Videos, with Transformers that animate attributes, Styles that
+// give defaults, Fonts and Spritesheets, and the sound objects (Sound, SoundSet, SoundSequence, Channel,
+// ChannelGroup). The rules, as American Pinball's display program has them:
+//   - A defs file is an ordered list of {"<Kind>": {attributes}}. A Container becomes the parent of the objects
+//     after it; "container": "<id>" names a parent outright (a screen's name too). A Container with no
+//     "container" nests in the current one.
+//   - An id starting with "." is relative: the nearest named ancestor's id before it.
+//   - "{$NAME}" in a value is the global NAME (GLOBALS in the defs and from the game); "style" pulls defaults
+//     from a Style (a style may name styles in turn; a list of styles is tried in order).
+//   - What shows: an object enabled, and every container above it. Containers start hidden, other objects
+//     shown. Becoming shown (re)starts videos, image sequences, text-line cycling and transformers, and runs
+//     onActivate; becoming hidden runs onDeactivate. enableSync passes an object's shown/hidden on to others.
+//   - setAttribute sets any attribute; enabled, enableOnlyChild, enableRandomChild, deleted, play/stop (sound)
+//     act. A Transformer moves an attribute of its target over frameCount ticks (60 a second): start/end or
+//     keyframes, easing, deferStart, repeat, bounce; frameCallbacks run actions and tell the game the frame.
+// Portable; one thread (the display's).
+
+#ifndef VPMU_PROC_AV_SCENE_H
+#define VPMU_PROC_AV_SCENE_H
+
+#include "../../../ext/nlohmann/json.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+namespace vpmu_proc {
+
+class av_files;
+using json = nlohmann::json;
+
+// what the drawing keeps for an object (a video's decoder): deleted with the object
+struct av_media {
+	virtual ~av_media() {}
+};
+
+using av_callbacks = std::map<int, std::vector<json>>;   // frame (-1: the end) -> actions
+
+struct av_obj {
+	std::string kind, id;
+	json attrs = json::object();
+	av_obj *parent = nullptr;
+	std::vector<av_obj *> children;
+	int order = 0;
+	// the scene's
+	bool enabled = false, restart = false, dirty = false;
+	bool running = false;               // a Transformer's
+	int defer = 0, t = 0, cycle = 0;
+	av_callbacks cbs;
+	std::map<std::string, json> from;   // a transform's start, taken from the target when it has none
+	uint64_t shown_tick = 0, start_tick = 0;
+	// the drawing's
+	std::unique_ptr<av_media> media;
+};
+
+class av_scene {
+public:
+	using log_fn = std::function<void(const std::string &)>;
+	using event_fn = std::function<void(const json &)>;                          // a message to the game
+	using audio_fn = std::function<void(const std::string &id, const json &cmd)>;   // play/stop/... for a sound
+	using obj_fn = std::function<void(av_obj *)>;
+
+	av_scene(av_files &files, log_fn log);
+	~av_scene();
+
+	// the defs ROOT lists; false when there is no ROOT
+	bool load_root(std::string &error);
+	// a message from the game (one line of JSON, parsed)
+	void handle(const json &msg);
+	// one tick (1/60 s): what shows and hides, the transformers
+	void tick();
+
+	// values: an attribute (own, then the style chain), globals put in; null when there is none
+	json get(const av_obj *o, const char *name) const;
+	double num(const av_obj *o, const char *name, double def) const;
+	bool flag(const av_obj *o, const char *name, bool def) const;
+	std::string str(const av_obj *o, const char *name, const std::string &def = std::string()) const;
+	json subst(const json &v) const;
+	std::string subst(const std::string &s) const;
+	static bool truthy(const json &v);
+	static double to_num(const json &v, double def);
+	static av_callbacks parse_callbacks(const json &v);
+
+	av_obj *lookup(const std::string &rid, const av_obj *context) const;
+	void set_attr(av_obj *o, const std::string &k, const json &v);
+	void run_actions(av_obj *owner, const json &actions);
+	void fire_callbacks(av_obj *o, const av_callbacks &cbs, int frame);
+	void warn_once(const std::string &key, const std::string &msg);
+
+	av_obj *root() const { return m_root; }
+	const av_obj *font(const std::string &id) const;
+	const av_obj *sheet(const std::string &id) const;
+	uint64_t tick_count() const { return m_ticks; }
+	int width() const { return m_width; }
+	int height() const { return m_height; }
+	size_t objects() const { return m_all.size(); }
+	size_t visible() const { return m_visible.size(); }
+	// the sound objects (Sound, SoundSet, SoundSequence, Channel, ChannelGroup) by their ids
+	av_obj *audio_obj(const std::string &id) const
+	{
+		auto it = m_audio.find(id);
+		return it == m_audio.end() ? nullptr : it->second;
+	}
+	const std::map<std::string, av_obj *> &audio_objs() const { return m_audio; }
+
+	event_fn send_event;
+	audio_fn audio;
+	obj_fn on_show, on_hide;
+
+private:
+	av_obj *define(const json &item, av_obj *cur);
+	void load_file(const std::string &rel);
+	void set_globals(const json &items);
+	void add_screens(const json &items);
+	void set_attribute(const json &a);
+	void remove(av_obj *o);
+	void enable_only_child(av_obj *o, const json &ref);
+	void start_transformer(av_obj *tr);
+	void tick_transformer(av_obj *tr);
+	void push_sync(av_obj *o, bool state);
+	bool default_enabled(const av_obj *o) const;
+	std::string full_id(const std::string &rid, const av_obj *context) const;
+	const av_obj *named_ancestor(const av_obj *o) const;
+	av_obj *screen_root(const std::string &name) const;
+	json get_in(const json &attrs, const char *name, int depth, bool &found) const;
+	bool is_audio(const std::string &kind) const;
+
+	av_files &m_files;
+	log_fn m_log;
+	std::vector<std::unique_ptr<av_obj>> m_all;
+	av_obj *m_root = nullptr;
+	std::map<std::string, av_obj *> m_screens;      // a screen's name -> its root (the first: m_root)
+	std::map<std::string, av_obj *> m_objs, m_styles, m_fonts, m_sheets, m_audio;
+	std::map<std::string, std::string> m_globals;
+	std::vector<av_obj *> m_transformers;
+	std::unordered_set<av_obj *> m_visible;
+	std::set<std::string> m_warned;
+	uint64_t m_ticks = 0;
+	int m_order = 0;
+	int m_width = 1366, m_height = 768;
+};
+
+} // namespace vpmu_proc
+
+#endif

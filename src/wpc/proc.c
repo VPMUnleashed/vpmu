@@ -1,0 +1,783 @@
+// license:BSD-3-Clause
+
+/************************************************************************************************
+  P-ROC - the PC games on Multimorphic's P-ROC and P3-ROC boards (procgame, SkeletonGame)
+
+  The game is a program on a PC in the cabinet - Python, the maker's own code on procgame - that drives
+  the playfield through one USB board, the P-ROC or P3-ROC, with PDB driver boards (PD-16) and PD-LED
+  boards behind it, and servos on the P3-ROC's I2C bus. Its LCD may be a program of its own, or the
+  game draws it in windows of its own (PySDL2). src/proc runs them as the maker ships them: the game
+  under our Python host (proc_host.py, beside this library) with the set's Python, and a display
+  program under our Unity host (spooky_host.exe), both started as this machine's children. The game's libpinproc reaches the board through our stand-in for the USB
+  chip's library (ftd2xx.dll on Windows, beside this library), which carries its bytes to the board's
+  model in src/proc, which this driver connects to PinMAME. The display draws in a window of its own,
+  which the host parks out of sight and takes each frame from: PinMAME's screen shows them. A game that
+  draws its own windows has them kept hidden by the Python host, which takes each frame as the game
+  shows it.
+
+  A set is <set>.zip on PinMAME's ROM path (proc_public.h): the maker's update as the cabinet has it below
+  /game/code (game/code/...), or below the title's own folder there (game/houdini/...). On Windows the
+  game runs from the zip as it is, nothing unpacked; what it runs on is once beside this library, put
+  there by VPMU's ROM builder: Python with the games' packages (python/) and, for a Unity display,
+  Unity's player for Windows (unity/<Unity version>/). A folder <set>/ of the user's own is used as it
+  is. The ROMs are a few of the maker's own files there, which name the version. What the game writes
+  goes in PinMAME's nvram/<set>/, the hosts' and the players' logs and temporary files in vpmu/ there.
+
+  PinMAME numbers:
+    switches 0-127    the board's switches by the game's numbers (SDn is switch n), logical: active is a
+                      ball there or a button pressed. The game's NC switches (optos) are inverted to the
+                      board, as they are wired, so a table sets them the right way round. The flipper
+                      buttons and EOS switches (each title's own, proc_tGameData) sit in PinMAME's flipper
+                      column, so the flipper keys reach them
+    solenoids 1-32    drivers 32-63 (the first PDB driver numbers), as driver - 31
+    solenoid 33       GAME ON, as SAM's and Spike's: on while the game has its flipper rules on the board
+    solenoids 51-66   drivers 64-79, or the drivers a title lists (cust: Houdini's direct drivers 1-5)
+    lamps 1-n         the PD-LED boards' outputs: output o of the title's k-th board (counted from 0) is lamp
+                      84k + o + 1, its brightness: as the game sends it, or the other way round for a title
+                      whose game sends 255 for off (pdled_invert); 0 until the game writes to the board.
+                      Then the PCA9685 LED chips on the I2C bus a title lists (leds): channel c of its j-th
+                      chip is lamp (its PD-LED lamps) + 16j + c + 1, how much it lights: its PWM on-time, 0-1
+    mech 0-15         the servos on the PCA9685's channels 0-15: the pulse width (microseconds) each was
+                      last driven with, which is where it sits; -1 before the game drove it. The log has
+                      each move (PROC_SERVOLOG of them a run)
+  Coils and LEDs are levels: modulated outputs hold them as 0-1 (a held flipper's patter as its duty),
+  the solenoid and lamp bits say whether they are on at all.
+************************************************************************************************/
+
+#include "driver.h"
+#include "core.h"
+#include "cpuintrf.h"
+#include "usrintrf.h"
+#include "proc.h"
+#include "../proc/proc_public.h"
+#include <stdio.h>
+#include <string.h>
+
+#if HAS_PROC
+
+#define PROC_CPU_HZ       1000000
+#define PROC_IO_HZ        1000   /* the board's I/O every millisecond */
+#define PROC_SWITCHES     128
+#define PROC_FIRSTDRIVER  32     /* solenoid 1 */
+#define PROC_DRIVERS      48     /* drivers 32-79 */
+#define PROC_GAMEONSOL    33
+#define PROC_GAMEONBIT    0x10   /* its bit in solenoids2, where the core takes SAM's */
+#define PROC_FIRSTCUSTSOL CORE_FIRSTCUSTSOL /* 51: drivers 64-79 */
+#define PROC_NCUSTSOLS    16
+#define PROC_PDLEDS       8      /* PD-LED boards a title lists */
+#define PROC_PDLEDOUTS    84     /* each one's outputs */
+#define PROC_LEDOUTS      16     /* a PCA9685 LED chip's channels */
+#define PROC_SERVOS       16
+#define PROC_NC           24
+#define PROC_COILSHOW_MS  40.0   /* the least time a pulse shows to a table (proc_sync_coils) */
+#define PROC_WIDTH        1368   /* PinMAME's screen: the game's LCD, scaled to this size */
+#define PROC_HEIGHT       768
+#define PROC_WIDTH2       640    /* a game's second window (Houdini's marquee), below the first: display 1 */
+#define PROC_HEIGHT2      480
+
+/* A title's switch numbers PinMAME's keys reach, and its flippers' drivers */
+typedef struct {
+  int flip[8];      /* left button, right button, left EOS, right EOS, then the same for the upper flippers (-1: none) */
+  int flipCoil[8];  /* main and hold drivers: lower left, lower right, upper left, upper right (-1: none) */
+  int coin, start, launch, tilt;
+  int menu[4];      /* the service buttons: exit, down, up, enter */
+} proc_tSwitches;
+
+typedef struct {
+  core_tGameData core;
+  int p_roc;             /* 1: a P-ROC; 0: a P3-ROC */
+  const char *start;     /* the game's start in its code folder: module:function:argument */
+  const char *display;   /* its Unity display's folder below code/; NULL: none */
+  int display_port;      /* where the game reaches the display */
+  int width, height;     /* the display's window */
+  const char *folders;   /* the cabinet's folders below /game that the game writes in, space-separated */
+  proc_tSwitches sw;
+  int nc[PROC_NC];       /* the NC switches, -1 ends */
+  int pdled[PROC_PDLEDS];/* the PD-LED boards' addresses in lamp order, -1 ends */
+  int pdled_invert;      /* 1: the game sends each LED output as 255 - its brightness (255 is off) */
+  int servos;            /* the PCA9685's I2C address; -1: none */
+  const char *code;      /* the cabinet's folder below /game the game is in; NULL: code */
+  const char *screens;   /* a game that draws its own windows: their sizes ("1366x768 640x480"), the first on
+                            PinMAME's screen; NULL: none (proc_public.h) */
+  const char *config;    /* the cabinet's own settings file, made at the first boot (proc_public.h); NULL: none */
+  const int *cust;       /* the drivers PinMAME's solenoids 51 on show, -1 ends; NULL: drivers 64-79 */
+  const int *leds;       /* the PCA9685 LED chips' I2C addresses in lamp order (16 lamps each), -1 ends; NULL: none */
+  const char *unity;     /* the Unity version of the display (proc_public.h); NULL: none */
+} proc_tGameData;
+
+static const proc_tGameData *proc_game(void) { return (const proc_tGameData *)core_gameData; }
+
+/* the driver behind output i of proc_sync_coils: 0-31 are solenoids 1-32 (drivers 32-63), 32 on the custom
+   solenoids 51 on (the title's cust list, else drivers 64-79); -1: none */
+static int proc_driver(int i)
+{
+  const int *c = proc_game()->cust;
+  int k;
+  if (i < 32) return PROC_FIRSTDRIVER + i;
+  if (!c) return 64 + i - 32;
+  for (k = 0; k < i - 32; k++) if (c[k] < 0) return -1;
+  return c[i - 32];
+}
+
+static struct {
+  int running, warned;
+  UINT8 nc[PROC_SWITCHES];
+  UINT8 swState[PROC_SWITCHES];
+  UINT32 swSeen[PROC_SWITCHES];
+  UINT8 swAgain[PROC_SWITCHES];
+  int mech[PROC_SERVOS];
+  UINT32 coilPulses[PROC_DRIVERS];
+  UINT8 coilWasOn[PROC_DRIVERS];
+  UINT8 coilLevel[PROC_DRIVERS];     /* the level PinMAME shows: the board's, a pulse held on */
+  double coilShowUntil[PROC_DRIVERS];
+  unsigned frames;
+  int lcdShown;                      /* the screen has had a frame of the display's */
+  int lcdShown2;                     /* and the second window's part of it */
+  unsigned servoMoves;               /* servo moves logged this run */
+} locals;
+#define PROC_SERVOLOG 2000
+
+#ifdef LIBPINMAME
+extern void libpinmame_log_info(const char *format, ...);
+static void proc_log(const char *line) { libpinmame_log_info("P-ROC: %s", line); }
+#else
+static void proc_log(const char *line) { logerror("P-ROC: %s\n", line); }
+#endif
+
+static double proc_now(void) { return timer_get_time() * 1000.0; }
+
+/*-------------------------------------------------
+/  the CPU: the clock for the board's I/O
+/-------------------------------------------------*/
+int proccpu_ICount;
+
+void proccpu_init(void) {}
+void proccpu_reset(void *param) { (void)param; }
+void proccpu_exit(void) {}
+
+int proccpu_execute(int cycles)
+{
+  proccpu_ICount = 0;
+  return cycles;
+}
+
+/* cpuintrf_init_cpu() refuses a CPU without a context, though this one has none */
+unsigned proccpu_get_context(void *dst) { (void)dst; return sizeof(void *); }
+void proccpu_set_context(void *src) { (void)src; }
+unsigned proccpu_get_reg(int regnum) { (void)regnum; return 0; }
+void proccpu_set_reg(int regnum, unsigned val) { (void)regnum; (void)val; }
+void proccpu_set_irq_line(int irqline, int state) { (void)irqline; (void)state; }
+void proccpu_set_irq_callback(int (*callback)(int irqline)) { (void)callback; }
+
+const char *proccpu_info(void *context, int regnum)
+{
+  (void)context;
+  switch (regnum) {
+  case CPU_INFO_NAME: return "P-ROC";
+  case CPU_INFO_FAMILY: return "PC (the game's own process)";
+  case CPU_INFO_VERSION: return "1.0";
+  case CPU_INFO_FILE: return __FILE__;
+  case CPU_INFO_CREDITS: return "the P-ROC board's model";
+  }
+  return "";
+}
+
+unsigned proccpu_dasm(char *buffer, unsigned pc) { (void)pc; strcpy(buffer, "???"); return 4; }
+
+static MEMORY_READ32_START(proc_readmem)
+  { 0x00000000, 0x00000003, MRA32_NOP },
+MEMORY_END
+
+static MEMORY_WRITE32_START(proc_writemem)
+  { 0x00000000, 0x00000003, MWA32_NOP },
+MEMORY_END
+
+/*-------------------------------------------------
+/  switch numbers <-> PinMAME's matrix (16 columns of 8)
+/    0-127 matrix entries 0-127, except that the title's flipper switches and the numbers 88-95 trade
+/          places: the flipper switches go to column 11, PinMAME's flipper column
+/-------------------------------------------------*/
+static int proc_flipSlot(int k)
+{
+  static const int slot[8] = { 3, 1, 2, 0, 7, 5, 6, 4 }; /* entry 88 + k holds flip[slot[k]] */
+  return proc_game()->sw.flip[slot[k]];
+}
+
+static int proc_swap(int n)
+{
+  int k;
+  for (k = 0; k < 8; k++) {
+    const int flip = proc_flipSlot(k);
+    if (flip < 0) continue;
+    if (n == flip) return 88 + k;
+    if (n == 88 + k) return flip;
+  }
+  return n;
+}
+
+static int proc_sw2m(int no) { return no >= 0 && no < PROC_SWITCHES ? proc_swap(no) : 127; }
+static int proc_m2sw(int col, int row) { const int m = col * 8 + row; return m < PROC_SWITCHES ? proc_swap(m) : -1; }
+
+/* lamp n <-> matrix entry n - 1; the core passes and expects matrix columns counted from 1 */
+static int proc_lamp2m(int no) { return no + 7; }
+static int proc_m2lamp(int col, int row) { return (col - 1) * 8 + row + 1; }
+
+/*-------------------------------------------------
+/  the cabinet keys
+/-------------------------------------------------*/
+#define PROC_COMPORTS \
+  PORT_START /* 2: CORE_COREINPORT */ \
+    COREPORT_BITDEF(  0x0001, IPT_COIN1,        IP_KEY_DEFAULT) \
+    COREPORT_BITDEF(  0x0002, IPT_START1,       IP_KEY_DEFAULT) \
+    COREPORT_BIT(     0x0004, "Launch",         KEYCODE_ENTER) \
+    COREPORT_BIT(     0x0008, "Tilt",           KEYCODE_INSERT) \
+    COREPORT_BIT(     0x0010, "Service Exit",   KEYCODE_7) \
+    COREPORT_BIT(     0x0020, "Service Down",   KEYCODE_8) \
+    COREPORT_BIT(     0x0040, "Service Up",     KEYCODE_9) \
+    COREPORT_BIT(     0x0080, "Service Enter",  KEYCODE_0)
+
+static SWITCH_UPDATE(proc)
+{
+  const proc_tSwitches *sw = &proc_game()->sw;
+  int i;
+  if (!inports) return;
+  if (sw->coin >= 0) core_setSw(sw->coin, inports[CORE_COREINPORT] & 0x0001);
+  if (sw->start >= 0) core_setSw(sw->start, inports[CORE_COREINPORT] & 0x0002);
+  if (sw->launch >= 0) core_setSw(sw->launch, inports[CORE_COREINPORT] & 0x0004);
+  if (sw->tilt >= 0) core_setSw(sw->tilt, inports[CORE_COREINPORT] & 0x0008);
+  for (i = 0; i < 4; i++) if (sw->menu[i] >= 0) core_setSw(sw->menu[i], inports[CORE_COREINPORT] & (0x0010 << i));
+}
+
+/*-------------------------------------------------
+/  the I/O
+/-------------------------------------------------*/
+/* A table sets switches from its own thread, and VPX runs a frame's physics in a burst: a fast ball
+   through a trigger closes and opens it within a fraction of a millisecond, between two looks here.
+   The core counts each change, so such a closure still reaches the board - active, then inactive */
+static volatile UINT32 proc_swChanges[128];
+
+static void proc_swChanged(int m)
+{
+  if (m >= 0 && m < 128) proc_swChanges[m]++;
+}
+
+/* a switch to the board as it is wired: an NC switch is open while active */
+static void proc_board_switch(int n, int active, double now)
+{
+  proc_pinmame_set_switch(n, active ^ locals.nc[n], now);
+}
+
+static void proc_sync_switches(double now)
+{
+  int i;
+  for (i = 0; i < PROC_SWITCHES; i++) {
+    /* the count, then the level. core_setSw clears the bit, sets the level and only then counts, so
+       a level that disagrees with the count's parity is a change half made: it waits for the next look */
+    const UINT32 changes = proc_swChanges[proc_sw2m(i) & 127];
+    const UINT8 active = core_getSw(i) ? 1 : 0;
+    const int moved = active != locals.swState[i];
+    if (moved != (int)((changes - locals.swSeen[i]) & 1) && !locals.swAgain[i]) {
+      locals.swAgain[i] = 1;
+      continue;
+    }
+    locals.swAgain[i] = 0;
+    if (moved) {
+      locals.swState[i] = active;
+      proc_board_switch(i, active, now);
+    } else if (changes != locals.swSeen[i]) { /* changed and changed back since the last look */
+      proc_board_switch(i, !active, now);
+      proc_board_switch(i, active, now);
+    }
+    locals.swSeen[i] = changes;
+  }
+}
+
+/* a flipper's coils: main or hold driven - a held flipper's patter counts as on throughout, so the core's
+   flipper outputs stay on while it is held */
+static int proc_flipper_on(int k, double now)
+{
+  const int *c = &proc_game()->sw.flipCoil[2 * k];
+  return (c[0] >= 0 && proc_pinmame_driver_level(c[0], now)) || (c[1] >= 0 && proc_pinmame_driver_level(c[1], now));
+}
+
+/* PinMAME runs a video frame of emulated time (16.7 ms) in one burst, then waits for real time to
+   catch up. The game's commands arrive during the wait and are taken at the start of the next burst,
+   so a pulse shorter than a frame goes on and off within one burst, and a table, which reads the coils
+   in real time, almost never sees it. So a pulse shows for PROC_COILSHOW_MS of emulated time at least:
+   still on at the end of two frames, it is there for about two frames of real time. A pulse the game
+   repeats within that time shows as one. The board, and so the game, keeps the real timing */
+static void proc_sync_coils(double now)
+{
+  int i;
+  UINT32 sols = 0;
+  const proc_tSwitches *sw = &proc_game()->sw;
+  for (i = 0; i < PROC_DRIVERS; i++) {
+    const int d = proc_driver(i);
+    const int sol = i < 32 ? i + 1 : PROC_FIRSTCUSTSOL + i - 32;
+    const unsigned level = d >= 0 ? proc_pinmame_driver_level(d, now) : 0;
+    if (level && !locals.coilWasOn[i]) {
+      locals.coilPulses[i]++;
+      locals.coilShowUntil[i] = now + PROC_COILSHOW_MS;
+    }
+    locals.coilWasOn[i] = level != 0;
+    if (level) locals.coilLevel[i] = (UINT8)level;
+    else if (now >= locals.coilShowUntil[i]) locals.coilLevel[i] = 0;
+    coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + sol - 1].value = locals.coilLevel[i] / 255.0f;
+    if (locals.coilLevel[i] && sol <= 32) sols |= CORE_SOLBIT(sol);
+  }
+  coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
+  coreGlobals.solenoids2 &= ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | CORE_ULFLIPSOLBITS | CORE_URFLIPSOLBITS | PROC_GAMEONBIT);
+  if (proc_flipper_on(0, now)) coreGlobals.solenoids2 |= CORE_LLFLIPSOLBITS;
+  if (proc_flipper_on(1, now)) coreGlobals.solenoids2 |= CORE_LRFLIPSOLBITS;
+  if (proc_flipper_on(2, now)) coreGlobals.solenoids2 |= CORE_ULFLIPSOLBITS;
+  if (proc_flipper_on(3, now)) coreGlobals.solenoids2 |= CORE_URFLIPSOLBITS;
+  /* GAME ON: the game puts its flipper rules on the board while a ball is in play and takes them off
+     when it drains, at a tilt and when the game ends */
+  {
+    int gameOn = 0, k;
+    for (k = 0; k < 2 && !gameOn; k++)
+      if (sw->flip[k] >= 0 && proc_pinmame_rule_driver(sw->flip[k], !locals.nc[sw->flip[k]]) >= 0) gameOn = 1;
+    if (gameOn) coreGlobals.solenoids2 |= PROC_GAMEONBIT;
+    coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + PROC_GAMEONSOL - 1].value = gameOn ? 1.0f : 0.0f;
+  }
+}
+
+static INTERRUPT_GEN(proc_io)
+{
+  if (locals.running) {
+    const double now = proc_now();
+    proc_sync_switches(now);
+    proc_pinmame_pump(now);
+    proc_sync_coils(now);
+  }
+}
+
+static void proc_sync_lamps(void)
+{
+  const double now = proc_now();
+  int k, o, j;
+  memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
+  for (k = 0; k < PROC_PDLEDS && proc_game()->pdled[k] >= 0; k++)
+    for (o = 0; o < PROC_PDLEDOUTS; o++) {
+      const int sent = proc_pinmame_pdled(proc_game()->pdled[k], o, now), lamp = PROC_PDLEDOUTS * k + o;
+      const int v = sent < 0 ? 0 : proc_game()->pdled_invert ? 255 - sent : sent;
+      coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = v > 0 ? v / 255.0f : 0.0f;
+      if (v > 0) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
+    }
+  /* the LED chips' channels after them */
+  for (j = 0; proc_game()->leds && proc_game()->leds[j] >= 0; j++)
+    for (o = 0; o < PROC_LEDOUTS; o++) {
+      const int on = proc_pinmame_led(proc_game()->leds[j], o), lamp = PROC_PDLEDOUTS * k + PROC_LEDOUTS * j + o;
+      if (lamp >= coreGlobals.nLamps) return;
+      coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = on > 0 ? on / 4096.0f : 0.0f;
+      if (on > 0) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
+    }
+}
+
+static INTERRUPT_GEN(proc_vblank)
+{
+  char reason[256];
+  int i;
+  if (locals.running) {
+    proc_sync_lamps();
+    for (i = 0; i < PROC_SERVOS; i++) {
+      const int us = proc_game()->servos >= 0 ? proc_pinmame_servo_us(proc_game()->servos, i, NULL) : -1;
+      if (us != locals.mech[i] && locals.servoMoves < PROC_SERVOLOG) {
+        char line[96];
+        snprintf(line, sizeof(line), "servo %d: %d us (was %d)%s", i, us, locals.mech[i],
+          ++locals.servoMoves == PROC_SERVOLOG ? "; no more servo moves logged this run" : "");
+        proc_log(line);
+      }
+      locals.mech[i] = us;
+    }
+    /* the log: how the first minute goes, then once a minute */
+    locals.frames++;
+    if (locals.frames == 60 || locals.frames == 300 || locals.frames == 900 || locals.frames == 1800 || locals.frames % 3600 == 0) {
+      char line[1400], counters[1100], tally[700];
+      int k, at = 0;
+      proc_pinmame_counters(counters, sizeof(counters));
+      snprintf(line, sizeof(line), "%u frames run: %s", locals.frames, counters);
+      proc_log(line);
+      tally[0] = 0;
+      for (k = 0; k < PROC_DRIVERS && at < (int)sizeof(tally) - 16; k++)
+        if (locals.coilPulses[k]) {
+          at += snprintf(tally + at, sizeof(tally) - at, "%s%dx%u", at ? " " : "", proc_driver(k), (unsigned)locals.coilPulses[k]);
+          locals.coilPulses[k] = 0;
+        }
+      snprintf(line, sizeof(line), "drivers on since the last line (driver x times): %s", at ? tally : "none");
+      proc_log(line);
+    }
+    if (locals.frames % 60 == 1 && proc_pinmame_preparing(reason, sizeof(reason)) >= 0)
+      usrintf_showmessage_secs(2, "P-ROC: %s", reason);
+    if (!locals.warned && !proc_pinmame_running(reason, sizeof(reason))) {
+      locals.warned = 1;
+      usrintf_showmessage_secs(30, "P-ROC: %s", reason);
+      proc_log(reason);
+    }
+  }
+  core_updateSw(0); /* the flippers are the board's own (FLIP_SOL) */
+}
+
+/* what the vblank took of it this frame: the host (a VPX table's GetMech) asks from its own thread */
+static int proc_getMech(int mechNo)
+{
+  return mechNo >= 0 && mechNo < PROC_SERVOS ? locals.mech[mechNo] : 0;
+}
+
+/* the solenoids PinMAME numbers 51 on: drivers 64-79, or the title's own (proc_driver) */
+static int proc_getSol(int solNo)
+{
+  if (solNo < PROC_FIRSTCUSTSOL || solNo >= PROC_FIRSTCUSTSOL + PROC_NCUSTSOLS) return 0;
+  return locals.coilLevel[32 + solNo - PROC_FIRSTCUSTSOL]; /* as proc_sync_coils shows it */
+}
+
+/*-------------------------------------------------
+/  PinMAME's screen: the game's LCD. The display draws in a window of its own; its host takes each frame
+/  there and the subsystem hands the newest over (proc_pinmame_frame), scaled to this screen. Black until
+/  the first; a frame not new leaves the screen as it is
+/-------------------------------------------------*/
+static PINMAME_VIDEO_UPDATE(proc_video)
+{
+  int r = -1;
+  (void)layout; (void)cliprect;
+  if (bitmap->depth == 32 && bitmap->width >= PROC_WIDTH && bitmap->height >= PROC_HEIGHT) {
+    const int pitch = (int)(((UINT8 *)bitmap->line[1] - (UINT8 *)bitmap->line[0]) / 4);
+    r = proc_pinmame_frame((unsigned int *)bitmap->line[0], pitch, PROC_WIDTH, PROC_HEIGHT);
+  }
+  if (r > 0) locals.lcdShown = 1;
+  else if (!locals.lcdShown) {
+    struct rectangle own = { 0, PROC_WIDTH - 1, 0, PROC_HEIGHT - 1 };   /* not a second window's part below */
+    fillbitmap(bitmap, 0, &own);
+  }
+}
+
+static core_tLCDLayout proc_lcd[] = {
+  {0, 0, PROC_HEIGHT, PROC_WIDTH, CORE_VIDEO, (genf *)proc_video, NULL},
+  {0}
+};
+
+/* a game with a second window of its own (Houdini's 640x480 marquee): it goes below the first on PinMAME's
+   screen, as display 1 of its own for a table (Score View) */
+static PINMAME_VIDEO_UPDATE(proc_video2)
+{
+  int r = -1;
+  (void)layout; (void)cliprect;
+  if (bitmap->depth == 32 && bitmap->width >= PROC_WIDTH2 && bitmap->height >= PROC_HEIGHT + PROC_HEIGHT2) {
+    const int pitch = (int)(((UINT8 *)bitmap->line[1] - (UINT8 *)bitmap->line[0]) / 4);
+    r = proc_pinmame_screen(1, (unsigned int *)bitmap->line[PROC_HEIGHT], pitch, PROC_WIDTH2, PROC_HEIGHT2);
+  }
+  if (r > 0) locals.lcdShown2 = 1;
+  else if (!locals.lcdShown2 && bitmap->height >= PROC_HEIGHT + PROC_HEIGHT2) {
+    struct rectangle below = { 0, PROC_WIDTH - 1, PROC_HEIGHT, PROC_HEIGHT + PROC_HEIGHT2 - 1 };
+    fillbitmap(bitmap, 0, &below);
+  }
+}
+
+static core_tLCDLayout proc_lcd2[] = {
+  {0, 0, PROC_HEIGHT, PROC_WIDTH, CORE_VIDEO, (genf *)proc_video, NULL},
+  {PROC_HEIGHT, 0, PROC_HEIGHT2, PROC_WIDTH2, CORE_VIDEO, (genf *)proc_video2, NULL},
+  {0}
+};
+
+/*-------------------------------------------------
+/  the machine
+/-------------------------------------------------*/
+/* The set on PinMAME's ROM path, where PinMAME's loader finds its ROMs: the folder <set>/, and <set>.zip, which
+   the library unpacks into that folder beside it (proc_public.h). The folder is named even when it is not there yet */
+static int proc_find_set(char *folder, int folder_size, char *zip, int zip_size)
+{
+  const char *set = Machine->gamedrv->name;
+  char name[64];
+  int i, n = osd_get_path_count(FILETYPE_ROM);
+  folder[0] = zip[0] = 0;
+  snprintf(name, sizeof(name), "%s.zip", set);
+  for (i = 0; i < n; i++) {
+    if (!folder[0] && osd_get_path_info(FILETYPE_ROM, i, set) == PATH_IS_DIRECTORY && osd_get_full_path(FILETYPE_ROM, i, set, folder, folder_size)) folder[0] = 0;
+    if (!zip[0] && osd_get_path_info(FILETYPE_ROM, i, name) == PATH_IS_FILE && osd_get_full_path(FILETYPE_ROM, i, name, zip, zip_size)) zip[0] = 0;
+  }
+  if (!folder[0] && zip[0] && (int)strlen(zip) < folder_size) {
+    strcpy(folder, zip);
+    folder[strlen(folder) - 4] = 0;
+  }
+  return folder[0] != 0;
+}
+
+static MACHINE_INIT(proc)
+{
+  static char set[1024], zip[1024], state[1024];
+  const proc_tGameData *g = proc_game();
+  proc_start_info info;
+  char error[256];
+  int i;
+
+  memset(&locals, 0, sizeof(locals));
+  for (i = 0; i < PROC_SERVOS; i++) locals.mech[i] = -1;
+  for (i = 0; i < PROC_NC && g->nc[i] >= 0; i++) if (g->nc[i] < PROC_SWITCHES) locals.nc[g->nc[i]] = 1;
+  proc_pinmame_set_log(proc_log);
+  if (!proc_find_set(set, sizeof(set), zip, sizeof(zip))) {
+    usrintf_showmessage_secs(30, "P-ROC: the set %s is not on the ROM path (a folder or a zip)", Machine->gamedrv->name);
+    proc_log("the set is not on the ROM path (a folder or a zip)");
+    return;
+  }
+  proc_log(set);
+  if (zip[0]) proc_log(zip);
+  /* what the game writes: a folder of its own in PinMAME's NVRAM folder */
+  if (osd_get_full_path(FILETYPE_NVRAM, 0, Machine->gamedrv->name, state, sizeof(state))) state[0] = 0;
+  /* the core counts lamps in whole columns: the PD-LED boards' outputs */
+  coreGlobals.nLamps = 8 * (CORE_CUSTLAMPCOL + core_gameData->hw.lampCol);
+  coreGlobals.nSolenoids = PROC_FIRSTCUSTSOL - 1 + PROC_NCUSTSOLS;
+  coreGlobals.nGI = 0;
+  /* the board only reports levels, which the I/O writes as the outputs' values: no integrator */
+  core_set_pwm_output_driver_value(CORE_MODOUT_LAMP0, coreGlobals.nLamps);
+  core_set_pwm_output_driver_value(CORE_MODOUT_SOL0, coreGlobals.nSolenoids);
+  /* what is active at rest - the trough's balls - starts so in PinMAME's matrix too: a table sets it */
+  for (i = 0; i < PROC_SWITCHES; i++) {
+    locals.swState[i] = core_getSw(i) ? 1 : 0;
+    locals.swSeen[i] = proc_swChanges[proc_sw2m(i) & 127];
+  }
+  core_swChangedHook = proc_swChanged;
+
+  memset(&info, 0, sizeof(info));
+  info.p_roc = g->p_roc;
+  info.set = set;
+  info.zip = zip[0] ? zip : NULL;
+  info.state = state[0] ? state : NULL;
+  info.start = g->start;
+  info.display = g->display;
+  info.display_port = g->display_port;
+  info.width = g->width;
+  info.height = g->height;
+  info.folders = g->folders;
+  info.code = g->code;
+  info.screens = g->screens;
+  info.config = g->config;
+  info.unity = g->unity;
+  if (!proc_pinmame_start(&info, error, sizeof(error))) {
+    usrintf_showmessage_secs(30, "P-ROC: %s", error);
+    proc_log(error);
+    core_swChangedHook = NULL;
+    return;
+  }
+  /* the board's switches as PinMAME has them, before the game asks */
+  for (i = 0; i < PROC_SWITCHES; i++) proc_board_switch(i, locals.swState[i], proc_now());
+  locals.running = 1;
+  proc_log("the machine runs");
+}
+
+static MACHINE_STOP(proc)
+{
+  locals.running = 0;
+  core_swChangedHook = NULL;
+  proc_pinmame_stop();
+}
+
+/*-------------------------------------------------
+/  sound: a game whose display program plays it (Hot Wheels) has VPMU's display (src/proc/av) mix it, here
+/-------------------------------------------------*/
+#define PROC_AUDIO_RATE 44100   /* the display's mixer's */
+static int proc_stream = -1;
+
+static void proc_snd_update(int num, INT16 **buffer, int length)
+{
+  (void)num;
+  if (length <= 0) return;
+  if (!proc_pinmame_sound(buffer[0], buffer[1], length)) {
+    memset(buffer[0], 0, (size_t)length * sizeof(INT16));
+    memset(buffer[1], 0, (size_t)length * sizeof(INT16));
+  }
+}
+
+static int proc_sh_start(const struct MachineSound *msound)
+{
+  const char *names[] = { "P-ROC Left", "P-ROC Right" };
+  const int vol[2] = { MIXER(100, MIXER_PAN_LEFT), MIXER(100, MIXER_PAN_RIGHT) };
+  (void)msound;
+  proc_stream = stream_init_multi(2, names, vol, PROC_AUDIO_RATE, 0, proc_snd_update);
+  return proc_stream < 0;
+}
+
+static void proc_sh_stop(void) { proc_stream = -1; }
+
+static struct CustomSound_interface proc_sndInt = { proc_sh_start, proc_sh_stop, 0 };
+
+MACHINE_DRIVER_START(proc)
+  MDRV_IMPORT_FROM(PinMAME)
+  MDRV_CORE_INIT_RESET_STOP(proc, NULL, proc)
+  MDRV_CPU_ADD_TAG("mcpu", PROC, PROC_CPU_HZ)
+  MDRV_CPU_MEMORY(proc_readmem, proc_writemem)
+  MDRV_CPU_VBLANK_INT(proc_vblank, 1)
+  MDRV_CPU_PERIODIC_INT(proc_io, PROC_IO_HZ)
+  MDRV_SWITCH_UPDATE(proc)
+  MDRV_SWITCH_CONV(proc_sw2m, proc_m2sw)
+  MDRV_LAMP_CONV(proc_lamp2m, proc_m2lamp)
+  MDRV_SCREEN_SIZE(PROC_WIDTH, PROC_HEIGHT)
+  MDRV_VISIBLE_AREA(0, PROC_WIDTH - 1, 0, PROC_HEIGHT - 1)
+  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN)   /* 32-bit colour, as the display's */
+MACHINE_DRIVER_END
+
+/* a game that draws two windows: PinMAME's screen holds the second below the first (proc_lcd2) */
+MACHINE_DRIVER_START(proc2)
+  MDRV_IMPORT_FROM(proc)
+  MDRV_SCREEN_SIZE(PROC_WIDTH, PROC_HEIGHT + PROC_HEIGHT2)
+  MDRV_VISIBLE_AREA(0, PROC_WIDTH - 1, 0, PROC_HEIGHT + PROC_HEIGHT2 - 1)
+MACHINE_DRIVER_END
+
+/* a game whose display program plays its sound: VPMU's display mixes it into PinMAME's sound (proc_sndInt) */
+MACHINE_DRIVER_START(proc_snd)
+  MDRV_IMPORT_FROM(proc)
+  MDRV_SOUND_ADD(CUSTOM, proc_sndInt)
+  MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
+MACHINE_DRIVER_END
+
+/*-------------------------------------------------
+/  the games
+/-------------------------------------------------*/
+#define PROC_INPUT_PORTS(name) \
+  INPUT_PORTS_START(name) \
+    CORE_PORTS \
+    PROC_COMPORTS \
+  INPUT_PORTS_END
+
+/* lamps: the PD-LED boards' outputs (or a title's LED chips' channels), in whole columns past the 8 standard ones */
+#define PROC_COLS(lamps) (((lamps) + 7) / 8 > CORE_CUSTLAMPCOL ? ((lamps) + 7) / 8 - CORE_CUSTLAMPCOL : 0)
+#define PROC_LAMPCOLS(boards) PROC_COLS(PROC_PDLEDOUTS * (boards))
+#define PROC_CORE_N(lcd, cols, flippers) \
+  { GEN_PROC, lcd, \
+    { flippers, 0, cols, PROC_NCUSTSOLS, 0, 0, 0, 0, proc_getSol, NULL, proc_getMech } }
+#define PROC_CORE(lcd, boards, flippers) PROC_CORE_N(lcd, PROC_LAMPCOLS(boards), flippers)
+#define PROC_INIT(name, boards, flippers, ...) \
+  PROC_INPUT_PORTS(name) \
+  static proc_tGameData name##GameData = { PROC_CORE(proc_lcd, boards, flippers), __VA_ARGS__ }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
+/* a game whose lamps are PCA9685 LED chips on the I2C bus, not PD-LED boards (proc_tGameData.leds) */
+#define PROC_INIT_LEDS(name, chips, flippers, ...) \
+  PROC_INPUT_PORTS(name) \
+  static proc_tGameData name##GameData = { PROC_CORE_N(proc_lcd, PROC_COLS(PROC_LEDOUTS * (chips)), flippers), __VA_ARGS__ }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
+/* a game with two windows of its own: machine driver proc2 */
+#define PROC_INIT2(name, boards, flippers, ...) \
+  PROC_INPUT_PORTS(name) \
+  static proc_tGameData name##GameData = { PROC_CORE(proc_lcd2, boards, flippers), __VA_ARGS__ }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
+
+/*-------------------------------------------------------------------
+/ Alice Cooper's Nightmare Castle (Spooky Pinball, 2018)
+/ A P3-ROC with two PD-16s (drivers 40-47 and 64-71 on board 5, 48-63 on board 6) and three PD-LED boards
+/ (addresses 1-3, 84 LED outputs each: 252 lamps); servos on the PCA9685 at 0x40. 27 drivers: the coils,
+/ the start and launch buttons' lights (40, 41), the backbox LED (42) and an RGB output (45-47). Flipper
+/ buttons: lower left 14 (main 48, hold 49), lower right 10 (66, 68), upper right 9 (58, 60); no EOS
+/ switches. NC switches: the optos 24, 30, 33, 34, 51, 52 (trough 1) and 60. At rest the trough's four
+/ balls are on 52-55. Its 84 RGB LEDs (config/alice.yaml PRLEDs, all polarity False) take 255 for off:
+/ in a game the GI's outputs read 0 and the unlit inserts' 255. Start 15, launch 11, coin 0, tilt 13; the
+/ service buttons exit 7, down 6, up 5, enter 4. Its servos: 1 Frank's riser, 2 the lab's lock arm, 15 the
+/ guillotine.
+/ The set: the maker's update 1.1.0.5 (ac-gamecode.pkg, decrypted with the key the user gives VPMU's ROM
+/ builder) as game/code, and the players of the system the set is built on: on Windows the Unity
+/ 2019.3.0b10 Windows player for its display (game/code/uptest) as player/windows and Python 2.7 with the
+/ game's packages as player/windows/python; on Linux the update's own Linux player runs the display and
+/ VPMU's Python 2.7 with the packages is player/linux/python. The game reaches its display on
+/ 127.0.0.1:9999; the display's window is 1368x768
+/-------------------------------------------------------------------*/
+PROC_INIT(acnc, 3, FLIP_SW(FLIP_L | FLIP_UR) | FLIP_SOL(FLIP_L | FLIP_UR),
+  0, "ACGame:run_proc_game:ACGame", "uptest", 9999, 1368, 768, "",
+  { { 14, 10, -1, -1, -1, 9, -1, -1 }, { 48, 49, 66, 68, -1, -1, 58, 60 }, 0, 15, 11, 13, { 7, 6, 5, 4 } },
+  { 24, 30, 33, 34, 51, 52, 60, -1 }, { 1, 2, 3, -1 }, 1, 0x40, NULL, NULL, NULL, NULL, NULL, "2019.3.0b10")
+ROM_START(acnc_1105)
+  ROM_REGION(0x00017000, REGION_USER1, 0)
+    ROM_LOAD("game/code/config/game_default_data.yaml", 0x00000000, 0x00000ad2, CRC(8703f8cc) SHA1(c3b290330b5baf7810405ccb514a1cdb5235cf0e))
+    ROM_LOAD("game/code/ACGame.py", 0x00001000, 0x00001b22, CRC(1adb445c) SHA1(f33a02a3d5d6bdb34cd9f62eb7463809662ecd0e))
+    ROM_LOAD("game/code/mainFunctions.pyc", 0x00003000, 0x00008665, CRC(bbcf3055) SHA1(deaf822b340c5117cb88f81e9aa02eba533dadbc))
+    ROM_LOAD("game/code/uptest/main.x86_64", 0x0000c000, 0x00001880, CRC(ec1406a3) SHA1(ec3ab96ef49178d93f0d589b8f71117609cd318d))
+    ROM_LOAD("game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x0000e000, 0x00008a00, CRC(cda0ad54) SHA1(bc7e1823e01c8f2d98c8824841d7194fc84dbbb8))
+ROM_END
+CORE_GAMEDEF(acnc, 1105, "Alice Cooper's Nightmare Castle (1.1.0.5)", 2018, "Spooky Pinball", proc, 0)
+
+/*-------------------------------------------------------------------
+/ Houdini (American Pinball, 2017)
+/ A P3-ROC with two PD-16s (board 5: drivers 32-39 and 48-55; board 6: 40-47 and 56-63) and three PD-LED
+/ boards (addresses 2-4, 84 RGB LEDs in all, config/houdini.yaml PRLEDs, all polarity False: 255 is off);
+/ servos on the PCA9685 at 0x40, channels 0 and 1 (the stage's), written as write_data(7, ...). Flipper
+/ buttons: lower left 64 (main 37, hold 38), lower right 65 (35, 36); no EOS switches (14 and 58 unused).
+/ 18 NC switches (optos): 16-19 (ramp, wire ramp exit, back of stage, stage), 32-34 (the right lock),
+/ 35-38 (magic shop, front of stage, stage exit, trunk), 48-53 (the trough's six balls, trough2-7) and
+/ 54 (the trough's jam, trough1). At rest the trough's six balls are on 48-53. Start 66, coin 74, tilt 71,
+/ no launch button (the autoFire coil 32 plunges); the service buttons exit 68, down 69, up 70, enter 67.
+/ The direct drivers C1-C5 (PDB numbering: drivers 1-5) are solenoids 51-55: 51 the start button's light
+/ (driver 1 is also the placeholder lamp `temp` L1), 52 the shaker motor, 54 the backglass, 55 the knocker.
+/ Its marquee is display 1, below the score display on PinMAME's screen (machine driver proc2).
+/ The set: the maker's update 21.10.25 (houdini-gamecode_21.10.25.pkg, decrypted with the key the user
+/ gives VPMU's ROM builder, or the maker's .zip of it) as game/houdini, the cabinet's /game/houdini, and
+/ Python 2.7 with the game's packages as player/windows/python. The game starts as its cabinet's start-up
+/ ends: houdini.run_proc_game(houdini.houdiniGame) (houdini.py's __main__ is the cabinet's updater). It
+/ draws its score display (1366x768) and the marquee (640x480) itself, with PySDL2. It reads the
+/ cabinet's own settings, ../local_config/config.yaml, before the update's config.yaml (a desktop's:
+/ procgame's stand-in board, OSC switches, a keyboard): the first boot makes it from that one with the
+/ real board, no OSC listener (UDP 9000) and no keyboard
+/-------------------------------------------------------------------*/
+static const int houdini_cust[] = { 1, 2, 3, 4, 5, -1 };
+PROC_INIT2(houdini, 3, FLIP_SW(FLIP_L) | FLIP_SOL(FLIP_L),
+  0, "houdini:run_proc_game:houdiniGame", NULL, 0, 1366, 768, "local_config",
+  { { 64, 65, -1, -1, -1, -1, -1, -1 }, { 37, 38, 35, 36, -1, -1, -1, -1 }, 74, 66, -1, 71, { 68, 69, 70, 67 } },
+  { 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 48, 49, 50, 51, 52, 53, 54, -1 }, { 2, 3, 4, -1 }, 1, 0x40,
+  "houdini", "1366x768 640x480",
+  "local_config/config.yaml=config.yaml;pinproc_class=;default_modes.osc_input=false;keyboard_switch_map=",
+  houdini_cust)
+ROM_START(houdini_211025)
+  ROM_REGION(0x0002d000, REGION_USER1, 0)
+    ROM_LOAD("game/houdini/config/houdini.yaml", 0x00000000, 0x0000737a, CRC(6544c612) SHA1(cabbb0e8fb7e1d8e40166839d77068b5456a4795))
+    ROM_LOAD("game/houdini/config.yaml", 0x00008000, 0x00000946, CRC(40a5a929) SHA1(413c28c2b44e1eb9c98d2759140b09b2879ad636))
+    ROM_LOAD("game/houdini/houdini.py", 0x00009000, 0x00000abd, CRC(09960a6c) SHA1(18c94bd3b7544353074b69468905b5c2c1560d83))
+    ROM_LOAD("game/houdini/houdini_main.pyc", 0x0000a000, 0x0001408a, CRC(178acc7f) SHA1(df228ddf4f4e6c09eb58499818ae3575fe872652))
+    ROM_LOAD("game/houdini/procgame/game/skeletongame.pyc", 0x0001f000, 0x0000df60, CRC(75322ba8) SHA1(f2c0ce17a1906ef892c65afa39d712e9ce5390f2))
+ROM_END
+CORE_GAMEDEF(houdini, 211025, "Houdini (21.10.25)", 2017, "American Pinball", proc2, 0)
+
+/*-------------------------------------------------------------------
+/ Hot Wheels (American Pinball, 2021)
+/ A P3-ROC with one PD-16 (board 5: drivers 32-39 and 48-55) and 31 PCA9685 LED boards on its I2C bus
+/ (0x40-0x5D and 0x72; 0x70 is their all-call address): 154 RGB LEDs (config/hotWheels.yaml APLEDs), which
+/ the game writes with write_i2c_data(device << 9 | register, byte). They are lamps 1-496: an LED's
+/ A0x<chip>-R<r>-G<g>-B<b> (chips 0x40-0x5D) is lamps 16 (chip - 0x40) + r + 1, + g + 1 and + b + 1 (red,
+/ green, blue), and chip 0x72's channel c lamp 481 + c: the four flashers 0-3, the backpanel's red, green and
+/ blue 7-9, the spinning car 11.
+/ Flipper buttons: lower left 0 (main 32,
+/ hold 33), lower right 1 (50, 51); EOS left 64, right 40. 16 NC switches (optos): 16-23 (the inline drops,
+/ the drop target, the ramps' and the left orbit's exits), 27 (return ramp exit) and 72-78 (the trough's seven,
+/ trough1-7). At rest the six balls are on 72-77 (trough1-6; 78 is the jam spot behind trough1, the eject end),
+/ the coin door shut (9). Start 8,
+/ coin 10 (coin1), tilt 7, no launch button (the autoFire coil 49 plunges; the trough kicker is 48); the
+/ service buttons exit 4, down 5, up 6, enter 3. The direct drivers C1-C15 (PDB numbering: drivers 1-15) are
+/ solenoids 51-65: 51 the start button's light, 52 the backglass, 53 the shaker, 55 the spinning car, 59 the
+/ knocker, 62 the big kicker, 63-65 the pops (C0 is not a driver the P-ROC drives).
+/ The set: the maker's update 21.10.24 (hotwheels-gamecode_21.10.24.pkg, decrypted with the key the user
+/ gives VPMU's ROM builder, or the maker's .zip of it) as game/hw, the cabinet's /game/hw: the game is in
+/ hw/hotWheels. It starts as the cabinet's launcher.py does, with its display program reached at
+/ 127.0.0.1:16726 (USING_AVCONTROLLER): run_proc_game(HotWheelsGame, .005). The display program on the
+/ cabinet is a Linux program of the maker's; VPMU's own stands in for it on that port and draws the 1366x768
+/ screen from the game's assets (src/proc/av) into its frames, PinMAME's screen. The game reads the
+/ cabinet's own settings, ../local_config/config.yaml, made at the first boot: no desktop, none of
+/ procgame's own display modes (the display program shows it), no OSC listener
+/-------------------------------------------------------------------*/
+static const int hotwheels_cust[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, -1 };
+static const int hotwheels_leds[] = { 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c,
+  0x4d, 0x4e, 0x4f, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x72, -1 };
+PROC_INIT_LEDS(hotwheels, 31, FLIP_SW(FLIP_L) | FLIP_SOL(FLIP_L),
+  0, "USING_AVCONTROLLER=1 procgame.game.skeletongame:run_proc_game:hotWheels_main.HotWheelsGame:0.005", NULL, 16726, 1366, 768,
+  "local_config hw/local_config",
+  { { 0, 1, 64, 40, -1, -1, -1, -1 }, { 32, 33, 50, 51, -1, -1, -1, -1 }, 10, 8, -1, 7, { 4, 5, 6, 3 } },
+  { 16, 17, 18, 19, 20, 21, 22, 23, 27, 72, 73, 74, 75, 76, 77, 78, -1 }, { -1 }, 0, -1,
+  "hw/hotWheels", "1366x768",
+  "hw/local_config/config.yaml=;use_desktop=false;default_modes.dmd=false;default_modes.score_display=false;"
+  "default_modes.bonus_tally=false;default_modes.attract=false;default_modes.osc_input=false;default_modes.service_mode=false",
+  hotwheels_cust, hotwheels_leds)
+ROM_START(hotwheels_211024)
+  ROM_REGION(0x00022000, REGION_USER1, 0)
+    ROM_LOAD("game/hw/hotWheels/config/hotWheels.yaml", 0x00000000, 0x00008e9b, CRC(743bea11) SHA1(6a032361da66eb7194d6f5caa05a007b17ca8767))
+    ROM_LOAD("game/hw/hotWheels/hotWheels_main.pyc", 0x00009000, 0x000076bb, CRC(1d1b9084) SHA1(1509688ffdd8b50598a38d69c12ce3c3beed7551))
+    ROM_LOAD("game/hw/hotWheels/launcher.py", 0x00011000, 0x00000179, CRC(77327a85) SHA1(8e5a826d4dea8f2f9b5262b63ab1e561666ee76d))
+    ROM_LOAD("game/hw/hotWheels/procgame/game/skeletongame.pyc", 0x00012000, 0x0000e19c, CRC(2532c45a) SHA1(91910e818bed341e867c669015f276b61fc3f95c))
+    ROM_LOAD("game/hw/launcher.py", 0x00021000, 0x00000124, CRC(5bf50ec4) SHA1(fdefe286a73e4eb9d885dbf665fc5a4286bdd854))
+ROM_END
+CORE_GAMEDEF(hotwheels, 211024, "Hot Wheels (21.10.24)", 2021, "American Pinball", proc_snd, 0)
+
+#endif /* HAS_PROC */

@@ -449,7 +449,7 @@ const Curl& curl()
 }
 
 // libcurl's option numbers (stable across its versions)
-constexpr int CURLOPT_WRITEDATA = 10001, CURLOPT_URL = 10002, CURLOPT_USERAGENT = 10018, CURLOPT_HTTPHEADER = 10023,
+constexpr int CURLOPT_WRITEDATA = 10001, CURLOPT_URL = 10002, CURLOPT_RANGE = 10007, CURLOPT_USERAGENT = 10018, CURLOPT_HTTPHEADER = 10023,
               CURLOPT_WRITEFUNCTION = 20011, CURLOPT_FOLLOWLOCATION = 52, CURLOPT_TIMEOUT = 13, CURLOPT_NOSIGNAL = 99,
               CURLOPT_CONNECTTIMEOUT = 78, CURLOPT_LOW_SPEED_LIMIT = 19, CURLOPT_LOW_SPEED_TIME = 20, CURLOPT_MAXREDIRS = 68,
               CURLOPT_PROTOCOLS = 181, CURLOPT_REDIR_PROTOCOLS = 182, CURLINFO_RESPONSE_CODE = 0x200002,
@@ -496,7 +496,8 @@ size_t on_data(char* data, size_t size, size_t n, void* user)
 bool http_available() { return curl().ok; }
 
 bool http_fetch(const std::string& url, const std::string& user_agent, const std::string& accept,
-   const std::function<bool(const char*, size_t)>& sink, int& status, std::string& error, Transfer* transfer, int timeout)
+   const std::function<bool(const char*, size_t)>& sink, int& status, std::string& error, Transfer* transfer, int timeout,
+   const std::string& range)
 {
    status = 0;
    if (url.rfind("https://", 0) != 0)
@@ -522,6 +523,8 @@ bool http_fetch(const std::string& url, const std::string& user_agent, const std
    c.easy_setopt(h, CURLOPT_URL, url.c_str());
    c.easy_setopt(h, CURLOPT_USERAGENT, user_agent.c_str());
    c.easy_setopt(h, CURLOPT_HTTPHEADER, headers);
+   if (!range.empty())
+      c.easy_setopt(h, CURLOPT_RANGE, range.c_str());
    c.easy_setopt(h, CURLOPT_WRITEFUNCTION, &on_data);
    c.easy_setopt(h, CURLOPT_WRITEDATA, &f);
    // HTTPS only, redirects too (a release's file is served by GitHub's file host)

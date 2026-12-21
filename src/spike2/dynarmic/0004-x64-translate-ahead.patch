@@ -1,0 +1,186 @@
+diff --git a/src/dynarmic/backend/x64/a32_interface.cpp b/src/dynarmic/backend/x64/a32_interface.cpp
+index 3938ddd..3bbe3a7 100644
+--- a/src/dynarmic/backend/x64/a32_interface.cpp
++++ b/src/dynarmic/backend/x64/a32_interface.cpp
+@@ -3,6 +3,7 @@
+  * SPDX-License-Identifier: 0BSD
+  */
+ 
++#include <chrono>
+ #include <functional>
+ #include <memory>
+ #include <mutex>
+@@ -201,16 +202,42 @@ private:
+         return GetBasicBlock(A32::LocationDescriptor{GetCurrentLocation()}.SetSingleStepping(true)).entrypoint;
+     }
+ 
++public:
++    Jit::CompileHook compile_hook;
++
++    bool Precompile(std::uint64_t descriptor) {
++        constexpr size_t PRECOMPILE_MINIMUM_CODESIZE = 16 * 1024 * 1024;
++        const A32::LocationDescriptor location{IR::LocationDescriptor{descriptor}};
++        // Only a descriptor this build can make: no bits outside its fields, not single-stepping, and IT state
++        // only in Thumb. Any other would be translated in a state the code never runs in.
++        if (location.UniqueHash() != descriptor || location.SingleStepping() || (!location.TFlag() && location.IT().Value() != 0))
++            return false;
++        if (emitter.GetBasicBlock(location) || block_of_code.SpaceRemaining() < PRECOMPILE_MINIMUM_CODESIZE)
++            return false;
++        GetBasicBlock(location);
++        return true;
++    }
++
++private:
+     A32EmitX64::BlockDescriptor GetBasicBlock(IR::LocationDescriptor descriptor) {
+         auto block = emitter.GetBasicBlock(descriptor);
+         if (block)
+             return *block;
+ 
++        using Clock = std::chrono::steady_clock;
++        const auto begin = observer ? Clock::now() : Clock::time_point{};
+         constexpr size_t MINIMUM_REMAINING_CODESIZE = 1 * 1024 * 1024;
+         if (block_of_code.SpaceRemaining() < MINIMUM_REMAINING_CODESIZE) {
+             invalidate_entire_cache = true;
+             PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation);
+         }
++        const auto before = observer ? block_of_code.SpaceRemaining() : 0;
++        SCOPE_EXIT {
++            if (observer) {
++                const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
++                observer(descriptor.Value(), ns, before, block_of_code.SpaceRemaining());
++            }
++        };
+         block_of_code.EnsureMemoryCommitted(MINIMUM_REMAINING_CODESIZE);
+ 
+         IR::Block ir_block = A32::Translate(A32::LocationDescriptor{descriptor}, conf.callbacks, {conf.arch_version, conf.define_unpredictable_behaviour, conf.hook_hint_instructions});
+@@ -227,6 +254,8 @@ private:
+         }
+         Optimization::IdentityRemovalPass(ir_block);
+         Optimization::VerificationPass(ir_block);
++        if (compile_hook)
++            compile_hook(descriptor.Value(), A32::LocationDescriptor{ir_block.Location()}.PC(), A32::LocationDescriptor{ir_block.EndLocation()}.PC());
+         return emitter.Emit(ir_block);
+     }
+ 
+@@ -242,9 +271,11 @@ private:
+ 
+             jit_state.ResetRSB();
+             if (invalidate_entire_cache) {
++                ++whole_clears;
+                 block_of_code.ClearCache();
+                 emitter.ClearCache();
+             } else {
++                ++range_invalidations;
+                 emitter.InvalidateCacheRanges(invalid_cache_ranges);
+             }
+             invalid_cache_ranges.clear();
+@@ -252,6 +283,12 @@ private:
+         }
+     }
+ 
++public:
++    Jit::TranslationObserver observer;
++    std::uint64_t whole_clears = 0, range_invalidations = 0;
++    std::size_t TranslationSpace() const { return block_of_code.SpaceRemaining(); }
++
++private:
+     A32JitState jit_state;
+     BlockOfCode block_of_code;
+     A32EmitX64 emitter;
+@@ -272,6 +309,15 @@ Jit::Jit(UserConfig conf)
+ 
+ Jit::~Jit() = default;
+ 
++void Jit::ObserveTranslations(TranslationObserver observer) {
++    ASSERT(!is_executing);
++    impl->observer = std::move(observer);
++}
++
++std::size_t Jit::TranslationSpace() const { return impl->TranslationSpace(); }
++std::uint64_t Jit::WholeCacheClears() const { return impl->whole_clears; }
++std::uint64_t Jit::RangeInvalidations() const { return impl->range_invalidations; }
++
+ HaltReason Jit::Run() {
+     return impl->Run();
+ }
+@@ -336,6 +382,33 @@ void Jit::ClearExclusiveState() {
+     impl->ClearExclusiveState();
+ }
+ 
++void Jit::SetCompileHook(CompileHook hook) {
++    impl->compile_hook = std::move(hook);
++}
++
++bool Jit::Precompile(std::uint64_t descriptor) {
++    ASSERT(!is_executing);
++    return impl->Precompile(descriptor);
++}
++
++std::uint64_t Jit::DescriptorFormat() {
++    // The layout as a number, from descriptors with every mode field set: descriptors kept by a build
++    // with another layout are not for this one
++    std::uint64_t h = 14695981039346656037ull;
++    const auto mix = [&h](std::uint64_t v) {
++        for (int i = 0; i < 8; i++, v >>= 8)
++            h = (h ^ (v & 0xff)) * 1099511628211ull;
++    };
++    for (const bool thumb : {false, true}) {
++        A32::PSR cpsr{0xffffffff};
++        cpsr.T(thumb);
++        mix(A32::LocationDescriptor{0x89abcdefu, cpsr, A32::FPSCR{0xffffffff}, !thumb}.UniqueHash());
++    }
++    mix(A32::LocationDescriptor::CPSR_MODE_MASK);
++    mix(A32::LocationDescriptor::FPSCR_MODE_MASK);
++    return h;
++}
++
+ void Jit::DumpDisassembly() const {
+     impl->DumpDisassembly();
+ }
+diff --git a/src/dynarmic/interface/A32/a32.h b/src/dynarmic/interface/A32/a32.h
+index e1c5b40..f2388f5 100644
+--- a/src/dynarmic/interface/A32/a32.h
++++ b/src/dynarmic/interface/A32/a32.h
+@@ -7,6 +7,7 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <functional>
+ #include <memory>
+ #include <string>
+ #include <vector>
+@@ -34,6 +35,14 @@ public:
+      */
+     HaltReason Step();
+ 
++    // Optional x64 telemetry. Install only while stopped. Byte counts refer to
++    // code cache space, not process or committed memory.
++    using TranslationObserver = std::function<void(std::uint64_t, std::uint64_t, std::size_t, std::size_t)>;
++    void ObserveTranslations(TranslationObserver observer);
++    std::size_t TranslationSpace() const;
++    std::uint64_t WholeCacheClears() const;
++    std::uint64_t RangeInvalidations() const;
++
+     /**
+      * Clears the code cache of all compiled code.
+      * Can be called at any time. Halts execution if called within a callback.
+@@ -89,6 +98,19 @@ public:
+         return is_executing;
+     }
+ 
++    /**
++     * Translating ahead of time. The hook is told of every block as it is translated: its location descriptor
++     * and the guest addresses it covers. Precompile translates the block at a descriptor a hook gave earlier
++     * (the caller checks the code there is still the same) and returns true if that made a new block.
++     * Precompile cannot be called while executing, and refuses (returns false for) a descriptor this build could not
++     * have made. DescriptorFormat is a number for the descriptors' layout: saved descriptors are only for a build
++     * with the same number.
++     */
++    using CompileHook = std::function<void(std::uint64_t descriptor, std::uint32_t pc, std::uint32_t end_pc)>;
++    void SetCompileHook(CompileHook hook);
++    bool Precompile(std::uint64_t descriptor);
++    static std::uint64_t DescriptorFormat();
++
+     /// Debugging: Dump a disassembly all compiled code to the console.
+     void DumpDisassembly() const;
+ 

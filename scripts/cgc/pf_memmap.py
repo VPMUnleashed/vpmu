@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # license:BSD-3-Clause
-"""PinMAME's memory map for Pulp Fiction (pulpf_102), in the pinmame-nvram-maps format.
+"""PinMAME's memory map for Pulp Fiction (pulpf_102, pulpf_104), in the pinmame-nvram-maps format.
 
-usage: pf_memmap.py [-o <map.json>] [--platform <platform.json>]
+usage: pf_memmap.py [--set pulpf_102|pulpf_104] [-o <map.json>] [--platform <platform.json>]
 
-The game is Play Mechanix's `pin` 1.02, a Linux program without a symbol table, so the addresses
-are this build's, found by reading the program's memory while it played (cgc_lptest --dump-memory)
-against what its displays and its service menu showed. libpinmame reads them through the driver
+The game is Play Mechanix's `pin`, a Linux program without a symbol table, so the addresses are
+each build's. 1.02's were found by reading the program's memory while it played (cgc_lptest
+--dump-memory) against what its displays and its service menu showed; 1.04's from 1.02's, by the
+code that uses each (the same routines, moved), then checked the same way. The addresses below are
+1.02's (PROGRAMS has 1.04's). The FRAM and its layout, the adjustment table (129 records, the same
+in both) and the audits do not change. libpinmame reads them through the driver
 (core_readMemoryHook):
 
   game_state      the program's state word (0x4503B4: attract mode, a game, the service menu, a
@@ -46,10 +49,19 @@ import argparse
 import json
 import sys
 
-FRAM = 0xEDF58  # the program's working copy of its FRAM
+# Each release's addresses: the state word, the players in the game, the credits (the program's
+# copy of its FRAM's credit block), its working copy of the FRAM and its data and bss
+PROGRAMS = {
+    'pulpf_102': {'version': '1.02', 'state': 0x4503B4, 'players': 0x456C24, 'credits': 0x44F7AC,
+                  'fram': 0xEDF58, 'data': (0x9CEC4, 0x4E55EC)},
+    'pulpf_104': {'version': '1.04', 'state': 0x45AB18, 'players': 0x46182C, 'credits': 0x459F14,
+                  'fram': 0xF85EC, 'data': (0xA6EAC, 0x4F0208)},
+}
+P = PROGRAMS['pulpf_102']  # the set being written (main)
+FRAM = P['fram']  # the program's working copy of its FRAM
 STATE = 0x1000  # the driver's words: game over, ball, player up, -, the four scores
 
-ADJ = FRAM + 0x3A4  # adjustment i (its index in the program's table) at ADJ + 2i
+ADJ_AT = 0x3A4  # adjustment i (its index in the program's table) at FRAM + ADJ_AT + 2i
 # (menu, first index, items): item n of the menu is index first + n - 1
 MENUS = [('System', 0, 47), ('Game', 50, 42), ('High Scores', 110, 14), ('Coil Strength', 94, 11)]
 # The program's adjustment table: (index, label, kind, default, min, max, extra); kind: int, enum,
@@ -199,17 +211,17 @@ def field(label, start, encoding, length=None, **more):
 
 
 def item(index):
-    return ADJ + 2 * index
+    return FRAM + ADJ_AT + 2 * index
 
 
 def game_state():
     return {
-        'player_count': field('Player Count', 0x456C24, 'int', 4),
+        'player_count': field('Player Count', P['players'], 'int', 4),
         'current_player': field('Player', STATE + 8, 'int', 4),
         'current_ball': field('Ball', STATE + 4, 'int', 4),
-        'credits': field('Credits', 0x44F7AC, 'int', 4),
+        'credits': field('Credits', P['credits'], 'int', 4),
         'game_over': field('Game Over', STATE, 'bool', 1),
-        'status': field('Game Status', 0x4503B4, 'enum', 4,
+        'status': field('Game Status', P['state'], 'enum', 4,
                         values=['starting', 'attract', 'game', 'service menu', 'ball search']),
         'free_play': field('Free Play', item(11), 'bool', 2),
         'ball_count': field('Balls Per Game', item(28), 'int', 2),
@@ -286,23 +298,26 @@ def audits():
     }
 
 
+DATA = (min(p['data'][0] for p in PROGRAMS.values()), max(p['data'][1] for p in PROGRAMS.values()))
 PLATFORM = {
     '_notes': [
         'Chicago Gaming\'s Pulp Fiction (2020): Play Mechanix\'s `pin`, an ARMv7 Linux program on a',
         'BeagleBone Black. PinMAME runs it in its own memory (src/cgc), not as CPU 0, and reads it for',
         'a map through the driver (core_readMemoryHook). The program\'s variables are at fixed',
-        'addresses in its data and bss, from 0x0009CEC4 to 0x004E55EC; its settings and high scores',
-        'are there too, in its working copy of the 8 KB FRAM. The ball, the player up and the scores',
+        'addresses in its data and bss, which each release has in its own place (1.02: 0x0009CEC4 to',
+        '0x004E55EC, 1.04: 0x000A6EAC to 0x004F0208), so each set has its own map; its settings and',
+        'high scores are there too, in its working copy of the 8 KB FRAM. The ball, the player up and the scores',
         'are in a block the program allocates for each game, not at a fixed address: the driver',
         'answers them at 0x1000, in the program\'s first page, which is never mapped.',
         'These maps read that live memory. PinMAME\'s .nv file for the set is the FRAM itself, laid',
-        'out as the program\'s copy is: an entry at 0x000EDF58 + n is byte n of the file.'
+        'out as the program\'s copy is: an entry at the copy + n (1.02: 0x000EDF58, 1.04: 0x000F85EC)',
+        'is byte n of the file.'
     ],
     'cpu': 'Cortex-A8',
     'endian': 'little',
     'memory_layout': [
         {'label': 'Game state, from the driver', 'address': '0x00001000', 'size': '0x00000020', 'type': 'ram'},
-        {'label': 'Program data', 'address': '0x0009CEC4', 'size': '0x00448728', 'type': 'ram'}
+        {'label': 'Program data (every release\'s)', 'address': hexa(DATA[0]), 'size': hexa(DATA[1] - DATA[0]), 'type': 'ram'}
     ]
 }
 
@@ -311,11 +326,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('-o', '--output')
     ap.add_argument('--platform', help='also write the platform file here')
+    ap.add_argument('--set', default='pulpf_102', choices=sorted(PROGRAMS))
     a = ap.parse_args()
+    global P, FRAM
+    P = PROGRAMS[a.set]
+    FRAM = P['fram']
     m = {
         '_notes': [
             'Generated by PinMAME\'s scripts/cgc/pf_memmap.py. The addresses are those of the game',
-            'program 1.02 (pulpf_102). Adjustments are keyed by their service menu\'s item number;',
+            'program %s (%s). Adjustments are keyed by their service menu\'s item number;' % (P['version'], a.set),
             'values of list-type adjustments are their index in the list.'
         ],
         '_fileformat': 0.9,
@@ -323,7 +342,7 @@ def main():
             'version': 1,
             'license': 'Open Data Commons Open Database License (ODbL) v1.0',
             'platform': 'chicago-gaming-pulp-fiction',
-            'roms': ['pulpf_102']
+            'roms': [a.set]
         },
         'game_state': game_state(),
         'high_scores': [board('Grand Champion', 0xDC)] + [board('High Score %d' % i, 0xE4 + 8 * (i - 1)) for i in range(1, 5)],

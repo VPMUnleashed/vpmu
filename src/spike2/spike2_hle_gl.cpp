@@ -25,6 +25,7 @@
 // here, so a bind of the one binds the other.
 
 #include "spike2_hle.h"
+#include "spike2_s3tc.h"
 
 #include <algorithm>
 #if defined(_M_X64) || defined(__SSE2__)
@@ -33,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <memory>
 #include <vector>
 
@@ -85,6 +87,7 @@ constexpr GLenum GL_FRAMEBUFFER = 0x8D40, GL_FRAMEBUFFER_BINDING = 0x8CA6, GL_EX
 constexpr GLenum GL_COMPILE_STATUS = 0x8B81, GL_LINK_STATUS = 0x8B82, GL_SHADER_SOURCE_LENGTH = 0x8B88;
 constexpr GLenum GL_ETC1_RGB8_OES = 0x8D64, GL_COMPRESSED_RGB8_ETC2 = 0x9274, GL_BGRA_EXT = 0x80E1;
 constexpr GLenum GL_UNSIGNED_SHORT_5_6_5 = 0x8363, GL_PIXEL_UNPACK_BUFFER_BINDING = 0x88EF;
+constexpr GLenum GL_INVALID_OPERATION = 0x0502;
 constexpr GLenum GL_PIXEL_PACK_BUFFER = 0x88EB, GL_PIXEL_PACK_BUFFER_BINDING = 0x88ED, GL_STREAM_READ = 0x88E1, GL_MAP_READ_BIT = 0x0001;
 // GL_VIV_direct_texture formats
 constexpr GLenum GL_VIV_YV12 = 0x8FC0, GL_VIV_NV12 = 0x8FC1, GL_VIV_YUY2 = 0x8FC2, GL_VIV_UYVY = 0x8FC3, GL_VIV_NV21 = 0x8FC4, GL_VIV_I420 = 0x8FC5;
@@ -226,6 +229,8 @@ struct gl_state
 	bool etc1 = false;                                // the host takes ETC1 as it is
 	uint64_t next_swap_ns = 0, swaps = 0;
 	std::map<std::string, bool> noted;                // things logged once
+	std::map<uint32_t, GLuint> program;               // guest context -> its program in use (glUseProgram)
+	std::set<uint32_t> draw_error;                    // contexts owed GL_INVALID_OPERATION for a draw not sent
 };
 std::unique_ptr<gl_state> S;
 
@@ -403,56 +408,22 @@ inline host_api &gl(call &c)
 	return S->api;
 }
 
+// After gl(c), before a draw: true if no program is in use, and the draw is then not sent. GLES draws nothing
+// then; ANGLE and Mesa refuse the draw (GL_INVALID_OPERATION), but NVIDIA's driver still reads every enabled
+// vertex array. D&D's dungeon crawl makes such draws with client arrays at 0 and 8, unmapped in the game's
+// memory, so NULL here: NVIDIA's driver crashed reading them (VPMU issue 11). glGetError owes the error.
+bool no_program(call &c)
+{
+	auto it = S->program.find(S->host_bound.context);
+	if (it != S->program.end() && it->second) return false;
+	S->draw_error.insert(S->host_bound.context);
+	note_once(c, "noprogram", "gl: a draw with no program in use is not sent to the host (GLES draws nothing for it)");
+	return true;
+}
+
 // S3TC (DXT1, DXT3, DXT5), which Deadpool's art is in: Vivante's GPU takes it at any size, Direct3D
 // (under ANGLE) only in whole 4x4 blocks, so it goes up decoded to RGBA
 bool s3tc_format(GLenum f) { return f >= 0x83F0 && f <= 0x83F3; }
-
-void s3tc_decode(GLenum format, const uint8_t *src, size_t size, uint32_t w, uint32_t h, std::vector<uint8_t> &out)
-{
-	const bool dxt1 = format <= 0x83F1;
-	const uint32_t block = dxt1 ? 8 : 16, bw = (w + 3) / 4, bh = (h + 3) / 4;
-	out.assign(size_t(w) * h * 4, 0);
-	auto rgb565 = [](uint32_t c, uint8_t *o) { o[0] = uint8_t((c >> 11) * 255 / 31); o[1] = uint8_t(((c >> 5) & 63) * 255 / 63); o[2] = uint8_t((c & 31) * 255 / 31); o[3] = 255; };
-	for (uint32_t by = 0; by < bh; by++)
-		for (uint32_t bx = 0; bx < bw; bx++) {
-			const size_t at = (size_t(by) * bw + bx) * block;
-			if (!src || at + block > size) return;
-			const uint8_t *b = src + at, *col = dxt1 ? b : b + 8;
-			const uint32_t c0 = col[0] | col[1] << 8, c1 = col[2] | col[3] << 8;
-			uint8_t pal[4][4];
-			rgb565(c0, pal[0]);
-			rgb565(c1, pal[1]);
-			const bool four = !dxt1 || c0 > c1;
-			for (int k = 0; k < 3; k++) {
-				pal[2][k] = uint8_t(four ? (2 * pal[0][k] + pal[1][k]) / 3 : (pal[0][k] + pal[1][k]) / 2);
-				pal[3][k] = uint8_t(four ? (pal[0][k] + 2 * pal[1][k]) / 3 : 0);
-			}
-			pal[2][3] = 255;
-			pal[3][3] = four || format == 0x83F0 ? 255 : 0; // DXT1 with alpha: the fourth colour is transparent
-			const uint32_t idx = col[4] | col[5] << 8 | col[6] << 16 | uint32_t(col[7]) << 24;
-			uint8_t alpha[16];
-			if (format == 0x83F2) // DXT3: four bits a pixel
-				for (int i = 0; i < 16; i++) alpha[i] = uint8_t(((b[i / 2] >> (4 * (i & 1))) & 15) * 17);
-			else if (format == 0x83F3) { // DXT5: two end points and three-bit indexes
-				uint8_t a[8] = { b[0], b[1] };
-				if (a[0] > a[1]) for (int i = 1; i < 7; i++) a[i + 1] = uint8_t(((7 - i) * a[0] + i * a[1]) / 7);
-				else { for (int i = 1; i < 5; i++) a[i + 1] = uint8_t(((5 - i) * a[0] + i * a[1]) / 5); a[6] = 0; a[7] = 255; }
-				uint64_t bits = 0;
-				for (int i = 0; i < 6; i++) bits |= uint64_t(b[2 + i]) << (8 * i);
-				for (int i = 0; i < 16; i++) alpha[i] = a[(bits >> (3 * i)) & 7];
-			}
-			for (uint32_t py = 0; py < 4; py++)
-				for (uint32_t px = 0; px < 4; px++) {
-					const uint32_t x = bx * 4 + px, y = by * 4 + py;
-					if (x >= w || y >= h) continue;
-					const int i = int(py * 4 + px);
-					const uint8_t *p = pal[(idx >> (2 * i)) & 3];
-					uint8_t *o = &out[(size_t(y) * w + x) * 4];
-					o[0] = p[0]; o[1] = p[1]; o[2] = p[2];
-					o[3] = dxt1 ? p[3] : alpha[i];
-				}
-		}
-}
 
 // SPIKE2_GLCHECK=1: the host's GL error after the calls that upload, attach and draw, logged once a kind
 const bool g_glcheck = std::getenv("SPIKE2_GLCHECK") != nullptr;
@@ -893,11 +864,11 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 		const uint32_t size = c.arg(6);
 		const uint8_t *data = c.arg(7) ? c.mem().host(c.arg(7), size, false) : nullptr;
 		if (s3tc_format(format)) {
-			s3tc_decode(format, data, size, c.arg(3), c.arg(4), S->rgba);
+			spike2_s3tc::decode(format, data, size, c.arg(3), c.arg(4), S->rgba);
 			gl(c).glTexImage2D(c.arg(0), GLint(c.arg(1)), GL_RGBA, GLsizei(c.arg(3)), GLsizei(c.arg(4)), GLint(c.arg(5)), GL_RGBA, GL_UNSIGNED_BYTE, S->rgba.data());
 		} else
 			gl(c).glCompressedTexImage2D(c.arg(0), GLint(c.arg(1)), format, GLsizei(c.arg(3)), GLsizei(c.arg(4)), GLint(c.arg(5)), GLsizei(size), data);
-		check(c, "glCompressedTexImage2D", hexs(c.arg(2)) + " " + std::to_string(c.arg(3)) + "x" + std::to_string(c.arg(4)) + " level " + std::to_string(c.arg(1)));
+		if (g_glcheck) check(c, "glCompressedTexImage2D", hexs(c.arg(2)) + " " + std::to_string(c.arg(3)) + "x" + std::to_string(c.arg(4)) + " level " + std::to_string(c.arg(1)));
 	});
 	hle.add_handler("glCompressedTexSubImage2D", [](call &c) {
 		// (target, level, xoffset, yoffset, width, height, format, imageSize, data)
@@ -906,12 +877,12 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 		const uint32_t size = c.arg(7);
 		const uint8_t *data = c.mem().host(c.arg(8), size, false);
 		if (s3tc_format(format)) {
-			s3tc_decode(format, data, size, c.arg(4), c.arg(5), S->rgba);
+			spike2_s3tc::decode(format, data, size, c.arg(4), c.arg(5), S->rgba);
 			gl(c).glTexSubImage2D(c.arg(0), GLint(c.arg(1)), GLint(c.arg(2)), GLint(c.arg(3)), GLsizei(c.arg(4)), GLsizei(c.arg(5)), GL_RGBA, GL_UNSIGNED_BYTE, S->rgba.data());
 		} else
 			gl(c).glCompressedTexSubImage2D(c.arg(0), GLint(c.arg(1)), GLint(c.arg(2)), GLint(c.arg(3)), GLsizei(c.arg(4)), GLsizei(c.arg(5)), format,
 				GLsizei(size), data);
-		check(c, "glCompressedTexSubImage2D", hexs(c.arg(6)));
+		if (g_glcheck) check(c, "glCompressedTexSubImage2D", hexs(c.arg(6)));
 	});
 	hle.add_handler("glCreateProgram", [](call &c) { c.ret(gl(c).glCreateProgram()); });
 	hle.add_handler("glCreateShader", [](call &c) { c.ret(gl(c).glCreateShader(c.arg(0))); });
@@ -933,7 +904,12 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 	hle.add_handler("glDetachShader", [](call &c) { gl(c).glDetachShader(c.arg(0), c.arg(1)); });
 	hle.add_handler("glDisable", [](call &c) { gl(c).glDisable(c.arg(0)); });
 	hle.add_handler("glDisableVertexAttribArray", [](call &c) { gl(c).glDisableVertexAttribArray(c.arg(0)); });
-	hle.add_handler("glDrawArrays", [](call &c) { gl(c).glDrawArrays(c.arg(0), GLint(c.arg(1)), GLsizei(c.arg(2))); check(c, "glDrawArrays"); });
+	hle.add_handler("glDrawArrays", [](call &c) {
+		host_api &a = gl(c);
+		if (no_program(c)) return;
+		a.glDrawArrays(c.arg(0), GLint(c.arg(1)), GLsizei(c.arg(2)));
+		check(c, "glDrawArrays");
+	});
 	hle.add_handler("glDrawBuffers", [](call &c) { gl(c).glDrawBuffers(GLsizei(c.arg(0)), gpt<GLenum>(c, c.arg(1))); });
 	auto indices = [](call &c, host_api &a, uint32_t p) -> const void * {
 		// an offset into the bound element buffer, or the game's own memory
@@ -943,12 +919,14 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 	};
 	hle.add_handler("glDrawElements", [indices](call &c) {
 		host_api &a = gl(c);
+		if (no_program(c)) return;
 		a.glDrawElements(c.arg(0), GLsizei(c.arg(1)), c.arg(2), indices(c, a, c.arg(3)));
 		check(c, "glDrawElements");
 	});
 	hle.add_handler("glDrawRangeElements", [indices](call &c) {
 		// (mode, start, end, count, type, indices)
 		host_api &a = gl(c);
+		if (no_program(c)) return;
 		a.glDrawRangeElements(c.arg(0), c.arg(1), c.arg(2), GLsizei(c.arg(3)), c.arg(4), indices(c, a, c.arg(5)));
 	});
 	hle.add_handler("glEnable", [](call &c) { gl(c).glEnable(c.arg(0)); });
@@ -971,7 +949,11 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 	hle.add_handler("glGenVertexArrays", [](call &c) { gl(c).glGenVertexArrays(GLsizei(c.arg(0)), gpt<GLuint>(c, c.arg(1))); });
 	hle.add_handler("glGetAttribLocation", [](call &c) { c.ret(uint32_t(gl(c).glGetAttribLocation(c.arg(0), c.str(1).c_str()))); });
 	hle.add_handler("glGetBooleanv", [](call &c) { gl(c).glGetBooleanv(c.arg(0), gpt<GLboolean>(c, c.arg(1))); });
-	hle.add_handler("glGetError", [](call &c) { c.ret(gl(c).glGetError()); });
+	hle.add_handler("glGetError", [](call &c) {
+		host_api &a = gl(c);
+		if (S->draw_error.erase(S->host_bound.context)) { c.ret(GL_INVALID_OPERATION); return; }
+		c.ret(a.glGetError());
+	});
 	hle.add_handler("glGetIntegerv", [](call &c) { gl(c).glGetIntegerv(c.arg(0), gpt<GLint>(c, c.arg(1))); });
 	hle.add_handler("glGetProgramInfoLog", [](call &c) { gl(c).glGetProgramInfoLog(c.arg(0), GLsizei(c.arg(1)), gpt<GLsizei>(c, c.arg(2)), gpt<char>(c, c.arg(3))); });
 	hle.add_handler("glGetProgramiv", [](call &c) { gl(c).glGetProgramiv(c.arg(0), c.arg(1), gpt<GLint>(c, c.arg(2))); });
@@ -1015,7 +997,10 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 	hle.add_handler("glUniform4f", [](call &c) { gl(c).glUniform4f(GLint(c.arg(0)), c.farg(0), c.farg(1), c.farg(2), c.farg(3)); });
 	hle.add_handler("glUniform4fv", [](call &c) { gl(c).glUniform4fv(GLint(c.arg(0)), GLsizei(c.arg(1)), gpt<GLfloat>(c, c.arg(2))); });
 	hle.add_handler("glUniformMatrix4fv", [](call &c) { gl(c).glUniformMatrix4fv(GLint(c.arg(0)), GLsizei(c.arg(1)), GLboolean(c.arg(2)), gpt<GLfloat>(c, c.arg(3))); });
-	hle.add_handler("glUseProgram", [](call &c) { gl(c).glUseProgram(c.arg(0)); });
+	hle.add_handler("glUseProgram", [](call &c) {
+		gl(c).glUseProgram(c.arg(0));
+		S->program[S->host_bound.context] = c.arg(0);
+	});
 	hle.add_handler("glVertexAttribPointer", [](call &c) {
 		// (index, size, type, normalized, stride, pointer): an offset into the bound buffer, or the game's own memory
 		host_api &a = gl(c);

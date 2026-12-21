@@ -223,9 +223,10 @@ $copies = @(Get-ChildItem "$c\user" -Filter 'VPinballX.ini.before-vpmu-*')
 Check $c 'a copy of VPinballX.ini kept, as it was' (($copies.Count -eq 1) -and ([IO.File]::ReadAllText($copies[0].FullName, $Utf8) -eq $ini0))
 Test-AppUntouched $c $app0
 Check $c 'no viewer in the plugin folder (it is beside the app)' (-not (Test-Path "$c\user\plugins\vpmu\vpmu_view.exe"))
-foreach ($f in 'vpmu_view.exe', 'rom-builder\Build ROM set.cmd', 'rom-builder\Build-RomSet.ps1', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'source\vpx-plugin\plugin.cfg', 'vpmu-setup.ini', 'unins000.exe') {
+foreach ($f in 'vpmu_view.exe', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'source\vpx-plugin\plugin.cfg', 'vpmu-setup.ini', 'unins000.exe') {
   Check $c "installed $f" (Test-Path -LiteralPath "$c\programs\VPMU\$f")
 }
+Check $c 'no standalone ROM Builder (the app makes the sets)' (-not (Test-Path -LiteralPath "$c\programs\VPMU\rom-builder"))
 Test-SetupApp $c
 Test-AppFix $c $ini0 ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`r`nPinMAMEPath = $Pm`r`n")
 Check $c 'backup made, with nothing in it (no VPMU before)' ((Test-Path "$c\programs\VPMU\backup\before-setup\backup.ini") -and -not (Test-Path "$c\programs\VPMU\backup\before-setup\plugin"))
@@ -302,9 +303,11 @@ Test-Plugin $c "$c\user\plugins\vpmu" $OldPlugin 'old plugin'
 Test-IniIs $c "$c\user\VPinballX.ini" ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`r`n")
 $ini1 = [IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8)
 Check $c 'the old setup put its viewer in the plugin folder' (Test-Path "$c\user\plugins\vpmu\vpmu_view.exe")
+Check $c 'the old setup put its ROM Builder beside the app' (Test-Path -LiteralPath "$c\programs\VPMU\rom-builder\Build ROM set.cmd")
 Check $c 'new setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
 Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
 Check $c 'the old viewer taken out of the plugin folder: it holds only the package''s files' (@(Get-ChildItem "$c\user\plugins\vpmu").Count -eq $NewPlugin.Count)
+Check $c 'the old ROM Builder taken out (the app makes the sets)' (-not (Test-Path -LiteralPath "$c\programs\VPMU\rom-builder"))
 foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
 Check $c 'VPinballX.ini unchanged by the upgrade (VPMU already on), no second copy' (([IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8) -eq $ini1) -and @(Get-ChildItem "$c\user" -Filter 'VPinballX.ini.before-vpmu-*').Count -eq 1)
 Check $c 'no backup of the older setup''s files' (-not (Test-Path "$c\programs\VPMU\backup\before-setup\plugin"))
@@ -393,7 +396,7 @@ foreach ($k in @(@{ Name = 'vpx-standalone'; Changelog = $true; Plan = 'Visual P
   Test-Clean $c
 }
 
-# 7d. VPMU's own folder (the app, the viewer, the ROM Builder) is the user's pick: a folder in VPX's program folder
+# 7d. VPMU's own folder (the app and the viewer) is the user's pick: a folder in VPX's program folder
 # installs, and uninstalling leaves that program folder as it was. VPX's program folder itself, a plugin folder, or one
 # Setup cannot write in without administrator rights (here: writing denied to this user): refused, nothing installed
 $ini0 = Get-IniText $null $Pm
@@ -402,7 +405,7 @@ $app0 = Get-Tree "$c\app"
 $dir = "$c\app\VPMU é"
 Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c -Dir $dir) -eq 0)
 Test-SetupApp $c $dir
-Check $c 'the ROM Builder there too' (Test-Path -LiteralPath "$dir\rom-builder\Build ROM set.cmd")
+Check $c 'the viewer there too' (Test-Path -LiteralPath "$dir\vpmu_view.exe")
 Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin, where VPX loads it'
 foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
 Test-ReportHas $c "$dir\VPMU.exe" '[ok] files:' 'app --report: the files as the setup installed them'

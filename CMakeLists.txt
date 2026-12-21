@@ -1,8 +1,13 @@
 # VPMU: this tree builds VPMU only, vpmu64.dll and its VPX plugin (target vpmu_plugin; see README.md).
-# Spike 2 and Chicago Gaming (Pedretti Gaming included) are on; the rest of PinMAME is not in this tree.
+# Spike 2 and Chicago Gaming (Pedretti Gaming included) are on, and on Windows Spooky Pinball's and the P-ROC
+# games (American Pinball's too); the rest of PinMAME is not in this tree.
 cmake_minimum_required(VERSION 3.25)
 option(PINMAME_SPIKE2 "Build the Stern Spike 2 subsystem (src/spike2)" ON)
 option(PINMAME_CGC "Build the Chicago Gaming subsystem (src/cgc)" ON)
+if(CMAKE_HOST_WIN32)
+   option(PINMAME_SPOOKY "Build the Spooky Pinball subsystem (src/spooky)" ON)
+   option(PINMAME_PROC "Build the P-ROC subsystem (src/proc)" ON)
+endif()
 
 set(PLATFORM "win" CACHE STRING "Platform")
 set(ARCH "x64" CACHE STRING "Arch")
@@ -880,8 +885,8 @@ if(PINMAME_VPMU)
    else()
       add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=>")
    endif()
-   if(NOT PINMAME_SPIKE2 AND NOT PINMAME_CGC)
-      message(FATAL_ERROR "PINMAME_VPMU builds only the subsystems: turn on PINMAME_SPIKE2 and/or PINMAME_CGC")
+   if(NOT PINMAME_SPIKE2 AND NOT PINMAME_CGC AND NOT PINMAME_SPOOKY AND NOT PINMAME_PROC)
+      message(FATAL_ERROR "PINMAME_VPMU builds only the subsystems: turn on PINMAME_SPIKE2, PINMAME_CGC, PINMAME_SPOOKY and/or PINMAME_PROC")
    endif()
 endif()
 
@@ -1062,4 +1067,24 @@ if(TARGET pinmame_shared)
 endif()
 if(TARGET pinmame_static)
    pinmame_enable_cgc(pinmame_static)
+endif()
+
+# --- Spooky Pinball subsystem (src/spooky)
+# Off by default (-DPINMAME_SPOOKY=ON) - see cmake/spooky.cmake
+include(${CMAKE_SOURCE_DIR}/cmake/spooky.cmake)
+if(TARGET pinmame_shared)
+   pinmame_enable_spooky(pinmame_shared)
+endif()
+if(TARGET pinmame_static)
+   pinmame_enable_spooky(pinmame_static)
+endif()
+
+# --- P-ROC subsystem (src/proc)
+# Off by default (-DPINMAME_PROC=ON) - see cmake/proc.cmake
+include(${CMAKE_SOURCE_DIR}/cmake/proc.cmake)
+if(TARGET pinmame_shared)
+   pinmame_enable_proc(pinmame_shared)
+endif()
+if(TARGET pinmame_static)
+   pinmame_enable_proc(pinmame_static)
 endif()

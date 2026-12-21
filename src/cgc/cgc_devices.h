@@ -17,6 +17,7 @@
 #pragma once
 
 #include "cgc_memory.h"
+#include "cgc_pf_program.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -136,7 +137,7 @@ public:
 	void pf_set_switch_index(int index, bool closed);
 	bool pf_switch_index_closed(int index) const;
 	std::string pf_closed_switches() const;
-	// The program's own switch names (its table at 0xea584: a string pointer per index; 29-31, 55
+	// The program's own switch names (its table: a string pointer per index; 29-31, 55
 	// and 65 have none), and an index by name (case-insensitive; -1 when there is none)
 	std::string pf_switch_name(int index) const;
 	int pf_switch_index_by_name(const std::string &name) const;
@@ -157,6 +158,9 @@ public:
 	void pf_set_models(bool briefcase, bool balls, bool targets) { m_pf_model_briefcase = briefcase; m_pf_model_balls = balls; m_pf_model_targets = targets; }
 	int pf_briefcase_position() const { return m_pf_bcase_quadrant; } // 0-3, -1 before the first look
 	std::vector<uint8_t> &pf_fram() { return m_pf_fram; }
+	// Which program runs (cgc_pf_program.h), for where it keeps what is read from it; 1.02 until set
+	void pf_set_program(const pf_program &p) { m_pf = &p; }
+	const pf_program &pf_program_running() const { return *m_pf; }
 	// For PinMAME - the BBOX lamps latched on the GPIO (24), the PWM pages (5 x 16 levels), a
 	// display's seven digits as the program last sent them (17 segment bits each; digit 0 is the
 	// rightmost; display 1-5), the sound it wrote to /dev/dsp as 16-bit stereo, taken
@@ -173,6 +177,7 @@ public:
 private:
 	cgc_memory &m_mem;
 	config m_cfg;
+	const pf_program *m_pf = &pf_programs[0];
 	cgc_title_devices *m_title = nullptr;
 
 	struct pf_dumb { uint32_t width = 0, height = 0, bpp = 0, pitch = 0, size = 0, addr = 0; };

@@ -129,6 +129,27 @@ void spike2_pinmame_set_log(void (*sink)(const char *line))
 	g_log_sink = sink;
 }
 
+static std::vector<uint8_t> g_blocks; // the list for the next start
+
+void spike2_pinmame_set_blocks(const unsigned char *data, unsigned size)
+{
+	g_blocks.clear();
+	if (data && size) g_blocks.assign(data, data + size);
+}
+
+unsigned spike2_pinmame_blocks(unsigned char *dst, unsigned capacity)
+{
+	if (!g_machine) return 0;
+	const std::vector<uint8_t> block = g_machine->cpu.blocks();
+	if (dst && block.size() <= capacity) std::memcpy(dst, block.data(), block.size());
+	return unsigned(block.size());
+}
+
+int spike2_pinmame_blocks_settled(void)
+{
+	return g_machine && g_machine->cpu.warm_settled() ? 1 : 0;
+}
+
 int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *files, unsigned count, const char *set,
                          const unsigned char *nvram, unsigned nvram_size, char *error, unsigned error_size)
 {
@@ -213,6 +234,9 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 		const std::lock_guard<std::mutex> lock(g_machine_lock);
 		g_machine = std::move(m);
 	}
+	g_machine->cpu.set_blocks(g_blocks.data(), g_blocks.size());
+	g_blocks.clear();
+	g_blocks.shrink_to_fit();
 	std::string reason;
 	if (!g_machine->os.start(cfg, reason)) {
 		if (g_log_sink) g_log_sink(("the game program does not start: " + reason).c_str());

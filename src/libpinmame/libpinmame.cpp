@@ -497,6 +497,25 @@ static bool UpdatePinmameDisplayBitmap(PinmameDisplay* pDisplay, struct mame_bit
 		return changed != 0;
 	}
 
+	/* Fast path for a large true-colour screen in 32 bits (Spooky's 1280x720 LCD): the same channels the loop
+	   below takes from read(), from the rows directly */
+	if (direct && (depth == 32) && (rotation == 0)) {
+		unsigned int changed = 0;
+		for (int y = 0; y < height; y++) {
+			const UINT32* __restrict const src = (const UINT32*)p_bitmap->line[top + y] + left;
+			UINT8* __restrict row = dst + (size_t)y * width * 3;
+			for (int x = 0; x < width; x++, row += 3) {
+				const UINT32 c = src[x];
+				const UINT8 r = (UINT8)(c >> 16), g = (UINT8)(c >> 8), b = (UINT8)c;
+				changed |= (unsigned int)((row[0] ^ r) | (row[1] ^ g) | (row[2] ^ b));
+				row[0] = r;
+				row[1] = g;
+				row[2] = b;
+			}
+		}
+		return changed != 0;
+	}
+
 	for (int y = 0; y < height; y++) {
 		int pos = (rotation == 0) ? y*width : ((rotation == 1) ? (height - 1 - y) : (y + (width - 1)*height));
 		pos *= 3;
@@ -2634,8 +2653,8 @@ static void SetupMsgApiGameStates()
       {
          // 33, SAM, SPIKE 1, Spike 2: fake GameOn solenoid for fast flip (SPIKE 1, Spike 2: the flippers' reflexes, their rules, on on the node boards)
          // Note: core_getSol returns it replicated 4 times for 33..36 while core_getAllSol only returns it as 33 (34..36 are unused)
-         if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2))
-            addPhysSol(fmtString("%s Fake GameOn", (core_gameData->gen & GEN_SAM) ? "SAM" : (core_gameData->gen & GEN_SPIKE1) ? "SPIKE 1" : "Spike 2"), nullptr, nullptr, 33, GetSolenoid2State, GetSolenoid2VPMState, 0x00000010, 32);
+         if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC))
+            addPhysSol(fmtString("%s Fake GameOn", (core_gameData->gen & GEN_SAM) ? "SAM" : (core_gameData->gen & GEN_SPIKE1) ? "SPIKE 1" : (core_gameData->gen & GEN_SPOOKY) ? "Spooky" : (core_gameData->gen & GEN_PROC) ? "P-ROC" : "Spike 2"), nullptr, nullptr, 33, GetSolenoid2State, GetSolenoid2VPMState, 0x00000010, 32);
          // 33..36: Whitestar various extension boards (stored in 0x00F0 of solenoids2, which is upper flipper for other hardwares)
          else if (core_gameData->gen & GEN_ALLWS)
          {

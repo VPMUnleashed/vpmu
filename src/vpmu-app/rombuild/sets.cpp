@@ -5,6 +5,7 @@
 #include "sets.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace rombuild
 {
@@ -60,11 +61,14 @@ bool spike2_is_download(const std::string& path)
 // ---------- Chicago Gaming
 
 // Pulp Fiction (Chicago Gaming, 2020): the machine's files, each under root/ at its path on the BeagleBone, out of
-// the eMMC image the game's card (code 1.02) writes to it. The program, whose file system is the machine's, and the
-// folder of the sound banks: every .bnk there is in the set (the speech bank in use follows a setting), mapped, not
-// a ROM
+// the eMMC image the game's card writes to it. The program, whose file system is the machine's, and the folder of the
+// sound banks: every .bnk there is in the set (the speech bank in use follows a setting), mapped, not a ROM. Codes
+// 1.02 and 1.04 (2026, Scorbit) come on the same kind of card: the set is the code whose ROMs the card holds
 const CgcGame pulp_fiction = { "Pulp Fiction", "pulpf_102", "Pulp Fiction 1.02", "code 1.02", "emmc.img",
    "/home/ubuntu/pin/pin", "/home/ubuntu/pin/data", ".bnk", "sound banks", false, {}, {}, {}, cgc_roms_pf };
+const CgcGame pulp_fiction_104 = { "Pulp Fiction", "pulpf_104", "Pulp Fiction 1.04", "code 1.04", "emmc.img",
+   "/home/ubuntu/pin/pin", "/home/ubuntu/pin/data", ".bnk", "sound banks", false, {}, {}, {}, cgc_roms_pf104 };
+const CgcGame* const pulp_fiction_codes[2] = { &pulp_fiction, &pulp_fiction_104 };
 
 // Cactus Canyon (Chicago Gaming's remake, 2021; CGC's own engine, Z5), code 1.15: the program and its data folder,
 // every file in it and below it in the set (the big ones mapped, not ROMs), but Windows' desktop.ini
@@ -94,7 +98,8 @@ const CgcGame* const wpc_remakes[3] = { &medieval_madness, &attack_from_mars, &m
 
 bool pulp_fiction_is_download(const std::string& name)
 {
-   return begins_with_i(file_name_of(name), "PulpFiction");
+   const std::string n = file_name_of(name);
+   return begins_with_i(n, "PulpFiction") || begins_with_i(n, "Pulp Fiction");
 }
 
 // code 1.15's, and code 1.01's, which has no set
@@ -170,6 +175,19 @@ std::string PedrettiKit::guest_of(const std::string& member) const
       if (pedretti_sound_in(sound, member))
          return "/mnt/" + member.substr(7);
    return member == firmware ? "/" + member : "";
+}
+
+bool spooky_is_package(const std::string& name)
+{
+   for (size_t i = 0; i < spooky_game_count; i++)
+      if (ends_with_i(name, spooky_games[i].extension) && name.size() > std::strlen(spooky_games[i].extension))
+         return true;
+   return false;
+}
+
+bool spooky_is_pkg(const std::string& name)
+{
+   return ends_with_i(name, ".pkg") && name.size() > 4;
 }
 
 bool pedretti_is_package(const std::string& name)

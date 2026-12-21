@@ -182,6 +182,8 @@ enum { // GCC gives values above 32 bits a wider type; MSVC's C compiler truncat
 	PINMAME_HARDWARE_GEN_CAPCOM = 0x20000000000000,     // Capcom
 	PINMAME_HARDWARE_GEN_SPIKE1 = 0x40000000000000,     // Stern SPIKE 1
 	PINMAME_HARDWARE_GEN_SPIKE2 = 0x80000000000000,     // Stern Spike 2
+	PINMAME_HARDWARE_GEN_SPOOKY = 0x200000000000000,    // Spooky Pinball, the PC games on the Warden board
+	PINMAME_HARDWARE_GEN_PROC = 0x400000000000000,      // the PC games on Multimorphic's P-ROC and P3-ROC boards
 	PINMAME_HARDWARE_GEN_ALLWPC = 0x00000000000ff,      // All WPC
 	PINMAME_HARDWARE_GEN_ALLS11 = 0x000008000ff00,      // All Sys11
 	PINMAME_HARDWARE_GEN_ALLBY35 = 0x0000047e00000,     // All Bally35 and derivatives

@@ -557,6 +557,7 @@ bool spike2_linux::start(const config &cfg, std::string &error)
 
 spike2_linux::status spike2_linux::run(int cycles)
 {
+	const auto start = std::chrono::steady_clock::now();
 	// a thread keeps the CPU for at most this long before the next runnable one gets it
 	constexpr int QUANTUM = 500000;
 	int64_t budget = cycles;
@@ -587,6 +588,13 @@ spike2_linux::status spike2_linux::run(int cycles)
 			// kernel does on pre-v6 CPUs, so another thread's write in between is not lost
 			if (t->ctx.r[15] - 0xffff0fc0u < 0xcu) t->ctx.r[15] = 0xffff0fc0u;
 		}
+	}
+	// Use at most 30% of the simulated slice for speculative translations,
+	// and only if the game consumed less than half of that slice on the host.
+	if (m_status == status::running) {
+		const auto used = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+		const int64_t us = int64_t(double(cycles) * 1e6 / m_cfg.clock_hz);
+		if (used * 2 < us) m_cpu.warm(int(us * 3 / 10), m_cycles / uint64_t(m_cfg.clock_hz / 1000.));
 	}
 	return m_status;
 }

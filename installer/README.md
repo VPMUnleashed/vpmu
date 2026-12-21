@@ -49,8 +49,8 @@ They never:
   the installers stop and say "start Visual Pinball X once, then run this again".
 - run while VPX is running (it would write its ini back over the change).
 - touch VPX's own `plugins/pinmame`, a `memmaps` folder or any other file of the user's in `plugins/vpmu`, or files
-  outside the VPX folders and their own (Windows: VPMU's folder, with the app, the viewer, the ROM Builder, the
-  plugin's source, README and licences, and its Start menu entries; Linux: `vpmu.desktop` in
+  outside the VPX folders and their own (Windows: VPMU's folder, with the app, the viewer, the plugin's source,
+  README and licences, and its Start menu entries; Linux: `vpmu.desktop` in
   `~/.local/share/applications`; macOS: `~/Applications/VPMU.app`). Another program's `vpmu.desktop` or `VPMU.app`
   is left as it is, and the app is then not added there.
 - take a package for another machine: Linux x64 and ARM64 share the library's name, so the Linux and macOS installer
@@ -107,7 +107,7 @@ and its `install.sh`, for the same VPX folders.
   than its user.
 - `AppMutex=VPMUnleashed.VPMU.App`: the app holds it while its window is open, so the setup and the uninstaller ask
   for the app to be closed first.
-- The setup is not signed (owner, 2026-12-08). SmartScreen says "Windows protected your PC" for a while after each
+- The setup is not signed. SmartScreen says "Windows protected your PC" for a while after each
   release: "More info", then "Run anyway". The packages' `SHA256SUMS.txt` lists the setup.
 - VPX 10.9 or newer, 64-bit (x64): any `VPinballX*.exe` whose own header says x64, whatever its name
   (`VPinballX_BGFX64.exe`, `VPinballX_GL64.exe`, or a copy renamed `VPinballX.exe` for a front-end). VPX's standalone

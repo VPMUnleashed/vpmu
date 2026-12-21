@@ -1,0 +1,13 @@
+diff --git a/src/dynarmic/frontend/A32/decoder/arm.h b/src/dynarmic/frontend/A32/decoder/arm.h
+index 16ae52e..fe2a2e1 100644
+--- a/src/dynarmic/frontend/A32/decoder/arm.h
++++ b/src/dynarmic/frontend/A32/decoder/arm.h
+@@ -49,7 +49,7 @@ ArmDecodeTable<V> GetArmDecodeTable() {
+
+     ArmDecodeTable<V> table{};
+     for (size_t i = 0; i < table.size(); ++i) {
+-        for (auto matcher : list) {
++        for (const auto& matcher : list) {
+             const auto expect = detail::ToFastLookupIndexArm(matcher.GetExpected());
+             const auto mask = detail::ToFastLookupIndexArm(matcher.GetMask());
+             if ((i & mask) == expect) {

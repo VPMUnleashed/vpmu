@@ -67,6 +67,9 @@ public:
 	void set_swi(std::function<void (uint32_t)> handler) { m_swi = std::move(handler); }
 	// An access to unmapped memory, or an instruction the core cannot run: the machine stops
 	void set_fault(std::function<void (const std::string &)> handler) { m_fault = std::move(handler); }
+	// An undefined instruction (pc, its word), first: true when the handler took it - as a signal the
+	// program catches, its registers set for that - else it is a fault
+	void set_undefined(std::function<bool (uint32_t, uint32_t)> handler) { m_undefined = std::move(handler); }
 	// Something worth a line in the log that does not stop the machine
 	void set_note(std::function<void (const std::string &)> handler) { m_note = std::move(handler); }
 
@@ -95,6 +98,7 @@ private:
 	int64_t m_ticks_used = 0;     // of those, the ones run (or eaten) so far
 	std::function<void (uint32_t)> m_swi;
 	std::function<void (const std::string &)> m_fault;
+	std::function<bool (uint32_t, uint32_t)> m_undefined;
 	std::function<void (const std::string &)> m_note;
 
 	void fault(const std::string &what);

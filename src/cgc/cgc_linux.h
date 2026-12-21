@@ -192,6 +192,7 @@ private:
 	int32_t m_next_timer = 0;
 	std::string m_cwd = "/";
 	sigaction_entry m_sigactions[65];
+	unsigned m_sigill_logged = 0;
 
 	void stop(const std::string &reason);
 	void log(const std::string &line) const;
@@ -205,6 +206,7 @@ private:
 	thread *pick_next();
 	void switch_to(thread &t);
 	void deliver_signal();
+	bool undefined_instruction(uint32_t pc, uint32_t word);
 	void wake_due();
 	uint64_t next_wake_ns() const;
 	void block(uint64_t wake_ns, bool retry, int32_t timeout_result = 0);

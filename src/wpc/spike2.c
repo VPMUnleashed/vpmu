@@ -114,6 +114,7 @@ static const spike2_tGameData *spike2_game(void) { return (const spike2_tGameDat
 
 static struct {
   int running, warned;
+  int jitOpen;            /* the list of translated blocks is in use and its file left empty (spike2_save_blocks()) */
   int sw[256];            /* the title's switch numbers, and how many */
   int nsw;
   UINT8 swState[256];     /* each switch as last handed to the machine */
@@ -166,10 +167,16 @@ void spike2cpu_init(void) {}
 void spike2cpu_reset(void *param) { (void)param; }
 void spike2cpu_exit(void) {}
 
+static void spike2_save_blocks(int empty);
+
 int spike2cpu_execute(int cycles)
 {
   spike2cpu_ICount = cycles;
   if (locals.running) spike2_pinmame_run(cycles);
+  if (locals.jitOpen && spike2_pinmame_blocks_settled()) {
+    locals.jitOpen = 0;
+    spike2_save_blocks(0);
+  }
   spike2cpu_ICount = 0;
   return cycles;
 }
@@ -1184,9 +1191,33 @@ static MACHINE_INIT(spike2)
   }
   spike2_pinmame_set_model(spike2_game()->model);
   spike2_parent_coil_numbers();
+  {
+    /* the blocks translated in earlier runs, kept beside the NVRAM as <set>.jit, to translate ahead */
+    char name[64];
+    mame_file *file;
+    spike2_pinmame_set_blocks(NULL, 0);
+    snprintf(name, sizeof(name), "%s.jit", Machine->gamedrv->name);
+    file = mame_fopen(name, 0, FILETYPE_NVRAM, 0);
+    if (file) {
+      const UINT64 size = mame_fsize(file);
+      UINT8 *block = size && size < (128u << 20) ? (UINT8 *)malloc((size_t)size) : NULL;
+      if (block) {
+        spike2_pinmame_set_blocks(block, (unsigned)mame_fread(file, block, (size_t)size));
+        locals.jitOpen = 1;
+      }
+      free(block);
+      mame_fclose(file);
+    }
+  }
   if (!spike2_pinmame_start(spike2_game()->folder, spike2_game()->boards, files, count, set, nvBlock, nvSize, error, sizeof(error))) {
+    locals.jitOpen = 0;
     usrintf_showmessage_secs(30, "Spike 2: the game program does not start: %s", error);
     return;
+  }
+  /* a list the machine took is kept aside while it is translated ahead (see spike2_save_blocks()) */
+  if (locals.jitOpen) {
+    locals.jitOpen = spike2_pinmame_blocks(NULL, 0) != 0;
+    if (locals.jitOpen) spike2_save_blocks(1);
   }
   locals.running = 1;
   core_readMemoryHook = spike2_readMemory;
@@ -1214,11 +1245,36 @@ static MACHINE_STOP(spike2)
       } else
         free(block);
     }
+    spike2_save_blocks(0);
   }
+  locals.jitOpen = 0;
   locals.running = 0;
   core_swChangedHook = NULL;
   spike2_pinmame_stop();
   core_readMemoryHook = NULL; /* after the stop: a read meanwhile finds no machine and gets nothing */
+}
+
+/* The list of blocks translated in earlier runs (spike2_pinmame_blocks()), beside the NVRAM as <set>.jit. While a
+   list read at the start is translated ahead the file is left empty (empty = 1), so that a list which stops the
+   machine there is not used again: it is written back once those passes are over, and at the stop. Nothing is
+   written when there is no list (translating ahead is off) */
+static void spike2_save_blocks(int empty)
+{
+  char name[64];
+  mame_file *file;
+  const unsigned size = empty ? 0 : spike2_pinmame_blocks(NULL, 0);
+  UINT8 *block = size ? (UINT8 *)malloc(size) : NULL;
+  if (!empty && (!block || spike2_pinmame_blocks(block, size) != size)) {
+    free(block);
+    return;
+  }
+  snprintf(name, sizeof(name), "%s.jit", Machine->gamedrv->name);
+  file = mame_fopen(name, 0, FILETYPE_NVRAM, 1);
+  if (file) {
+    if (size) mame_fwrite(file, block, size);
+    mame_fclose(file);
+  }
+  free(block);
 }
 
 /* The block is the machine's own (see spike2_linux::nvram()) and its size changes as the game

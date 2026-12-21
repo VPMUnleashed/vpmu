@@ -13,7 +13,8 @@ bool http_available() { return true; }
 // NSURLSession, ephemeral: no cookies, no cache, nothing kept; only the User-Agent and Accept headers go with it.
 // macOS's App Transport Security keeps it, and the redirects it follows, on HTTPS; the body is handed on once it is in
 bool http_fetch(const std::string& url, const std::string& user_agent, const std::string& accept,
-   const std::function<bool(const char*, size_t)>& sink, int& status, std::string& error, Transfer* transfer, int timeout)
+   const std::function<bool(const char*, size_t)>& sink, int& status, std::string& error, Transfer* transfer, int timeout,
+   const std::string& range)
 {
    status = 0;
    if (url.rfind("https://", 0) != 0)
@@ -39,6 +40,8 @@ bool http_fetch(const std::string& url, const std::string& user_agent, const std
       NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:u];
       [request setValue:[NSString stringWithUTF8String:user_agent.c_str()] forHTTPHeaderField:@"User-Agent"];
       [request setValue:[NSString stringWithUTF8String:accept.c_str()] forHTTPHeaderField:@"Accept"];
+      if (!range.empty())
+         [request setValue:[NSString stringWithUTF8String:("bytes=" + range).c_str()] forHTTPHeaderField:@"Range"];
       request.HTTPShouldHandleCookies = NO;
       dispatch_semaphore_t done = dispatch_semaphore_create(0);
       __block NSData* got = nil;

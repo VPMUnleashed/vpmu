@@ -1,0 +1,49 @@
+// license:BSD-3-Clause
+//
+// VPMU's P-ROC subsystem, the display of an American Pinball game (Hot Wheels): VPMU's own stand-in for the
+// cabinet's display program, which draws the game's screen from its assets folder (the definitions in defs/, the
+// pictures, fonts and videos in screen/) and what the game sends over the display link (proc_av.h). A thread of
+// its own ticks the scene 60 times a second, draws each frame and hands it on (to PinMAME's screen); the frames
+// the game asked to hear about go back to it over the link. Portable but for videos (av_video.h).
+
+#ifndef VPMU_PROC_AV_DISPLAY_H
+#define VPMU_PROC_AV_DISPLAY_H
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace vpmu_proc {
+
+class av_display {
+public:
+	using log_fn = std::function<void(const std::string &)>;
+	using send_fn = std::function<bool(const std::string &json)>;               // a message to the game
+	using frame_fn = std::function<void(const uint32_t *px, int width, int height)>;   // 0x00RRGGBB, top row first
+
+	explicit av_display(log_fn log);
+	~av_display();
+	av_display(const av_display &) = delete;
+	av_display &operator=(const av_display &) = delete;
+
+	// the assets in the set's zip (zip, and the folder inside it: "game/hw/hotWheels/assets/") or in a folder (zip
+	// empty); the thread starts, loading the definitions first
+	// sound_log: a file for a line per sound the game asks for (empty: none)
+	bool start(const std::string &zip, const std::string &inside, const std::string &folder, const std::string &sound_log, send_fn send, frame_fn frame, std::string &error);
+	void stop();
+	// a message from the game (from the link's thread); an empty one: the game connected again, the scene starts over
+	void message(const std::string &line);
+	// the game's sound, from PinMAME's sound thread: frames frames of 44.1 kHz stereo into left and right; false when
+	// nothing plays (left and right untouched)
+	bool sound(int16_t *left, int16_t *right, int frames);
+	std::string describe() const;
+
+private:
+	struct impl;
+	std::unique_ptr<impl> m;
+};
+
+} // namespace vpmu_proc
+
+#endif

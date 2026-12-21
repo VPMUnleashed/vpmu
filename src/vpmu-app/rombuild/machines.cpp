@@ -4,9 +4,19 @@
 // Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes, FunHouse 2.0, Tales of the Arabian Nights' remake)
 
 #include "internal.h"
+#include "msi.h"
+#include "package.h"
+#include "unity.h"
+#include "../platform.h"
+#include "../sha256.h"
+
+#include <zlib.h>
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
+#include <set>
+#include <sstream>
 
 namespace rombuild
 {
@@ -68,7 +78,7 @@ std::string Builder::build_spike1(const fs::path& path, const fs::path& out_dir)
       m_inputs.clear();
       try
       {
-         return build_cgc(pulp_fiction, path, out_dir, true);
+         return build_cgc(pulp_fiction_codes, path, out_dir, true);
       }
       catch (const NoGame&)
       {
@@ -424,7 +434,8 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
 
 struct CgcContext
 {
-   const CgcGame* game;
+   const CgcGame* game;                                       // the card, the program and the data folder: the first code's
+   std::vector<std::string> roms;                             // every code's ROMs, each once
    std::map<std::string, std::shared_ptr<FoundFile>> found;   // by the path on the machine
    std::shared_ptr<Partition> root;
 };
@@ -514,12 +525,26 @@ void Builder::cgc_data(const std::shared_ptr<CgcContext>& c, const std::shared_p
 // disk where it lies; a dump of the eMMC holds it directly
 std::string Builder::build_cgc(const CgcGame& game, const fs::path& path, const fs::path& out_dir, bool again)
 {
+   const CgcGame* const one[1] = { &game };
+   return build_cgc(std::span<const CgcGame* const>(one), path, out_dir, again);
+}
+
+// One machine's code versions in the same passes (Pulp Fiction's: the card, the program and the data folder are the
+// first code's, and the same for all): every code's ROMs are looked for, and the set is the code whose ROMs the image
+// holds, size for size
+std::string Builder::build_cgc(std::span<const CgcGame* const> codes, const fs::path& path, const fs::path& out_dir, bool again)
+{
+   const CgcGame& game = *codes[0];
    m_image = image_of(path);
    m_inputs.push_back([this] { return m_image->open(); });
    if (!again)
       say(image_line("Image: ", path, *m_image));
    auto c = std::make_shared<CgcContext>();
    c->game = &game;
+   for (const CgcGame* code : codes)
+      for (const KnownFile& rom : code->roms)
+         if (std::find(c->roms.begin(), c->roms.end(), rom.name) == c->roms.end())
+            c->roms.push_back(rom.name);
    m_preload_nested = true;
    m_root_listed = [this, c](const std::shared_ptr<Partition>& p, DirList& entries) {
       const CgcGame& game = *c->game;
@@ -528,11 +553,8 @@ std::string Builder::build_cgc(const CgcGame& game, const fs::path& path, const 
          if (c->root)
             return;
          c->root = p;
-         for (const KnownFile& rom : c->game->roms)
-         {
-            const std::string guest = rom.name;
+         for (const std::string& guest : c->roms)
             resolve(p, guest, 0, [this, c, p, guest](uint32_t n) { cgc_take(c, p, n, guest); });
-         }
          std::vector<std::string> dirs { c->game->data_dir };
          dirs.insert(dirs.end(), c->game->more_data.begin(), c->game->more_data.end());
          for (const std::string& dir : dirs)
@@ -576,13 +598,47 @@ std::string Builder::build_cgc(const CgcGame& game, const fs::path& path, const 
    want(0, 512, [this](Bytes& mbr) { read_mbr(mbr, nullptr); });
    run_metadata_passes();
    const std::string name = game.name;
+   // the codes, as a message names them: "code 1.02 or 1.04"; and the sets PinMAME has for them
+   std::string codes_text = game.code;
+   std::string version = std::string("PinMAME's ") + game.set + " is " + name + "'s " + game.code;
+   for (size_t i = 1; i < codes.size(); i++)
+   {
+      const bool last = i == codes.size() - 1;
+      const std::string more = codes[i]->code;
+      codes_text += (last ? " or " : ", ") + (more.rfind("code ", 0) == 0 ? more.substr(5) : more);
+      version += (last ? " and " : ", ") + std::string(codes[i]->set) + " its " + more;
+   }
+   version += ".";
    if (!c->root)
-      throw NoGame("No " + name + " found in the image. Choose " + name + "'s software for your machine (" + game.code
+      throw NoGame("No " + name + " found in the image. Choose " + name + "'s software for your machine (" + codes_text
          + "), the card image in it, or a dump of the machine's eMMC.");
 
-   // The set PinMAME knows: its code version's ROMs
-   const std::string version = std::string("PinMAME's ") + game.set + " is " + name + "'s " + game.code + ".";
-   for (const KnownFile& rom : game.roms)
+   // The set PinMAME knows: the code whose ROMs are all here at their sizes; when none is, the one whose program is
+   // (else the newest) says what differs
+   auto has_at_size = [&c](const KnownFile& rom) {
+      const auto it = c->found.find(rom.name);
+      return it != c->found.end() && it->second->size == rom.size;
+   };
+   const CgcGame* chosen = nullptr;
+   for (const CgcGame* code : codes)
+      if (std::all_of(code->roms.begin(), code->roms.end(), has_at_size))
+      {
+         chosen = code;
+         break;
+      }
+   if (!chosen)
+   {
+      chosen = codes.back();
+      for (const CgcGame* code : codes)
+         if (std::any_of(code->roms.begin(), code->roms.end(),
+                [code, &has_at_size](const KnownFile& rom) { return std::string(rom.name) == code->program && has_at_size(rom); }))
+         {
+            chosen = code;
+            break;
+         }
+   }
+   const CgcGame& code = *chosen;
+   for (const KnownFile& rom : code.roms)
    {
       const auto it = c->found.find(rom.name);
       if (it == c->found.end())
@@ -595,22 +651,28 @@ std::string Builder::build_cgc(const CgcGame& game, const fs::path& path, const 
    int banks = 0;
    for (const auto& [guest, f] : c->found)   // the paths in ordinal order
    {
+      // another code's ROM, not in this code's set (a data file stays)
+      const bool in_data = guest.rfind(std::string(game.data_dir) + "/", 0) == 0
+         || std::any_of(game.more_data.begin(), game.more_data.end(), [&guest](const std::string& d) { return guest.rfind(d + "/", 0) == 0; });
+      if (!in_data && std::find(c->roms.begin(), c->roms.end(), guest) != c->roms.end()
+         && std::none_of(code.roms.begin(), code.roms.end(), [&guest](const KnownFile& rom) { return guest == rom.name; }))
+         continue;
       if (!f->mapped)
          throw BuildError("Could not map " + guest);
       if (guest.rfind(std::string(game.data_dir) + "/", 0) == 0)
          banks++;
       files.push_back(f);
    }
-   say(std::string("Root file system: ") + (c->root->nest ? "the eMMC image's" : "the image's") + "; " + std::to_string(game.roms.size()) + " ROMs and "
+   say(std::string("Root file system: ") + (c->root->nest ? "the eMMC image's" : "the image's") + "; " + std::to_string(code.roms.size()) + " ROMs and "
       + std::to_string(banks) + " " + game.data_what);
    if (banks == 0)
       say(std::string("No ") + game.data_what + " (" + game.data_dir + "/" + (*game.data_suffix ? std::string("*") + game.data_suffix : "")
          + "): the game will not have them.");
-   say(std::string("Set: ") + game.set + " - " + game.title);
+   say(std::string("Set: ") + code.set + " - " + code.title);
 
-   const std::string target = write_zip(out_dir, game.set, files, [this, c, &game, &version](OutFile&) -> std::string {
+   const std::string target = write_zip(out_dir, code.set, files, [this, c, &code, &version](OutFile&) -> std::string {
       bool ok = true;
-      for (const KnownFile& rom : game.roms)
+      for (const KnownFile& rom : code.roms)
       {
          const auto& landed = c->found[rom.name];
          if (landed->crc != rom.crc)
@@ -755,15 +817,15 @@ Bytes hex_image(const Bytes& text)
 
 } // namespace
 
-static std::vector<TarEntry> list_tar(Builder& b, const fs::path& path, const std::function<void()>& check, const std::function<void(const std::string&)>& stage)
+// A tar's regular files, read front to back from what `open` gives (a gzipped file, or a tar in memory)
+static std::vector<TarEntry> list_tar_of(const std::function<std::unique_ptr<ForwardReader>()>& open, const std::string& file,
+   const std::function<void()>& check, const std::function<void(const std::string&)>& stage, const std::string& kind)
 {
-   (void)b;
    std::vector<TarEntry> list;
-   const std::string file = name_of(path);
    stage("Reading " + file);
    try
    {
-      auto r = open_gzip(path);
+      auto r = open();
       uint8_t h[512];
       std::string next_name;
       bool has_next_name = false;
@@ -844,13 +906,20 @@ static std::vector<TarEntry> list_tar(Builder& b, const fs::path& path, const st
    }
    catch (const InvalidData&)
    {
-      throw BuildError(file + " is not a game package (.code).");
+      throw BuildError(file + " is not " + kind + ".");
    }
    catch (const EndOfStream&)
    {
       throw BuildError(file + " ends early. Is the file complete?");
    }
    return list;
+}
+
+static std::vector<TarEntry> list_tar(Builder& b, const fs::path& path, const std::function<void()>& check, const std::function<void(const std::string&)>& stage,
+   const std::string& kind = "a game package (.code)")
+{
+   (void)b;
+   return list_tar_of([&path] { return open_gzip(path); }, name_of(path), check, stage, kind);
 }
 
 // ---------- Pedretti's 2.0 kits
@@ -1028,6 +1097,1176 @@ std::string Builder::build_kit(const PedrettiKit& kit, const std::vector<fs::pat
          say(std::string("The ") + (one_package ? "package holds" : "packages hold") + " no " + sound + ": that game will have no sound.");
    say(classic ? kit.classic : kit.no_classic);
    say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files, the program and the dynamic linker match the set)");
+   stage("Done", 1);
+   return target;
+}
+
+// ---------- Spooky Pinball's Unity games
+
+namespace
+{
+
+// Files the build holds in memory (Unity's player), read as one more input
+class MemoryStream : public Stream
+{
+public:
+   explicit MemoryStream(std::shared_ptr<const Bytes> b) : m_b(std::move(b)) { }
+   size_t read(uint8_t* out, size_t n) override
+   {
+      const size_t k = std::min(n, m_b->size() - std::min(m_at, m_b->size()));
+      if (k > 0)
+         std::memcpy(out, m_b->data() + m_at, k);
+      m_at += k;
+      return k;
+   }
+   bool seekable() const override { return true; }
+   void seek(int64_t at) override { m_at = static_cast<size_t>(std::max<int64_t>(0, at)); }
+
+private:
+   std::shared_ptr<const Bytes> m_b;
+   size_t m_at = 0;
+};
+
+// A package's path as the set takes it: '/'-separated, no "./" before it, nothing outside the package's folder
+std::string package_path(std::string name)
+{
+   for (char& c : name)
+      if (c == '\\')
+         c = '/';
+   while (name.rfind("./", 0) == 0)
+      name.erase(0, 2);
+   if (name.empty() || name[0] == '/' || name.find(':') != std::string::npos)
+      return {};
+   for (size_t at = 0; at <= name.size();)
+   {
+      size_t end = name.find('/', at);
+      if (end == std::string::npos)
+         end = name.size();
+      const std::string part = name.substr(at, end - at);
+      if (part.empty() || part == "." || part == "..")
+         return {};
+      at = end + 1;
+   }
+   return name;
+}
+
+} // namespace
+
+// The set (SpookyGame, sets.h): the game's package under game/code/, each file as the cabinet holds it in /game/code,
+// and nothing else. What plays it: on Windows Unity's player for Windows, installed once beside VPMU (install_unity),
+// in no set; on Linux the game's own Linux player, in its package; a Mac: not yet. Which set: the
+// one whose ROMs - the files that tell the game's version - the package holds at their sizes, the package's name
+// deciding between sets of the same files; their CRCs are checked in the zip
+std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs::path& out_dir)
+{
+   fs::path package, installer;
+   for (const auto& given : inputs)
+   {
+      const std::string n = name_of(given);
+      if (spooky_is_package(n))
+      {
+         if (!package.empty())
+            throw BuildError("Choose one game's package: " + name_of(package) + " and " + n + " are both packages.");
+         package = given;
+      }
+      else if (unity_is_installer(n))
+      {
+         if (!installer.empty())
+            throw BuildError("Choose one Unity installer: " + name_of(installer) + " and " + n + " are both.");
+         installer = given;
+      }
+      else
+         throw BuildError(n + " is not part of a Spooky Pinball game's set: choose the game's package (Spooky's update), and Unity's "
+            "installer if you have it.");
+   }
+   if (package.empty())
+      throw BuildError("Choose the game's package too (Spooky's update for the game, such as 2026.10.30.ed): the set is made of it.");
+   std::error_code ec;
+   if (!fs::exists(package, ec))
+      throw BuildError(u8(package) + " is not there.");
+
+   // The package: every file, by its path in /game/code
+   const std::string file = name_of(package);
+   say("Package: " + file + " (" + mb_of(u8(package)) + " MB)");
+   const std::vector<TarEntry> members = list_tar(*this, package, [this] { check(); }, [this](const std::string& s) { stage(s, -1); },
+      "a Spooky Pinball game's package (a gzipped tar)");
+   std::map<std::string, const TarEntry*> code;
+   for (const TarEntry& m : members)
+   {
+      const std::string path = package_path(m.name);
+      if (path.empty())
+         throw BuildError(file + " holds " + m.name + ", a file outside the package's folder: it is not a game package VPMU takes.");
+      code[path] = &m;
+   }
+   if (code.empty())
+      throw BuildError(file + " holds no files.");
+
+   // Which game, which version
+   const SpookyGame* game = nullptr;
+   std::string known;
+   for (size_t i = 0; i < spooky_game_count; i++)
+   {
+      const SpookyGame& g = spooky_games[i];
+      if (!ends_with_i(file, g.extension))
+         continue;
+      known += std::string(known.empty() ? "" : ", ") + g.set + " (" + g.code + ")";
+      const bool all = std::all_of(g.roms.begin(), g.roms.end(), [&code](const KnownFile& rom) {
+         const std::string name = std::string(rom.name).substr(std::strlen("game/code/"));
+         const auto it = code.find(name);
+         return it != code.end() && it->second->size == rom.size;
+      });
+      if (all && (!game || begins_with_i(file, g.code)))
+         game = &g;
+   }
+   if (!game)
+   {
+      const std::string why = "The package's files are not those of a version PinMAME has a set for (PinMAME's: " + known + ").";
+      if (known_sets_only)
+         throw SetSkipped(why);
+      throw BuildError(why);
+   }
+   say(std::string(game->name) + " " + game->code + ": " + std::to_string(code.size()) + " files, made with Unity " + game->unity);
+
+   // The game's class library files: Windows's of the same names go with Unity's player, in its Managed/
+   std::vector<std::string> managed;
+   const std::string managed_dir = std::string(game->player) + "/main_Data/Managed/";
+   for (const auto& entry : code)
+      if (entry.first.rfind(managed_dir, 0) == 0 && entry.first.find('/', managed_dir.size()) == std::string::npos)
+         managed.push_back(entry.first.substr(managed_dir.size()));
+   if (!code.count(std::string(game->player) + "/main_Data/globalgamemanagers") && !code.count(std::string(game->player) + "/main_Data/data.unity3d"))
+      say("(The package has no " + std::string(game->player) + "/main_Data/globalgamemanagers: is it the whole game?)");
+
+   // The player of the system the set is built on
+#if defined(_WIN32)
+   install_unity(game->name, game->unity, game->changeset, managed, installer, package);
+#elif defined(__APPLE__)
+   throw BuildError(std::string(game->name) + "'s set can not be made on a Mac yet: Unity's player for the Mac is still to come.");
+#else
+   if (!code.count(std::string(game->player) + "/main.x86_64"))
+      throw BuildError("The package has no Linux player for the game (" + std::string(game->player) + "/main.x86_64): the set for Linux runs the game's own.");
+   if (!installer.empty())
+      say("(Unity's installer is not needed on Linux: the set runs the game's own Linux player.)");
+#endif
+
+   // The set's files: the package's
+   std::map<std::string, std::shared_ptr<FoundFile>> files_by_name;
+   const int package_input = static_cast<int>(m_inputs.size());
+   m_inputs.push_back([package] { return open_gzip(package); });
+   for (const auto& [path, member] : code)
+   {
+      auto f = std::make_shared<FoundFile>();
+      f->name = "game/code/" + path;
+      f->size = member->size;
+      f->source = member->at;
+      f->input = package_input;
+      files_by_name[f->name] = f;
+   }
+   std::vector<std::shared_ptr<FoundFile>> files;
+   for (const auto& entry : files_by_name)   // the paths in ordinal order
+      files.push_back(entry.second);
+   say(std::string("Set: ") + game->set + " - " + game->title);
+
+   const std::string target = write_zip(out_dir, game->set, files, [this, game, &files_by_name](OutFile&) -> std::string {
+      bool ok = true;
+      for (const KnownFile& rom : game->roms)
+      {
+         const auto& landed = files_by_name[rom.name];
+         if (landed->crc != rom.crc)
+         {
+            ok = false;
+            say(std::string("CRC MISMATCH: ") + rom.name + " is " + hex8(landed->crc) + ", the set needs " + hex8(rom.crc));
+         }
+      }
+      return ok ? "" : std::string("The files do not match the set. PinMAME's ") + game->set + " is " + game->code + ".";
+   });
+   say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size())
+      + " files, the game's; the files that tell the version match the set)");
+   stage("Done", 1);
+   return target;
+}
+
+// Spooky Pinball's and American Pinball's games where VPMU does not run them (VPMU_SPOOKY_PROC, sets.h): their software
+// is refused by its name, in one line, before anything of it is read, asked for or fetched. Empty: none of `inputs` is
+// such a game's
+std::string Builder::not_on_this_system(const std::vector<fs::path>& inputs)
+{
+#if VPMU_SPOOKY_PROC
+   (void)inputs;
+#else
+   const char* const only = " on Windows only for now.";
+   for (const auto& in : inputs)
+   {
+      const std::string n = name_of(in);
+      for (size_t i = 0; i < spooky_game_count; i++)
+         if (ends_with_i(n, spooky_games[i].extension))
+            return std::string(spooky_games[i].name) + " runs" + only;
+      for (size_t i = 0; i < proc_game_count; i++)
+      {
+         // the update's name up to its version: ac-gamecode, houdini-gamecode
+         const std::string package = proc_games[i].package;
+         if (spooky_is_pkg(n) && begins_with_i(n, package.substr(0, package.find_first_of("_."))))
+            return std::string(proc_games[i].name) + " runs" + only;
+      }
+      if (ends_with_i(n, ".zip"))
+         if (const ProcGame* game = proc_game_of_zip(in))
+            return std::string(game->name) + " runs" + only;
+      if (spooky_is_pkg(n) || unity_is_installer(n))
+         return std::string("Spooky Pinball's and American Pinball's games run") + only;
+   }
+#endif
+   return "";
+}
+
+// What the builder keeps once beside VPMU for the games that need it, in no set (its Python, Unity's player): a folder
+// and its record there. The record's lines: "file <SHA-256> <size> <path>", a file the builder put there, and others by
+// their first word ("part", "asked"), each with what it names
+Builder::Installed::Installed(const fs::path& folder, const std::string& record) : dir(folder)
+{
+   std::ifstream r(dir / path_u8(record), std::ios::binary);
+   std::string line;
+   while (std::getline(r, line))
+   {
+      if (!line.empty() && line.back() == '\r')
+         line.pop_back();
+      std::istringstream s(line);
+      std::string kind, word;
+      s >> kind >> word;
+      if (kind != "file")
+      {
+         lines.emplace(kind, word);
+         continue;
+      }
+      int64_t size = -1;
+      std::string path;
+      s >> size;
+      std::getline(s >> std::ws, path);
+      if (size >= 0 && !path.empty())
+         files[path] = { size, word };
+   }
+}
+
+std::set<std::string> Builder::Installed::of(const std::string& kind) const
+{
+   std::set<std::string> words;
+   for (const auto& [k, word] : lines)
+      if (k == kind)
+         words.insert(word);
+   return words;
+}
+
+bool Builder::Installed::all_there() const
+{
+   std::error_code ec;
+   for (const auto& [path, was] : files)
+   {
+      const auto size = fs::file_size(dir / path_u8(path), ec);
+      if (ec || static_cast<int64_t>(size) != was.first)
+         return false;
+   }
+   return !files.empty();
+}
+
+// `files` into had.dir: each one that is not there as made is written; a file of the old record no longer made is
+// removed. `record` (its head) gets a line for each. The record goes first and comes back last: a build stopped halfway
+// leaves none, and the next one looks at every file again. `what`: its name; `made_of`: the same, for the last line
+void Builder::install_files(const Installed& had, const std::string& record_name, std::string record, const std::vector<PlayerFile>& files,
+   const std::string& what, const std::string& made_of)
+{
+   std::error_code ec;
+   const fs::path& dir = had.dir;
+   const fs::path record_path = dir / path_u8(record_name);
+   stage("Installing " + what, 0);
+   fs::create_directories(dir, ec);
+   if (ec)
+      throw BuildError(what + " can not be installed: " + u8(dir) + " can not be made (" + ec.message() + ").");
+   fs::remove(record_path, ec);
+   std::set<std::string> made;
+   int written = 0;
+   int64_t bytes = 0;
+   for (size_t i = 0; i < files.size(); i++)
+   {
+      check();
+      const PlayerFile& f = files[i];
+      const std::string sha = sha256_hex(std::string_view(reinterpret_cast<const char*>(f.data.data()), f.data.size()));
+      const int64_t size = static_cast<int64_t>(f.data.size());
+      record += "file " + sha + " " + std::to_string(size) + " " + f.path + "\n";
+      made.insert(f.path);
+      bytes += size;
+      const fs::path to = dir / path_u8(f.path);
+      bool same = false;
+      if (static_cast<int64_t>(fs::file_size(to, ec)) == size && !ec)
+      {
+         std::ifstream in(to, std::ios::binary);
+         std::vector<uint8_t> was(static_cast<size_t>(size));
+         same = in.read(reinterpret_cast<char*>(was.data()), size).gcount() == size && was == f.data;
+      }
+      if (same)
+         continue;
+      fs::create_directories(to.parent_path(), ec);
+      fs::path part = to;
+      part += ".vpmu-new";
+      {
+         std::ofstream o(part, std::ios::binary | std::ios::trunc);
+         o.write(reinterpret_cast<const char*>(f.data.data()), size);
+         if (!o)
+            throw BuildError(u8(part) + " can not be written: " + what + " is not installed.");
+      }
+      fs::rename(part, to, ec);
+      if (ec)
+      {
+         std::error_code ignored;
+         fs::remove(part, ignored);
+         throw BuildError(u8(to) + " can not be replaced (" + ec.message() + "): is a game running on " + what + "? Close Visual Pinball X "
+            "and build again.");
+      }
+      written++;
+      stage("Installing " + what, static_cast<double>(i + 1) / static_cast<double>(files.size()));
+   }
+   for (const auto& entry : had.files)
+      if (!made.count(entry.first))
+         fs::remove(dir / path_u8(entry.first), ec);
+   {
+      fs::path part = record_path;
+      part += ".vpmu-new";
+      std::ofstream o(part, std::ios::binary | std::ios::trunc);
+      o.write(record.data(), static_cast<std::streamsize>(record.size()));
+      o.close();
+      if (!o)
+         throw BuildError(u8(part) + " can not be written: " + what + " is not installed.");
+      fs::rename(part, record_path, ec);
+      if (ec)
+         throw BuildError(u8(record_path) + " can not be written (" + ec.message() + "): " + what + " is not installed.");
+   }
+   say(made_of + ": " + std::to_string(files.size()) + " files, " + std::to_string((bytes + 524288) / 1048576) + " MB in "
+      + u8(dir) + " (" + std::to_string(written) + " written, the others as they were)");
+}
+
+// Unity's player for Windows of the game's Unity version, installed once in unity_dir/<version>/ for every game made
+// with that version and in no set (the library looks for it there). Its record,
+// vpmu-unity.txt, lists every file VPMU put there and the class library files asked for (`managed`, the game's own
+// names: Unity's installer has Windows's of some of them). A game whose names were all asked for, each file there at
+// its size, needs nothing. Else the player is fetched again with the names of every game before it
+void Builder::install_unity(const std::string& game, const std::string& unity, const std::string& changeset,
+   const std::vector<std::string>& managed, const fs::path& installer, const fs::path& package)
+{
+   if (unity_dir.empty())
+   {
+      say(game + " runs on Unity's player for Windows, which goes beside VPMU: this build installed none (it was given no VPMU folder), "
+         "and the game does not start until a build does (Add a game, or VPMU --build with --unity <VPMU's folder>/unity).");
+      return;
+   }
+   const char* const record_name = "vpmu-unity.txt";
+   const Installed had(unity_dir / path_u8(unity), record_name);
+   std::set<std::string> asked = had.of("asked");
+   if (had.all_there() && std::all_of(managed.begin(), managed.end(), [&asked](const std::string& name) { return asked.count(name) > 0; }))
+   {
+      say(game + " runs on Unity " + unity + "'s player, which VPMU has: " + u8(had.dir) + " (" + std::to_string(had.files.size()) + " files)");
+      return;
+   }
+   asked.insert(managed.begin(), managed.end());
+   const std::vector<PlayerFile> files = unity_player_of(game, unity, changeset, { asked.begin(), asked.end() }, installer, package);
+   std::string record = "# Unity " + unity + "'s player for Windows, out of Unity's own installer, put here by VPMU's ROM builder for the games made with "
+                        "that version. VPMU writes this file.\n"
+                        "# asked <name>: a class library file of a game's, Windows's of that name taken when Unity has it. file <SHA-256> <size> <path>: a "
+                        "file VPMU put here\n";
+   for (const std::string& name : asked)
+      record += "asked " + name + "\n";
+   install_files(had, record_name, record, files, "Unity " + unity + "'s player", "Unity " + unity + "'s player for Windows");
+}
+
+// Unity's player for Windows of the game's Unity version, out of Unity's installer: a copy the user chose with the
+// package or that lies beside it, else read from Unity's server in parts once the user agrees (may_download)
+std::vector<PlayerFile> Builder::unity_player_of(const std::string& game, const std::string& unity, const std::string& changeset,
+   const std::vector<std::string>& managed, fs::path installer, const fs::path& package)
+{
+   std::error_code ec;
+   const std::string wanted_installer = unity_installer_name(unity);
+   if (installer.empty())
+      installer = find_ci(fs::absolute(package, ec).parent_path(), wanted_installer);
+   std::unique_ptr<RangeSource> source;
+   if (!installer.empty())
+   {
+      if (!iequals(name_of(installer), wanted_installer))
+         throw BuildError(name_of(installer) + " is not the installer of the Unity version " + game + " was made with: that is "
+            + wanted_installer + ".");
+      source = open_local_range(installer);
+      say("Unity's installer: " + name_of(installer) + " (" + mb_of(u8(installer)) + " MB)");
+   }
+   else
+   {
+      const std::string url = unity_installer_url(unity, changeset);
+      const std::string question = game + " runs on Unity's player for Windows, of Unity " + unity
+         + ", the version the game was made with. VPMU does not ship it: it reads it out of Unity's own installer, " + wanted_installer
+         + ", on Unity's server (download.unity3d.com). The installer is over 1 GB; VPMU fetches only the parts that hold the player, "
+         "about 20 MB, and keeps the player once, in its own folder, for every game made with that version. Fetch them from Unity now?";
+      if (!may_download || !may_download(question))
+         throw BuildError(game + " runs on Unity's player for Windows (Unity " + unity + "), which VPMU does not ship. "
+            "Agree to fetch it from Unity's server when the builder asks, or download " + wanted_installer + " from Unity yourself ("
+            + url + ") and choose it with the package, or put it beside the package.");
+      say("Unity's installer: " + url + " (read in parts)");
+      source = open_https_range(url, user_agent, [this] { check(); });
+   }
+   UnityPlayerRequest rq;
+   rq.version = unity;
+   rq.managed = managed;
+   rq.log = [this](const std::string& s) { say(s); };
+   rq.progress = [this](const std::string& s, double f) { stage(s, f); };
+   rq.check = [this] { check(); };
+   std::vector<PlayerFile> player = unity_player(*source, rq);
+   for (const char* needed : { "UnityPlayer.dll", "MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll" })
+      if (std::none_of(player.begin(), player.end(), [needed](const PlayerFile& f) { return iequals(f.path, needed); }))
+         throw BuildError(std::string("Unity's installer gave no ") + needed + " for the player.");
+   return player;
+}
+
+// Files the build holds in memory, each under `prefix` in the set: one more input, the files' data moved into it
+void Builder::add_memory_files(std::vector<PlayerFile>& held, const std::string& prefix, std::map<std::string, std::shared_ptr<FoundFile>>& files_by_name)
+{
+   auto blob = std::make_shared<Bytes>();
+   int64_t bytes = 0;
+   for (const PlayerFile& p : held)
+      bytes += static_cast<int64_t>(p.data.size());
+   blob->reserve(static_cast<size_t>(bytes));
+   const int input = static_cast<int>(m_inputs.size());
+   for (PlayerFile& p : held)
+   {
+      auto f = std::make_shared<FoundFile>();
+      f->name = prefix + p.path;
+      f->size = static_cast<int64_t>(p.data.size());
+      f->source = static_cast<int64_t>(blob->size());
+      f->input = input;
+      blob->insert(blob->end(), p.data.begin(), p.data.end());
+      p.data = {};
+      files_by_name[f->name] = f;
+   }
+   std::shared_ptr<const Bytes> data = blob;
+   m_inputs.push_back([data] { return std::make_unique<ForwardReader>(std::make_unique<MemoryStream>(data)); });
+}
+
+// ---------- Spooky Pinball's P-ROC games
+
+namespace
+{
+
+// A gzip file in memory, inflated (a source package: small)
+Bytes gunzip(const Bytes& gz, const std::string& what)
+{
+   z_stream z {};
+   if (inflateInit2(&z, 16 + MAX_WBITS) != Z_OK)
+      throw BuildError("zlib could not start.");
+   Bytes out;
+   z.next_in = const_cast<Bytef*>(gz.data());
+   z.avail_in = static_cast<uInt>(gz.size());
+   for (int r = Z_OK; r != Z_STREAM_END;)
+   {
+      const size_t was = out.size(), chunk = 1 << 20;
+      if (was > (size_t(256) << 20))
+      {
+         inflateEnd(&z);
+         throw InvalidData(what + " unpacks to more than 256 MB: it is not the file VPMU knows.");
+      }
+      out.resize(was + chunk);
+      z.next_out = out.data() + was;
+      z.avail_out = static_cast<uInt>(chunk);
+      r = inflate(&z, Z_NO_FLUSH);
+      out.resize(was + chunk - z.avail_out);
+      if ((r != Z_OK && r != Z_STREAM_END) || (r == Z_OK && z.avail_in == 0 && z.avail_out != 0))
+      {
+         inflateEnd(&z);
+         throw InvalidData(what + " is damaged (its gzip stream).");
+      }
+   }
+   inflateEnd(&z);
+   return out;
+}
+
+// Whether a '/'-separated path has a part named so (ASCII case ignored)
+bool has_part(const std::string& path, std::initializer_list<const char*> names)
+{
+   for (size_t at = 0; at <= path.size();)
+   {
+      size_t end = path.find('/', at);
+      if (end == std::string::npos)
+         end = path.size();
+      const std::string_view part(path.data() + at, end - at);
+      if (std::any_of(names.begin(), names.end(), [part](const char* n) { return iequals(part, n); }))
+         return true;
+      at = end + 1;
+   }
+   return false;
+}
+
+// An attribute of the <assemblyIdentity> that names `assembly` in a manifest (in a file, or a program's resource)
+std::string assembly_attribute(const Bytes& d, const std::string& assembly, const std::string& attribute)
+{
+   const std::string text(d.begin(), d.end()), tag = "<assemblyIdentity", name = "name=\"" + assembly + "\"";
+   for (size_t at = text.find(tag); at != std::string::npos; at = text.find(tag, at + 1))
+   {
+      const size_t end = text.find('>', at);
+      if (end == std::string::npos)
+         break;
+      const std::string t = text.substr(at, end - at);
+      if (t.find(name) == std::string::npos)
+         continue;
+      const size_t v = t.find(" " + attribute + "=\"");
+      if (v == std::string::npos)
+         return {};
+      const size_t from = v + attribute.size() + 3, to = t.find('"', from);
+      return to == std::string::npos ? std::string() : t.substr(from, to - from);
+   }
+   return {};
+}
+
+} // namespace
+
+namespace
+{
+
+// The ELF library's own name (DT_SONAME), the one the other libraries ask for: empty when it has none or is no
+// 64-bit little-endian ELF
+std::string elf_soname(const Bytes& b)
+{
+   const auto u16 = [&b](size_t at) { return at + 2 <= b.size() ? uint32_t(b[at] | b[at + 1] << 8) : 0u; };
+   const auto u32 = [&b](size_t at) { return at + 4 <= b.size() ? uint32_t(b[at]) | uint32_t(b[at + 1]) << 8 | uint32_t(b[at + 2]) << 16 | uint32_t(b[at + 3]) << 24 : 0u; };
+   const auto u64 = [&u32](size_t at) { return uint64_t(u32(at)) | uint64_t(u32(at + 4)) << 32; };
+   if (b.size() < 64 || b[0] != 0x7f || b[1] != 'E' || b[2] != 'L' || b[3] != 'F' || b[4] != 2 || b[5] != 1)
+      return {};
+   const uint64_t shoff = u64(0x28);
+   const uint32_t shentsize = u16(0x3a), shnum = u16(0x3c);
+   if (shentsize < 64 || shoff >= b.size() || shnum > (b.size() - shoff) / shentsize)
+      return {};
+   for (uint32_t i = 0; i < shnum; i++)
+   {
+      const size_t sh = size_t(shoff) + size_t(i) * shentsize;
+      if (u32(sh + 4) != 6)   // SHT_DYNAMIC
+         continue;
+      const uint64_t off = u64(sh + 0x18), size = u64(sh + 0x20);
+      const uint32_t link = u32(sh + 0x28);
+      if (link >= shnum || off > b.size() || size > b.size() - off)
+         return {};
+      const uint64_t strtab = u64(size_t(shoff) + size_t(link) * shentsize + 0x18);
+      for (uint64_t at = off; at + 16 <= off + size; at += 16)
+      {
+         const uint64_t tag = u64(size_t(at)), val = u64(size_t(at) + 8);
+         if (tag == 0)
+            break;
+         if (tag == 14 && strtab + val < b.size())   // DT_SONAME
+         {
+            std::string name;
+            for (size_t k = size_t(strtab + val); k < b.size() && b[k]; k++)
+               name += char(b[k]);
+            return name;
+         }
+      }
+   }
+   return {};
+}
+
+} // namespace
+
+// A P-ROC game's Python, its files by their paths below its folder (KitPart, sets.h; for the system the build runs on),
+// out of these parts of its kit: each file chosen with the update or lying beside it, else fetched from its maker once
+// the user agrees (may_download); each taken only at its SHA-256. Nothing is run: the installer, VPMU's Python for
+// Linux and the packages are read in memory
+std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const std::vector<KitPart>& kit_parts, const std::vector<fs::path>& given,
+   const fs::path& package)
+{
+   std::error_code ec;
+   const fs::path beside = fs::absolute(package, ec).parent_path();
+   std::vector<Bytes> data(kit_parts.size());
+   std::vector<size_t> missing;
+   for (size_t i = 0; i < kit_parts.size(); i++)
+   {
+      const KitPart& part = kit_parts[i];
+      fs::path p;
+      for (const fs::path& g : given)
+         if (iequals(name_of(g), part.file))
+            p = g;
+      if (p.empty())
+         p = find_ci(beside, part.file);
+      if (p.empty())
+      {
+         missing.push_back(i);
+         continue;
+      }
+      File f(p);
+      if (f.length() != part.size)
+         throw BuildError(u8(p) + " is not the " + part.file + " VPMU knows: that one is " + std::to_string(part.size) + " bytes, from "
+            + part.maker + " (" + part.url + ").");
+      data[i].resize(static_cast<size_t>(part.size));
+      if (f.read(data[i].data(), data[i].size()) != data[i].size())
+         throw BuildError(u8(p) + " could not be read.");
+      say("Python: " + std::string(part.file) + " (" + u8(p) + ")");
+   }
+   if (!missing.empty())
+   {
+      int64_t bytes = 0;
+      std::string files, urls;
+      for (const size_t i : missing)
+      {
+         const KitPart& part = kit_parts[i];
+         bytes += part.size;
+         files += std::string(files.empty() ? "" : ", ") + part.file + " (" + part.maker + ")";
+         urls += std::string("\n  ") + part.url;
+      }
+#ifdef _WIN32
+      const char* const kept = "once, in its own folder, for every game that runs on them";
+#else
+      const char* const kept = "only in the set";
+#endif
+      const std::string question = game + " runs on Python 2.7 and the packages it imports, which VPMU does not ship: " + files + ", "
+         + std::to_string((bytes + 524288) / 1048576) + " MB in all. VPMU fetches them from their makers and keeps what it takes of them "
+         + kept + ". Fetch them now?";
+      if (!may_download || !may_download(question))
+         throw BuildError(game + " runs on Python 2.7 and the packages it imports, which VPMU does not ship. "
+            "Agree to fetch them from their makers when the builder asks, or download them yourself and put them beside the update:" + urls);
+      if (!plat::http_available())
+         throw BuildError("This VPMU can not fetch files (libcurl was not found). Download these yourself and put them beside the update:" + urls);
+      for (const size_t i : missing)
+      {
+         const KitPart& part = kit_parts[i];
+         const std::string what = std::string(part.file) + " from " + part.maker;
+         for (int attempt = 1;; attempt++)
+         {
+            Bytes& b = data[i];
+            b.clear();
+            plat::Transfer transfer;
+            int status = 0;
+            std::string error;
+            bool stopped = false, too_big = false;
+            stage("Fetching " + what, 0);
+            const bool ok = plat::http_fetch(part.url, user_agent, "application/octet-stream", [&](const char* p, size_t k) {
+               try
+               {
+                  check();
+               }
+               catch (const Cancelled&)
+               {
+                  stopped = true;
+                  return false;
+               }
+               if (static_cast<int64_t>(b.size() + k) > part.size)
+               {
+                  too_big = true;
+                  return false;
+               }
+               b.insert(b.end(), p, p + k);
+               stage("Fetching " + what, static_cast<double>(b.size()) / static_cast<double>(part.size));
+               return true;
+            }, status, error, &transfer, 0);
+            if (stopped)
+               throw Cancelled();
+            if (ok && status == 200 && static_cast<int64_t>(b.size()) == part.size)
+               break;
+            if (too_big || (ok && status == 200))
+               throw BuildError(what + " is not the file VPMU knows: that one is " + std::to_string(part.size) + " bytes (" + part.url + ").");
+            if (status == 404 || status == 403 || status == 410)
+               throw BuildError(std::string(part.maker) + " no longer has " + part.file + " (HTTP " + std::to_string(status) + "): " + part.url);
+            if (attempt == 3)
+               throw BuildError(what + " could not be fetched: " + (error.empty() ? "HTTP " + std::to_string(status) : error) + ".");
+         }
+         say("Python: " + what + " (" + std::to_string((part.size + 524288) / 1048576) + " MB)");
+      }
+   }
+   for (size_t i = 0; i < kit_parts.size(); i++)
+   {
+      const KitPart& part = kit_parts[i];
+      if (sha256_hex(std::string_view(reinterpret_cast<const char*>(data[i].data()), data[i].size())) != part.sha256)
+         throw BuildError(std::string(part.file) + " is not the file VPMU knows: its SHA-256 is not " + part.sha256 + " (" + part.url + ").");
+   }
+
+   // What the Python takes of each, by its path below its folder; the packages in its site-packages
+#ifdef _WIN32
+   const std::string site = "Lib/site-packages/";
+#else
+   const std::string site = "lib/python2.7/site-packages/";
+#endif
+   std::map<std::string, Bytes> out;
+   const auto put = [&out](const std::string& path, Bytes b, const char* from) {
+      if (!out.emplace(path, std::move(b)).second)
+         throw BuildError(path + " comes from two of the files Python is made of (" + from + " and another).");
+   };
+   for (size_t i = 0; i < kit_parts.size(); i++)
+   {
+      check();
+      const KitPart& part = kit_parts[i];
+      stage("Unpacking " + std::string(part.file), -1);
+      if (part.kind == KitPart::python_msi)
+      {
+         const MsiPackage msi(std::move(data[i]), part.file);
+         static const char* const top[] = { "python.exe", "pythonw.exe", "python27.dll", "msvcr90.dll", "Microsoft.VC90.CRT.manifest", "LICENSE.txt" };
+         std::vector<std::string> keys;
+         for (const MsiFile& f : msi.files())
+         {
+            const std::string& p = f.path;
+            const bool take = p.find('/') == std::string::npos
+               ? std::any_of(std::begin(top), std::end(top), [&p](const char* t) { return iequals(p, t); })
+               : begins_with_i(p, "DLLs/") || (begins_with_i(p, "Lib/") && !begins_with_i(p, "Lib/idlelib/") && !has_part(p, { "test", "tests" }));
+            if (take)
+               keys.push_back(f.key);
+         }
+         msi.extract(keys, [&](const MsiFile& f, Bytes& b) { put(f.path, std::move(b), part.file); }, [this] { check(); });
+         for (const char* needed : { "python.exe", "python27.dll", "msvcr90.dll", "Microsoft.VC90.CRT.manifest", "Lib/site.py", "Lib/os.py" })
+            if (!out.count(needed))
+               throw BuildError(std::string(part.file) + " holds no " + needed + ": it is not the installer VPMU knows.");
+         // Python asks for the C runtime of one version (python.exe's and python27.dll's manifests) and its installer
+         // puts another beside it; Windows takes a copy beside a program only at the version asked for, unless the
+         // program's configuration redirects it (a .config for each: python27.dll's manifest is its resource 2).
+         // Where the runtime is installed, Windows' own policy does the same
+         const std::string crt = "Microsoft.VC90.CRT", asked = assembly_attribute(out["python27.dll"], crt, "version"),
+                           shipped = assembly_attribute(out["Microsoft.VC90.CRT.manifest"], crt, "version"),
+                           arch = assembly_attribute(out["Microsoft.VC90.CRT.manifest"], crt, "processorArchitecture"),
+                           token = assembly_attribute(out["Microsoft.VC90.CRT.manifest"], crt, "publicKeyToken");
+         if (asked.empty() || shipped.empty() || arch.empty() || token.empty())
+            throw BuildError(std::string(part.file) + "'s Python does not name its C runtime as VPMU knows it.");
+         if (asked != shipped)
+         {
+            const std::string config = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+               "<!-- VPMU: Python asks for the C runtime " + asked + "; its installer puts " + shipped + " beside it -->\n"
+               "<configuration>\n  <windows>\n    <assemblyBinding xmlns=\"urn:schemas-microsoft-com:asm.v1\">\n      <dependentAssembly>\n"
+               "        <assemblyIdentity type=\"win32\" name=\"" + crt + "\" processorArchitecture=\"" + arch + "\" publicKeyToken=\"" + token + "\"/>\n"
+               "        <bindingRedirect oldVersion=\"" + asked + "\" newVersion=\"" + shipped + "\"/>\n"
+               "      </dependentAssembly>\n    </assemblyBinding>\n  </windows>\n</configuration>\n";
+            for (const char* name : { "python.exe.config", "pythonw.exe.config", "python27.dll.2.config" })
+               put(name, Bytes(config.begin(), config.end()), "VPMU");
+         }
+         continue;
+      }
+      if (part.kind == KitPart::python_zip)
+      {
+         // VPMU's own build of Python: its folder as it is
+         auto blob = std::make_shared<const Bytes>(std::move(data[i]));
+         const auto open = [blob]() -> std::unique_ptr<Stream> { return std::make_unique<MemoryStream>(blob); };
+         std::vector<ZipMember> members;
+         {
+            const std::unique_ptr<Stream> s = open();
+            members = list_zip(*s, static_cast<int64_t>(blob->size()), part.file);
+         }
+         for (const ZipMember& m : members)
+         {
+            const std::string p = package_path(m.name);
+            if (p.empty())
+               throw BuildError(std::string(part.file) + " holds " + m.name + ", a file outside its folder: it is not the file VPMU knows.");
+            put(p, read_zip_member(open, m, part.file), part.file);
+         }
+         for (const char* needed : { "bin/python2.7", "lib/python2.7/os.py", "lib/python2.7/site.py", "LICENSE.txt" })
+            if (!out.count(needed))
+               throw BuildError(std::string(part.file) + " holds no " + needed + ": it is not the file VPMU knows.");
+         continue;
+      }
+      if (part.kind == KitPart::sdl_wheel)
+      {
+         // pysdl2-dll's libraries: SDL2's own under the names PySDL2 loads (libSDL2-2.0.so; the others then find
+         // it by its own name, libSDL2-2.0.so.0, as it is loaded already), the rest under their own names
+         auto blob = std::make_shared<const Bytes>(std::move(data[i]));
+         const auto open = [blob]() -> std::unique_ptr<Stream> { return std::make_unique<MemoryStream>(blob); };
+         std::vector<ZipMember> members;
+         {
+            const std::unique_ptr<Stream> s = open();
+            members = list_zip(*s, static_cast<int64_t>(blob->size()), part.file);
+         }
+         const std::string project = std::string(part.file).substr(0, std::string(part.file).find('-'));
+         bool sdl2 = false;
+         for (const ZipMember& m : members)
+         {
+            const std::string p = package_path(m.name);
+            const size_t slash = p.rfind('/');
+            if (p.empty() || slash == std::string::npos)
+               continue;
+            const std::string folder = p.substr(0, slash), name = p.substr(slash + 1);
+            if (ends_with_i(folder, ".dist-info") && begins_with_i(name, "LICENSE"))
+               put("sdl2/licences/" + project + "-" + name, read_zip_member(open, m, part.file), part.file);
+            else if (ends_with_i(folder, "/dll") && name.find(".so") != std::string::npos)
+            {
+               Bytes b = read_zip_member(open, m, part.file);
+               std::string as = elf_soname(b);
+               if (as.empty())
+                  throw BuildError(std::string(part.file) + "'s " + name + " is no library VPMU knows.");
+               // libSDL2-2.0.so.0, libSDL2_image-2.0.so.0...: PySDL2 looks for lib<name>.so
+               const size_t so = as.find(".so.");
+               if (begins_with_i(as, "libSDL2") && so != std::string::npos)
+                  as = as.substr(0, so + 3);
+               sdl2 |= as == "libSDL2-2.0.so";
+               put("sdl2/" + as, std::move(b), part.file);
+            }
+         }
+         if (!sdl2)
+            throw BuildError(std::string(part.file) + " holds no SDL2 library: it is not the file VPMU knows.");
+         continue;
+      }
+      if (part.kind == KitPart::wheel || part.kind == KitPart::sdl)
+      {
+         auto blob = std::make_shared<const Bytes>(std::move(data[i]));
+         const auto open = [blob]() -> std::unique_ptr<Stream> { return std::make_unique<MemoryStream>(blob); };
+         std::vector<ZipMember> members;
+         {
+            const std::unique_ptr<Stream> s = open();
+            members = list_zip(*s, static_cast<int64_t>(blob->size()), part.file);
+         }
+         const std::string project = std::string(part.file).substr(0, std::string(part.file).find('-'));
+         for (const ZipMember& m : members)
+         {
+            const std::string p = package_path(m.name);
+            if (p.empty())
+               throw BuildError(std::string(part.file) + " holds " + m.name + ", a file outside its folder: it is not the file VPMU knows.");
+            std::string to;
+            if (part.kind == KitPart::wheel)
+            {
+               if (!ends_with_i(p.substr(0, p.find('/')), ".data"))
+                  to = site + p;
+            }
+            else if (p.find('/') == std::string::npos && ends_with_i(p, ".dll"))
+               to = "sdl2/" + p;
+            else if (p.find('/') == std::string::npos && ends_with_i(p, ".txt"))
+               to = "sdl2/licences/" + project + "-" + p;
+            if (!to.empty())
+               put(to, read_zip_member(open, m, part.file), part.file);
+         }
+         continue;
+      }
+      // a source package: the folder or file it is for, and its licence
+      auto tar = std::make_shared<const Bytes>(gunzip(data[i], part.file));
+      const std::vector<TarEntry> entries = list_tar_of([tar] { return std::make_unique<ForwardReader>(std::make_unique<MemoryStream>(tar)); }, part.file,
+         [this] { check(); }, [](const std::string&) {}, "a source package (a gzipped tar)");
+      const std::string take = part.take ? part.take : "", licence = part.licence ? part.licence : "";
+      bool took = false;
+      for (const TarEntry& e : entries)
+      {
+         const std::string p = package_path(e.name);
+         const size_t slash = p.find('/');
+         if (p.empty() || slash == std::string::npos)
+            continue;
+         const std::string top = p.substr(0, slash), rel = p.substr(slash + 1);
+         if (e.at < 0 || e.size < 0 || static_cast<uint64_t>(e.at + e.size) > tar->size())
+            throw BuildError(std::string(part.file) + " ends early: it is not the file VPMU knows.");
+         const Bytes bytes(tar->begin() + static_cast<std::ptrdiff_t>(e.at), tar->begin() + static_cast<std::ptrdiff_t>(e.at + e.size));
+         if ((rel == take || rel.rfind(take + "/", 0) == 0) && !has_part(rel, { "test", "tests" }))
+         {
+            put(site + rel, bytes, part.file);
+            took = true;
+         }
+         else if (!licence.empty() && rel == licence)
+            put(site + "licences/" + top.substr(0, top.find('-')) + "-" + rel.substr(rel.rfind('/') + 1), bytes, part.file);
+      }
+      if (!took)
+         throw BuildError(std::string(part.file) + " holds no " + take + ": it is not the file VPMU knows.");
+   }
+   std::vector<PlayerFile> files;
+   int64_t bytes = 0;
+   for (auto& [path, b] : out)
+   {
+      bytes += static_cast<int64_t>(b.size());
+      files.push_back({ path, std::move(b) });
+   }
+#ifdef _WIN32
+   const char* const system = "Windows";
+#else
+   const char* const system = "Linux";
+#endif
+   say(std::string("Python 2.7 for ") + system + ": " + std::to_string(files.size()) + " files, " + std::to_string((bytes + 524288) / 1048576) + " MB, out of "
+      + std::to_string(kit_parts.size()) + " files from their makers");
+   return files;
+}
+
+// VPMU's Python, installed once in python_dir for every game that runs on it and in no set. Its record,
+// vpmu-python.txt, lists the parts of the kit it is made of and every file VPMU put there. A game whose parts the
+// record has, each file there at its size, needs nothing. Else the record's parts and the game's are put together again
+// (python_kit_of) and each file that is not as made is written; a file of the record no longer made is removed. The
+// record goes first and comes back last: a build stopped halfway leaves none, and the next one looks at every file
+// again. Windows only: a set made on Linux holds its Python (build_proc)
+void Builder::install_python(const ProcGame& game, const std::vector<fs::path>& given, const fs::path& package)
+{
+   std::vector<KitPart> parts(game.kit.begin(), game.kit.end());   // kit, then more_kit
+   parts.insert(parts.end(), game.more_kit.begin(), game.more_kit.end());
+   if (python_dir.empty())
+   {
+      say(std::string(game.name) + " runs on VPMU's Python, which goes beside VPMU: this build installed none (it was given no VPMU folder), "
+         "and the game does not start until a build does (Add a game, or VPMU --build with --python <VPMU's folder>/python).");
+      return;
+   }
+   const char* const record_name = "vpmu-python.txt";
+   const Installed had(python_dir, record_name);
+   const std::set<std::string> had_parts = had.of("part");   // by SHA-256
+   const bool whole = had.all_there()
+      && std::all_of(parts.begin(), parts.end(), [&had_parts](const KitPart& k) { return had_parts.count(k.sha256) > 0; });
+   if (whole)
+   {
+      say(std::string(game.name) + " runs on VPMU's Python, which has what it needs: " + u8(python_dir) + " (" + std::to_string(had.files.size())
+         + " files)");
+      return;
+   }
+   // the parts the record has besides the game's stay: the Python of every game built before
+   for (const std::string& sha : had_parts)
+      for (size_t g = 0; g < proc_game_count; g++)
+         for (const std::span<const KitPart>& kit : { proc_games[g].kit, proc_games[g].more_kit })
+            for (const KitPart& k : kit)
+               if (k.sha256 == sha && std::none_of(parts.begin(), parts.end(), [&k](const KitPart& p) { return std::strcmp(p.sha256, k.sha256) == 0; }))
+                  parts.push_back(k);
+   std::vector<PlayerFile> files = python_kit_of(game.name, parts, given, package);
+
+   std::sort(parts.begin(), parts.end(), [](const KitPart& a, const KitPart& b) { return std::strcmp(a.file, b.file) < 0; });
+   std::string record = "# VPMU's Python 2.7 for Windows, installed by VPMU's ROM builder for the games that run on it. VPMU writes this file.\n"
+                        "# part <SHA-256> <file>: a file it is made of, from its maker. file <SHA-256> <size> <path>: a file VPMU put here\n";
+   for (const KitPart& k : parts)
+      record += std::string("part ") + k.sha256 + " " + k.file + "\n";
+   install_files(had, record_name, record, files, "VPMU's Python", "VPMU's Python 2.7 for Windows");
+}
+
+// The P-ROC game whose ROMs (sizes and CRCs) an update's directory lists, by their paths below its code folder
+static const ProcGame* proc_game_listed(const std::map<std::string, const ZipMember*>& code)
+{
+   for (size_t i = 0; i < proc_game_count; i++)
+   {
+      const ProcGame& g = proc_games[i];
+      const std::string prefix = std::string("game/") + g.folder + "/";
+      if (std::all_of(g.roms.begin(), g.roms.end(), [&code, &prefix](const KnownFile& rom) {
+             const std::string name = rom.name;
+             if (name.rfind(prefix, 0) != 0)
+                return false;
+             const auto it = code.find(name.substr(prefix.size()));
+             return it != code.end() && it->second->size == rom.size && it->second->crc == rom.crc;
+          }))
+         return &g;
+   }
+   return nullptr;
+}
+
+// An update's files by their paths below its code folder. A file the zip holds twice, the same both times (size and
+// CRC), is kept once: the cabinet's unzip writes the same bytes twice (Houdini 21.10.25's zip has one such file, Hot
+// Wheels 21.10.24's six). Throws for a file outside the folder, or one held twice with different contents
+static std::map<std::string, const ZipMember*> proc_code_of(std::vector<ZipMember>& members, const std::string& file)
+{
+   std::map<std::string, size_t> first;
+   std::vector<ZipMember> kept;
+   kept.reserve(members.size());
+   for (const ZipMember& m : members)
+   {
+      const std::string path = package_path(m.name);
+      if (path.empty())
+         throw BuildError(file + " holds " + m.name + ", a file outside the update's folder: it is not an update VPMU takes.");
+      const auto it = first.find(path);
+      if (it == first.end())
+      {
+         first.emplace(path, kept.size());
+         kept.push_back(m);
+      }
+      else if (kept[it->second].size != m.size || kept[it->second].crc != m.crc)
+         throw BuildError(file + " holds " + m.name + " twice, different each time: VPMU does not choose one.");
+   }
+   members = std::move(kept);
+   std::map<std::string, const ZipMember*> code;
+   for (const ZipMember& m : members)
+      code.emplace(package_path(m.name), &m);
+   return code;
+}
+
+const ProcGame* proc_game_of_zip(const fs::path& p)
+{
+   try
+   {
+      std::error_code ec;
+      const auto length = fs::file_size(p, ec);
+      if (ec || length < 22)
+         return nullptr;
+      std::unique_ptr<Stream> zip = open_file_stream(p);
+      std::vector<ZipMember> members = list_zip(*zip, static_cast<int64_t>(length), name_of(p));
+      return proc_game_listed(proc_code_of(members, name_of(p)));
+   }
+   catch (const std::exception&)
+   {
+      return nullptr;
+   }
+}
+
+// The set (ProcGame, sets.h): the game's update under game/<folder>/ (code for Spooky's, the game's own folder for
+// American Pinball's), each file of the zip in the maker's .pkg as the cabinet's update program puts it in that folder.
+// What the game runs on is in no set on Windows: VPMU's own Python (install_python) and, for a game whose display is a
+// Unity program, Unity's player for Windows (install_unity), each once beside VPMU. On Linux the set holds its Python,
+// under player/linux/python/, and the display is the update's own Linux player: Spooky's game only, American Pinball's
+// are made on Windows only for now. A Mac: not yet. The package is encrypted: the user types its key, which the build
+// uses for its reads and keeps nowhere. An update already decrypted (the same zip, as a .zip) needs no key. Which set:
+// the one whose ROMs the zip's directory lists at their sizes and CRCs
+std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir)
+{
+   fs::path package, installer;
+   bool encrypted = true;
+   std::vector<fs::path> kit;   // files of a game's Python the user chose with the update
+   for (const auto& given : inputs)
+   {
+      const std::string n = name_of(given);
+      const bool of_kit = std::any_of(proc_games, proc_games + proc_game_count, [&n](const ProcGame& g) {
+         return std::any_of(g.kit.begin(), g.kit.end(), [&n](const KitPart& k) { return iequals(n, k.file); })
+            || std::any_of(g.more_kit.begin(), g.more_kit.end(), [&n](const KitPart& k) { return iequals(n, k.file); });
+      });
+      const bool plain = !of_kit && ends_with_i(n, ".zip") && proc_game_of_zip(given);
+      if (of_kit)
+         kit.push_back(given);
+      else if (spooky_is_pkg(n) || plain)
+      {
+         if (!package.empty())
+            throw BuildError("Choose one game's update: " + name_of(package) + " and " + n + " are both updates.");
+         package = given;
+         encrypted = !plain;
+      }
+      else if (unity_is_installer(n))
+      {
+         if (!installer.empty())
+            throw BuildError("Choose one Unity installer: " + name_of(installer) + " and " + n + " are both.");
+         installer = given;
+      }
+      else
+         throw BuildError(n + " is not part of a P-ROC game's set (Spooky Pinball's, American Pinball's): choose the game's update (such as "
+            "ac-gamecode.pkg or houdini-gamecode_21.10.25.pkg), and Unity's installer and the files of the game's Python if you have them.");
+   }
+   if (package.empty())
+      throw BuildError("Choose the game's update too (the maker's .pkg, such as ac-gamecode.pkg or houdini-gamecode_21.10.25.pkg): the set "
+         "is made of it.");
+#ifdef __APPLE__
+   throw BuildError("A P-ROC game's set (such as Alice Cooper's Nightmare Castle or Houdini) can not be made on a Mac yet: "
+      "the game's Python 2.7 and Unity's player for the Mac are still to come.");
+#endif
+   std::error_code ec;
+   if (!fs::exists(package, ec))
+      throw BuildError(u8(package) + " is not there.");
+   const std::string file = name_of(package);
+   std::function<std::unique_ptr<Stream>()> open;
+   int64_t zip_length = 0;
+   if (encrypted)
+   {
+      zip_length = spooky_pkg_zip_length(package);
+      if (zip_length < 0)
+         throw BuildError(file + " is not a P-ROC game's update (a Spooky Pinball or American Pinball .pkg): its length does not agree with "
+            "its header.");
+      say("Package: " + file + " (" + mb_of(u8(package)) + " MB, encrypted)");
+
+      // The key, typed for this build: the game's, when the file has its update's name
+      std::string games;
+      for (size_t i = 0; i < proc_game_count; i++)
+         if (iequals(file, proc_games[i].package))
+            games = std::string(proc_games[i].name) + " (" + proc_games[i].package + ")";
+      if (games.empty())
+         for (size_t i = 0; i < proc_game_count; i++)
+            games += std::string(i ? ", " : "") + proc_games[i].name + " (" + proc_games[i].package + ")";
+      if (!ask_key)
+         throw BuildError(file + " is encrypted with a key VPMU does not have: build the set in VPMU's window, which asks for the key, or "
+            "with VPMU --build, which reads it.");
+      std::string typed = ask_key(file + " is encrypted. Type its key: the one the cabinet's update program uses for " + games
+         + ". VPMU uses it for this build only and keeps it nowhere.");
+      check();
+      if (typed.empty())
+         throw BuildError("No key was given: the set is not built.");
+      const std::array<uint8_t, 32> key = spooky_pkg_key(typed);
+      std::fill(typed.begin(), typed.end(), '\0');
+      open = [package, key] { return open_spooky_pkg(package, key); };
+   }
+   else
+   {
+      zip_length = static_cast<int64_t>(fs::file_size(package, ec));
+      if (ec)
+         throw BuildError(u8(package) + " can not be read.");
+      say("Update: " + file + " (" + mb_of(u8(package)) + " MB, already decrypted: no key)");
+      open = [package] { return open_file_stream(package); };
+   }
+   stage("Reading the update's directory", -1);
+   std::vector<ZipMember> members;
+   {
+      std::unique_ptr<Stream> zip = open();   // throws when the key does not open it
+      members = list_zip(*zip, zip_length, file);
+   }
+   if (encrypted)
+      say("The key opens it: " + std::to_string(members.size()) + " files");
+   std::sort(members.begin(), members.end(), [](const ZipMember& a, const ZipMember& b) { return a.header_at < b.header_at; });
+   const std::map<std::string, const ZipMember*> code = proc_code_of(members, file);
+
+   // Which game, which version: by the ROMs' sizes and CRCs in the zip's directory
+   const ProcGame* game = proc_game_listed(code);
+   if (!game)
+   {
+      std::string known;
+      for (size_t i = 0; i < proc_game_count; i++)
+         known += std::string(i ? ", " : "") + proc_games[i].set + " (" + proc_games[i].code + ")";
+      const std::string why = "The update's files are not those of a version PinMAME has a set for (PinMAME's: " + known + ").";
+      if (known_sets_only)
+         throw SetSkipped(why);
+      throw BuildError(why);
+   }
+   const std::string folder = std::string("game/") + game->folder + "/";
+   say(std::string(game->maker) + "'s " + game->name + " " + game->code + ": " + std::to_string(code.size()) + " files"
+      + (game->unity ? std::string(", its display made with Unity ") + game->unity : std::string(", no Unity display")));
+
+#ifndef _WIN32
+   if (!game->unity)
+      throw BuildError(std::string(game->name) + "'s set can be made on Windows only for now: VPMU does not run " + game->maker
+         + "'s games on this system yet.");
+#endif
+   std::vector<PlayerFile> python;   // Linux: the set's own
+#ifdef _WIN32
+   if (game->unity)
+   {
+      // the display's class library files: Windows's of the same names go with Unity's player, in its Managed/
+      std::vector<std::string> managed;
+      const std::string managed_dir = std::string(game->player) + "/main_Data/Managed/";
+      for (const auto& entry : code)
+         if (entry.first.rfind(managed_dir, 0) == 0 && entry.first.find('/', managed_dir.size()) == std::string::npos)
+            managed.push_back(entry.first.substr(managed_dir.size()));
+      install_unity(game->name, game->unity, game->changeset, managed, installer, package);
+   }
+   else if (!installer.empty())
+      say(name_of(installer) + " is left out: " + game->name + "'s display is not made with Unity.");
+   install_python(*game, kit, package);
+#else
+   // the display: the update's own Linux player
+   if (!code.count(std::string(game->player) + "/main.x86_64"))
+      throw BuildError("The update has no Linux player for the game's display (" + std::string(game->player) + "/main.x86_64).");
+   if (!installer.empty())
+      say("(Unity's installer is not needed on Linux: the set runs the display's own Linux player.)");
+   std::vector<KitPart> parts(game->kit.begin(), game->kit.end());
+   parts.insert(parts.end(), game->more_kit.begin(), game->more_kit.end());
+   python = python_kit_of(game->name, parts, kit, package);
+#endif
+
+   // The set's files: the update's, decrypted and inflated in the zip's order as one input; Linux's Python from memory
+   std::map<std::string, std::shared_ptr<FoundFile>> files_by_name;
+   std::vector<ZipMember> order;
+   int64_t at = 0;
+   const int code_input = static_cast<int>(m_inputs.size());
+   for (const ZipMember& m : members)
+   {
+      auto f = std::make_shared<FoundFile>();
+      f->name = folder + package_path(m.name);
+      f->size = m.size;
+      f->source = at;
+      f->input = code_input;
+      files_by_name[f->name] = f;
+      at += m.size;
+      order.push_back(m);
+   }
+   m_inputs.push_back([this, open, order, file] {
+      return std::make_unique<ForwardReader>(open_zip_members(open, order, file, [this] { check(); }));
+   });
+   const size_t python_count = python.size();
+   add_memory_files(python, "player/linux/python/", files_by_name);   // none on Windows
+   std::vector<std::shared_ptr<FoundFile>> files;
+   for (const auto& entry : files_by_name)   // the paths in ordinal order
+      files.push_back(entry.second);
+   say(std::string("Set: ") + game->set + " - " + game->title);
+
+   const std::string target = write_zip(out_dir, game->set, files, [this, game, &files_by_name](OutFile&) -> std::string {
+      bool ok = true;
+      for (const KnownFile& rom : game->roms)
+      {
+         const auto& landed = files_by_name[rom.name];
+         if (landed->crc != rom.crc)
+         {
+            ok = false;
+            say(std::string("CRC MISMATCH: ") + rom.name + " is " + hex8(landed->crc) + ", the set needs " + hex8(rom.crc));
+         }
+      }
+      return ok ? "" : std::string("The files do not match the set. PinMAME's ") + game->set + " is " + game->code + ".";
+   });
+   say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files: the update's " + std::to_string(code.size())
+      + (python_count ? ", Python's " + std::to_string(python_count) : std::string())
+      + "; the files that tell the version match the set)");
    stage("Done", 1);
    return target;
 }

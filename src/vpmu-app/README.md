@@ -126,7 +126,10 @@ headers it lists. Output: `build-app/Release/VPMU.exe`, `vpmu` or `VPMU.app`. De
 
 Tests, in a build of their own (never a release's): `-DVPMU_APP_TESTS=ON` builds `vpmu_app_tests` (`tests/
 app_tests.cpp`: finding VPX, places that do not answer, choosing it, its tables and where Add a game puts a set, the
-update's download and checks, on scratch folders; its header says how to run it), and `-DVPMU_UPDATE_TEST=ON` makes the app read a release from the folder `VPMU_UPDATE_FROM` names instead
-of GitHub (`--version` says so), for the installers' update tests. Both are off by default.
+update's download and checks, on scratch folders; its header says how to run it), `-DVPMU_ROMBUILD_TESTS=ON` builds
+`vpmu_rombuild_tests` (`tests/rombuild_tests.cpp`: the ROM builder on files it makes itself, no game's software - the
+card image's readers, files past 4 GB, a Spike 1 `.spk`'s set byte for byte, ZIP64, a folder's build; CI runs it on
+Windows, Linux x64 and macOS), and `-DVPMU_UPDATE_TEST=ON` makes the app read a release from the folder `VPMU_UPDATE_FROM` names instead
+of GitHub (`--version` says so), for the installers' update tests. All three are off by default.
 
 Not yet: an icon (no image files in the tree yet), Watch on Linux and macOS, the Tables page.

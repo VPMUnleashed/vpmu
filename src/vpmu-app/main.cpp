@@ -8,7 +8,8 @@
 //    VPMU --report [--out <file>] [...]                      the Check page's report, with the games' sets
 //    VPMU --games [...]                                      the games and their sets' status, one a line
 //    VPMU --fix <enable|pinmame|roms|unquarantine|repair> [...]
-//    VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [...]
+//    VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--python <folder>] [--unity <folder>]
+//         [--continue] [--download] [--key-file <file|->] [...]
 //    VPMU --use-vpx <folder|auto>                            the Visual Pinball X VPMU uses from now on (auto: the one found)
 //    VPMU --use-ini <file|auto> [--use-ini <file>...]        the settings files VPX starts with, from now on (auto: VPMU finds them)
 //    VPMU --find-vpx [--state <file>] [--out <file>]         the Visual Pinball X VPMU's setup offers, and how it was found
@@ -29,8 +30,15 @@
 // --build makes a game's set from the game's software (Add a game, without the window): one file, a Pedretti
 // kit's files (a --build each), or a folder of them. The sets go in the --out folder, else as the user's setup has them:
 // each with its table when most tables keep their own ROMs (VPX 10.9's <table>/pinmame/roms), else the shared roms
-// folder; --continue goes on with a folder's build that did not finish. Its log on stdout; exit 0, 1 (a set not built), 2
-// (usage). Ctrl+C stops it.
+// folder; --continue goes on with a folder's build that did not finish; --download agrees to fetch a part of a set that
+// VPMU does not ship from its maker's server (Unity's player, for a Spooky Pinball game; a P-ROC game's Python 2.7 and
+// its packages), else the build says what it would fetch and stops; --key-file gives the key of an encrypted update (a
+// P-ROC game's .pkg, Spooky's or American Pinball's): the first line of the user's file, or of standard input for "-".
+// The build uses it and keeps it nowhere. What a game runs on besides its set - Python 2.7 (a P-ROC game's), Unity's
+// player (Evil Dead, Alice Cooper's display) - the build installs once beside VPMU, in the python and unity folders of
+// VPX's VPMU, and puts in no set; --python and --unity name other folders for them, and with --out and neither the
+// build installs none. Those games are made on Windows only for now. The log on stdout; exit 0, 1 (a set not built),
+// 2 (usage). Ctrl+C stops it.
 
 #include "app.h"
 
@@ -47,6 +55,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 
 #ifdef _WIN32
 #include <io.h>
@@ -61,7 +70,8 @@ struct Options
 {
    Overrides where;
    bool report = false, games = false, version = false, help = false, go_on = false, check_update = false, update = false, find_vpx = false;
-   std::string fix, out, bad, use_vpx, state;
+   bool download = false;
+   std::string fix, out, bad, use_vpx, state, key_file, python, unity;
    std::vector<std::string> build, software, use_ini;
 };
 
@@ -70,7 +80,8 @@ const char* const usage_text =
    "       VPMU --report [--out <file>] [<where>]\n"
    "       VPMU --games [<where>]\n"
    "       VPMU --fix <enable|pinmame|roms|unquarantine|repair> [<where>]\n"
-   "       VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [<where>]\n"
+   "       VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [--download] [--key-file <file|->]\n"
+   "                    [--python <folder>] [--unity <folder>] [<where>]\n"
    "       VPMU --use-vpx <folder|auto>\n"
    "       VPMU --use-ini <file|auto> [--use-ini <file>...]\n"
    "       VPMU --find-vpx [--state <file>] [--out <file>]\n"
@@ -130,6 +141,14 @@ Options parse(int argc, char** argv)
          o.update = true;
       else if (a == "--continue")
          o.go_on = true;
+      else if (a == "--download")
+         o.download = true;
+      else if (a == "--key-file" && has_value)
+         o.key_file = argv[++i];
+      else if (a == "--python" && has_value)
+         o.python = argv[++i];
+      else if (a == "--unity" && has_value)
+         o.unity = argv[++i];
       else if (a == "--report")
          o.report = true;
       else if (a == "--games")
@@ -216,6 +235,46 @@ int build_command(const Options& o)
       inputs.push_back(path_u8(b));
    rombuild::Builder builder;
    builder.continue_run = o.go_on;
+   // VPMU's Python and Unity's player: --python and --unity, else beside VPX's VPMU when the sets go as the setup has them
+   if (!o.python.empty())
+      builder.python_dir = path_u8(o.python);
+   else if (o.out.empty() && !x.plugin().empty())
+      builder.python_dir = x.plugin() / "python";
+   if (!o.unity.empty())
+      builder.unity_dir = path_u8(o.unity);
+   else if (o.out.empty() && !x.plugin().empty())
+      builder.unity_dir = x.plugin() / "unity";
+   builder.user_agent = std::string("VPMU/") + VPMU_VERSION;
+   builder.may_download = [&o](const std::string& question) {
+      print(question + (o.download ? " Yes (--download).\n" : " No: run the build again with --download to agree.\n"));
+      return o.download;
+   };
+   // An encrypted update's key: the first line of the user's file, or of standard input
+   builder.ask_key = [&o](const std::string& question) {
+      if (o.key_file.empty())
+      {
+         print(question + " No key: give it with --key-file <file> (the key on its first line), or --key-file - to read it from standard input.\n");
+         return std::string();
+      }
+      std::string key;
+      if (o.key_file == "-")
+      {
+         int c;
+         while ((c = std::fgetc(stdin)) != EOF && c != '\n')
+            key += static_cast<char>(c);
+      }
+      else
+      {
+         std::ifstream f(path_u8(o.key_file), std::ios::binary);
+         if (!f)
+            throw rombuild::BuildError("The key file " + o.key_file + " can not be read.");
+         std::getline(f, key);
+      }
+      while (!key.empty() && key.back() == '\r')
+         key.pop_back();
+      print(question + (key.empty() ? " The key file's first line is empty.\n" : " A key was given (--key-file).\n"));
+      return key;
+   };
    if (by_game)
       builder.place = [&x, &games](const std::string& set) {
          std::string why;
@@ -464,9 +523,11 @@ int command_line(const Options& o)
       return find_vpx_command(o);
    if (o.check_update || o.update)
       return update_command_line(o);
-   if (o.go_on)
+   if (o.go_on || o.download || !o.key_file.empty() || !o.python.empty() || !o.unity.empty())
    {
-      std::fputs("VPMU: --continue goes with --build\n", stderr);
+      std::fputs(o.go_on ? "VPMU: --continue goes with --build\n" : o.download ? "VPMU: --download goes with --build\n"
+         : !o.key_file.empty() ? "VPMU: --key-file goes with --build\n"
+         : !o.python.empty() ? "VPMU: --python goes with --build\n" : "VPMU: --unity goes with --build\n", stderr);
       std::fputs(usage_text, stderr);
       return 2;
    }
@@ -683,8 +744,8 @@ int main(int argc, char** argv)
 {
    const Options o = parse(argc, argv);
    rombuild::Builder::records_dir = build_records();
-   if (o.report || o.games || o.version || o.help || !o.fix.empty() || !o.bad.empty() || !o.build.empty() || o.go_on || !o.use_vpx.empty()
-      || !o.use_ini.empty() || o.check_update || o.update || o.find_vpx)
+   if (o.report || o.games || o.version || o.help || !o.fix.empty() || !o.bad.empty() || !o.build.empty() || o.go_on || o.download || !o.use_vpx.empty()
+      || !o.use_ini.empty() || o.check_update || o.update || o.find_vpx || !o.key_file.empty() || !o.python.empty() || !o.unity.empty())
    {
       plat::attach_console();
       return command_line(o);

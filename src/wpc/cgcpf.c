@@ -362,15 +362,16 @@ static void pf_sync_frame(void)
 /*-------------------------------------------------
 /  the device list (PINMAME_DEVICES, cgc.h), by the numbers above. The names are the program's, read
 /  from it as it runs: its switch names (pf_pinmame_switch_name), its coil test's 31 records and its
-/  lamp test's 197 (src/cgc/PF_LAMPS.md), 1.02's, at fixed addresses, which hold message word numbers
-/  (8-byte words from 0xeb9a0). The briefcase motor's and the commas' names are the driver's. Not
+/  lamp test's 197 (src/cgc/PF_LAMPS.md), where its release keeps them (pf_pinmame_tables; 1.02's
+/  coil test at 0xa1668, lamp test at 0xa185c), which hold message word numbers (8-byte words; 1.02's
+/  from 0xeb9a0). 1.04's tables are 1.02's, moved. The briefcase motor's and the commas' names are the driver's. Not
 /  listed as lamps: the program's outputs that drive coils (51, 52, 54-57)
 /-------------------------------------------------*/
-#define PF_WORDS     0xeb9a0 /* the message words, 8 bytes each */
-#define PF_COILREC   0xa1668 /* the coil test: {output, coil, word, word} */
+/* the coil test: {output, coil, word, word}; the lamp test: {word, word, output, manual number, type,
+   bank}, their count before them */
 #define PF_NCOILREC  31
-#define PF_LAMPREC   0xa185c /* the lamp test: {word, word, output, manual number, type, bank}, their count before them */
 #define PF_NLAMPREC  197
+static unsigned pf_wordsAt, pf_coilRec, pf_lampRec;
 
 static void pf_words(INT32 a, INT32 b, char *out, int size)
 {
@@ -380,7 +381,7 @@ static void pf_words(INT32 a, INT32 b, char *out, int size)
     const INT32 no = i ? b : a;
     char *s = w[i];
     s[0] = 0;
-    if (no > 0 && no < 4096 && pf_pinmame_read_memory(PF_WORDS + 8 * (unsigned)no, (unsigned char *)s, 8) == 8) s[8] = 0;
+    if (no > 0 && no < 4096 && pf_pinmame_read_memory(pf_wordsAt + 8 * (unsigned)no, (unsigned char *)s, 8) == 8) s[8] = 0;
     else s[0] = 0;
     for (n = (int)strlen(s); n > 0 && s[n - 1] == ' '; n--) s[n - 1] = 0;
     while (*s == ' ') memmove(s, s + 1, strlen(s));
@@ -404,6 +405,9 @@ static void pf_devices(void)
   UINT8 lamped[225];
   int i;
 
+  /* where this release keeps its tables (0 when they cannot be had: the reads below then fail) */
+  if (!pf_pinmame_tables(&pf_wordsAt, &pf_coilRec, &pf_lampRec)) pf_wordsAt = pf_coilRec = pf_lampRec = 0;
+
   /* switches: the program's inputs, by the manual's numbers */
   for (i = 0; i < PF_SWITCHES; i++) {
     const int sw = pf_swNo[i];
@@ -414,7 +418,7 @@ static void pf_devices(void)
   }
 
   /* coils: the coil test's records */
-  if (pf_pinmame_read_memory(PF_COILREC, (unsigned char *)rec, PF_NCOILREC * 16) == PF_NCOILREC * 16) {
+  if (pf_pinmame_read_memory(pf_coilRec, (unsigned char *)rec, PF_NCOILREC * 16) == PF_NCOILREC * 16) {
     for (i = 0; i < PF_NCOILREC; i++) {
       const INT32 *r = rec + 4 * i;
       const int sol = pf_solOf(r[1]);
@@ -437,8 +441,8 @@ static void pf_devices(void)
   /* lamps: the lamp test's records, then the outputs it has none for */
   memset(lamped, 0, sizeof(lamped));
   lamped[73] = lamped[74] = lamped[75] = lamped[89] = lamped[90] = lamped[91] = 1; /* coils 54-56, 57, 52, 51 */
-  if (pf_pinmame_read_memory(PF_LAMPREC - 4, (unsigned char *)&count, 4) == 4 && count == PF_NLAMPREC
-      && pf_pinmame_read_memory(PF_LAMPREC, (unsigned char *)rec, sizeof(rec)) == sizeof(rec)) {
+  if (pf_pinmame_read_memory(pf_lampRec - 4, (unsigned char *)&count, 4) == 4 && count == PF_NLAMPREC
+      && pf_pinmame_read_memory(pf_lampRec, (unsigned char *)rec, sizeof(rec)) == sizeof(rec)) {
     for (i = 0; i < PF_NLAMPREC; i++) {
       const INT32 *r = rec + 6 * i;
       const int lamp = r[2] + 1;
@@ -738,5 +742,46 @@ ROM_START(pulpf_102)
     ROM_LOAD("root/usr/share/alsa/pcm/dsnoop.conf", 0x00503000, 0x000005fc, CRC(b5b5c090) SHA1(25ca24389aa0dc00425e30b3c2954d1e3bbf1b25))
 ROM_END
 CORE_GAMEDEF(pulpf, 102, "Pulp Fiction (1.02)", 2020, "Chicago Gaming", cgcpf, 0)
+
+/*-------------------------------------------------------------------
+/ Pulp Fiction - software 1.04 (Nov 28 2026): a new program and, for Scorbit, its SDK
+/ (/opt/scorbit/lib, found through a new /etc/ld.so.cache) and the two libraries it was linked
+/ against beside it (libcrypto 1.0.0, libjansson 4); everything else is 1.02's, byte for byte. Not
+/ in the set: the machine's own Scorbit keys. The program finds no network, as on a machine without
+/ one. Built as 1.02's (make_pf_romset.py --set pulpf_104): pulpf_104/ or pulpf_104.zip
+/-------------------------------------------------------------------*/
+ROM_START(pulpf_104)
+  ROM_REGION(0x01333000, REGION_USER1, 0)
+    ROM_LOAD("root/home/ubuntu/pin/pin", 0x00000000, 0x000e8302, CRC(f0906d2c) SHA1(5aecca9804be06aeb0e6a30b7ae329719af03c97))
+    ROM_LOAD("root/home/ubuntu/pin/pru_spi.bin", 0x000e9000, 0x00000264, CRC(911c0f2e) SHA1(68542b4d26e92ff5194c41fefb7fce9d6ffa5132))
+    ROM_LOAD("root/lib/ld-linux-armhf.so.3", 0x000ea000, 0x00017d28, CRC(202cad9e) SHA1(a5b76825ebff18afe55cfd0021cd2bf470b049cd))
+    ROM_LOAD("root/etc/ld.so.cache", 0x00102000, 0x000091f9, CRC(7dac98f9) SHA1(51608237da1ed7955cd30d25a1c3b4de32491e15))
+    ROM_LOAD("root/lib/arm-linux-gnueabihf/libc.so.6", 0x0010c000, 0x000d9514, CRC(68d48bdd) SHA1(4bd3922d2e2537a059a31a77a95167c8b9e4e84e))
+    ROM_LOAD("root/lib/arm-linux-gnueabihf/libdl.so.2", 0x001e6000, 0x00002658, CRC(c9ed76e2) SHA1(8e9e9eb3743047d34faa14d20d3443b3d2827738))
+    ROM_LOAD("root/lib/arm-linux-gnueabihf/libgcc_s.so.1", 0x001e9000, 0x000196b8, CRC(d63fa165) SHA1(44ddcf7c42627cdcbeaa6da08d5f39abbc98fe74))
+    ROM_LOAD("root/lib/arm-linux-gnueabihf/libm.so.6", 0x00203000, 0x00061650, CRC(638ebb19) SHA1(1b33b0bc7bd3bb53b03d2719bc4e88b1951f4ffb))
+    ROM_LOAD("root/lib/arm-linux-gnueabihf/libpthread.so.0", 0x00265000, 0x00018915, CRC(873e8465) SHA1(9b532f7b6a0132731c08213c0f5dadafbb66ac3a))
+    ROM_LOAD("root/lib/arm-linux-gnueabihf/librt.so.1", 0x0027e000, 0x00005810, CRC(57da9db9) SHA1(0c83ea0e28eafb285b7ca8c9c5a8b40577249baa))
+    ROM_LOAD("root/usr/lib/arm-linux-gnueabihf/libFLAC.so.8", 0x00284000, 0x00035c38, CRC(ef5a2d39) SHA1(73dd947cfa040e43bd443123bec6b5eb4ecf83d2))
+    ROM_LOAD("root/usr/lib/arm-linux-gnueabihf/libSDL_mixer-1.2.so.0", 0x002ba000, 0x0001f1ac, CRC(7390d524) SHA1(5d3e9712e01fa09fb04e9562d03a67e7744df5ff))
+    ROM_LOAD("root/usr/lib/arm-linux-gnueabihf/libasound.so.2", 0x002da000, 0x0008e948, CRC(461889b2) SHA1(817407832b62e5b3175b4dd19ae8a297cfec6b02))
+    ROM_LOAD("root/usr/lib/arm-linux-gnueabihf/libdrm.so.2", 0x00369000, 0x0000760c, CRC(aaaf24af) SHA1(d682feca41fca0dd598a0f0da37102714ff4d866))
+    ROM_LOAD("root/usr/lib/arm-linux-gnueabihf/libmad.so.0", 0x00371000, 0x000135c0, CRC(e80ddfec) SHA1(1a6281fdd0e7570ff48cc28003c199688c6bbdb1))
+    ROM_LOAD("root/usr/lib/arm-linux-gnueabihf/libmikmod.so.2", 0x00385000, 0x000340e8, CRC(e59a373c) SHA1(819ef5b9a4f17c7fc9212199d59c2dc6ff49d3b6))
+    ROM_LOAD("root/usr/lib/arm-linux-gnueabihf/libogg.so.0", 0x003ba000, 0x000045d4, CRC(f5ce7271) SHA1(3614394e61d4e5c8b8876231971b5d57c3c4dc1e))
+    ROM_LOAD("root/usr/lib/arm-linux-gnueabihf/libvorbis.so.0", 0x003bf000, 0x00021650, CRC(f554b480) SHA1(336025bee109790364ce61da81277e99c65a0934))
+    ROM_LOAD("root/usr/lib/arm-linux-gnueabihf/libvorbisfile.so.3", 0x003e1000, 0x00005664, CRC(0aa139de) SHA1(8391901fb136a2e66019f58580a85f8c67fa5a83))
+    ROM_LOAD("root/usr/local/lib/libSDL-1.2.so.0", 0x003e7000, 0x0010b6b7, CRC(ceb757d3) SHA1(c453f3a77f4fab7a881fe3e0d3181dfe7bbe2854))
+    ROM_LOAD("root/usr/local/lib/libz.so.1", 0x004f3000, 0x000140cc, CRC(e60c1bc1) SHA1(040bf1e6953cbec1e905c04edea1f3727246333a))
+    ROM_LOAD("root/usr/share/alsa/alsa.conf", 0x00508000, 0x000023de, CRC(24c105f6) SHA1(df6b0f489e1ccf293beb6505f0cfed87b4949748))
+    ROM_LOAD("root/usr/share/alsa/cards/aliases.conf", 0x0050b000, 0x0000057d, CRC(c4ee9c1a) SHA1(b246c4d11186664bc5ffc4c9403e07af3d8697b7))
+    ROM_LOAD("root/usr/share/alsa/pcm/default.conf", 0x0050c000, 0x000002fa, CRC(65007604) SHA1(31188f383f2e9261038458bc89ac8dd5cccbc93b))
+    ROM_LOAD("root/usr/share/alsa/pcm/dmix.conf", 0x0050d000, 0x000005ed, CRC(d7b5271f) SHA1(b67a9e1025b6cd80ea6797e1e1b41abd0415ccfe))
+    ROM_LOAD("root/usr/share/alsa/pcm/dsnoop.conf", 0x0050e000, 0x000005fc, CRC(b5b5c090) SHA1(25ca24389aa0dc00425e30b3c2954d1e3bbf1b25))
+    ROM_LOAD("root/lib/arm-linux-gnueabihf/libcrypto.so.1.0.0", 0x0050f000, 0x00104710, CRC(2c59653f) SHA1(63646d4eb2e030ce952a3cb3a237abfcc96f4cdc))
+    ROM_LOAD("root/opt/scorbit/lib/libscorbit_sdk.so.2", 0x00614000, 0x00cef844, CRC(d2ff3b49) SHA1(5811644c2a10d00913ba7c82dbda04980dbbcf96))
+    ROM_LOAD("root/usr/local/lib/libjansson.so.4", 0x01304000, 0x0002ebe8, CRC(d74373c3) SHA1(34801c32b53f6088881d36423986bc70f2965310))
+ROM_END
+CORE_CLONEDEF(pulpf, 104, 102, "Pulp Fiction (1.04)", 2026, "Chicago Gaming", cgcpf, 0)
 
 #endif /* HAS_CGC */

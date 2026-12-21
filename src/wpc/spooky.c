@@ -1,0 +1,556 @@
+// license:BSD-3-Clause
+
+/************************************************************************************************
+  Spooky Pinball - the PC games on the Warden board (2023 on: Evil Dead, ...)
+
+  The game is a Unity program for Linux on a PC in the cabinet; it drives the playfield through one
+  serial board, the Warden, and draws its own screen and plays its own sound. src/spooky runs it as
+  Spooky ships it: the Unity player for Windows of the same Unity version, under our host
+  (spooky_host.exe, beside this library), started as this machine's child process. The host gives
+  the game the cabinet's Linux where it asks (its /game folder, its OS name, its board's serial
+  device) and carries the board's bytes to the Warden model in src/spooky, which this driver
+  connects to PinMAME. The game draws its LCD in a window of its own, which the host parks out of
+  sight and takes each frame from: PinMAME's screen shows them (spooky_video). The game keeps its own
+  settings, audits and high scores in its /game folder, as on the cabinet.
+
+  A set is <set>.zip on PinMAME's ROM path: Spooky's update as the cabinet has it below /game/code
+  (game/code/...). On Windows the game runs from the zip as it is, nothing unpacked, on Unity's player
+  for Windows, which VPMU's ROM builder puts once beside this library (unity/<Unity version>/); on Linux
+  the zip is unpacked into <set>/ beside it, and the game's own Linux player runs. A folder <set>/ of the
+  user's own is used as it is. The ROMs are a few of Spooky's own files in game/code, which name the
+  version. What the game writes (its /game but code/) goes in PinMAME's nvram/<set>/, the host's and
+  Unity's logs and temporary files in vpmu/ there.
+
+  PinMAME numbers are the game's own (its switch, coil and servo numbers):
+    switches 0-95     the Warden's switch inputs, logical: active is what the game calls active (a
+                      ball on the trough's optos, a button pressed). The board inverts the raw
+                      lines as the game tells it; a table sets them already the right way round.
+                      The flipper buttons and EOS switches (each title's own, spooky_tGameData)
+                      sit in PinMAME's flipper column, so the flipper keys reach them
+    solenoids 1-32    Warden outputs 0-31: the coils and the PWM outputs (flashers, motors), as
+                      output + 1
+    solenoids 51-66   Warden outputs 48-63
+    solenoid 33       GAME ON, as SAM's and Spike's: on while the game has flipper rules on the board
+    lamps 1-n         the RGB LEDs' channels: LED k (counted from 0 across both chains) is lamps
+                      3k+1, 3k+2, 3k+3 (red, green, blue); then the start and launch buttons' lights
+    mech 0-15         the servos on outputs 32-47: the angle the game set (0-180), for a continuous
+                      servo its value (a 0xBF command); -1 before the game set one
+    mech 16           the stepper's position, mm from home
+  Coils, flashers and LEDs are levels: modulated outputs hold them as 0-1, the solenoid and lamp
+  bits say whether they are on at all.
+************************************************************************************************/
+
+#include "driver.h"
+#include "core.h"
+#include "cpuintrf.h"
+#include "usrintrf.h"
+#include "spooky.h"
+#include "../spooky/spooky_public.h"
+#include <stdio.h>
+#include <string.h>
+
+#if HAS_SPOOKY
+
+#define SPOOKY_CPU_HZ     1000000
+#define SPOOKY_IO_HZ      1000   /* the board's I/O every millisecond */
+#define SPOOKY_SWITCHES   96
+#define SPOOKY_OUTPUTS    64
+#define SPOOKY_GAMEONSOL  33
+#define SPOOKY_GAMEONBIT  0x10   /* its bit in solenoids2, where the core takes SAM's */
+#define SPOOKY_FIRSTCUSTSOL CORE_FIRSTCUSTSOL /* 51: outputs 48-63 */
+#define SPOOKY_NCUSTSOLS  16
+#define SPOOKY_FIRSTSERVO 32
+#define SPOOKY_SERVOS     16
+#define SPOOKY_STEPPERMECH 16
+#define SPOOKY_COILSHOW_MS 40.0 /* the least time a pulse shows to a table (spooky_sync_coils) */
+#define SPOOKY_MECHS      17
+#define SPOOKY_WIDTH      1280   /* PinMAME's screen: the game's LCD (spooky_video), scaled to this size */
+#define SPOOKY_HEIGHT     720
+
+/* A title's switch numbers PinMAME's keys reach, its LEDs and its window */
+typedef struct {
+  int flip[8];   /* left button, right button, left EOS, right EOS, then the same for the upper flippers (-1: none) */
+  int coin, start, launch, action, tilt;
+  int menu[4];   /* back, minus (volume down), plus (volume up), select (menu) */
+} spooky_tSwitches;
+
+typedef struct {
+  core_tGameData core;
+  const char *player;    /* the Unity player's folder below /game */
+  const char *unity;     /* the Unity version the game was made with: its player for Windows is kept once beside VPMU */
+  const char *folders;   /* the cabinet's folders below /game that the game writes in, space-separated */
+  spooky_tSwitches sw;
+  int leds;              /* the RGB LEDs on the board's chains */
+  int width, height;     /* the game's window */
+} spooky_tGameData;
+
+static const spooky_tGameData *spooky_game(void) { return (const spooky_tGameData *)core_gameData; }
+
+static struct {
+  int running, warned;
+  UINT8 swState[SPOOKY_SWITCHES];
+  UINT32 swSeen[SPOOKY_SWITCHES];
+  UINT8 swAgain[SPOOKY_SWITCHES];
+  int mech[SPOOKY_MECHS];
+  UINT32 coilPulses[SPOOKY_OUTPUTS];
+  UINT8 coilWasOn[SPOOKY_OUTPUTS];
+  UINT8 coilLevel[SPOOKY_OUTPUTS];     /* the level PinMAME shows: the board's, a pulse held on */
+  double coilShowUntil[SPOOKY_OUTPUTS];
+  unsigned frames;
+  int lcdShown;                        /* the screen has had a frame of the game's */
+} locals;
+
+#ifdef LIBPINMAME
+extern void libpinmame_log_info(const char *format, ...);
+static void spooky_log(const char *line) { libpinmame_log_info("Spooky: %s", line); }
+#else
+static void spooky_log(const char *line) { logerror("Spooky: %s\n", line); }
+#endif
+
+static double spooky_now(void) { return timer_get_time() * 1000.0; }
+
+/*-------------------------------------------------
+/  the CPU: the clock for the board's I/O
+/-------------------------------------------------*/
+int spookycpu_ICount;
+
+void spookycpu_init(void) {}
+void spookycpu_reset(void *param) { (void)param; }
+void spookycpu_exit(void) {}
+
+int spookycpu_execute(int cycles)
+{
+  spookycpu_ICount = 0;
+  return cycles;
+}
+
+/* cpuintrf_init_cpu() refuses a CPU without a context, though this one has none */
+unsigned spookycpu_get_context(void *dst) { (void)dst; return sizeof(void *); }
+void spookycpu_set_context(void *src) { (void)src; }
+unsigned spookycpu_get_reg(int regnum) { (void)regnum; return 0; }
+void spookycpu_set_reg(int regnum, unsigned val) { (void)regnum; (void)val; }
+void spookycpu_set_irq_line(int irqline, int state) { (void)irqline; (void)state; }
+void spookycpu_set_irq_callback(int (*callback)(int irqline)) { (void)callback; }
+
+const char *spookycpu_info(void *context, int regnum)
+{
+  (void)context;
+  switch (regnum) {
+  case CPU_INFO_NAME: return "Spooky";
+  case CPU_INFO_FAMILY: return "PC (the game's own process)";
+  case CPU_INFO_VERSION: return "1.0";
+  case CPU_INFO_FILE: return __FILE__;
+  case CPU_INFO_CREDITS: return "the Warden board's model";
+  }
+  return "";
+}
+
+unsigned spookycpu_dasm(char *buffer, unsigned pc) { (void)pc; strcpy(buffer, "???"); return 4; }
+
+static MEMORY_READ32_START(spooky_readmem)
+  { 0x00000000, 0x00000003, MRA32_NOP },
+MEMORY_END
+
+static MEMORY_WRITE32_START(spooky_writemem)
+  { 0x00000000, 0x00000003, MWA32_NOP },
+MEMORY_END
+
+/*-------------------------------------------------
+/  switch numbers <-> PinMAME's matrix (12 columns of 8)
+/    0-95 matrix entries 0-95, except that the title's flipper switches and the numbers 88-95
+/         trade places: the flipper switches go to column 11, PinMAME's flipper column
+/-------------------------------------------------*/
+static int spooky_flipSlot(int k)
+{
+  static const int slot[8] = { 3, 1, 2, 0, 7, 5, 6, 4 }; /* entry 88 + k holds flip[slot[k]] */
+  return spooky_game()->sw.flip[slot[k]];
+}
+
+static int spooky_swap(int n)
+{
+  int k;
+  for (k = 0; k < 8; k++) {
+    const int flip = spooky_flipSlot(k);
+    if (flip < 0) continue;
+    if (n == flip) return 88 + k;
+    if (n == 88 + k) return flip;
+  }
+  return n;
+}
+
+static int spooky_sw2m(int no) { return no >= 0 && no < SPOOKY_SWITCHES ? spooky_swap(no) : 127; }
+static int spooky_m2sw(int col, int row) { const int m = col * 8 + row; return m < SPOOKY_SWITCHES ? spooky_swap(m) : -1; }
+
+/* lamp n <-> matrix entry n - 1; the core passes and expects matrix columns counted from 1 */
+static int spooky_lamp2m(int no) { return no + 7; }
+static int spooky_m2lamp(int col, int row) { return (col - 1) * 8 + row + 1; }
+
+/*-------------------------------------------------
+/  the cabinet keys
+/-------------------------------------------------*/
+#define SPOOKY_COMPORTS \
+  PORT_START /* 2: CORE_COREINPORT */ \
+    COREPORT_BITDEF(  0x0001, IPT_COIN1,        IP_KEY_DEFAULT) \
+    COREPORT_BITDEF(  0x0002, IPT_START1,       IP_KEY_DEFAULT) \
+    COREPORT_BIT(     0x0004, "Launch",         KEYCODE_ENTER) \
+    COREPORT_BIT(     0x0008, "Action",         KEYCODE_SPACE) \
+    COREPORT_BIT(     0x0010, "Tilt",           KEYCODE_INSERT) \
+    COREPORT_BIT(     0x0020, "Back",           KEYCODE_7) \
+    COREPORT_BIT(     0x0040, "Volume Down",    KEYCODE_8) \
+    COREPORT_BIT(     0x0080, "Volume Up",      KEYCODE_9) \
+    COREPORT_BIT(     0x0100, "Menu",           KEYCODE_0)
+
+static SWITCH_UPDATE(spooky)
+{
+  const spooky_tSwitches *sw = &spooky_game()->sw;
+  int i;
+  if (!inports) return;
+  if (sw->coin >= 0) core_setSw(sw->coin, inports[CORE_COREINPORT] & 0x0001);
+  if (sw->start >= 0) core_setSw(sw->start, inports[CORE_COREINPORT] & 0x0002);
+  if (sw->launch >= 0) core_setSw(sw->launch, inports[CORE_COREINPORT] & 0x0004);
+  if (sw->action >= 0) core_setSw(sw->action, inports[CORE_COREINPORT] & 0x0008);
+  if (sw->tilt >= 0) core_setSw(sw->tilt, inports[CORE_COREINPORT] & 0x0010);
+  for (i = 0; i < 4; i++) if (sw->menu[i] >= 0) core_setSw(sw->menu[i], inports[CORE_COREINPORT] & (0x0020 << i));
+}
+
+/*-------------------------------------------------
+/  the I/O
+/-------------------------------------------------*/
+/* A table sets switches from its own thread, and VPX runs a frame's physics in a burst: a fast ball
+   through a trigger closes and opens it within a fraction of a millisecond, between two looks here.
+   The core counts each change, so such a closure still reaches the board - active, then inactive */
+static volatile UINT32 spooky_swChanges[128];
+
+static void spooky_swChanged(int m)
+{
+  if (m >= 0 && m < 128) spooky_swChanges[m]++;
+}
+
+static void spooky_sync_switches(double now)
+{
+  int i;
+  for (i = 0; i < SPOOKY_SWITCHES; i++) {
+    /* the count, then the level. core_setSw clears the bit, sets the level and only then counts, so
+       a level that disagrees with the count's parity is a change half made: it waits for the next look */
+    const UINT32 changes = spooky_swChanges[spooky_sw2m(i) & 127];
+    const UINT8 active = core_getSw(i) ? 1 : 0;
+    const int moved = active != locals.swState[i];
+    if (moved != (int)((changes - locals.swSeen[i]) & 1) && !locals.swAgain[i]) {
+      locals.swAgain[i] = 1;
+      continue;
+    }
+    locals.swAgain[i] = 0;
+    if (moved) {
+      locals.swState[i] = active;
+      spooky_pinmame_set_switch(i, active, now);
+    } else if (changes != locals.swSeen[i]) { /* changed and changed back since the last look */
+      spooky_pinmame_set_switch(i, !active, now);
+      spooky_pinmame_set_switch(i, active, now);
+    }
+    locals.swSeen[i] = changes;
+  }
+}
+
+/* the flipper rule on a button, for the core's flipper outputs: its coils' level */
+static int spooky_flipper_on(int button)
+{
+  int k, b, high, low, eos;
+  if (button < 0) return 0;
+  for (k = 0; k < 8; k++)
+    if (spooky_pinmame_flipper_rule(k, &b, &high, &low, &eos) && b == button)
+      return (high >= 0 && spooky_pinmame_output(high)) || (low >= 0 && spooky_pinmame_output(low));
+  return 0;
+}
+
+/* PinMAME runs a video frame of emulated time (16.7 ms) in one burst, then waits for real time to
+   catch up. The game's commands arrive during the wait and are taken at the start of the next burst,
+   so a pulse shorter than a frame (Evil Dead's auto launchers: 14 ms) goes on and off within one
+   burst, and a table, which reads the coils in real time, almost never sees it. So a pulse shows for
+   SPOOKY_COILSHOW_MS of emulated time at least: still on at the end of two frames, it is there for
+   about two frames of real time. A pulse the game repeats within that time shows as one. The board,
+   and so the game, keeps the real timing */
+static void spooky_sync_coils(double now)
+{
+  int i;
+  UINT32 sols = 0;
+  const spooky_tSwitches *sw = &spooky_game()->sw;
+  for (i = 0; i < SPOOKY_OUTPUTS; i++) {
+    const int sol = i < 32 ? i + 1 : i >= 48 ? SPOOKY_FIRSTCUSTSOL + i - 48 : 0;
+    const unsigned level = spooky_pinmame_output(i);
+    if (level && !locals.coilWasOn[i]) {
+      locals.coilPulses[i]++;
+      locals.coilShowUntil[i] = now + SPOOKY_COILSHOW_MS;
+    }
+    locals.coilWasOn[i] = level != 0;
+    if (level) locals.coilLevel[i] = (UINT8)level;
+    else if (now >= locals.coilShowUntil[i]) locals.coilLevel[i] = 0;
+    if (!sol) continue;
+    coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + sol - 1].value = locals.coilLevel[i] / 255.0f;
+    if (locals.coilLevel[i] && sol <= 32) sols |= CORE_SOLBIT(sol);
+  }
+  coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
+  coreGlobals.solenoids2 &= ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | SPOOKY_GAMEONBIT);
+  if (spooky_flipper_on(sw->flip[0])) coreGlobals.solenoids2 |= CORE_LLFLIPSOLBITS;
+  if (spooky_flipper_on(sw->flip[1])) coreGlobals.solenoids2 |= CORE_LRFLIPSOLBITS;
+  /* GAME ON: the game puts its flipper rules on the board while a ball is in play and takes them
+     off when it drains, at a tilt and when the game ends */
+  {
+    const int gameOn = spooky_pinmame_flippers_enabled();
+    if (gameOn) coreGlobals.solenoids2 |= SPOOKY_GAMEONBIT;
+    coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + SPOOKY_GAMEONSOL - 1].value = gameOn ? 1.0f : 0.0f;
+  }
+}
+
+static INTERRUPT_GEN(spooky_io)
+{
+  if (locals.running) {
+    const double now = spooky_now();
+    spooky_sync_switches(now);
+    spooky_pinmame_pump(now);
+    spooky_sync_coils(now);
+  }
+}
+
+static void spooky_sync_lamps(void)
+{
+  const int leds = spooky_game()->leds, cab = spooky_pinmame_cabinet_lights();
+  const double now = spooky_now();
+  int i, c;
+  memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
+  for (i = 0; i < leds; i++) {
+    unsigned char rgb[3];
+    spooky_pinmame_led(i, rgb, now);
+    for (c = 0; c < 3; c++) {
+      const int lamp = 3 * i + c;
+      coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = rgb[c] / 255.0f;
+      if (rgb[c]) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
+    }
+  }
+  /* the buttons' lights after the LEDs: start, launch. The board's bits are on when clear */
+  for (c = 0; c < 2; c++) {
+    const int lamp = 3 * leds + c, on = !(cab & (1 << c));
+    coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = on ? 1.0f : 0.0f;
+    if (on) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
+  }
+}
+
+static INTERRUPT_GEN(spooky_vblank)
+{
+  char reason[128];
+  int i;
+  if (locals.running) {
+    spooky_sync_lamps();
+    for (i = 0; i < SPOOKY_SERVOS; i++) {
+      const int v = spooky_pinmame_servo360(SPOOKY_FIRSTSERVO + i);
+      locals.mech[i] = v >= 0 ? v : spooky_pinmame_servo(SPOOKY_FIRSTSERVO + i);
+    }
+    locals.mech[SPOOKY_STEPPERMECH] = spooky_pinmame_stepper_mm();
+    /* the log: how the first minute goes, then once a minute */
+    locals.frames++;
+    if (locals.frames == 60 || locals.frames == 300 || locals.frames == 900 || locals.frames == 1800 || locals.frames % 3600 == 0) {
+      char line[1024], counters[600], tally[700];
+      int k, at = 0;
+      spooky_pinmame_counters(counters, sizeof(counters));
+      snprintf(line, sizeof(line), "%u frames run: %s", locals.frames, counters);
+      spooky_log(line);
+      tally[0] = 0;
+      for (k = 0; k < SPOOKY_OUTPUTS && at < (int)sizeof(tally) - 16; k++)
+        if (locals.coilPulses[k]) {
+          at += snprintf(tally + at, sizeof(tally) - at, "%s%dx%u", at ? " " : "", k, (unsigned)locals.coilPulses[k]);
+          locals.coilPulses[k] = 0;
+        }
+      snprintf(line, sizeof(line), "outputs on since the last line (Warden output x times): %s", at ? tally : "none");
+      spooky_log(line);
+    }
+    if (locals.frames % 60 == 1 && spooky_pinmame_preparing(reason, sizeof(reason)) >= 0)
+      usrintf_showmessage_secs(2, "Spooky: %s", reason);
+    if (!locals.warned && !spooky_pinmame_running(reason, sizeof(reason))) {
+      locals.warned = 1;
+      usrintf_showmessage_secs(30, "Spooky: %s", reason);
+      spooky_log(reason);
+    }
+  }
+  core_updateSw(0); /* the flippers are the board's own (FLIP_SOL) */
+}
+
+/* what the vblank took of it this frame: the host (a VPX table's GetMech) asks from its own thread */
+static int spooky_getMech(int mechNo)
+{
+  return mechNo >= 0 && mechNo < SPOOKY_MECHS ? locals.mech[mechNo] : 0;
+}
+
+/* the solenoids PinMAME numbers 51 on: outputs 48-63 */
+static int spooky_getSol(int solNo)
+{
+  if (solNo < SPOOKY_FIRSTCUSTSOL || solNo >= SPOOKY_FIRSTCUSTSOL + SPOOKY_NCUSTSOLS) return 0;
+  return locals.coilLevel[48 + solNo - SPOOKY_FIRSTCUSTSOL]; /* as spooky_sync_coils shows it */
+}
+
+/*-------------------------------------------------
+/  PinMAME's screen: the game's LCD. The game draws in a window of its own; its host takes each frame
+/  there and the subsystem hands the newest over (spooky_pinmame_frame), scaled to this screen. Black
+/  until the first; a frame not new leaves the screen as it is
+/-------------------------------------------------*/
+static PINMAME_VIDEO_UPDATE(spooky_video)
+{
+  int r = -1;
+  (void)layout; (void)cliprect;
+  if (bitmap->depth == 32 && bitmap->width >= SPOOKY_WIDTH && bitmap->height >= SPOOKY_HEIGHT) {
+    const int pitch = (int)(((UINT8 *)bitmap->line[1] - (UINT8 *)bitmap->line[0]) / 4);
+    r = spooky_pinmame_frame((unsigned int *)bitmap->line[0], pitch, SPOOKY_WIDTH, SPOOKY_HEIGHT);
+  }
+  if (r > 0) locals.lcdShown = 1;
+  else if (!locals.lcdShown) fillbitmap(bitmap, 0, NULL);
+}
+
+static core_tLCDLayout spooky_lcd[] = {
+  {0, 0, SPOOKY_HEIGHT, SPOOKY_WIDTH, CORE_VIDEO, (genf *)spooky_video, NULL},
+  {0}
+};
+
+/*-------------------------------------------------
+/  the machine
+/-------------------------------------------------*/
+/* The set on PinMAME's ROM path, where PinMAME's loader finds its ROMs: the folder <set>/, and <set>.zip,
+   which the subsystem unpacks into that folder beside it (spooky_public.h). The folder is named even when it
+   is not there yet */
+static int spooky_find_set(char *folder, int folder_size, char *zip, int zip_size)
+{
+  const char *set = Machine->gamedrv->name;
+  char name[64];
+  int i, n = osd_get_path_count(FILETYPE_ROM);
+  folder[0] = zip[0] = 0;
+  snprintf(name, sizeof(name), "%s.zip", set);
+  for (i = 0; i < n; i++) {
+    if (!folder[0] && osd_get_path_info(FILETYPE_ROM, i, set) == PATH_IS_DIRECTORY && osd_get_full_path(FILETYPE_ROM, i, set, folder, folder_size)) folder[0] = 0;
+    if (!zip[0] && osd_get_path_info(FILETYPE_ROM, i, name) == PATH_IS_FILE && osd_get_full_path(FILETYPE_ROM, i, name, zip, zip_size)) zip[0] = 0;
+  }
+  if (!folder[0] && zip[0] && (int)strlen(zip) < folder_size) {
+    strcpy(folder, zip);
+    folder[strlen(folder) - 4] = 0;
+  }
+  return folder[0] != 0;
+}
+
+static MACHINE_INIT(spooky)
+{
+  static char set[1024], zip[1024], state[1024];
+  spooky_start_info info;
+  char error[256];
+  int i;
+
+  memset(&locals, 0, sizeof(locals));
+  for (i = 0; i < SPOOKY_MECHS; i++) locals.mech[i] = -1;
+  spooky_pinmame_set_log(spooky_log);
+  if (!spooky_find_set(set, sizeof(set), zip, sizeof(zip))) {
+    usrintf_showmessage_secs(30, "Spooky: the set %s is not on the ROM path (a folder or a zip)", Machine->gamedrv->name);
+    spooky_log("the set is not on the ROM path (a folder or a zip)");
+    return;
+  }
+  spooky_log(set);
+  if (zip[0]) spooky_log(zip);
+  /* what the game writes: a folder of its own in PinMAME's NVRAM folder */
+  if (osd_get_full_path(FILETYPE_NVRAM, 0, Machine->gamedrv->name, state, sizeof(state))) state[0] = 0;
+  /* the core counts lamps in whole columns: the LEDs' channels and the two buttons' lights */
+  coreGlobals.nLamps = 8 * (CORE_CUSTLAMPCOL + core_gameData->hw.lampCol);
+  coreGlobals.nSolenoids = SPOOKY_FIRSTCUSTSOL - 1 + SPOOKY_NCUSTSOLS;
+  coreGlobals.nGI = 0;
+  /* the board only reports levels, which the I/O writes as the outputs' values: no integrator */
+  core_set_pwm_output_driver_value(CORE_MODOUT_LAMP0, coreGlobals.nLamps);
+  core_set_pwm_output_driver_value(CORE_MODOUT_SOL0, coreGlobals.nSolenoids);
+  /* what is active at rest - the trough's balls - starts so in PinMAME's matrix too: a table sets it */
+  for (i = 0; i < SPOOKY_SWITCHES; i++) {
+    locals.swState[i] = core_getSw(i) ? 1 : 0;
+    locals.swSeen[i] = spooky_swChanges[spooky_sw2m(i) & 127];
+  }
+  core_swChangedHook = spooky_swChanged;
+
+  memset(&info, 0, sizeof(info));
+  info.set = set;
+  info.zip = zip[0] ? zip : NULL;
+  info.state = state[0] ? state : NULL;
+  info.player = spooky_game()->player;
+  info.unity = spooky_game()->unity;
+  info.folders = spooky_game()->folders;
+  info.width = spooky_game()->width;
+  info.height = spooky_game()->height;
+  if (!spooky_pinmame_start(&info, error, sizeof(error))) {
+    usrintf_showmessage_secs(30, "Spooky: %s", error);
+    spooky_log(error);
+    core_swChangedHook = NULL;
+    return;
+  }
+  /* the board's switches as PinMAME has them, before the game asks */
+  for (i = 0; i < SPOOKY_SWITCHES; i++) spooky_pinmame_set_switch(i, locals.swState[i], spooky_now());
+  locals.running = 1;
+  spooky_log("the machine runs");
+}
+
+static MACHINE_STOP(spooky)
+{
+  locals.running = 0;
+  core_swChangedHook = NULL;
+  spooky_pinmame_stop();
+}
+
+MACHINE_DRIVER_START(spooky)
+  MDRV_IMPORT_FROM(PinMAME)
+  MDRV_CORE_INIT_RESET_STOP(spooky, NULL, spooky)
+  MDRV_CPU_ADD_TAG("mcpu", SPOOKY, SPOOKY_CPU_HZ)
+  MDRV_CPU_MEMORY(spooky_readmem, spooky_writemem)
+  MDRV_CPU_VBLANK_INT(spooky_vblank, 1)
+  MDRV_CPU_PERIODIC_INT(spooky_io, SPOOKY_IO_HZ)
+  MDRV_SWITCH_UPDATE(spooky)
+  MDRV_SWITCH_CONV(spooky_sw2m, spooky_m2sw)
+  MDRV_LAMP_CONV(spooky_lamp2m, spooky_m2lamp)
+  MDRV_SCREEN_SIZE(SPOOKY_WIDTH, SPOOKY_HEIGHT)
+  MDRV_VISIBLE_AREA(0, SPOOKY_WIDTH - 1, 0, SPOOKY_HEIGHT - 1)
+  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN)   /* 32-bit colour, as the game's */
+MACHINE_DRIVER_END
+
+/*-------------------------------------------------
+/  the games
+/-------------------------------------------------*/
+#define SPOOKY_INPUT_PORTS(name) \
+  INPUT_PORTS_START(name) \
+    CORE_PORTS \
+    SPOOKY_COMPORTS \
+  INPUT_PORTS_END
+
+/* lamps: the LEDs' three channels each, then the two buttons' lights, in whole columns past the 8
+   standard ones */
+#define SPOOKY_LAMPCOLS(leds) ((3 * (leds) + 2 + 7) / 8 > CORE_CUSTLAMPCOL ? (3 * (leds) + 2 + 7) / 8 - CORE_CUSTLAMPCOL : 0)
+#define SPOOKY_CORE(leds) \
+  { GEN_SPOOKY, spooky_lcd, \
+    { FLIP_SW(FLIP_L | FLIP_UL | FLIP_UR) | FLIP_SOL(FLIP_L), 0, SPOOKY_LAMPCOLS(leds), SPOOKY_NCUSTSOLS, 0, 0, 0, 0, spooky_getSol, NULL, spooky_getMech } }
+#define SPOOKY_INIT(name, player, unity, folders, leds, width, height, ...) \
+  SPOOKY_INPUT_PORTS(name) \
+  static spooky_tGameData name##GameData = { SPOOKY_CORE(leds), player, unity, folders, __VA_ARGS__, leds, width, height }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
+
+/*-------------------------------------------------------------------
+/ Evil Dead (Spooky Pinball, 2025)
+/ 129 RGB LEDs on two chains (53 + 76); 34 coils (0-23 and ten of 49-63), the flashers on outputs
+/ 24-29 and 31 (30: the topper's motor); seven servos on 32-38 (32 the tape deck's, a continuous
+/ servo: 85 runs it, 90 stops it, 140 rewinds); the hand on the stepper. Flipper buttons: left 86
+/ (EOS 52), right 80 (EOS 21), the lower playfield's flipper on the left upper button 83 (EOS 17),
+/ the sling flipper on the right sling flipper button 95 or the right upper button 82 (EOS 20).
+/ At rest the trough's six balls are on 66 and 13-9, the lower playfield's on 68, and the Groovy
+/ drop targets (45-50, up) read active. Start 87, launch 85, coin 90.
+/ The set: Spooky's 2026.10.30 update as game/code and, built on Windows, Unity 2022.3.6f1's Windows player as
+/ player/windows (evildead_261030.zip, from VPMU's ROM builder). The cabinet's /game also holds the folders the game
+/ writes in: audits and game_settings (it makes them when they are not there), logs (it does not),
+/ media and screenshots
+/-------------------------------------------------------------------*/
+SPOOKY_INIT(evildead, "code/uptest", "2022.3.6f1", "audits game_settings logs media screenshots", 129, 1280, 720,
+  { { 86, 80, 52, 21, 83, 82, 17, 20 }, 90, 87, 85, 81, 84, { 94, 93, 92, 91 } })
+ROM_START(evildead_261030)
+  ROM_REGION(0x00170000, REGION_USER1, 0)
+    ROM_LOAD("game/code/version.txt", 0x00000000, 0x00000010, CRC(9783a38c) SHA1(35627d1bf41d518e9496fff3987d32e9e92a0996))
+    ROM_LOAD("game/code/version_string.txt", 0x00001000, 0x00000010, CRC(9783a38c) SHA1(35627d1bf41d518e9496fff3987d32e9e92a0996))
+    ROM_LOAD("game/code/uptest/main.x86_64", 0x00002000, 0x00003980, CRC(e59730bb) SHA1(8741095e3a87b4d805a9a54b14fe690fe2776d01))
+    ROM_LOAD("game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00006000, 0x00164c00, CRC(c92a97a1) SHA1(58aee6a6da42eba0f0e69f1ee50c9265e2f642fc))
+ROM_END
+CORE_GAMEDEF(evildead, 261030, "Evil Dead (2026.10.30)", 2025, "Spooky Pinball", spooky, 0)
+
+#endif /* HAS_SPOOKY */

@@ -14,6 +14,10 @@
 # games' screens; VPX does not ship it), built from its sources with vcpkg's angle port at the vcpkg commit below and
 # cached by it, with its licences in ANGLE-NOTICES.txt; and vpmu_view.exe, which runs a game without VPX.
 #
+# Spooky Pinball's and American Pinball's games are Windows only for now: that package carries what starts them too, in
+# the plugin folder (spooky_host.exe; proc_host.py, ftd2xx.dll and pinproc.pyd, with its licence). pinproc.pyd is built
+# from libpinproc and pypinproc with Python 2.7's headers, each downloaded and checked by the SHA-256 cmake/proc.cmake pins.
+#
 # The installers (installer/README.md): Windows gets a setup of its own beside the .zip, VPMU-...-setup.exe, made by
 # Inno Setup (on the Windows runner) from the unpacked package; the Linux and macOS packages carry install.sh, and
 # the macOS ones also "Install VPMU.command" and "Uninstall VPMU.command" to double-click.
@@ -150,7 +154,7 @@ jobs:
           set -- -DBUILD_STATIC=OFF -DPINMAME_VPMU=ON -DPINMAME_SPIKE2=ON -DPINMAME_CGC=ON \
                  -DSPIKE2_DYNARMIC_DIR="$deps/dynarmic" -DCGC_DYNARMIC_DIR="$deps/dynarmic"
           if [ "$RUNNER_OS" = Windows ]; then
-            cmake -S . -B build -G "Visual Studio 18 2026" -A x64 "$@"
+            cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON "$@"
           elif [ "${{ matrix.arch }}" = aarch64 ]; then
             # ARM64: GCC 14's aarch64 cross compiler (glibc 2.39, as Ubuntu 24.04 has it)
             sudo apt-get update -q
@@ -193,7 +197,7 @@ jobs:
       - name: App (VPMU.exe, vpmu; src/vpmu-app)
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
-            cmake -S src/vpmu-app -B build-app -G "Visual Studio 18 2026" -A x64
+            cmake -S src/vpmu-app -B build-app -G "Visual Studio 18 2026" -A x64 -DVPMU_ROMBUILD_TESTS=ON
             cmake --build build-app --config Release -- -m
             build-app/Release/VPMU.exe --version
             exit
@@ -220,13 +224,13 @@ jobs:
               'set(CMAKE_C_COMPILER aarch64-linux-gnu-gcc-14)' 'set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++-14)' \
               'set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)' > "$tc"
             PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
-              cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release
+              cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc" -DCMAKE_BUILD_TYPE=Release -DVPMU_ROMBUILD_TESTS=ON
             cmake --build build-app
             file build-app/Release/vpmu
           else
             sudo apt-get update -q
             sudo apt-get install -y -q $dev
-            CC=gcc-14 CXX=g++-14 cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release
+            CC=gcc-14 CXX=g++-14 cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DVPMU_ROMBUILD_TESTS=ON
             cmake --build build-app
             build-app/Release/vpmu --version
           fi
@@ -235,13 +239,27 @@ jobs:
             grep -q "define SDL_VIDEO_DRIVER_$d 1" "$cfg" || { echo "SDL3 was configured without its $d video driver"; exit 1; }
           done
 
+      - name: ROM builder tests (src/vpmu-app/tests/rombuild_tests.cpp, on files they make; no game's software)
+        if: matrix.arch != 'aarch64'
+        run: |
+          # an ARM64 build is a cross build: its tests are compiled above, not run here
+          d="$RUNNER_TEMP/rombuild-tests"
+          mkdir -p "$d"
+          if [ "$RUNNER_OS" = Windows ]; then
+            VPMU_TEST_DIR="$(cygpath -w "$d")" build-app/Release/vpmu_rombuild_tests.exe
+          else
+            VPMU_TEST_DIR="$d" build-app/Release/vpmu_rombuild_tests
+          fi
+
       - name: Package
         env:
           NAME: ${{ steps.name.outputs.name }}
         run: |
           pkg="_pkg/$NAME"
-          mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/rom-builder" "$pkg/source"
+          mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/source"
           if [ "$RUNNER_OS" = Windows ]; then files="plugin.cfg plugin-vpmu64.dll vpmu64.dll"; else files="plugin.cfg plugin-vpmu.so libvpmu.so"; fi
+          # what starts Spooky Pinball's and American Pinball's games (Windows only for now)
+          if [ "$RUNNER_OS" = Windows ]; then files="$files spooky_host.exe proc_host.py ftd2xx.dll pinproc.pyd pinproc.pyd.LICENSE.txt"; fi
           for f in $files; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
           if [ "$RUNNER_OS" = Windows ]; then
             cp _deps/angle/libEGL.dll _deps/angle/libGLESv2.dll _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"
@@ -251,7 +269,6 @@ jobs:
           # the plugin holds spike2.vbs and cgc.vbs (built in): the scripts folder gets only the stubs, for a table that
           # loads the file itself (the setup refuses a package whose scripts are the full ones)
           cp src/vpx-plugin/stubs/spike2.vbs src/vpx-plugin/stubs/cgc.vbs "$pkg/scripts/"
-          cp rom-builder/* "$pkg/rom-builder/"
           cp -r src/vpx-plugin "$pkg/source/vpx-plugin"
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "$pkg/"
           if [ "$RUNNER_OS" = Windows ]; then cp build-app/Release/VPMU.exe "$pkg/"; else cp build-app/Release/vpmu "$pkg/" && chmod +x "$pkg/vpmu"; fi
@@ -411,7 +428,7 @@ jobs:
 
       - name: App (VPMU.app; src/vpmu-app)
         run: |
-          cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DVPMU_ROMBUILD_TESTS=ON \
                 -DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx }} -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET"
           cmake --build build-app
           # signed ad hoc as one bundle (the linker signs the program alone; Apple silicon runs signed code only)
@@ -424,18 +441,27 @@ jobs:
             build-app/Release/VPMU.app/Contents/MacOS/VPMU --version
           fi
 
+      - name: ROM builder tests (src/vpmu-app/tests/rombuild_tests.cpp, on files they make; no game's software)
+        run: |
+          d="$RUNNER_TEMP/rombuild-tests"
+          mkdir -p "$d"
+          if [ "${{ matrix.osx }}" = x86_64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "no Rosetta on this runner: the tests are skipped"
+          else
+            VPMU_TEST_DIR="$d" build-app/Release/vpmu_rombuild_tests
+          fi
+
       - name: Package
         env:
           NAME: ${{ steps.name.outputs.name }}
         run: |
           pkg="_pkg/$NAME"
-          mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/rom-builder" "$pkg/source"
+          mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/source"
           for f in plugin.cfg plugin-vpmu.dylib libvpmu.dylib; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
           cp _deps/angle/libEGL.dylib _deps/angle/libGLESv2.dylib _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"
           # the plugin holds spike2.vbs and cgc.vbs (built in): the scripts folder gets only the stubs, for a table that
           # loads the file itself (the setup refuses a package whose scripts are the full ones)
           cp src/vpx-plugin/stubs/spike2.vbs src/vpx-plugin/stubs/cgc.vbs "$pkg/scripts/"
-          cp rom-builder/* "$pkg/rom-builder/"
           cp -r src/vpx-plugin "$pkg/source/vpx-plugin"
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "$pkg/"
           cp -R build-app/Release/VPMU.app "$pkg/"

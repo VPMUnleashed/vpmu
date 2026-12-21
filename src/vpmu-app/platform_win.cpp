@@ -463,7 +463,8 @@ void lib_close(void* lib)
 bool http_available() { return true; }
 
 bool http_fetch(const std::string& url, const std::string& user_agent, const std::string& accept,
-   const std::function<bool(const char*, size_t)>& sink, int& status, std::string& error, Transfer* transfer, int timeout)
+   const std::function<bool(const char*, size_t)>& sink, int& status, std::string& error, Transfer* transfer, int timeout,
+   const std::string& range)
 {
    status = 0;
    if (url.rfind("https://", 0) != 0)
@@ -502,7 +503,9 @@ bool http_fetch(const std::string& url, const std::string& user_agent, const std
          // no cookies, no credentials: the User-Agent and Accept headers are all that goes with it
          DWORD opt = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
          WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &opt, sizeof(opt));
-         const std::wstring headers = L"Accept: " + wide(accept) + L"\r\n";
+         std::wstring headers = L"Accept: " + wide(accept) + L"\r\n";
+         if (!range.empty())
+            headers += L"Range: bytes=" + wide(range) + L"\r\n";
          if (WinHttpSendRequest(req, headers.c_str(), static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(req, nullptr))
          {
             DWORD code = 0, size = sizeof(code);

@@ -19,7 +19,7 @@ such a binary on must pass on these notices with it.
 
 ## Not compiled in, but needed or used
 
-- **The system's H.264 decoder**: the SPIKE 2 games' video clips are H.264, and no H.264 decoder is compiled in or
+- **The system's H.264 decoder**: the SPIKE 2 games' and Hot Wheels' video clips are H.264, and no H.264 decoder is compiled in or
   linked. At run time the library uses the one the system has: Windows' own (Media Foundation's H.264 decoder; an
   "N" edition of Windows needs Microsoft's Media Feature Pack) or, on Linux and macOS, FFmpeg's libavcodec, opened at
   run time (the copy that comes with VPX first, else the system's; on macOS, Homebrew's). Neither is part of this
@@ -40,6 +40,17 @@ such a binary on must pass on these notices with it.
   with its Deflate64 decoder, `contrib/infback9` (`ext/zlib`, `ext/infback9`; zlib licence, Jean-loup Gailly and Mark
   Adler), and the LZMA SDK's 7z reader (`ext/lzma`; public domain, Igor Pavlov). Their licences are below and on the
   app's About page.
+- **Spooky Pinball's and American Pinball's games** (Windows): beside the library, the VPMU workflow's package holds
+  three programs and libraries of this repository (`spooky_host.exe`; `ftd2xx.dll`, VPMU's own stand-in for the USB
+  chip's library, with none of FTDI's code; `proc_host.py`) and `pinproc.pyd`: libpinproc
+  (https://github.com/preble/libpinproc, `bd0046c`) and pypinproc (https://github.com/preble/pypinproc, `9f6c0d7`),
+  MIT, Adam Preble and Gerry Stellenberg, built unchanged with Python 2.7's headers, with their notices beside it in
+  `pinproc.pyd.LICENSE.txt`. The build downloads their sources. The library itself compiles in, to draw and play an
+  American Pinball game's display, stb_image (`ext/stb`) and stb_truetype (`ext/imgui`), stb_vorbis and miniaudio
+  (`ext/miniaudio`), each public domain or MIT, and JSON for Modern C++ (`ext/nlohmann`; MIT). Their licences are below.
+- **What the ROM builder downloads**: when a game needs them, the VPMU app fetches Unity's player from Unity, and Python
+  2.7.18 and the packages a game imports from python.org, PyPI and libsdl-org, after asking. None of it is in this
+  repository or in a VPMU package.
 
 ## Data in this repository
 
@@ -251,6 +262,74 @@ SOFTWARE.
 MIT License
 
 Copyright (c) 2022 merryhime <https://mary.rs>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## stb_image, stb_truetype, stb_vorbis (MIT or public domain), in VPMU's library
+
+```
+Copyright (c) 2017 Sean Barrett
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## miniaudio (MIT No Attribution or public domain), in VPMU's library
+
+```
+Copyright 2026 David Reid
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## JSON for Modern C++ (MIT), in VPMU's library
+
+```
+MIT License
+
+Copyright (c) 2013-2025 Niels Lohmann
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

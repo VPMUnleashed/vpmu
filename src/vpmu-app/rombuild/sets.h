@@ -73,13 +73,16 @@ struct CgcGame
    std::vector<std::string> skip, skip_suffix, more_data;
    std::span<const KnownFile> roms;
 };
-extern const CgcGame pulp_fiction, cactus_canyon_115, cactus_canyon_117, medieval_madness, attack_from_mars, monster_bash;
+extern const CgcGame pulp_fiction, pulp_fiction_104, cactus_canyon_115, cactus_canyon_117, medieval_madness, attack_from_mars,
+   monster_bash;
+extern const CgcGame* const pulp_fiction_codes[2];   // the codes PinMAME has a set for, looked for in one build
 extern const CgcGame* const wpc_remakes[3];
-// The game's software for the machine, by the game's name: the file's, or the card image's inside a .7z
+// The game's software for the machine, by the game's name: the file's, or the card image's inside a .7z or a .zip
 bool pulp_fiction_is_download(const std::string& name);
 bool cactus_canyon_is_download(const std::string& name);
 const CgcGame* wpc_remake_for_download(const std::string& name);   // nullptr for any other
-extern const std::span<const KnownFile> cgc_roms_pf, cgc_roms_cc115, cgc_roms_cc117, cgc_roms_mm, cgc_roms_afm, cgc_roms_mb;
+extern const std::span<const KnownFile> cgc_roms_pf, cgc_roms_pf104, cgc_roms_cc115, cgc_roms_cc117, cgc_roms_mm, cgc_roms_afm,
+   cgc_roms_mb;
 
 // Pedretti's 2.0 kits for two 1990 machines, FunHouse 2.0 (Rudy's Nightmare) and Whirlwind: Total Chaos: one program
 // on the same Raspberry Pi 4, so their sets are put together alike, from the kit's factory SD card image and the
@@ -127,6 +130,98 @@ extern const char* const version;   // the game's version the set plays
 // The set's files by their paths on the machine, as the game's version has them: src/wpc/cgctotan.c's ROMs (the
 // program, its data, the dynamic linker and the libraries) and the two sound data files the driver maps from the set
 extern const std::span<const KnownFile> totan_files;
+
+// Spooky Pinball's (Unity's and P-ROC's) and American Pinball's games: made where VPMU's library runs them, which is
+// Windows only for now. Elsewhere the builder refuses their software in one line, before it reads, asks for or fetches
+// anything (Builder::not_on_this_system), and Add a game says so. The one switch: CMake's VPMU_APP_SPOOKY_PROC turns
+// them on for Linux again, where the builder makes Spooky's (a Mac's are still to come)
+#ifndef VPMU_SPOOKY_PROC
+#ifdef _WIN32
+#define VPMU_SPOOKY_PROC 1
+#else
+#define VPMU_SPOOKY_PROC 0
+#endif
+#endif
+
+// Spooky Pinball's Unity games (src/wpc/spooky.c). The set is the game's package - Spooky's update, a gzipped tar
+// of the cabinet's /game/code - under game/code/, on every system. On Linux the game's own Linux player runs it; on
+// Windows Unity's player for Windows, of the Unity version the game was made with, which the builder installs once in
+// VPMU's folder (unity/<version>/, Builder::unity_dir) for every such game, in no set: UnityPlayer.dll,
+// MonoBleedingEdge/, and in Managed/ the Windows base class library's files of the names the game's own
+// main_Data/Managed has (Spooky ships Linux's). (A set that holds the player under player/windows/, an earlier
+// builder's: the library puts it there itself.) No part of Unity comes with VPMU: the builder fetches the player out of Unity's
+// own installer when the user agrees, or reads a copy of that installer the user has (unity.h)
+struct SpookyGame
+{
+   const char* name;        // "Evil Dead"
+   const char* set;
+   const char* title;
+   const char* code;        // the package's version
+   const char* extension;   // the end of the game's packages' names (Spooky's: <version><extension>)
+   const char* player;      // the game's own player folder below /game/code
+   const char* unity;       // the Unity version the game was made with,
+   const char* changeset;   // and Unity's changeset for it
+   std::span<const KnownFile> roms;   // the driver's ROMs, by their paths in the set
+};
+extern const SpookyGame spooky_games[];
+extern const size_t spooky_game_count;
+bool spooky_is_package(const std::string& name);   // a Spooky game's package, by its name
+
+// P-ROC games (src/wpc/proc.c), Spooky Pinball's and American Pinball's: the game is Python 2.7 on procgame; Spooky's
+// display is a Unity app, American Pinball's games draw their own. The set is the game's update - the maker's .pkg, a
+// zip the cabinet's update program decrypts with a key VPMU does not have: the user types it (package.h); or that zip
+// already decrypted - under game/<folder>/, each file as the cabinet holds it in /game/<folder> (Spooky's code,
+// American Pinball's the game's own: houdini). A Unity display runs on Windows on Unity's player for Windows, once
+// beside VPMU, as for spooky_games; on Linux on the display's own Linux player, in the update.
+// The game runs on Python 2.7 with the packages it imports, made of their makers' own files (KitPart). On Windows that
+// is VPMU's own, installed once in VPMU's folder (python/, Builder::python_dir) for every such game, in no set. On
+// Linux it is in the set, under player/linux/python/, for Spooky's game; American Pinball's are made on Windows only
+// for now, and a Mac makes none yet
+//
+// A file VPMU's Python is made of, as its maker publishes it: given beside the update or fetched from its maker,
+// and taken only when its SHA-256 is this one. What VPMU's Python takes from it, by kind (Linux's site-packages are
+// in lib/python2.7/):
+//  - python_msi: Python's Windows installer: python.exe, pythonw.exe, python27.dll, the C runtime Python's
+//    installer puts beside them (msvcr90.dll and its manifest), LICENSE.txt, DLLs/ and Lib/ but its tests and IDLE
+//  - wheel: every file but its .data folder, into Lib/site-packages
+//  - sdist: `take` (a folder or a file below the package's top folder), into Lib/site-packages, but tests; and
+//    `licence`, into Lib/site-packages/licences
+//  - sdl: the DLLs at the zip's top, into sdl2/, its text files into sdl2/licences
+struct KitPart
+{
+   // python_msi: python.org's installer (Windows); python_zip: VPMU's own build of Python, its folder (Linux);
+   // wheel; sdist: a source package's folder `take`; sdl: libsdl-org's zip of DLLs (Windows); sdl_wheel: pysdl2-dll's
+   // wheel of SDL2's libraries (Linux), each under the name PySDL2 or the other libraries load it by
+   enum Kind { python_msi, wheel, sdist, sdl, python_zip, sdl_wheel };
+   const char* file;
+   const char* maker;   // who publishes it, for the question
+   const char* url;
+   int64_t size;
+   const char* sha256;
+   Kind kind;
+   const char* take = nullptr;
+   const char* licence = nullptr;
+};
+
+struct ProcGame
+{
+   const char* name;        // "Alice Cooper's Nightmare Castle"
+   const char* set;
+   const char* title;
+   const char* code;        // the update's version
+   const char* package;     // the maker's name for the update
+   const char* player;      // the game's own player folder below /game/<folder>; nullptr: none
+   const char* unity;       // the Unity version the display was made with (nullptr: the game draws itself),
+   const char* changeset;   // and Unity's changeset for it
+   std::span<const KnownFile> roms;   // the driver's ROMs, by their paths in the set
+   std::span<const KitPart> kit;      // what its Python is made of
+   const char* folder = "code";               // the cabinet's folder below /game the update goes in
+   const char* maker = "Spooky Pinball";
+   std::span<const KitPart> more_kit = {};    // what its Python takes besides kit (Houdini: SDL2_mixer, for its sound)
+};
+extern const ProcGame proc_games[];
+extern const size_t proc_game_count;
+bool spooky_is_pkg(const std::string& name);   // a P-ROC game's encrypted update (.pkg: Spooky's, American Pinball's), by its name
 
 // What a name ends with / starts with, ASCII letter case ignored
 bool ends_with_i(const std::string& s, const std::string& end);

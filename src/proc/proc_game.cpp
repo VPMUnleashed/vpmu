@@ -1,0 +1,1244 @@
+// license:BSD-3-Clause
+
+// VPMU's P-ROC subsystem - the game's processes (see proc_game.h)
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#pragma comment(lib, "iphlpapi.lib")
+#pragma comment(lib, "ws2_32.lib")
+#elif !defined(__APPLE__)
+#include <dirent.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#endif
+
+#include "proc_game.h"
+#include "proc_av.h"
+#include "av/av_display.h"
+#include "../spooky/spooky_frames.h"
+#include "../spooky/spooky_unpack.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <mutex>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace vpmu_proc {
+
+#ifdef _WIN32
+
+namespace {
+
+// the machine is taken as paused once no pump has run for this long (PinMAME pumps every frame, ~17 ms)
+constexpr ULONGLONG k_pause_after_ms = 250;
+// how long the display has to start listening before the game starts regardless (the game then logs why)
+constexpr ULONGLONG k_display_wait_ms = 60000;
+
+std::wstring widen(const std::string &s)
+{
+	if (s.empty()) return std::wstring();
+	const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+	std::wstring w(size_t(n), L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), &w[0], n);
+	return w;
+}
+
+std::string narrow(const std::wstring &w)
+{
+	if (w.empty()) return std::string();
+	const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
+	std::string s(size_t(n), '\0');
+	WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), &s[0], n, nullptr, nullptr);
+	return s;
+}
+
+std::wstring library_folder()
+{
+	HMODULE self = nullptr;
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		reinterpret_cast<LPCWSTR>(&library_folder), &self);
+	wchar_t path[MAX_PATH * 2];
+	const DWORD n = GetModuleFileNameW(self, path, MAX_PATH * 2);
+	std::wstring p(path, n);
+	const size_t k = p.find_last_of(L"\\/");
+	return k == std::wstring::npos ? std::wstring() : p.substr(0, k);
+}
+
+// VPMU's Python is missing: what to do
+// the version VPMU's stand-in for the cabinet's display program greets the game with: Hot Wheels'
+const char *const k_display_version = "1.1.3";
+
+std::string no_python(const std::wstring &libdir)
+{
+	return "VPMU's Python is not installed (" + narrow(libdir) + "\\python): VPMU's Add a game installs it when it builds the game's set";
+}
+
+bool is_dir(const std::wstring &p)
+{
+	const DWORD a = GetFileAttributesW(p.c_str());
+	return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool is_file(const std::wstring &p)
+{
+	const DWORD a = GetFileAttributesW(p.c_str());
+	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool make_dirs(const std::wstring &folder)
+{
+	if (folder.empty() || is_dir(folder)) return true;
+	const size_t k = folder.find_last_of(L"\\/");
+	if (k != std::wstring::npos && k > 2 && !make_dirs(folder.substr(0, k))) return false;
+	return CreateDirectoryW(folder.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS;
+}
+
+std::wstring slashes(std::wstring p)
+{
+	for (wchar_t &c : p) if (c == L'/') c = L'\\';
+	return p;
+}
+
+// this process's environment with ours set over it, as CreateProcessW takes it
+std::vector<wchar_t> environment(const std::vector<std::pair<std::wstring, std::wstring>> &set)
+{
+	std::vector<wchar_t> block;
+	wchar_t *env = GetEnvironmentStringsW();
+	for (const wchar_t *e = env; e && *e; e += wcslen(e) + 1) {
+		const wchar_t *eq = wcschr(e + 1, L'=');   // a name may start with '=' (=C:=C:\...)
+		bool replaced = false;
+		if (eq)
+			for (const auto &kv : set)
+				if (size_t(eq - e) == kv.first.size() && _wcsnicmp(e, kv.first.c_str(), kv.first.size()) == 0) replaced = true;
+		if (!replaced) block.insert(block.end(), e, e + wcslen(e) + 1);
+	}
+	if (env) FreeEnvironmentStringsW(env);
+	for (const auto &kv : set) {
+		if (kv.second.empty()) continue;
+		const std::wstring line = kv.first + L"=" + kv.second;
+		block.insert(block.end(), line.c_str(), line.c_str() + line.size() + 1);
+	}
+	block.push_back(L'\0');
+	return block;
+}
+
+// whether process pid listens on a TCP port (IPv4)
+bool listens(DWORD pid, int port)
+{
+	ULONG size = 0;
+	GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+	std::vector<uint8_t> buf(size_t(size) + 4096);
+	size = ULONG(buf.size());
+	if (GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR) return false;
+	const auto *t = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID *>(buf.data());
+	for (DWORD i = 0; i < t->dwNumEntries; i++)
+		if (t->table[i].dwOwningPid == pid && ntohs(u_short(t->table[i].dwLocalPort)) == port) return true;
+	return false;
+}
+
+struct child {
+	HANDLE process = nullptr;
+	DWORD pid = 0;
+	bool alive() const { return process && WaitForSingleObject(process, 0) == WAIT_TIMEOUT; }
+	DWORD exit_code() const { DWORD c = 0; if (process) GetExitCodeProcess(process, &c); return c; }
+};
+
+// a child in the job, suspended until it is in it. out (inheritable): its stdout and stderr, and no console
+bool launch(HANDLE job, const std::wstring &exe, std::wstring cmd, std::vector<wchar_t> &env, const std::wstring &cwd,
+	HANDLE out, child &c, DWORD &error)
+{
+	STARTUPINFOEXW si {};
+	si.StartupInfo.cb = sizeof si;
+	std::vector<uint8_t> attrs;
+	DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
+	BOOL inherit = FALSE;
+	if (out) {
+		// the log's handle is the only one it inherits
+		SIZE_T n = 0;
+		InitializeProcThreadAttributeList(nullptr, 1, 0, &n);
+		attrs.resize(n);
+		si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrs.data());
+		if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &n) ||
+				!UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &out, sizeof out, nullptr, nullptr)) {
+			error = GetLastError();
+			return false;
+		}
+		si.StartupInfo.cb = sizeof si;
+		si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+		si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = out;
+		flags |= EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+		inherit = TRUE;
+	}
+	PROCESS_INFORMATION pi {};
+	const BOOL ok = CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, inherit, flags, env.data(), cwd.c_str(),
+		&si.StartupInfo, &pi);
+	if (!ok) error = GetLastError();
+	if (si.lpAttributeList) DeleteProcThreadAttributeList(si.lpAttributeList);
+	if (!ok) return false;
+	if (job) AssignProcessToJobObject(job, pi.hProcess);
+	ResumeThread(pi.hThread);
+	CloseHandle(pi.hThread);
+	c.process = pi.hProcess;
+	c.pid = pi.dwProcessId;
+	return true;
+}
+
+bool suspend_process(HANDLE process, bool on)
+{
+	using nt_process_fn = LONG(NTAPI *)(HANDLE);
+	static const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+	static const auto suspend = ntdll ? reinterpret_cast<nt_process_fn>(GetProcAddress(ntdll, "NtSuspendProcess")) : nullptr;
+	static const auto resume = ntdll ? reinterpret_cast<nt_process_fn>(GetProcAddress(ntdll, "NtResumeProcess")) : nullptr;
+	const nt_process_fn fn = on ? suspend : resume;
+	return process && fn && fn(process) >= 0;
+}
+
+} // namespace
+
+struct game::impl {
+	log_fn log;
+	game_setup s;
+	std::wstring code, root, work, libdir;
+	// the set as one file: the game runs from <set>.zip (proc_host.py reads it) on VPMU's Python, nothing unpacked
+	bool one_file = false;
+	HANDLE job = nullptr;
+	child display, py;
+	enum class phase { idle, unpacking, waiting, running, failed } ph = phase::idle;
+	spooky_unpack::set_unpack unpack;
+	ULONGLONG display_at = 0, last_check = 0;
+	std::string failed;
+
+	// a game whose display program VPMU stands in for (Hot Wheels): its link, listening before the game starts
+	std::unique_ptr<av_link> av;
+	std::unique_ptr<av_display> avd;   // VPMU draws the game's screen (Hot Wheels): its frames into the first block
+
+	spooky_frames::Mapping frames;
+	std::string frames_name;
+	uint32_t frames_seen = 0;
+	uint64_t frames_shown = 0;
+	// a game that draws its own windows: a block for each past the first (which is frames), and what the host is told
+	std::vector<std::unique_ptr<spooky_frames::Mapping>> more_frames;
+	std::vector<uint32_t> more_seen;   // the frames each of more_frames had when last read
+	std::string screens_spec;
+
+	// the pause: a thread of ours watches the pumps
+	std::mutex mu;                           // suspended, and the children's handles for the watcher
+	std::atomic<ULONGLONG> last_pump { 0 };
+	bool suspended = false;
+	uint64_t pauses = 0;
+	std::thread watcher;
+	std::atomic<bool> quit { false };
+
+	void note(const std::string &line) { if (log) log(line); }
+
+	bool suspend(bool on)
+	{
+		std::lock_guard<std::mutex> lk(mu);
+		if (on == suspended || (!display.process && !py.process)) return false;
+		bool any = false;
+		if (py.process) any |= suspend_process(py.process, on);
+		if (display.process) any |= suspend_process(display.process, on);
+		if (!any) return false;
+		suspended = on;
+		if (on) pauses++;
+		return true;
+	}
+
+	bool start_display(std::string &error)
+	{
+		const std::wstring host = libdir + L"\\spooky_host.exe";
+		const std::wstring folder = code + L"\\" + slashes(widen(s.display));
+		if (!is_file(host)) { error = "spooky_host.exe is not beside the library (the game's display runs under it)"; return false; }
+		// Unity's player for Windows: a set's own in its folder (player\windows\, an earlier builder's, or copied into the
+		// display's folder), else VPMU's, once beside the library. From the zip the host reads the display's files itself
+		std::wstring player;
+		if (!one_file) {
+			player = widen(s.set) + L"\\player\\windows";
+			if (!is_file(player + L"\\UnityPlayer.dll")) player = folder;
+			if (!is_dir(folder)) { error = "the set has no display in " + narrow(folder); return false; }
+		}
+		if (one_file || !is_file(player + L"\\UnityPlayer.dll")) {
+			std::string at, said;
+			const bool ok = spooky_unpack::unity_player(narrow(libdir), s.unity, s.zip, at, said, error);
+			if (!said.empty()) note(said);
+			if (!ok) return false;
+			player = widen(at);
+		}
+		// the LCD: a block for its frames, with room for its window or 1080p, whichever is bigger
+		static unsigned made = 0;
+		char name[64];
+		snprintf(name, sizeof name, "proc_frames_%lu_%u", GetCurrentProcessId(), ++made);
+		const uint32_t w = uint32_t(std::max(s.width > 0 ? s.width : 1280, 1920));
+		const uint32_t h = uint32_t(std::max(s.height > 0 ? s.height : 720, 1080));
+		frames_seen = 0;
+		frames_shown = 0;
+		if (frames.create(name, w * h * 4)) frames_name = name;
+		else note("no block for the display's frames: PinMAME's screen stays black");
+		std::vector<wchar_t> env = environment({
+			{ L"SPOOKY_HOST_GAME", folder },
+			{ L"SPOOKY_HOST_PLAYER", player },
+			{ L"SPOOKY_HOST_CODE", code },
+			{ L"SPOOKY_HOST_GAME_ROOT", root },
+			{ L"SPOOKY_HOST_LINKS", L"" },
+			{ L"SPOOKY_HOST_LOG", work + L"\\display-host.log" },
+			{ L"SPOOKY_HOST_OS", L"linux" },
+			{ L"SPOOKY_HOST_FRAMES", widen(frames_name) },
+			{ L"SPOOKY_HOST_ZIP", one_file ? widen(s.zip) : std::wstring() },
+			{ L"SPOOKY_HOST_ZIP_WRITES", one_file ? work + L"\\zip" : std::wstring() },
+			{ L"TEMP", work + L"\\temp" },
+			{ L"TMP", work + L"\\temp" },
+		});
+		// as the cabinet starts it ("./main.x86_64 ." in its folder); the Linux build's shaders are OpenGL's
+		wchar_t args[1024];
+		swprintf(args, 1024, L"\"%ls\" -force-glcore -screen-fullscreen 0 -screen-width %d -screen-height %d -logFile \"%ls\\display.log\" .",
+			host.c_str(), s.width > 0 ? s.width : 1280, s.height > 0 ? s.height : 720, work.c_str());
+		DWORD e = 0;
+		if (!launch(job, host, args, env, one_file ? work : folder, nullptr, display, e)) {
+			char msg[96];
+			snprintf(msg, sizeof msg, "the display does not start (error %lu)", e);
+			error = msg;
+			return false;
+		}
+		display_at = GetTickCount64();
+		note("the display runs: process " + std::to_string(display.pid) + ", " + narrow(folder));
+		return true;
+	}
+
+	// a game that draws its own windows (s.screens, "1366x768 640x480"): a block for each one's frames, the first on
+	// PinMAME's screen; the host takes the frames in the game's process (VPMU_PROC_FRAMES: "<block>=<w>x<h> ...")
+	void make_screens()
+	{
+		static unsigned made = 0;
+		screens_spec.clear();
+		more_frames.clear();
+		more_seen.clear();
+		frames_seen = 0;
+		frames_shown = 0;
+		for (size_t at = 0; at < s.screens.size();) {
+			size_t end = s.screens.find(' ', at);
+			if (end == std::string::npos) end = s.screens.size();
+			const std::string size = s.screens.substr(at, end - at);
+			at = end + 1;
+			unsigned w = 0, h = 0;
+			if (sscanf(size.c_str(), "%ux%u", &w, &h) != 2 || !w || !h || w > 8192 || h > 8192) continue;
+			char name[64];
+			snprintf(name, sizeof name, "proc_frames_%lu_%u", GetCurrentProcessId(), ++made);
+			spooky_frames::Mapping *block = &frames;
+			if (!screens_spec.empty()) {
+				more_frames.emplace_back(new spooky_frames::Mapping);
+				more_seen.push_back(0);
+				block = more_frames.back().get();
+			}
+			if (!block->create(name, w * h * 4)) {
+				note("no block for the game's " + size + " window's frames: it stays black");
+				continue;
+			}
+			if (block == &frames) frames_name = name;
+			screens_spec += (screens_spec.empty() ? "" : " ") + std::string(name) + "=" + size;
+		}
+		if (!screens_spec.empty()) note("the game's windows, taken in its process: " + screens_spec);
+	}
+
+	bool start_game(std::string &error)
+	{
+		// the game's Python: VPMU's own beside the library, installed once by the ROM builder for every such game; an
+		// older set's own in its folder (player\\windows\\python) when it has one
+		const std::wstring own = widen(s.set) + L"\\player\\windows\\python";
+		const std::wstring dir = !one_file && is_file(own + L"\\python.exe") ? own : libdir + L"\\python";
+		const std::wstring python = dir + L"\\python.exe";
+		const std::wstring host = libdir + L"\\proc_host.py";
+		if (!is_file(python)) { error = no_python(libdir); return false; }
+		if (!is_file(host)) { error = "proc_host.py is not beside the library (the game runs under it)"; return false; }
+		if (!is_file(libdir + L"\\pinproc.pyd")) note("pinproc.pyd is not beside the library: the game finds no board");
+		SECURITY_ATTRIBUTES sa { sizeof sa, nullptr, TRUE };
+		const std::wstring log_path = work + L"\\game.log";
+		HANDLE out = CreateFileW(log_path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
+			OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (out == INVALID_HANDLE_VALUE) out = nullptr;
+		const std::wstring sdl = dir + L"\\sdl2";
+		std::vector<wchar_t> env = environment({
+			{ L"VPMU_PROC_CODE", code },
+			{ L"VPMU_PROC_GAME", widen(one_file ? s.zip : s.set) + L"\\game" },
+			{ L"VPMU_PROC_STATE", root },
+			{ L"VPMU_PROC_START", widen(s.start) },
+			{ L"VPMU_PROC_PATH", libdir },
+			{ L"VPMU_PROC_LOG", work + L"\\host.log" },
+			{ L"VPMU_PROC_LINK", widen(s.link) },
+			{ L"VPMU_PROC_FRAMES", widen(screens_spec) },
+			{ L"VPMU_PROC_CONFIG", widen(s.config) },
+			// the port the game asks for, and =<port> when VPMU's display listens on another
+			{ L"VPMU_PROC_DISPLAY", s.display_port <= 0 ? std::wstring() : std::to_wstring(s.display_port)
+				+ (av && av->port() && av->port() != s.display_port ? L"=" + std::to_wstring(av->port()) : std::wstring()) },
+			{ L"PYSDL2_DLL_PATH", is_dir(sdl) ? sdl : std::wstring() },
+			{ L"TEMP", work + L"\\temp" },
+			{ L"TMP", work + L"\\temp" },
+		});
+		// -E: no PYTHON* settings of the PC's; -s: no user packages; -B: no .pyc written into the set; -u: the log as it comes
+		const std::wstring cmd = L"\"" + python + L"\" -E -s -B -u \"" + host + L"\"";
+		DWORD e = 0;
+		// its working folder: the code folder, or with the set as one file the state folder (the host keeps the
+		// game's own in the zip)
+		const bool ok = launch(job, python, cmd, env, one_file ? root : code, out, py, e);
+		if (out) CloseHandle(out);
+		if (!ok) {
+			char msg[96];
+			snprintf(msg, sizeof msg, "the game does not start (error %lu)", e);
+			error = msg;
+			return false;
+		}
+		note("the game runs: process " + std::to_string(py.pid) + ", " + s.start + " (its output in " + narrow(log_path) + ")");
+		return true;
+	}
+
+	void fail(const std::string &why)
+	{
+		ph = phase::failed;
+		failed = why;
+		note(why);
+	}
+};
+
+game::game(log_fn log) : m(new impl)
+{
+	m->log = std::move(log);
+}
+
+game::~game()
+{
+	stop();
+}
+
+bool game::start(const game_setup &setup, std::string &error)
+{
+	stop();
+	m->s = setup;
+	// the set as one file: a Python game runs from its zip on VPMU's Python, unless the user has a
+	// folder of their own for it (one VPMU did not unpack); one with a Unity display when its Unity version is known and
+	// every file in the zip is stored, which the display's host needs
+	const std::wstring folder = widen(setup.set);
+	const bool users_folder = is_dir(folder) && !is_file(folder + L"\\vpmu-unpacked.txt");
+	m->libdir = library_folder();
+	std::string why;
+	const bool display_too = setup.display.empty() || (!setup.unity.empty() && spooky_unpack::one_file(setup.set, setup.zip, why));
+	if (!why.empty()) m->note(why);
+	if (!setup.zip.empty() && display_too && !setup.state.empty() && !users_folder) {
+		if (!is_file(m->libdir + L"\\python\\python.exe")) { error = no_python(m->libdir); return false; }
+		m->one_file = true;
+		m->note("the set is one file: the game runs from " + setup.zip + " on VPMU's Python (" + narrow(m->libdir) + "\\python), nothing unpacked");
+		return start_processes(error);
+	}
+	// the set: a folder of the user's own as it is; else its zip, unpacked into that folder unless it already is
+	std::string note;
+	const int u = m->unpack.begin(setup.set, setup.zip, note);
+	if (u == spooky_unpack::set_unpack::missing) { error = note; return false; }
+	if (!note.empty()) m->note(note);
+	if (u == spooky_unpack::set_unpack::unpacking) {
+		m->ph = impl::phase::unpacking;
+		return true;
+	}
+	return start_processes(error);
+}
+
+// the display, then the game (or the game alone), from the set's folder
+bool game::start_processes(std::string &error)
+{
+	const game_setup &setup = m->s;
+	m->libdir = library_folder();
+	// the code folder: in the set's folder, or with the set as one file inside its zip (<set>.zip\game\<code>)
+	const std::wstring set = widen(m->one_file ? setup.zip : setup.set);
+	m->code = set + L"\\game\\" + slashes(widen(setup.code.empty() ? std::string("code") : setup.code));
+	m->root = setup.state.empty() ? set + L"\\game" : widen(setup.state);
+	m->work = m->root + L"\\vpmu";
+	// the start's module: its last word (the words before it are the environment the cabinet's start-up sets), a
+	// module in a package as its file there
+	const std::string start = setup.start.substr(setup.start.find_last_of(' ') == std::string::npos ? 0 : setup.start.find_last_of(' ') + 1);
+	std::string module = start.substr(0, start.find(':'));
+	std::replace(module.begin(), module.end(), '.', '\\');
+	if (m->one_file) {
+		// the host reads the zip and says what it misses
+	} else if (!is_dir(m->code)) {
+		error = "the set has no game in " + narrow(m->code);
+		return false;
+	} else if (!is_file(m->code + L"\\" + widen(module) + L".py") && !is_file(m->code + L"\\" + widen(module) + L".pyc")) {
+		error = "the set's game has no " + module + ".py";
+		return false;
+	}
+	if (!make_dirs(m->work + L"\\temp")) { error = "the game's state folder cannot be made: " + narrow(m->root); return false; }
+	// the cabinet's folders the game writes in, as the cabinet has them before its first boot
+	for (size_t at = 0; at < setup.folders.size();) {
+		size_t end = setup.folders.find(' ', at);
+		if (end == std::string::npos) end = setup.folders.size();
+		if (end > at) make_dirs(m->root + L"\\" + slashes(widen(setup.folders.substr(at, end - at))));
+		at = end + 1;
+	}
+	m->job = CreateJobObjectW(nullptr, nullptr);
+	if (m->job) {
+		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li {};
+		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+		SetInformationJobObject(m->job, JobObjectExtendedLimitInformation, &li, sizeof li);
+	}
+	if (!setup.display.empty()) {
+		if (!m->start_display(error)) { stop(); return false; }
+		m->ph = setup.display_port > 0 ? impl::phase::waiting : impl::phase::running;
+		if (m->ph == impl::phase::running && !m->start_game(error)) { stop(); return false; }
+	} else {
+		if (!setup.screens.empty()) m->make_screens();
+		if (setup.display_port > 0) {
+			// VPMU stands in for the game's display program: it listens before the game tries it, as the cabinet's does,
+			// and draws the screen from the game's assets (in the set's zip, or the set's folder) into the first block
+			m->av.reset(new av_link([this](const std::string &line) { m->note(line); }));
+			m->avd.reset(new av_display([this](const std::string &line) { m->note(line); }));
+			const std::string code = setup.code.empty() ? std::string("code") : setup.code;
+			std::string why;
+			const bool drawn = m->avd->start(m->one_file ? setup.zip : std::string(), "game/" + code + "/assets/",
+				narrow(m->code + L"\\assets"), narrow(m->work + L"\\sound.log"),
+				[this](const std::string &json) { return m->av && m->av->send(json); },
+				[this](const uint32_t *px, int w, int h) {
+					spooky_frames::Writer out(m->frames.header());
+					if (uint8_t *p = out.begin(uint32_t(w), uint32_t(h), uint32_t(w) * 4, 0)) {
+						memcpy(p, px, size_t(w) * size_t(h) * 4);
+						out.commit();
+					}
+				}, why);
+			if (!drawn) {
+				m->note("the game's screen is not drawn: " + why);
+				m->avd.reset();
+			}
+			char *t = nullptr;
+			size_t tn = 0;
+			const bool tracing = _dupenv_s(&t, &tn, "VPMU_PROC_AV_TRACE") == 0 && t && std::string(t) == "1";
+			free(t);
+			av_link::message_fn to_display;
+			if (m->avd) to_display = [this](const std::string &line) { m->avd->message(line); };
+			if (!m->av->start(setup.display_port, k_display_version, tracing ? narrow(m->work + L"\\av.log") : std::string(), to_display, error)) {
+				stop();
+				return false;
+			}
+		}
+		if (!m->start_game(error)) { stop(); return false; }
+		m->ph = impl::phase::running;
+	}
+	m->quit = false;
+	m->last_pump = 0;
+	m->watcher = std::thread([this] {
+		while (!m->quit) {
+			Sleep(50);
+			const ULONGLONG last = m->last_pump;
+			if (last && GetTickCount64() - last > k_pause_after_ms && m->suspend(true))
+				m->note("the machine is paused: the game and its display are suspended with it");
+		}
+	});
+	return true;
+}
+
+void game::pump()
+{
+	const ULONGLONG now = GetTickCount64();
+	if (m->ph == impl::phase::unpacking) {
+		const int state = m->unpack.state();
+		if (state == 1) {
+			const int tenth = m->unpack.new_tenth();
+			if (tenth >= 0) m->note("unpacking the set: " + std::to_string(tenth * 10) + "% of " + std::to_string(m->unpack.total() >> 20) + " MB");
+			return;
+		}
+		m->unpack.finish();
+		std::string why;
+		if (state == 3) why = "the set could not be unpacked: " + m->unpack.error();
+		else {
+			m->note("the set is unpacked: " + std::to_string(m->unpack.total() >> 20) + " MB");
+			m->ph = impl::phase::idle;
+			if (start_processes(why)) return;
+		}
+		m->fail(why);
+		return;
+	}
+	m->last_pump = now;
+	if (m->suspend(false)) m->note("the machine runs again: the game resumed (pause " + std::to_string(m->pauses) + ")");
+	if (m->ph != impl::phase::waiting || now - m->last_check < 100) return;
+	m->last_check = now;
+	if (!m->display.alive()) {
+		m->fail("the display ended before it listened (exit code " + std::to_string(m->display.exit_code()) + ")");
+		return;
+	}
+	const bool ready = listens(m->display.pid, m->s.display_port);
+	if (!ready && now - m->display_at < k_display_wait_ms) return;
+	if (ready) m->note("the display listens on " + std::to_string(m->s.display_port) + " after " + std::to_string(now - m->display_at) + " ms: the game starts");
+	else m->note("the display does not listen on " + std::to_string(m->s.display_port) + " yet: the game starts regardless");
+	std::string why;
+	if (m->start_game(why)) m->ph = impl::phase::running;
+	else m->fail(why);
+}
+
+void game::stop()
+{
+	m->unpack.stop();
+	if (m->watcher.joinable()) {
+		m->quit = true;
+		m->watcher.join();
+	}
+	m->suspend(false);   // a suspended process cannot be ended cleanly
+	{
+		std::lock_guard<std::mutex> lk(m->mu);
+		for (child *c : { &m->py, &m->display }) {
+			if (!c->process) continue;
+			if (c->alive()) TerminateProcess(c->process, 1);
+			WaitForSingleObject(c->process, 2000);
+			CloseHandle(c->process);
+			*c = child();
+		}
+		m->suspended = false;
+	}
+	if (m->job) {
+		TerminateJobObject(m->job, 1);   // whatever they started
+		CloseHandle(m->job);
+		m->job = nullptr;
+	}
+	if (m->avd) m->avd->stop();   // it sends over the link and writes the frames: first
+	if (m->av) {
+		m->note(m->av->describe());
+		m->av.reset();
+	}
+	m->avd.reset();
+	m->frames.close();
+	m->frames_name.clear();
+	m->more_frames.clear();
+	m->more_seen.clear();
+	m->screens_spec.clear();
+	m->ph = impl::phase::idle;
+	m->failed.clear();
+}
+
+bool game::running(std::string &reason) const
+{
+	switch (m->ph) {
+	case impl::phase::idle: reason = "not started"; return false;
+	case impl::phase::unpacking: return true;
+	case impl::phase::failed: reason = m->failed; return false;
+	case impl::phase::waiting:
+		if (m->display.alive()) return true;
+		reason = "the display ended (exit code " + std::to_string(m->display.exit_code()) + ")";
+		return false;
+	case impl::phase::running:
+		if (m->py.process && !m->py.alive()) { reason = "the game's process ended (exit code " + std::to_string(m->py.exit_code()) + ")"; return false; }
+		if (m->display.process && !m->display.alive()) { reason = "the display ended (exit code " + std::to_string(m->display.exit_code()) + ")"; return false; }
+		return true;
+	}
+	return false;
+}
+
+int game::frame(uint32_t *dst, int dst_pitch, int width, int height, int screen)
+{
+	if (screen > 0) {
+		const size_t i = size_t(screen - 1);
+		if (i >= m->more_frames.size()) return -1;
+		return spooky_frames::read_newest(m->more_frames[i]->header(), m->more_seen[i], dst, dst_pitch, width, height);
+	}
+	const int r = spooky_frames::read_newest(m->frames.header(), m->frames_seen, dst, dst_pitch, width, height);
+	if (r > 0) m->frames_shown++;
+	return r;
+}
+
+bool game::sound(int16_t *left, int16_t *right, int frames)
+{
+	return m->avd && m->avd->sound(left, right, frames);
+}
+
+int game::preparing() const
+{
+	return m->ph == impl::phase::unpacking && m->unpack.state() == 1 ? m->unpack.percent() : -1;
+}
+
+std::string game::describe() const
+{
+	const spooky_frames::Header *h = m->frames.header();
+	char s[256];
+	snprintf(s, sizeof s, "game %s, display %s; LCD %u frames from the display, %llu shown; %llu pauses",
+		m->py.alive() ? "runs" : m->py.process ? "ended" : "not started",
+		m->display.alive() ? "runs" : m->display.process ? "ended" : "none",
+		h ? h->frames.load() : 0u, (unsigned long long)m->frames_shown, (unsigned long long)m->pauses);
+	return m->av ? std::string(s) + "; " + m->av->describe() : std::string(s);
+}
+
+#elif !defined(__APPLE__) // Linux: the display - Spooky's own Linux player - under libspooky_host.so, the game under the set's Python
+
+namespace {
+
+// the machine is taken as paused once no pump has run for this long (PinMAME pumps every frame, ~17 ms)
+constexpr uint64_t k_pause_after_ms = 250;
+// how long the display has to start listening before the game starts regardless (the game then logs why)
+constexpr uint64_t k_display_wait_ms = 60000;
+
+uint64_t tick_ms()
+{
+	return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// the folder of this library, where libspooky_host.so, proc_host.py and pinproc.so are
+std::string library_folder()
+{
+	Dl_info di {};
+	if (!dladdr(reinterpret_cast<void *>(&tick_ms), &di) || !di.dli_fname) return std::string();
+	const std::string p = di.dli_fname;
+	const size_t k = p.find_last_of('/');
+	return k == std::string::npos ? std::string(".") : p.substr(0, k);
+}
+
+bool is_dir(const std::string &p)
+{
+	struct stat st;
+	return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+bool is_file(const std::string &p)
+{
+	struct stat st;
+	return stat(p.c_str(), &st) == 0 && !S_ISDIR(st.st_mode);
+}
+
+// a folder and the ones above it that are not there yet
+bool make_dirs(const std::string &folder)
+{
+	if (folder.empty() || is_dir(folder)) return true;
+	const size_t k = folder.find_last_of('/');
+	if (k != std::string::npos && k > 0 && !make_dirs(folder.substr(0, k))) return false;
+	return mkdir(folder.c_str(), 0755) == 0 || errno == EEXIST;
+}
+
+// this process's environment with ours set over it ("NAME=value" lines); an empty value removes the name
+std::vector<std::string> environment(const std::vector<std::pair<std::string, std::string>> &set)
+{
+	std::vector<std::string> out;
+	for (char **e = environ; e && *e; e++) {
+		const char *eq = strchr(*e, '=');
+		bool replaced = false;
+		if (eq)
+			for (const auto &kv : set)
+				if (size_t(eq - *e) == kv.first.size() && strncmp(*e, kv.first.c_str(), kv.first.size()) == 0) replaced = true;
+		if (!replaced) out.push_back(*e);
+	}
+	for (const auto &kv : set)
+		if (!kv.second.empty()) out.push_back(kv.first + "=" + kv.second);
+	return out;
+}
+
+// the inodes of the sockets listening on a TCP port (IPv4 and IPv6)
+std::vector<unsigned long> listening_inodes(int port)
+{
+	std::vector<unsigned long> out;
+	for (const char *table : { "/proc/net/tcp", "/proc/net/tcp6" }) {
+		FILE *f = fopen(table, "r");
+		if (!f) continue;
+		char line[512];
+		if (!fgets(line, sizeof line, f)) { fclose(f); continue; }   // the header
+		while (fgets(line, sizeof line, f)) {
+			char local[128];
+			unsigned state = 0;
+			unsigned long inode = 0;
+			// sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode
+			if (sscanf(line, " %*s %127s %*s %x %*s %*s %*s %*s %*s %lu", local, &state, &inode) != 3) continue;
+			const char *colon = strrchr(local, ':');
+			if (state == 0x0A && colon && int(strtol(colon + 1, nullptr, 16)) == port) out.push_back(inode);
+		}
+		fclose(f);
+	}
+	return out;
+}
+
+// whether process pid listens on a TCP port: one of its open files is a socket listening there
+bool listens(pid_t pid, int port)
+{
+	const std::vector<unsigned long> inodes = listening_inodes(port);
+	if (inodes.empty()) return false;
+	const std::string fds = "/proc/" + std::to_string(long(pid)) + "/fd";
+	DIR *d = opendir(fds.c_str());
+	if (!d) return false;
+	bool found = false;
+	while (dirent *e = readdir(d)) {
+		char target[64];
+		const ssize_t n = readlink((fds + "/" + e->d_name).c_str(), target, sizeof target - 1);
+		if (n <= 0) continue;
+		target[n] = '\0';
+		unsigned long inode = 0;
+		if (sscanf(target, "socket:[%lu]", &inode) == 1 && std::find(inodes.begin(), inodes.end(), inode) != inodes.end()) {
+			found = true;
+			break;
+		}
+	}
+	closedir(d);
+	return found;
+}
+
+struct child {
+	pid_t pid = 0;
+	bool ended = false;
+	int status = 0;
+	// reaps it if it ended; true when it has
+	bool reaped()
+	{
+		if (!pid || ended) return true;
+		int st = 0;
+		const pid_t r = waitpid(pid, &st, WNOHANG);
+		if (r == pid || (r < 0 && errno == ECHILD)) {
+			ended = true;
+			status = r == pid ? st : 0;
+			return true;
+		}
+		return false;
+	}
+	bool alive() { return pid && !reaped(); }
+	std::string how() const
+	{
+		char s[64];
+		if (WIFSIGNALED(status)) snprintf(s, sizeof s, "signal %d", WTERMSIG(status));
+		else snprintf(s, sizeof s, "exit code %d", WEXITSTATUS(status));
+		return s;
+	}
+};
+
+// a child in process group `group` (0: a group of its own), its output to `out` (-1: nowhere), in cwd; `keep`: a
+// descriptor it keeps (else every one of ours marked close-on-exec closes). The child does only system calls
+// between fork and exec: everything it needs is made here first
+bool launch(const std::string &exe, const std::vector<std::string> &args, const std::vector<std::string> &env, const std::string &cwd,
+	int out, pid_t group, int keep, child &c, int &error)
+{
+	std::vector<char *> argv, envp;
+	for (const std::string &a : args) argv.push_back(const_cast<char *>(a.c_str()));
+	argv.push_back(nullptr);
+	for (const std::string &e : env) envp.push_back(const_cast<char *>(e.c_str()));
+	envp.push_back(nullptr);
+	const int nul = open("/dev/null", O_RDWR | O_CLOEXEC);
+	const pid_t pid = fork();
+	if (pid < 0) {
+		error = errno;
+		if (nul >= 0) close(nul);
+		return false;
+	}
+	if (pid == 0) {
+		setpgid(0, group);
+		if (nul >= 0) dup2(nul, 0);
+		const int o = out >= 0 ? out : nul;
+		if (o >= 0) { dup2(o, 1); dup2(o, 2); }
+		if (keep >= 0) fcntl(keep, F_SETFD, 0);
+		if (chdir(cwd.c_str()) != 0) _exit(126);
+		execve(exe.c_str(), argv.data(), envp.data());
+		_exit(127);
+	}
+	setpgid(pid, group ? group : pid);   // also here, so it holds before we signal the group
+	if (nul >= 0) close(nul);
+	c = child();
+	c.pid = pid;
+	return true;
+}
+
+std::string joined(const std::vector<std::string> &args)
+{
+	std::string s;
+	for (const std::string &a : args) s += (s.empty() ? "" : " ") + a;
+	return s;
+}
+
+} // namespace
+
+struct game::impl {
+	log_fn log;
+	game_setup s;
+	std::string code, root, work, libdir;
+	child display, py;
+	pid_t group = 0;     // the game's process group: the display's, the game joins it (one pause, one stop)
+	int lifeline = -1;   // the pipe's end we hold: when it closes (we stop, or our process goes) the display's host ends the group
+	enum class phase { idle, unpacking, waiting, running, failed } ph = phase::idle;
+	spooky_unpack::set_unpack unpack;
+	uint64_t display_at = 0, last_check = 0;
+	std::string failed;
+
+	spooky_frames::Mapping frames;
+	std::string frames_name;
+	uint32_t frames_seen = 0;
+	uint64_t frames_shown = 0;
+
+	// the pause: a thread of ours watches the pumps
+	std::mutex mu;                           // suspended, and the group for the watcher
+	std::atomic<uint64_t> last_pump { 0 };
+	bool suspended = false;
+	uint64_t pauses = 0;
+	std::thread watcher;
+	std::atomic<bool> quit { false };
+
+	void note(const std::string &line) { if (log) log(line); }
+
+	bool suspend(bool on)
+	{
+		std::lock_guard<std::mutex> lk(mu);
+		if (on == suspended || !group) return false;
+		if (kill(-group, on ? SIGSTOP : SIGCONT) != 0) return false;
+		suspended = on;
+		if (on) pauses++;
+		return true;
+	}
+
+	bool start_display(std::string &error)
+	{
+		const std::string folder = code + "/" + s.display;
+		const std::string exe = folder + "/main.x86_64";
+		const std::string shim = libdir + "/libspooky_host.so";
+		if (!is_file(shim)) { error = "libspooky_host.so is not beside the library (the game's display runs under it)"; return false; }
+		if (!is_dir(folder + "/main_Data")) { error = "the set has no display in " + folder; return false; }
+		if (!is_file(exe)) { error = "the set has no Linux player for the display (" + exe + ")"; return false; }
+		if (access(exe.c_str(), X_OK) != 0) { error = "the display's player is not executable: " + exe; return false; }
+		// the LCD: a block for its frames, with room for its window or 1080p, whichever is bigger
+		static unsigned made = 0;
+		char name[64];
+		snprintf(name, sizeof name, "proc_frames_%ld_%u", long(getpid()), ++made);
+		const uint32_t w = uint32_t(std::max(s.width > 0 ? s.width : 1280, 1920));
+		const uint32_t h = uint32_t(std::max(s.height > 0 ? s.height : 720, 1080));
+		frames_seen = 0;
+		frames_shown = 0;
+		if (frames.create(name, w * h * 4)) frames_name = name;
+		else note("no block for the display's frames: PinMAME's screen stays black");
+		int life[2];
+		if (pipe(life) != 0) { error = "no pipe for the game's lifeline"; return false; }
+		fcntl(life[0], F_SETFD, FD_CLOEXEC);
+		fcntl(life[1], F_SETFD, FD_CLOEXEC);
+		char lifeline_fd[16];
+		snprintf(lifeline_fd, sizeof lifeline_fd, "%d", life[0]);
+		const bool apart = root != set_root();
+		const char *pre = getenv("LD_PRELOAD");
+		const std::vector<std::string> env = environment({
+			{ "LD_PRELOAD", shim + (pre && *pre ? std::string(":") + pre : std::string()) },
+			{ "SPOOKY_HOST_GAME", folder },
+			{ "SPOOKY_HOST_CODE", apart ? code : std::string() },
+			{ "SPOOKY_HOST_GAME_ROOT", root },
+			{ "SPOOKY_HOST_LINKS", "" },
+			{ "SPOOKY_HOST_LOG", work + "/display-host.log" },
+			{ "SPOOKY_HOST_FRAMES", frames_name },
+			{ "SPOOKY_HOST_LIFELINE", lifeline_fd },
+			{ "TMPDIR", work + "/temp" },
+		});
+		// as the cabinet starts it ("./main.x86_64 ." in its folder)
+		const std::vector<std::string> args = { exe, "-force-glcore", "-screen-fullscreen", "0",
+			"-screen-width", std::to_string(s.width > 0 ? s.width : 1280), "-screen-height", std::to_string(s.height > 0 ? s.height : 720),
+			"-logFile", work + "/display.log", "." };
+		const int out = open((work + "/display-output.log").c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+		int e = 0;
+		const bool ok = launch(exe, args, env, folder, out, 0, life[0], display, e);
+		if (out >= 0) close(out);
+		close(life[0]);
+		if (!ok) {
+			close(life[1]);
+			error = std::string("the display does not start (") + strerror(e) + ")";
+			return false;
+		}
+		lifeline = life[1];
+		{
+			std::lock_guard<std::mutex> lk(mu);
+			group = display.pid;
+		}
+		display_at = tick_ms();
+		note("the display runs: process " + std::to_string(long(display.pid)) + ", " + joined(args));
+		return true;
+	}
+
+	bool start_game(std::string &error)
+	{
+		const std::string set = s.set;
+		const std::string python = set + "/player/linux/python/bin/python2.7";
+		const std::string host = libdir + "/proc_host.py";
+		if (!is_file(python)) { error = "the set has no Python for Linux (player/linux/python/bin/python2.7)"; return false; }
+		if (access(python.c_str(), X_OK) != 0) { error = "the set's Python is not executable: " + python; return false; }
+		if (!is_file(host)) { error = "proc_host.py is not beside the library (the game runs under it)"; return false; }
+		if (!is_file(libdir + "/pinproc.so")) note("pinproc.so is not beside the library: the game finds no board");
+		if (!group) note("no display: nothing ends the game if this program goes without stopping it");
+		const std::string log_path = work + "/game.log";
+		const int out = open(log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+		const std::string sdl = set + "/player/linux/python/sdl2";
+		const std::vector<std::string> env = environment({
+			{ "VPMU_PROC_CODE", code },
+			{ "VPMU_PROC_STATE", root },
+			{ "VPMU_PROC_START", s.start },
+			{ "VPMU_PROC_PATH", libdir },
+			{ "VPMU_PROC_LOG", work + "/host.log" },
+			{ "VPMU_PROC_LINK", s.link },
+			{ "PYSDL2_DLL_PATH", is_dir(sdl) ? sdl : std::string() },
+			{ "TMPDIR", work + "/temp" },
+		});
+		// -E: no PYTHON* settings of the PC's; -s: no user packages; -B: no .pyc written into the set; -u: the log as it comes
+		const std::vector<std::string> args = { python, "-E", "-s", "-B", "-u", host };
+		int e = 0;
+		pid_t joins = 0;
+		{
+			std::lock_guard<std::mutex> lk(mu);
+			joins = group;
+		}
+		const bool ok = launch(python, args, env, code, out, joins, -1, py, e);
+		if (out >= 0) close(out);
+		if (!ok) {
+			error = std::string("the game does not start (") + strerror(e) + ")";
+			return false;
+		}
+		if (!joins) {
+			std::lock_guard<std::mutex> lk(mu);
+			group = py.pid;
+		}
+		note("the game runs: process " + std::to_string(long(py.pid)) + ", " + s.start + " (its output in " + log_path + ")");
+		return true;
+	}
+
+	// the state folder when the game has none of its own: the set's game/, as the cabinet has it
+	std::string set_root() const { return s.set + "/game"; }
+
+	void fail(const std::string &why)
+	{
+		ph = phase::failed;
+		failed = why;
+		note(why);
+	}
+};
+
+game::game(log_fn log) : m(new impl)
+{
+	m->log = std::move(log);
+}
+
+game::~game()
+{
+	stop();
+}
+
+bool game::start(const game_setup &setup, std::string &error)
+{
+	stop();
+	// a game VPMU draws (American Pinball's: no Unity display, its own screens) runs on Windows only for now
+	if (!setup.screens.empty() || (!setup.code.empty() && setup.code != "code")) {
+		error = "this game runs on Windows only for now (VPMU draws its screen and starts its Python there)";
+		return false;
+	}
+	m->s = setup;
+	// the set: a folder of the user's own as it is; else its zip, unpacked into that folder unless it already is
+	std::string note;
+	const int u = m->unpack.begin(setup.set, setup.zip, note);
+	if (u == spooky_unpack::set_unpack::missing) { error = note; return false; }
+	if (!note.empty()) m->note(note);
+	if (u == spooky_unpack::set_unpack::unpacking) {
+		m->ph = impl::phase::unpacking;
+		return true;
+	}
+	return start_processes(error);
+}
+
+// the display, then the game (or the game alone), from the set's folder
+bool game::start_processes(std::string &error)
+{
+	const game_setup &setup = m->s;
+	m->libdir = library_folder();
+	m->code = setup.set + "/game/code";
+	m->root = setup.state.empty() ? setup.set + "/game" : setup.state;
+	m->work = m->root + "/vpmu";
+	const std::string module = setup.start.substr(0, setup.start.find(':'));
+	if (!is_dir(m->code)) { error = "the set has no game in " + m->code; return false; }
+	if (!is_file(m->code + "/" + module + ".py") && !is_file(m->code + "/" + module + ".pyc")) {
+		error = "the set's game has no " + module + ".py";
+		return false;
+	}
+	if (!make_dirs(m->work + "/temp")) { error = "the game's state folder cannot be made: " + m->root; return false; }
+	// the cabinet's folders the game writes in, as the cabinet has them before its first boot
+	for (size_t at = 0; at < setup.folders.size();) {
+		size_t end = setup.folders.find(' ', at);
+		if (end == std::string::npos) end = setup.folders.size();
+		if (end > at) make_dirs(m->root + "/" + setup.folders.substr(at, end - at));
+		at = end + 1;
+	}
+	if (!setup.display.empty()) {
+		if (!m->start_display(error)) { stop(); return false; }
+		m->ph = setup.display_port > 0 ? impl::phase::waiting : impl::phase::running;
+		if (m->ph == impl::phase::running && !m->start_game(error)) { stop(); return false; }
+	} else {
+		if (!m->start_game(error)) { stop(); return false; }
+		m->ph = impl::phase::running;
+	}
+	m->quit = false;
+	m->last_pump = 0;
+	m->watcher = std::thread([this] {
+		while (!m->quit) {
+			usleep(50000);
+			const uint64_t last = m->last_pump;
+			if (last && tick_ms() - last > k_pause_after_ms && m->suspend(true))
+				m->note("the machine is paused: the game and its display are stopped with it");
+		}
+	});
+	return true;
+}
+
+void game::pump()
+{
+	const uint64_t now = tick_ms();
+	if (m->ph == impl::phase::unpacking) {
+		const int state = m->unpack.state();
+		if (state == 1) {
+			const int tenth = m->unpack.new_tenth();
+			if (tenth >= 0) m->note("unpacking the set: " + std::to_string(tenth * 10) + "% of " + std::to_string(m->unpack.total() >> 20) + " MB");
+			return;
+		}
+		m->unpack.finish();
+		std::string why;
+		if (state == 3) why = "the set could not be unpacked: " + m->unpack.error();
+		else {
+			m->note("the set is unpacked: " + std::to_string(m->unpack.total() >> 20) + " MB");
+			m->ph = impl::phase::idle;
+			if (start_processes(why)) return;
+		}
+		m->fail(why);
+		return;
+	}
+	m->last_pump = now;
+	if (m->suspend(false)) m->note("the machine runs again: the game resumed (pause " + std::to_string(m->pauses) + ")");
+	if (m->ph != impl::phase::waiting || now - m->last_check < 100) return;
+	m->last_check = now;
+	if (!m->display.alive()) {
+		m->fail("the display ended before it listened (" + m->display.how() + ")");
+		return;
+	}
+	const bool ready = listens(m->display.pid, m->s.display_port);
+	if (!ready && now - m->display_at < k_display_wait_ms) return;
+	if (ready) m->note("the display listens on " + std::to_string(m->s.display_port) + " after " + std::to_string(now - m->display_at) + " ms: the game starts");
+	else m->note("the display does not listen on " + std::to_string(m->s.display_port) + " yet: the game starts regardless");
+	std::string why;
+	if (m->start_game(why)) m->ph = impl::phase::running;
+	else m->fail(why);
+}
+
+void game::stop()
+{
+	m->unpack.stop();
+	if (m->watcher.joinable()) {
+		m->quit = true;
+		m->watcher.join();
+	}
+	m->suspend(false);   // a stopped process cannot close
+	pid_t group = 0;
+	{
+		std::lock_guard<std::mutex> lk(m->mu);
+		group = m->group;
+	}
+	if (group) {
+		// asked first, as the cabinet's power button would; then the whole group is ended
+		if (m->py.alive() || m->display.alive()) {
+			kill(-group, SIGTERM);
+			const uint64_t until = tick_ms() + 3000;
+			while ((m->py.alive() || m->display.alive()) && tick_ms() < until) usleep(20000);
+			if (m->py.alive() || m->display.alive()) m->note("the game did not close: stopped");
+		}
+		kill(-group, SIGKILL);   // whatever of its group is left
+		for (child *c : { &m->py, &m->display })
+			if (c->pid && !c->ended) {
+				int st = 0;
+				if (waitpid(c->pid, &st, 0) == c->pid) c->status = st;
+				c->ended = true;
+			}
+	}
+	if (m->lifeline >= 0) {
+		close(m->lifeline);
+		m->lifeline = -1;
+	}
+	{
+		std::lock_guard<std::mutex> lk(m->mu);
+		m->py = child();
+		m->display = child();
+		m->group = 0;
+		m->suspended = false;
+	}
+	m->frames.close();
+	m->frames_name.clear();
+	m->ph = impl::phase::idle;
+	m->failed.clear();
+}
+
+bool game::running(std::string &reason) const
+{
+	switch (m->ph) {
+	case impl::phase::idle: reason = "not started"; return false;
+	case impl::phase::unpacking: return true;
+	case impl::phase::failed: reason = m->failed; return false;
+	case impl::phase::waiting:
+		if (m->display.alive()) return true;
+		reason = "the display ended (" + m->display.how() + ")";
+		return false;
+	case impl::phase::running:
+		if (m->py.pid && !m->py.alive()) { reason = "the game's process ended (" + m->py.how() + ")"; return false; }
+		if (m->display.pid && !m->display.alive()) { reason = "the display ended (" + m->display.how() + ")"; return false; }
+		return true;
+	}
+	return false;
+}
+
+int game::frame(uint32_t *dst, int dst_pitch, int width, int height, int screen)
+{
+	if (screen != 0) return -1;   // the games that draw their own windows run on Windows only for now
+	const int r = spooky_frames::read_newest(m->frames.header(), m->frames_seen, dst, dst_pitch, width, height);
+	if (r > 0) m->frames_shown++;
+	return r;
+}
+
+bool game::sound(int16_t *, int16_t *, int) { return false; }
+
+int game::preparing() const
+{
+	return m->ph == impl::phase::unpacking && m->unpack.state() == 1 ? m->unpack.percent() : -1;
+}
+
+std::string game::describe() const
+{
+	const spooky_frames::Header *h = m->frames.header();
+	char s[256];
+	snprintf(s, sizeof s, "game %s, display %s; LCD %u frames from the display, %llu shown; %llu pauses",
+		m->py.alive() ? "runs" : m->py.pid ? "ended" : "not started",
+		m->display.alive() ? "runs" : m->display.pid ? "ended" : "none",
+		h ? h->frames.load() : 0u, (unsigned long long)m->frames_shown, (unsigned long long)m->pauses);
+	return s;
+}
+
+#else // macOS: the board and its link run here; the game's processes are started on Windows and Linux only for now
+
+struct game::impl {
+	log_fn log;
+};
+
+game::game(log_fn log) : m(new impl) { m->log = std::move(log); }
+game::~game() {}
+bool game::start(const game_setup &, std::string &error)
+{
+	error = "P-ROC games are started on Windows and Linux only for now (the board and its link run here)";
+	return false;
+}
+void game::pump() {}
+void game::stop() {}
+bool game::running(std::string &reason) const { reason = "not supported here yet"; return false; }
+int game::frame(uint32_t *, int, int, int, int) { return -1; }
+bool game::sound(int16_t *, int16_t *, int) { return false; }
+std::string game::describe() const { return "no game"; }
+int game::preparing() const { return -1; }
+bool game::start_processes(std::string &error) { error = "not supported here yet"; return false; }
+
+#endif
+
+} // namespace vpmu_proc

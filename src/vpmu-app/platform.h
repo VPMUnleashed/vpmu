@@ -84,11 +84,14 @@ struct Transfer
    std::atomic<uint64_t> got { 0 }, total { 0 };   // total: 0 while not known
    std::atomic<bool> cancel { false };
 };
-// One HTTPS GET (the update check and the update's download), redirects followed to HTTPS only; the body goes to
-// `sink` as it arrives (false from it stops the transfer). Only the User-Agent and Accept headers go with it: no
-// cookies, no credentials. timeout: seconds for all of it; 0: none, but it stops when nothing arrives for 30 s
+// One HTTPS GET (the update check and the update's download, parts of a platform piece's installer for the ROM
+// builder), redirects followed to HTTPS only; the body goes to `sink` as it arrives (false from it stops the
+// transfer). Only the User-Agent and Accept headers go with it, and Range when one is asked for ("<first>-<last>",
+// bytes; the server answers 206): no cookies, no credentials. timeout: seconds for all of it; 0: none, but it stops
+// when nothing arrives for 30 s
 bool http_fetch(const std::string& url, const std::string& user_agent, const std::string& accept,
-   const std::function<bool(const char*, size_t)>& sink, int& status, std::string& error, Transfer* transfer = nullptr, int timeout = 0);
+   const std::function<bool(const char*, size_t)>& sink, int& status, std::string& error, Transfer* transfer = nullptr, int timeout = 0,
+   const std::string& range = {});
 bool http_available();             // Linux: libcurl was found; Windows and macOS: always
 
 // The H.264 decoder the library uses for the games' video clips (Windows: Media Foundation's; Linux: FFmpeg's

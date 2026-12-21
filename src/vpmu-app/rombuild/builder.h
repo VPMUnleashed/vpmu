@@ -2,7 +2,7 @@
 
 // The ROM builder: a PinMAME ROM set from the game's software for the user's machine (Stern Spike 1 and Spike 2,
 // FunHouse 2.0, Whirlwind: Total Chaos, Tales of the Arabian Nights' remake, Chicago Gaming's Pulp Fiction, Cactus
-// Canyon and WPC remakes), read where it lies - no temporary copy - in a few forward passes, written as <set>.zip
+// Canyon and WPC remakes, Spooky Pinball's Unity games), read where it lies - no temporary copy - in a few forward passes, written as <set>.zip
 // (stored), every file checked against the set's CRCs. Given a folder, a set from each game's software in it and its
 // subfolders, one at a time.
 #pragma once
@@ -14,6 +14,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -36,6 +37,7 @@ struct DirList;
 struct MapState;
 struct CgcContext;
 class OutFile;
+struct PlayerFile;
 
 using Bytes = std::vector<uint8_t>;
 
@@ -63,6 +65,25 @@ public:
    // Where each set goes, by its name, once the software is known (the output folder when it is not set or returns
    // that or nothing): the app's placement by the user's setup, a table's own roms folder. It may throw BuildError
    std::function<fs::path(const std::string& set)> place;
+   // Where VPMU's Python goes, for a game that runs on it (a P-ROC game's): VPMU's own folder's python/, beside its
+   // library (the app sets it: the plugin folder of VPX's VPMU). It is installed once there for every such game and is
+   // in no set: a set is one file, the game's. Empty: the set is built, and the build says that it installed no Python
+   fs::path python_dir;
+   // Where Unity's player goes, for a game made with Unity (Spooky Pinball's), on Windows: VPMU's own folder's unity/,
+   // the player of each Unity version in <version>/ there, where the library looks for it. As python_dir: installed
+   // once, in no set; empty: the build says that it installed none
+   fs::path unity_dir;
+   // Asked before the build reads a part VPMU does not ship from its maker's server (Unity's player, for a Spooky
+   // Pinball game; Python 2.7 and its packages, for a P-ROC game): the question says what, from where and how much.
+   // true: go ahead. Not set, or false: the build stops and says how to give that part instead. Called on the
+   // build's thread
+   std::function<bool(const std::string& question)> may_download;
+   // Asked when the game's software is encrypted with a key that is the user's (a Spooky Pinball update): the
+   // question says which. The answer is the key as typed, empty to stop; the build uses it and keeps it nowhere.
+   // Not set: the build stops and says how to give the key. Called on the build's thread
+   std::function<std::string(const std::string& question)> ask_key;
+   // The User-Agent of those requests
+   std::string user_agent = "VPMU";
    // Where a folder's build keeps its record of the files it finished (RunRecord)
    static fs::path records_dir;
 
@@ -140,10 +161,35 @@ private:
    std::string build_spike2(const fs::path& image, const fs::path& out_dir);
    std::string build_cactus_canyon(const fs::path& image, const fs::path& out_dir, bool again);
    std::string build_cgc(const CgcGame& game, const fs::path& image, const fs::path& out_dir, bool again);
+   // one machine's code versions in the same passes (Pulp Fiction's): the set is the code whose ROMs the image holds
+   std::string build_cgc(std::span<const CgcGame* const> codes, const fs::path& image, const fs::path& out_dir, bool again);
    void cgc_data(const std::shared_ptr<CgcContext>& c, const std::shared_ptr<Partition>& p, const std::string& dir, const Bytes& di);
    void cgc_take(const std::shared_ptr<CgcContext>& c, const std::shared_ptr<Partition>& p, uint32_t inode, const std::string& guest);
    std::string build_kit(const PedrettiKit& kit, const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_totan(const fs::path& image, const fs::path& out_dir);
+   std::string build_spooky(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::string build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::vector<PlayerFile> unity_player_of(const std::string& game, const std::string& unity, const std::string& changeset,
+      const std::vector<std::string>& managed, fs::path installer, const fs::path& package);
+   void add_memory_files(std::vector<PlayerFile>& held, const std::string& prefix, std::map<std::string, std::shared_ptr<FoundFile>>& files_by_name);
+   std::vector<PlayerFile> python_kit_of(const std::string& game, const std::vector<KitPart>& kit_parts, const std::vector<fs::path>& given,
+      const fs::path& package);
+   void install_python(const ProcGame& game, const std::vector<fs::path>& given, const fs::path& package);
+   void install_unity(const std::string& game, const std::string& unity, const std::string& changeset, const std::vector<std::string>& managed,
+      const fs::path& installer, const fs::path& package);
+   // What the builder keeps once beside VPMU (its Python, Unity's player), as its record there has it
+   struct Installed
+   {
+      fs::path dir;
+      std::multimap<std::string, std::string> lines;                  // the record's lines but "file", by kind: what each names
+      std::map<std::string, std::pair<int64_t, std::string>> files;   // by path below dir: size, SHA-256
+      Installed(const fs::path& folder, const std::string& record);
+      std::set<std::string> of(const std::string& kind) const;
+      bool all_there() const;   // there are files, each at its size
+   };
+   void install_files(const Installed& had, const std::string& record_name, std::string record, const std::vector<PlayerFile>& files,
+      const std::string& what, const std::string& made_of);
+   static std::string not_on_this_system(const std::vector<fs::path>& inputs);
 
    std::atomic<bool> m_cancel { false }, m_pause { false };
    Builder* m_parent = nullptr;
@@ -174,5 +220,9 @@ private:
    std::vector<std::shared_ptr<FoundFile>> m_files;
    std::unordered_map<int64_t, Bytes> m_windows;
 };
+
+// A P-ROC game's update already decrypted (the zip in the maker's .pkg, as a .zip): the game whose ROMs its directory
+// lists, else nullptr (machines.cpp)
+const ProcGame* proc_game_of_zip(const fs::path& p);
 
 } // namespace rombuild

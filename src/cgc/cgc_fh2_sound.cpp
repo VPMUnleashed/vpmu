@@ -6,15 +6,19 @@
 #include "cgc_pinsound.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
 namespace {
 const char *const NAMES[4] = { "music", "sfx", "voice", "jingle" };
-// the machine's volume (#XLVOL, 0-99) as a level: 25 is full scale, the game's default 13 about half
+// the machine's volume (#XLVOL, 0-99) as a level: 25 is full scale, the game's default 13 about half. Higher
+// is louder still, limited at full scale (mix())
 constexpr double VOLUME_FULL = 25.0;
 // the classic game's volume (0-31) on that scale: its factory 12 is the kit's 13
 constexpr double WPC_VOLUME = 13.0 / 12.0;
+// the output limiter: the time its gain takes to come back (1/e of the way) once the mix is below full scale again
+constexpr double LIMIT_RELEASE_S = 0.05;
 
 int category_of(const std::string &name)
 {
@@ -416,12 +420,38 @@ void cgc_fh2_sound::mix(int16_t *dst, size_t frames)
 				const int32_t f = int32_t(v.pos & 0xffff);
 				for (int c = 0; c < 2; c++) {
 					const int32_t a = v.buf[2 * s + c], b = v.buf[2 * s2 + c];
-					acc[2 * i + c] += int32_t((int64_t(a + (((b - a) * f) >> 16)) * g) >> 16);
+					acc[2 * i + c] += int32_t((int64_t(a + int32_t((int64_t(b - a) * f) >> 16)) * g) >> 16); // (b - a) * f can pass 2^31
 				}
 				v.pos += step;
 			}
 			if (i < frames && v.done) { cgc_ogg_close(v.dec); it = m_voices.erase(it); }
 			else ++it;
+		}
+	}
+	// a mix past full scale (a volume past 25, several cues near full level at once) is turned down, not clipped:
+	// over the millisecond before a frame that would pass full scale (as far back as this call's frames go) the
+	// gain comes down to what brings that frame to full scale, then goes back up over LIMIT_RELEASE_S. A mix
+	// below full scale at full gain is left as it is
+	size_t over = frames;
+	for (size_t i = 0; i < frames && over == frames; i++)
+		if (std::abs(acc[2 * i]) > 32767 || std::abs(acc[2 * i + 1]) > 32767) over = i;
+	if (over < frames || m_limit < 1.0) {
+		const size_t ahead = std::max<size_t>(1, m_rate / 1000);
+		const double release = 1.0 - std::exp(-1.0 / (LIMIT_RELEASE_S * m_rate));
+		std::vector<double> most(frames, 1.0); // the gain each frame may have
+		for (size_t j = over; j < frames; j++) {
+			const int32_t peak = std::max(std::abs(acc[2 * j]), std::abs(acc[2 * j + 1]));
+			if (peak <= 32767) continue;
+			const double r = 32767.0 / peak;
+			for (size_t i = j > ahead ? j - ahead : 0; i <= j; i++) most[i] = std::min(most[i], r + (1.0 - r) * double(j - i) / double(ahead));
+		}
+		for (size_t i = 0; i < frames; i++) {
+			if (m_limit < 1.0) {
+				m_limit += (1.0 - m_limit) * release;
+				if (m_limit > 1.0 - 1.0 / 65536) m_limit = 1.0; // this close it changes no sample
+			}
+			m_limit = std::min(m_limit, most[i]);
+			if (m_limit < 1.0) for (int c = 0; c < 2; c++) acc[2 * i + c] = int32_t(std::lround(acc[2 * i + c] * m_limit));
 		}
 	}
 	for (size_t k = 0; k < frames * 2; k++) dst[k] = int16_t(std::max(-32768, std::min(32767, acc[k])));

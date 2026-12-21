@@ -1,0 +1,1197 @@
+# license:BSD-3-Clause
+#
+# VPMU's P-ROC subsystem - the host of a P-ROC game written in Python (procgame, SkeletonGame): the program
+# the library starts, beside it, with the set's Python. It runs the game's own code as the maker ships it,
+# untouched, and gives it the cabinet it expects:
+#
+#   - The set as one file. When the code folder is inside the set's zip (<set>.zip\game\houdini), the game runs
+#     from the zip itself, which is mapped once, read-only, and never unpacked: its modules are imported from it,
+#     open() and os.* see its files and folders, and SDL's loaders (PySDL2's) take a file's bytes where they lie.
+#   - The cabinet's paths. /game/code (or the title's own folder there, /game/houdini, /game/hw/hotWheels) is the
+#     set's code folder; what the game writes there goes in the state folder's code\ (houdini\) instead, read back from
+#     there (the set stays as the ROM builder made it). The rest of /game is the state folder (PinMAME's
+#     nvram\<set>), and so is the rest of the set's game\ folder, which a path relative to the code folder
+#     reaches (../local_config); any other root path (/sbin, /etc, /boot...) goes below the state folder's
+#     vpmu\root, so nothing lands at the root of a drive. Relative paths start in the code folder, as on the
+#     cabinet. On Linux and macOS a root path is also this computer's own (Python's files, the set's): it is read
+#     where it is, unless the game wrote its own copy; what the game writes, removes, renames or changes outside
+#     the state folder goes below vpmu/root instead, so this computer's files are never changed.
+#   - No shell. The cabinet's game runs maintenance from its start-up (rm -rf, cp into /sbin and /boot, mount,
+#     killall, reboot when it decides to update) and calls sync after its saves: every os.system, os.popen,
+#     subprocess, os.spawn*/exec*, os.startfile and os.kill is refused and logged, never run: a program the
+#     game or Python's own library asks for ends at once, exit code 1 and no output (subprocess.Popen,
+#     subprocess.call, os.system, os.popen); os.spawn*/exec*, os.startfile and os.kill raise.
+#   - Its start as the cabinet's start-up ends, <module>.<function>(<module>.<argument>), and not the module's
+#     __main__, which is the cabinet maintenance; with the environment the start-up sets first (Hot Wheels'
+#     USING_AVCONTROLLER) and the start-up's other arguments (its loop period).
+#   - write_i2c_data(device << 9 | register, byte), which the cabinet's pinproc has and pypinproc does not (procgame's
+#     rgb_led, Hot Wheels' LED boards): the P3-ROC's I2C module's write_data(7, ...), as Houdini's servos write it.
+#   - os.fdatasync where the OS has none (Windows): the game's saves call it.
+#   - The cabinet's locale names (en_US.UTF-8) as Windows names them, when Windows does not take them.
+#   - Its time formats ('%-M:%S') and times before 1970, which Windows' C library refuses.
+#   - The cabinet's own settings file, which the game reads before its update's, made once as a new cabinet has
+#     it, from one of the update's with a few keys changed (VPMU_PROC_CONFIG).
+#   - A game that draws its own windows with PySDL2: they stay hidden, and each frame is taken as the game shows
+#     it, into the library's block for that window (spooky_frames.h), for PinMAME's screen (VPMU_PROC_FRAMES).
+#
+# The library sets it up through the environment:
+#   VPMU_PROC_CODE    the game's code folder (the cabinet's /game/code), or that folder inside the set's zip
+#   VPMU_PROC_GAME    the set's game folder (the cabinet's /game) when the code folder is deeper in it than one
+#                     folder (/game/hw/hotWheels); else the code folder's parent
+#   VPMU_PROC_TRACE   1: every file the game reads from its code folder goes in the log (to compare two runs)
+#   VPMU_PROC_STATE   the state folder (the cabinet's /game, but code/)
+#   VPMU_PROC_START   [NAME=value ...] module:function:argument[:more], e.g. ACGame:run_proc_game:ACGame; an
+#                     argument module.name is that module's; more: the call's other arguments, Python literals
+#   VPMU_PROC_PATH    folders put first on sys.path (pinproc's), separated by os.pathsep
+#   VPMU_PROC_LOG     this host's log
+#   VPMU_PROC_LINK    the board's link, for VPMU's stand-in for the USB chip's library (not read here)
+#   VPMU_PROC_CONFIG  <file below /game>=<file below the code folder, or none>;<key.path>=<YAML value>;... (an
+#                     empty value: the key left out)
+#   VPMU_PROC_FRAMES  <block>=<width>x<height> ..., the game's windows by their size
+#   VPMU_PROC_DISPLAY the display link's port: the master volume the game sets with amixer goes there; <port>=<other>: the
+#                     link is on another port, where the game's connections to <port> go
+#
+# Python 2.7 and 3.
+
+import os, sys, io, time, errno, shutil, subprocess, traceback, locale, struct, marshal, types
+
+try:
+    import __builtin__ as builtins
+except ImportError:
+    import builtins
+try:
+    _text = basestring
+except NameError:
+    _text = str
+
+CODE = os.path.abspath(os.environ['VPMU_PROC_CODE'])
+STATE = os.path.abspath(os.environ['VPMU_PROC_STATE'])
+START = os.environ['VPMU_PROC_START']
+LOG = os.environ.get('VPMU_PROC_LOG') or os.path.join(STATE, 'vpmu', 'host.log')
+GAME = os.path.abspath(os.environ.get('VPMU_PROC_GAME') or os.path.dirname(CODE))   # the set's game\ folder
+CODE_PARTS = os.path.relpath(CODE, GAME).replace('\\', '/').split('/')   # the cabinet's /game/<CODE_PARTS...>
+if not CODE_PARTS or CODE_PARTS[0] in ('', '.', '..'):
+    GAME, CODE_PARTS = os.path.dirname(CODE), [os.path.basename(CODE)]
+OVERLAY = os.path.join(STATE, *CODE_PARTS)
+ROOT = os.path.join(STATE, 'vpmu', 'root')
+WINDOWS = os.name == 'nt'
+PY2 = sys.version_info[0] == 2
+TRACE = os.environ.get('VPMU_PROC_TRACE') == '1'
+
+# the functions as Python has them, before they are wrapped
+_open, _io_open, _os_open = builtins.open, io.open, os.open
+_exists, _lexists, _isdir, _isfile = os.path.exists, os.path.lexists, os.path.isdir, os.path.isfile
+_listdir, _makedirs, _remove, _rename = os.listdir, os.makedirs, os.remove, os.rename
+_stat, _access, _getcwd, _abspath = os.stat, os.access, os.getcwd, os.path.abspath
+
+for d in (STATE, ROOT, os.path.dirname(LOG)):
+    if not _isdir(d): _makedirs(d)
+_log = _open(LOG, 'a')
+
+def note(s):
+    _log.write('%s %s\n' % (time.strftime('%H:%M:%S'), s))
+    _log.flush()
+
+
+# --- the set as one file: a code folder inside <set>.zip is read from the zip, mapped once, never unpacked
+def split_zip(p):
+    """the zip a path is inside (the path below a zip file), or None"""
+    head = os.path.normpath(p)
+    while not _isfile(head):
+        if _isdir(head): return None
+        up = os.path.dirname(head)
+        if up == head: return None
+        head = up
+    return head if head.lower().endswith('.zip') and _key(head) != _key(p) else None
+
+class SetZip(object):
+    """the set's zip: its files and folders by path, a stored file's bytes in place in a read-only mapping"""
+    def __init__(self, path):
+        import zipfile, threading
+        self.path, self.files, self.dirs, self.at, self.fp = path, {}, {'': {}}, {}, None
+        self.lock = threading.Lock()
+        self.zip = zipfile.ZipFile(path)
+        for i in self.zip.infolist():
+            parts = [x for x in i.filename.replace('\\', '/').split('/') if x]
+            if not parts: continue
+            folder = i.filename.endswith('/')
+            for n in range(len(parts)):
+                self.dirs.setdefault(self._k(parts[:n]), {})[self._k(parts[n:n + 1])] = parts[n]
+                if n < len(parts) - 1 or folder: self.dirs.setdefault(self._k(parts[:n + 1]), {})
+            if not folder: self.files[self._k(parts)] = i
+        self.base = self._map()
+
+    @staticmethod
+    def _k(parts):
+        k = '/'.join(parts)
+        return k.lower() if WINDOWS else k
+
+    def key(self, p):
+        """an absolute path's key in the zip: None when it is not inside it, '' for the zip itself"""
+        if not isinstance(p, _text): return None
+        k, z = _key(p), _key(self.path)
+        if k == z: return ''
+        return k[len(z) + 1:].replace(os.sep, '/') if k.startswith(z + os.sep) else None
+
+    def entry(self, p):
+        k = self.key(p)
+        return None if k is None else self.files.get(k)
+
+    def isdir(self, p):
+        k = self.key(p)
+        return k is not None and k in self.dirs
+
+    def names(self, p):
+        return list(self.dirs.get(self.key(p), {}).values())
+
+    def stat(self, p):
+        """a file's or a folder's stat, as a read-only file system would have it; None when it is not in the zip"""
+        i = self.entry(p)
+        if i is not None:
+            t = time.mktime(i.date_time + (0, 0, -1))
+            return os.stat_result((0o100444, 0, 0, 1, 0, 0, i.file_size, t, t, t))
+        if self.isdir(p):
+            t = _stat(self.path).st_mtime
+            return os.stat_result((0o40555, 0, 0, 1, 0, 0, 0, t, t, t))
+        return None
+
+    def offset(self, i):
+        """where a file's bytes start in the zip (after its local header)"""
+        at = self.at.get(i.filename)
+        if at is None:
+            h = self._bytes(i.header_offset, 30)
+            if h[:4] != b'PK\x03\x04': raise IOError(errno.EIO, "the set's zip is damaged at " + i.filename)
+            n, e = struct.unpack('<HH', h[26:30])
+            at = self.at[i.filename] = i.header_offset + 30 + n + e
+        return at
+
+    def _bytes(self, at, n):
+        import ctypes
+        if self.base: return ctypes.string_at(self.base + at, n)
+        with self.lock:
+            self.fp.seek(at)
+            return self.fp.read(n)
+
+    def read(self, i):
+        if i.compress_type == 0: return self._bytes(self.offset(i), i.file_size)
+        with self.lock:
+            return self.zip.read(i)
+
+    def address(self, i):
+        """a stored file's bytes in the mapping; None for a compressed file, or when the zip is not mapped"""
+        return self.base + self.offset(i) if self.base and i.compress_type == 0 else None
+
+    def prefetch(self, i):
+        """a file that is read as it plays (music, a font): the system reads all of it into memory now, in the
+        background, in large reads, so a read as it plays never waits for the disk (a mapping has no read-ahead)"""
+        at = self.address(i)
+        if at is None or not i.file_size: return
+        import ctypes
+        start = at & ~0xFFFF
+        size = at + i.file_size - start
+        try:
+            if WINDOWS:
+                if not hasattr(self, '_range'):
+                    class _Range(ctypes.Structure):
+                        _fields_ = [('VirtualAddress', ctypes.c_void_p), ('NumberOfBytes', ctypes.c_size_t)]
+                    k = ctypes.WinDLL('kernel32')
+                    k.GetCurrentProcess.restype = ctypes.c_void_p
+                    k.PrefetchVirtualMemory.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(_Range),
+                                                        ctypes.c_ulong]
+                    self._range, self._k = _Range, k
+                r = self._range(start, size)
+                self._k.PrefetchVirtualMemory(self._k.GetCurrentProcess(), 1, ctypes.byref(r), 0)
+            else:
+                if not hasattr(self, '_libc'):
+                    self._libc = ctypes.CDLL(None)
+                    self._libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+                self._libc.madvise(start, size, 3)        # MADV_WILLNEED
+        except Exception as e:
+            note('no read-ahead for %s (%s)' % (i.filename, e))
+
+    def _map(self):
+        """the whole zip, mapped read-only for as long as the game runs: its address; 0 when it cannot be (then
+        a file's bytes are read from the zip as it is opened)"""
+        import ctypes
+        try:
+            size = _stat(self.path).st_size
+            if ctypes.sizeof(ctypes.c_void_p) < 8: raise OSError('a 32-bit Python')
+            fail = ctypes.c_void_p(-1).value
+            if WINDOWS:
+                k = ctypes.WinDLL('kernel32', use_last_error=True)
+                u32, ptr = ctypes.c_uint32, ctypes.c_void_p
+                k.CreateFileW.restype = k.CreateFileMappingW.restype = k.MapViewOfFile.restype = ptr
+                k.CreateFileW.argtypes = [ctypes.c_wchar_p, u32, u32, ptr, u32, u32, ptr]
+                k.CreateFileMappingW.argtypes = [ptr, ptr, u32, u32, u32, ctypes.c_wchar_p]
+                k.MapViewOfFile.argtypes = [ptr, u32, u32, u32, ctypes.c_size_t]
+                path = self.path.decode(sys.getfilesystemencoding()) if PY2 and isinstance(self.path, str) else self.path
+                h = k.CreateFileW(path, 0x80000000, 0x1 | 0x4, None, 3, 0x80, None)   # read; others may read
+                if not h or h == fail: raise OSError('CreateFileW: error %d' % ctypes.get_last_error())
+                m = k.CreateFileMappingW(h, None, 0x02, 0, 0, None)                    # PAGE_READONLY
+                if not m: raise OSError('CreateFileMappingW: error %d' % ctypes.get_last_error())
+                base = k.MapViewOfFile(m, 0x0004, 0, 0, 0)                             # FILE_MAP_READ
+                if not base: raise OSError('MapViewOfFile: error %d' % ctypes.get_last_error())
+            else:
+                libc = ctypes.CDLL(None, use_errno=True)
+                libc.mmap.restype = ctypes.c_void_p
+                libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                      ctypes.c_long]
+                fd = _os_open(self.path, os.O_RDONLY)
+                try:
+                    base = libc.mmap(None, size, 1, 1, fd, 0)                          # PROT_READ, MAP_SHARED
+                finally:
+                    os.close(fd)
+                if not base or base == fail: raise OSError('mmap: errno %d' % ctypes.get_errno())
+            return base
+        except Exception as e:
+            note("the set's zip is read as files are opened, not mapped (%s)" % e)
+            self.fp = _open(self.path, 'rb')
+            return 0
+
+class SetBytes(io.BytesIO):
+    """a file of the set's zip, open to read, as Python 2's open() gives a file: its bytes, its name and mode"""
+    def __init__(self, data, name, mode):
+        io.BytesIO.__init__(self, data)
+        self.name, self.mode = name, mode
+
+def set_file(i, path, mode, text_io, k):
+    data = SET.read(i)
+    if text_io and 'b' not in mode:
+        return io.TextIOWrapper(SetBytes(data, path, mode), encoding=k.get('encoding'), errors=k.get('errors'),
+                                newline=k.get('newline'))
+    if 'b' not in mode and (WINDOWS or 'U' in mode):      # Python 2's text mode, as it reads a file here
+        data = data.replace(b'\r\n', b'\n')
+        if 'U' in mode: data = data.replace(b'\r', b'\n')
+    return SetFile.make(data, path, mode) if PY2 and not text_io else SetBytes(data, path, mode)
+
+def _key(p):
+    return os.path.normcase(os.path.normpath(p))
+
+_zip = split_zip(CODE)
+SET = SetZip(_zip) if _zip else None
+CWD = [CODE]            # with the set as one file, the game's working folder (a folder of the zip, too)
+_missed = [0]
+
+def traced(what, path):
+    """VPMU_PROC_TRACE: a file the game reads from its code folder; with the set as one file, one it misses"""
+    rel = code_part(path)
+    if rel is None: return
+    if TRACE: note('%s %s' % (what, rel.replace(os.sep, '/')))
+    elif what == 'missing' and _missed[0] < 40:
+        _missed[0] += 1
+        note('not in the set: %s' % rel)
+
+
+# --- the paths
+def cabinet(p):
+    """a cabinet path as the path it is here; any other path as it is"""
+    q = p.replace('\\', '/') if WINDOWS else p
+    if not q.startswith('/') or q.startswith('//'): return p
+    parts = [x for x in q.split('/') if x and x != '.']
+    n = len(CODE_PARTS)
+    if parts[:1] == ['game'] and parts[1:1 + n] == CODE_PARTS: return os.path.join(CODE, *parts[1 + n:])
+    if parts[:1] == ['game']: return os.path.join(STATE, *parts[1:])
+    if WINDOWS: return os.path.join(ROOT, *parts)
+    return p   # this computer's own path too: own_copy() and for_write() keep its files as they are
+
+def _abs(p):
+    """an absolute path; with the set as one file, a relative one from the game's working folder (CWD)"""
+    if SET is None: return _abspath(p)
+    return os.path.normpath(p if os.path.isabs(p) else os.path.join(CWD[0], p))
+
+def inside(p, folder):
+    k, f = _key(p), _key(folder)
+    return k == f or k.startswith(f + os.sep)
+
+def own_copy(a):
+    """Linux, macOS: where the game's own copy of this computer's file a is (below ROOT); None for a path of
+    the state folder, which is the game's already, and for os.devnull, which keeps nothing"""
+    if WINDOWS or inside(a, STATE) or _key(a) == _key(os.devnull): return None
+    return os.path.join(ROOT, *[x for x in os.path.normpath(a).split(os.sep) if x])
+
+def code_part(p):
+    """the part of an absolute path below the code folder: None when it is not there, '' for the folder"""
+    k, c = _key(p), _key(CODE)
+    if k == c: return ''
+    if k.startswith(c + os.sep): return os.path.normpath(p)[len(os.path.normpath(CODE)) + 1:]
+    return None
+
+def game_part(p):
+    """the part of an absolute path below the set's game folder: None when it is not there, '' for the folder"""
+    k, g = _key(p), _key(GAME)
+    if k == g: return ''
+    if k.startswith(g + os.sep): return os.path.normpath(p)[len(os.path.normpath(GAME)) + 1:]
+    return None
+
+def where(p):
+    """(the path, the overlay's path when it is in the code folder, else None)"""
+    if not isinstance(p, _text): return p, None
+    a = _abs(cabinet(p))
+    rel = code_part(a)
+    if rel is None and _key(STATE) != _key(GAME):
+        g = game_part(a)    # beside the code folder (../local_config): the cabinet's /game, the state folder
+        if g is not None: a = os.path.join(STATE, g) if g else STATE
+    return a, (os.path.join(OVERLAY, rel) if rel else (OVERLAY if rel == '' else None))
+
+def for_read(p):
+    a, o = where(p)
+    if o is None: o = own_copy(a)
+    return o if o is not None and _lexists(o) else a
+
+def for_write(p, keep=False):
+    """the path a write goes to; keep copies a code file there first (an append, r+), so the write adds to it"""
+    a, o = where(p)
+    if o is None:
+        mine = own_copy(a)
+        if mine is not None:
+            # this computer's file: the game's own copy takes the write
+            if keep and not _lexists(mine) and _isfile(a): _makedirs_for(mine); shutil.copy2(a, mine)
+            a = mine
+        # the cabinet's own folders (/sbin, /etc...) are there on any cabinet; /game's are the game's to make
+        if _key(a).startswith(_key(ROOT) + os.sep) and not _isdir(os.path.dirname(a)): _makedirs(os.path.dirname(a))
+        return a
+    d = os.path.dirname(o)
+    if not _isdir(d): _makedirs(d)
+    if keep and not _lexists(o):
+        i = SET.entry(a) if SET is not None else None
+        if i is not None:
+            out = _open(o, 'wb')
+            try:
+                out.write(SET.read(i))
+            finally:
+                out.close()
+        elif _isfile(a):
+            shutil.copy2(a, o)
+    return o
+
+class _func(object):
+    """A function the host puts in place of one of Python's own. Like Python's own (built in), it is not made a
+    method when a class keeps it: tempfile's file wrapper keeps os.unlink so on Linux and macOS"""
+    def __init__(self, f):
+        self._f = f
+        self.__name__ = getattr(f, '__name__', 'function')
+        self.__doc__ = getattr(f, '__doc__', None)
+    def __call__(self, *a, **k):
+        return self._f(*a, **k)
+    def __repr__(self):
+        return '<VPMU host %s>' % self.__name__
+
+def _makedirs_for(path):
+    d = os.path.dirname(path)
+    if not _isdir(d): _makedirs(d)
+
+def writes(mode):
+    return any(c in mode for c in 'wax+')
+
+def set_read(path, mode, text_io, k):
+    """a file of the set's zip, open to read; None for any other file"""
+    traced('read', path)
+    if SET is None: return None
+    i = SET.entry(path)
+    if i is not None: return set_file(i, path, mode, text_io, k)
+    if not SET.isdir(path): traced('missing', path)
+    return None
+
+def opened(f, text_io):
+    def g(name, mode='r', *a, **k):
+        if not isinstance(name, _text): return f(name, mode, *a, **k)
+        if writes(mode): return f(for_write(name, keep=('a' in mode or '+' in mode) and 'w' not in mode), mode, *a, **k)
+        path = for_read(name)
+        got = set_read(path, mode, text_io, k)
+        return got if got is not None else f(path, mode, *a, **k)
+    g.__name__ = getattr(f, '__name__', 'open')
+    return _func(g)
+
+_write_flags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+def os_open(name, flags, *a, **k):
+    if flags & _write_flags: return _os_open(for_write(name, keep=not (flags & os.O_TRUNC)), flags, *a, **k)
+    path = for_read(name)
+    traced('read', path)
+    i = SET.entry(path) if SET is not None else None
+    if i is None: return _os_open(path, flags, *a, **k)
+    # a descriptor for a file of the zip: its bytes in a temporary file that goes when it is closed
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix='vpmu-set-')
+    try:
+        os.write(fd, SET.read(i))
+    finally:
+        os.close(fd)
+    note('a descriptor for %s: a temporary copy' % path)
+    fd = _os_open(tmp, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_TEMPORARY', 0))
+    if not WINDOWS: _remove(tmp)
+    return fd
+
+def stat_of(f):
+    """stat, lstat: a file or folder of the set's zip as a read-only file system has it"""
+    def g(p, *a, **k):
+        if not isinstance(p, _text): return f(p, *a, **k)
+        r = for_read(p)
+        s = SET.stat(r) if SET is not None else None
+        return s if s is not None else f(r, *a, **k)
+    g.__name__ = getattr(f, '__name__', 'stat')
+    return _func(g)
+
+def access(p, mode):
+    r = for_read(p)
+    if SET is not None and (SET.entry(r) is not None or SET.isdir(r)): return True   # what it writes goes elsewhere
+    return _access(r, mode)
+
+def reading(f):
+    def g(p, *a, **k):
+        return f(for_read(p), *a, **k)
+    g.__name__ = getattr(f, '__name__', 'read')
+    return _func(g)
+
+def writing(f):
+    def g(p, *a, **k):
+        return f(for_write(p), *a, **k)
+    g.__name__ = getattr(f, '__name__', 'write')
+    return _func(g)
+
+def isdir(p):
+    a, o = where(p)
+    return _isdir(a) or (SET is not None and SET.isdir(a)) or (o is not None and _isdir(o))
+
+def listdir(p):
+    a, o = where(p)
+    names = []
+    in_set = SET is not None and SET.isdir(a)
+    if _isdir(a): names = list(_listdir(a))
+    elif in_set:
+        names = SET.names(a)
+        if PY2 and isinstance(p, str):
+            names = [n.encode(sys.getfilesystemencoding()) if isinstance(n, unicode) else n for n in names]
+    if o is not None and _isdir(o):
+        have = set(_key(n) for n in names)
+        names += [n for n in _listdir(o) if _key(n) not in have]
+    if not names and not in_set and not _isdir(a) and not (o is not None and _isdir(o)): return _listdir(a)   # its error
+    return names
+
+def remove(p):
+    a, o = where(p)
+    if o is None: o = own_copy(a)
+    if o is None: return _remove(a)
+    if _lexists(o): return _remove(o)
+    note('kept %s: the set is not changed' % a)
+
+def rename(src, dst):
+    s = for_read(src)
+    d = for_write(dst)
+    if (code_part(s) is not None and code_part(d) is None) or own_copy(s) is not None:
+        shutil.copy2(s, d)    # a file of the set or of this computer: copied, the original kept as it is
+        return
+    if WINDOWS and _lexists(d) and _key(s) != _key(d): _remove(d)   # POSIX rename replaces; Windows' does not
+    _rename(s, d)
+
+def touching(f):
+    """chmod, utime: on the game's own copy; a file of the set is left as it is"""
+    def g(p, *a, **k):
+        a_, o = where(p)
+        if o is None: o = own_copy(a_)
+        if o is None: return f(a_, *a, **k)
+        if _lexists(o): return f(o, *a, **k)
+    g.__name__ = getattr(f, '__name__', 'touch')
+    return _func(g)
+
+def chdir(p):
+    """into a code folder: the set's folder (reads find the game's own copies first); else as it is"""
+    a, o = where(p)
+    in_overlay = o is not None and _isdir(o)
+    if SET is not None and (SET.isdir(a) or in_overlay):
+        CWD[0] = a      # a folder of the zip: the game's working folder; the process's stays where it is
+        return
+    if not _isdir(a) and in_overlay: a = o     # a folder only the game made
+    _chdir(a)
+    if SET is not None: CWD[0] = _getcwd()
+
+def getcwd():
+    return CWD[0]
+_chdir = os.chdir
+
+def path_test(name, f):
+    """os.path's tests (exists, isfile, getsize...): a file or folder of the set's zip answers as a file system would"""
+    def g(p, *a, **k):
+        if not isinstance(p, _text): return f(p, *a, **k)
+        r = for_read(p)
+        s = SET.stat(r) if SET is not None else None
+        if s is None: return f(r, *a, **k)
+        if name in ('exists', 'lexists'): return True
+        if name == 'isfile': return SET.entry(r) is not None
+        if name == 'islink': return False
+        return getattr(s, 'st_' + name[3:])
+    g.__name__ = name
+    return _func(g)
+
+builtins.open = opened(_open, not PY2)
+io.open = opened(_io_open, True)
+os.open = _func(os_open)
+for name in ('stat', 'lstat'):
+    if hasattr(os, name): setattr(os, name, stat_of(getattr(os, name)))
+os.access = _func(access)
+if hasattr(os, 'readlink'): os.readlink = reading(os.readlink)
+if PY2:
+    _file = builtins.file
+
+    class _either(object):
+        """a method of file: bound, file's own; called as file.close(f), f's own, so a file of the set takes it too"""
+        def __init__(self, name):
+            self.name = name
+        def __get__(self, obj, cls=None):
+            real = getattr(_file, self.name)
+            if obj is not None: return real.__get__(obj, cls)
+            def unbound(f, *a, **k):
+                if isinstance(f, SetFile) or not isinstance(f, _file): return getattr(f, self.name)(*a, **k)
+                return real(f, *a, **k)
+            unbound.__name__ = self.name
+            return unbound
+
+    class _any_file(type):
+        """isinstance(f, file), issubclass(t, file): as Python's own file has them (open() gives Python's files)"""
+        def __instancecheck__(cls, obj): return isinstance(obj, _file)
+        def __subclasscheck__(cls, sub): return issubclass(sub, _file)
+
+    class file(_file):
+        """Python 2's file(), on the paths as open() has them (a file of the set's zip comes as open() gives it)"""
+        __metaclass__ = _any_file
+        def __new__(cls, name, mode='r', *a, **k):
+            if isinstance(name, _text) and not writes(mode):
+                got = set_read(for_read(name), mode, False, {})
+                if got is not None: return got
+            return _file.__new__(cls, name, mode, *a, **k)
+        def __init__(self, name, mode='r', *a, **k):
+            if isinstance(name, _text):
+                name = (for_write(name, keep=('a' in mode or '+' in mode) and 'w' not in mode) if writes(mode)
+                        else for_read(name))
+            _file.__init__(self, name, mode, *a, **k)
+    for _m in ('close', 'read', 'readline', 'readlines', 'xreadlines', 'write', 'writelines', 'seek', 'tell', 'flush',
+               'truncate', 'fileno', 'isatty', 'next'):
+        setattr(file, _m, _either(_m))
+
+    class SetFile(file):
+        """a file of the set's zip, open to read, as Python 2's open() gives a file: a file (isinstance), its bytes
+        read from memory"""
+        @classmethod
+        def make(cls, data, name, mode):
+            f = _file.__new__(cls)
+            f._b, f._name, f._mode = io.BytesIO(data), name, mode
+            return f
+        def __init__(self, *a, **k):
+            pass        # file(name) that gave one of these: nothing to open
+        name = property(lambda self: self._name)
+        mode = property(lambda self: self._mode)
+        closed = property(lambda self: self._b.closed)
+        encoding = newlines = None
+        def read(self, n=-1): return self._b.read(n if n is not None and n >= 0 else -1)
+        def readline(self, n=-1): return self._b.readline(n if n is not None and n >= 0 else -1)
+        def readlines(self, hint=-1): return self._b.readlines(hint) if hint and hint > 0 else self._b.readlines()
+        def xreadlines(self): return self
+        def __iter__(self): return self
+        def next(self):
+            line = self._b.readline()
+            if not line: raise StopIteration
+            return line
+        def seek(self, at, whence=0): self._b.seek(at, whence)
+        def tell(self): return self._b.tell()
+        def close(self): self._b.close()
+        def flush(self): pass
+        def isatty(self): return False
+        def fileno(self): raise IOError(errno.EBADF, 'a file of the set has no descriptor', self._name)
+        def write(self, s): raise IOError(errno.EBADF, 'Bad file descriptor', self._name)
+        writelines = truncate = write
+        def __enter__(self): return self
+        def __exit__(self, *a): self.close()
+        def __repr__(self): return "<open file '%s', mode '%s' in the set's zip>" % (self._name, self._mode)
+    builtins.file = file
+for name in ('mkdir', 'makedirs', 'rmdir', 'removedirs'):
+    if hasattr(os, name): setattr(os, name, writing(getattr(os, name)))
+for name in ('chmod', 'utime'):
+    if hasattr(os, name): setattr(os, name, touching(getattr(os, name)))
+os.remove = os.unlink = _func(remove)
+os.rename = os.renames = _func(rename)
+if hasattr(os, 'replace'): os.replace = os.rename
+os.listdir = _func(listdir)
+os.chdir = _func(chdir)
+for name in ('exists', 'lexists', 'isfile', 'islink', 'getsize', 'getmtime', 'getatime', 'getctime'):
+    setattr(os.path, name, path_test(name, getattr(os.path, name)))
+os.path.isdir = _func(isdir)
+if SET is not None:     # the working folder may be a folder of the zip: the game's, not the process's
+    os.getcwd = getcwd
+    if PY2: os.getcwdu = lambda: unicode(CWD[0])
+    else: os.getcwdb = lambda: os.fsencode(CWD[0])
+    os.path.abspath = os.path.realpath = _func(_abs)
+
+
+# --- the game's modules from the set's zip (a path hook for its folders: PEP 302, as Python 2 has it)
+def _magic():
+    try:
+        import importlib.util
+        return importlib.util.MAGIC_NUMBER
+    except (ImportError, AttributeError):
+        import imp
+        return imp.get_magic()
+
+class SetImporter(object):
+    def __init__(self, path):
+        if SET is None or not isinstance(path, _text) or not SET.isdir(_abs(path)): raise ImportError(path)
+        self.path = _abs(path)
+
+    def _find(self, fullname):
+        stem = os.path.join(self.path, fullname.rpartition('.')[2])
+        if SET.isdir(stem):
+            init = os.path.join(stem, '__init__')
+            if SET.entry(init + '.py') is not None or SET.entry(init + '.pyc') is not None: return init, True
+        if SET.entry(stem + '.py') is not None or SET.entry(stem + '.pyc') is not None: return stem, False
+        return None, False
+
+    def find_module(self, fullname, path=None):
+        return self if self._find(fullname)[0] else None
+
+    def get_data(self, path):
+        i = SET.entry(_abs(path))
+        if i is None: raise IOError(errno.ENOENT, 'not in the set', path)
+        return SET.read(i)
+
+    def get_source(self, fullname):
+        stem = self._find(fullname)[0]
+        i = SET.entry(stem + '.py') if stem else None
+        return SET.read(i).replace(b'\r\n', b'\n') if i is not None else None
+
+    def is_package(self, fullname):
+        return self._find(fullname)[1]
+
+    def load_module(self, fullname):
+        stem, package = self._find(fullname)
+        if stem is None: raise ImportError(fullname)
+        source = SET.entry(stem + '.py')      # the source when the set has it, as Python takes a newer .py
+        if source is not None:
+            filename = stem + '.py'
+            code = compile(SET.read(source).replace(b'\r\n', b'\n'), filename, 'exec', 0, True)
+        else:
+            filename = stem + '.pyc'
+            data = SET.read(SET.entry(filename))
+            if data[:4] != _magic(): raise ImportError("%s is not this Python's .pyc" % filename)
+            code = marshal.loads(data[8 if PY2 else (16 if sys.version_info >= (3, 7) else 12):])
+        mod = sys.modules.get(fullname)
+        new = mod is None
+        if new: mod = sys.modules[fullname] = types.ModuleType(fullname)
+        mod.__file__, mod.__loader__ = filename, self
+        if package: mod.__path__ = [os.path.dirname(stem)]
+        try:
+            exec(code, mod.__dict__)
+        except BaseException:
+            if new: sys.modules.pop(fullname, None)
+            raise
+        traced('import', filename)
+        return sys.modules[fullname]
+
+
+# --- SDL's file loaders (PySDL2's): a file of the set's zip goes to SDL where it lies, through SDL_RWFromConstMem
+def sdl_loaders():
+    import ctypes
+    try:
+        import sdl2
+        from sdl2 import rwops
+    except Exception as e:
+        note("SDL's loaders are as PySDL2 has them (%s)" % e)
+        return
+    keep = []     # a compressed file's bytes, for as long as SDL may read them
+
+    def set_rw(name, streamed=False):
+        """an SDL_RWops over a file of the set's zip; None for any other file. streamed: SDL reads it as it plays
+        (music, a font), so it is read ahead into memory first"""
+        if not isinstance(name, (bytes, _text)): return None
+        path = for_read(name.decode('utf-8') if not PY2 and isinstance(name, bytes) else name)
+        traced('sdl', path)
+        i = SET.entry(path) if SET is not None else None
+        if i is None: return None
+        at = SET.address(i)
+        if at is None:
+            buf = ctypes.create_string_buffer(SET.read(i), i.file_size)
+            keep.append(buf)
+            at = ctypes.addressof(buf)
+        elif streamed:
+            SET.prefetch(i)
+        return rwops.SDL_RWFromConstMem(at, i.file_size)
+
+    def via(real, load_rw, streamed=False):
+        def f(name, *a):
+            rw = set_rw(name, streamed)
+            return load_rw(rw, *a) if rw is not None else real(name, *a)
+        f.__name__ = getattr(real, '__name__', 'load')
+        return f
+
+    real_from_file = rwops.SDL_RWFromFile
+    def from_file(name, mode):
+        m = mode if isinstance(mode, bytes) else str(mode).encode('ascii')
+        if b'r' in m and b'+' not in m:
+            rw = set_rw(name)
+            if rw is not None: return rw
+        return real_from_file(name, mode)
+    rwops.SDL_RWFromFile = sdl2.SDL_RWFromFile = from_file
+    done = ['SDL_RWFromFile']
+    try:
+        from sdl2 import sdlimage as img
+        img.IMG_Load = via(img.IMG_Load, lambda rw: img.IMG_Load_RW(rw, 1))
+        real_texture = img.IMG_LoadTexture
+        def load_texture(renderer, name):
+            rw = set_rw(name)
+            return img.IMG_LoadTexture_RW(renderer, rw, 1) if rw is not None else real_texture(renderer, name)
+        img.IMG_LoadTexture = load_texture
+        done += ['IMG_Load', 'IMG_LoadTexture']
+    except Exception as e:
+        note('SDL_image as it is (%s)' % e)
+    try:
+        from sdl2 import sdlmixer as mix
+        mix.SDL_RWFromFile = from_file      # PySDL2's Mix_LoadWAV: SDL_RWFromFile, then Mix_LoadWAV_RW
+        music_rw = mix.dll._dll['Mix_LoadMUS_RW']   # (src, freesrc), as SDL_mixer has it: PySDL2 0.9.5 has no freesrc
+        music_rw.argtypes = [ctypes.POINTER(rwops.SDL_RWops), ctypes.c_int]
+        music_rw.restype = ctypes.POINTER(mix.Mix_Music)
+        mix.Mix_LoadMUS = via(mix.Mix_LoadMUS, lambda rw: music_rw(rw, 1), True)
+        done += ['Mix_LoadWAV', 'Mix_LoadMUS']
+    except Exception as e:
+        note('SDL_mixer as it is (%s)' % e)
+    try:
+        from sdl2 import sdlttf as ttf
+        ttf.TTF_OpenFont = via(ttf.TTF_OpenFont, lambda rw, size: ttf.TTF_OpenFontRW(rw, 1, size), True)
+        ttf.TTF_OpenFontIndex = via(ttf.TTF_OpenFontIndex,
+                                    lambda rw, size, index: ttf.TTF_OpenFontIndexRW(rw, 1, size, index), True)
+        done += ['TTF_OpenFont', 'TTF_OpenFontIndex']
+    except Exception as e:
+        note('SDL_ttf as it is (%s)' % e)
+    if SET is not None: note("SDL's loaders read the set's files from its zip: " + ', '.join(done))
+
+
+# --- pygame's sounds and music: its own SDL opens a path itself, so a file of the set's zip goes to it as open() gives it
+def pygame_sounds():
+    mixer = sys.modules.get('pygame.mixer')
+    if mixer is None: return note("pygame has no mixer: its sounds stay as they are")
+
+    def inside(name):
+        """the file open to read when it is one of the set's zip; None for any other, and for what is no path"""
+        if not isinstance(name, (bytes, _text)): return None
+        path = for_read(name)
+        traced('pygame', path)
+        return builtins.open(name, 'rb') if SET.entry(path) is not None else None
+
+    real = mixer.Sound
+    class Sound(real):
+        def __init__(self, *a, **k):
+            f = inside(a[0] if len(a) == 1 and not k else k.get('file') if not a else None)
+            if f is not None: real.__init__(self, file=f)
+            else: real.__init__(self, *a, **k)
+    mixer.Sound = Sound
+    done = ['Sound']
+    music = sys.modules.get('pygame.mixer_music')
+    if music is not None:
+        load, playing = music.load, []
+        def load_music(name, *a):
+            f = inside(name)
+            if f is None: return load(name, *a)
+            load(f, *a)
+            playing[:] = [f]     # SDL_mixer reads it as it plays
+        music.load = load_music
+        done.append('music.load')
+    note("pygame's mixer reads the set's files from its zip: " + ', '.join(done))
+
+
+class PygameHook(object):
+    """import pygame, when the game does (most games have no use for it), then its mixer as above"""
+    def find_module(self, name, path=None):
+        if name != 'pygame': return None
+        sys.meta_path.remove(self)
+        return self
+    def load_module(self, name):
+        __import__(name)
+        pygame_sounds()
+        return sys.modules[name]
+
+
+# --- no shell
+def refused(what, args):
+    note('refused %s %r' % (what, args[0] if args else ''))
+
+def no_system(*a, **k):
+    refused('os.system', a); return 1
+def no_popen(*a, **k):
+    refused('os.popen', a); return io.BytesIO(b'')
+def no_process(what):
+    def f(*a, **k):
+        refused(what, a); raise OSError(errno.EPERM, 'the cabinet runs no programs here')
+    return _func(f)
+class no_popen_class(object):
+    """subprocess.Popen: nothing runs; the program is taken to have ended at once, exit code 1 and no output, as
+    subprocess.call and os.system have it here. Python's own library starts programs to look about (ctypes'
+    find_library runs ldconfig and gcc on Linux) and takes their failing in its stride, not a Popen that raises"""
+    def __init__(self, args, *a, **k):
+        refused('subprocess.Popen', (args,))
+        self.args, self.pid, self.returncode = args, 0, 1
+        pipe = subprocess.PIPE
+        self.stdin = io.BytesIO() if k.get('stdin') == pipe else None
+        self.stdout = io.BytesIO(b'') if k.get('stdout') == pipe else None
+        self.stderr = io.BytesIO(b'') if k.get('stderr') == pipe else None
+    def communicate(self, input=None, timeout=None):
+        return (b'' if self.stdout is not None else None, b'' if self.stderr is not None else None)
+    def poll(self): return self.returncode
+    def wait(self, timeout=None): return self.returncode
+    def send_signal(self, sig): pass
+    def terminate(self): pass
+    def kill(self): pass
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+def master_volume(a):
+    """the game's master volume (its volume buttons, its settings): `amixer sset Master N%` is the cabinet's sound card;
+    here VPMU's display plays the sound, told by a datagram (VPMU_PROC_DISPLAY). True when it was sent"""
+    port = os.environ.get('VPMU_PROC_DISPLAY', '').split('=')[-1]
+    c = a[0] if a else None
+    if not port.isdigit() or not isinstance(c, (list, tuple)) or len(c) < 4 or c[0] != 'amixer' or 'Master' not in c:
+        return False
+    for x in c[1:]:
+        try:
+            if str(x).endswith('%'): v = float(str(x)[:-1]) / 100.0
+            else: continue
+        except ValueError: continue
+        try:
+            import socket
+            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            u.sendto(('{"vpmu": {"masterVolume": %.4f}}' % min(1.0, max(0.0, v))).encode('ascii'), ('127.0.0.1', int(port)))
+            u.close()
+            note('master volume %g%% to the display' % (v * 100))
+            return True
+        except Exception as e:
+            note('master volume: %s' % e)
+            return False
+    return False
+
+def no_call(*a, **k):
+    if master_volume(a): return 0
+    refused('subprocess.call', a); return 1
+def no_check(what):
+    def f(*a, **k):
+        refused(what, a); raise subprocess.CalledProcessError(1, a[0] if a else k.get('args'))
+    return _func(f)
+
+os.system = _func(no_system)
+for name in ('popen', 'popen2', 'popen3', 'popen4'):
+    if hasattr(os, name): setattr(os, name, _func(no_popen))
+for name in [n for n in dir(os) if n.startswith('spawn') or n.startswith('exec')] + ['startfile', 'kill', 'killpg']:
+    if hasattr(os, name): setattr(os, name, no_process('os.' + name))
+subprocess.Popen = no_popen_class
+subprocess.call = _func(no_call)
+subprocess.check_call = no_check('subprocess.check_call')
+subprocess.check_output = no_check('subprocess.check_output')
+if hasattr(subprocess, 'run'): subprocess.run = no_process('subprocess.run')
+
+if not hasattr(os, 'fdatasync'): os.fdatasync = os.fsync
+
+
+# --- the clock as the cabinet's C library has it. Windows' own refuses, with an error that stops the game, the formats of
+#     glibc it does not know (Hot Wheels' race time is '%-M:%S': minutes without a leading 0) and times before 1970
+if WINDOWS:
+    import re, datetime
+    _strftime, _gmtime, _localtime = time.strftime, time.gmtime, time.localtime
+    _FORMAT = re.compile(r'%([-_0^#]*)(\d*)([EO]?)(.)', re.S)
+    _SHORT = { 'D': '%m/%d/%y', 'F': '%Y-%m-%d', 'R': '%H:%M', 'T': '%H:%M:%S', 'r': '%I:%M:%S %p', 'h': '%b' }
+    _SIGNS = { 'n': '\n', 't': '\t', '%': '%' }
+
+    def _numbers(d, t):
+        """a directive's number, its width and what fills it; None: not a number"""
+        if d in 'GgV':
+            year, week, _ = datetime.date(t[0], t[1], t[2]).isocalendar()
+            return { 'G': (year, 4, '0'), 'g': (year % 100, 2, '0'), 'V': (week, 2, '0') }[d]
+        if d == 's': return int(time.mktime(tuple(t))), 1, '0'
+        if d in 'UW': return int(_strftime('%' + d, t)), 2, '0'
+        hour = t[3] % 12 or 12
+        return { 'C': (t[0] // 100, 2, '0'), 'd': (t[2], 2, '0'), 'e': (t[2], 2, ' '), 'H': (t[3], 2, '0'),
+                 'k': (t[3], 2, ' '), 'I': (hour, 2, '0'), 'l': (hour, 2, ' '), 'j': (t[7], 3, '0'), 'm': (t[1], 2, '0'),
+                 'M': (t[4], 2, '0'), 'S': (t[5], 2, '0'), 'u': (t[6] + 1, 1, '0'), 'w': ((t[6] + 1) % 7, 1, '0'),
+                 'y': (t[0] % 100, 2, '0'), 'Y': (t[0], 4, '0') }.get(d)
+
+    def strftime(fmt, t=None):
+        if t is None: t = _localtime()
+        def one(m):
+            flags, width, _, d = m.groups()
+            fill = [x for x in flags if x in '-_0'][-1:]
+            n = _numbers(d, t)
+            if n is not None:
+                text, wide, pad = str(n[0]), n[1], n[2]
+                if fill: pad = '0' if fill == ['0'] else ' '
+                if width: wide = int(width)
+                elif fill == ['-']: wide = 0
+                return text.rjust(wide, pad)
+            if d in _SHORT: text = strftime(_SHORT[d], t)
+            elif d in _SIGNS: text = _SIGNS[d]
+            elif d == 'P': text, flags = _strftime('%p', t).lower(), ''
+            elif d == 'z':
+                off = -(time.altzone if t[8] > 0 else time.timezone) // 60
+                text = '%s%02d%02d' % ('-' if off < 0 else '+', abs(off) // 60, abs(off) % 60)
+            elif d in 'aAbBcpxXZ': text = _strftime('%' + d, t)
+            else: return m.group(0)     # glibc leaves what it does not know as it stands
+            if '^' in flags: text = text.upper()
+            if '#' in flags: text = text.lower() if d in 'pZ' else text.upper()
+            return text.rjust(int(width), '0' if fill == ['0'] else ' ') if width else text
+        return _FORMAT.sub(one, fmt)
+
+    def gmtime(s=None):
+        if s is None or int(s) >= 0: return _gmtime(s)
+        day = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=int(s))
+        return time.struct_time(day.timetuple()[:8] + (0,))
+
+    def localtime(s=None):
+        if s is None or int(s) >= 0: return _localtime(s)
+        return gmtime(int(s) - time.timezone)
+
+    # _func: logging keeps one in a class (its converter)
+    time.strftime, time.gmtime, time.localtime = _func(strftime), _func(gmtime), _func(localtime)
+
+
+# --- the locale: the cabinet's names (en_US.UTF-8), which Windows' C library may not take, as it names them
+_setlocale = locale.setlocale
+_WINDOWS_LOCALES = { 'en_us': 'English_United States.1252', 'en_gb': 'English_United Kingdom.1252',
+                     'en_ca': 'English_Canada.1252', 'en_au': 'English_Australia.1252', 'de_de': 'German_Germany.1252',
+                     'fr_fr': 'French_France.1252', 'es_es': 'Spanish_Spain.1252', 'it_it': 'Italian_Italy.1252',
+                     'nl_nl': 'Dutch_Netherlands.1252' }
+def setlocale(category, loc=None):
+    try:
+        return _setlocale(category, loc)
+    except locale.Error:
+        if not WINDOWS or loc is None or loc in ('', 'C'): raise
+        name = loc if isinstance(loc, _text) else (loc[0] or '')
+        lang = name.split('.')[0].split('@')[0].lower().replace('-', '_')
+        for alt in [x for x in (_WINDOWS_LOCALES.get(lang), lang.replace('_', '-')) if x]:
+            try:
+                r = _setlocale(category, alt)
+                note('locale %r is %r here' % (loc, r))
+                return r
+            except locale.Error:
+                pass
+        raise
+locale.setlocale = setlocale
+
+
+# --- the cabinet's own settings file (VPMU_PROC_CONFIG), made once as a new cabinet has it
+def cabinet_config(spec):
+    parts = spec.split(';')
+    dest, _, src = parts[0].partition('=')
+    target = os.path.join(STATE, *dest.split('/'))
+    if _lexists(target): return
+    edits = [x for x in parts[1:] if x.partition('=')[0]]
+    import yaml
+    cfg = {}
+    if src:     # else the settings are only the keys given (Hot Wheels' update has no config.yaml)
+        f = builtins.open(os.path.join(CODE, *src.split("/")))    # a file of the set (its zip, too)
+        try:
+            cfg = yaml.safe_load(f) or {}
+        finally:
+            f.close()
+    for edit in edits:
+        key, _, value = edit.partition('=')
+        path, d = key.split('.'), cfg
+        for k in path[:-1]:
+            if not isinstance(d.get(k), dict): d[k] = {}
+            d = d[k]
+        if value == '': d.pop(path[-1], None)
+        else: d[path[-1]] = yaml.safe_load(value)
+    if not _isdir(os.path.dirname(target)): _makedirs(os.path.dirname(target))
+    out = _open(target, 'w')
+    try:
+        out.write("# The cabinet's own settings, made by VPMU at the first boot from %s with: %s\n"
+                  % ("the update's " + src if src else 'nothing', '; '.join(edits)))
+        yaml.safe_dump(cfg, out, default_flow_style=False)
+    finally:
+        out.close()
+    note('made %s from %s (%s)' % (target, src or 'nothing', '; '.join(edits)))
+
+
+# --- the game's own windows (VPMU_PROC_FRAMES): kept hidden, each frame taken as the game shows it, into the
+#     library's block for that window (spooky_frames.h: a header, then two slots of 32-bit pixels, 0x00RRGGBB)
+_HEADER = 128            # spooky_frames::data_offset()
+_MAGIC = 0x52465053      # "SPFR"
+
+def screens(spec):
+    import ctypes, mmap, struct
+    import sdl2, sdl2.ext
+    wanted = []
+    for item in spec.split():
+        name, _, size = item.partition('=')
+        try:
+            w, h = [int(x) for x in size.split('x')]
+        except ValueError:
+            continue
+        wanted.append({ 'name': name, 'w': w, 'h': h, 'map': None, 'renderer': None, 'frames': 0 })
+    if not wanted: return
+    errors = [0]
+
+    def mapped(b):
+        if b['map'] is None:
+            b['map'] = False
+            try:
+                if WINDOWS:
+                    tag = 'Local\\' + b['name']
+                    m = mmap.mmap(-1, _HEADER, tagname=tag)
+                    magic, slot = struct.unpack_from('<I', m, 0)[0], struct.unpack_from('<I', m, 8)[0]
+                    m.close()
+                    if magic == _MAGIC: m = mmap.mmap(-1, _HEADER + 2 * slot, tagname=tag)
+                else:
+                    fd = _os_open('/dev/shm/' + b['name'], os.O_RDWR)
+                    try:
+                        m = mmap.mmap(fd, 0)
+                    finally:
+                        os.close(fd)
+                    magic, slot = struct.unpack_from('<I', m, 0)[0], struct.unpack_from('<I', m, 8)[0]
+                if magic != _MAGIC or slot < b['w'] * b['h'] * 4:
+                    raise ValueError('not a block for a %dx%d window' % (b['w'], b['h']))
+                b['map'], b['slot'] = m, slot
+                b['buf'] = (ctypes.c_char * (_HEADER + 2 * slot)).from_buffer(m)
+            except Exception as e:
+                note('the %dx%d window is not taken: its block %s (%s)' % (b['w'], b['h'], b['name'], e))
+        return b['map'] or None
+
+    def take(r):
+        ren = r.sdlrenderer
+        if not ren: return
+        key = ctypes.cast(ren, ctypes.c_void_p).value
+        b = None
+        for x in wanted:
+            if x['renderer'] == key: b = x
+        if b is None:
+            w, h = ctypes.c_int(), ctypes.c_int()
+            if sdl2.SDL_GetRendererOutputSize(ren, ctypes.byref(w), ctypes.byref(h)) != 0: return
+            for x in wanted:
+                if x['renderer'] is None and (x['w'], x['h']) == (w.value, h.value):
+                    x['renderer'], b = key, x
+                    note('the game\'s %dx%d window goes to block %s' % (w.value, h.value, x['name']))
+                    break
+            if b is None: return
+        m = mapped(b)
+        if m is None: return
+        pitch = b['w'] * 4
+        i = 1 - (struct.unpack_from('<I', m, 16)[0] & 1)    # the slot that is not the newest
+        at = 32 + 32 * i
+        seq = struct.unpack_from('<I', m, at)[0] | 1          # odd while it is written
+        struct.pack_into('<I', m, at, seq)
+        target = sdl2.SDL_GetRenderTarget(ren)
+        if target: sdl2.SDL_SetRenderTarget(ren, None)
+        ok = sdl2.SDL_RenderReadPixels(ren, None, sdl2.SDL_PIXELFORMAT_RGB888,
+                                       ctypes.byref(b['buf'], _HEADER + i * b['slot']), pitch)
+        if target: sdl2.SDL_SetRenderTarget(ren, target)
+        struct.pack_into('<IIII', m, at + 4, b['w'], b['h'], pitch, 0)
+        struct.pack_into('<I', m, at, (seq + 1) & 0xffffffff)
+        if ok != 0:
+            if errors[0] < 5: note('a frame of the %dx%d window not read: %s' % (b['w'], b['h'], sdl2.SDL_GetError()))
+            errors[0] += 1
+            return
+        struct.pack_into('<I', m, 16, i)
+        struct.pack_into('<I', m, 20, (struct.unpack_from('<I', m, 20)[0] + 1) & 0xffffffff)
+        b['frames'] += 1
+
+    Window, Renderer = sdl2.ext.Window, sdl2.ext.Renderer
+    _init, _present = Window.__init__, Renderer.present
+    def init(self, title, size, position=None, flags=None):
+        f = self.DEFAULTFLAGS if flags is None else flags
+        f = (f | sdl2.SDL_WINDOW_HIDDEN) & ~(sdl2.SDL_WINDOW_SHOWN | sdl2.SDL_WINDOW_FULLSCREEN_DESKTOP)
+        _init(self, title, size, position, f)
+    def show(self):
+        pass    # it stays hidden: PinMAME's screen shows it
+    def present(self):
+        try:
+            take(self)
+        except Exception:
+            if errors[0] < 5: note('a frame not taken:\n' + traceback.format_exc())
+            errors[0] += 1
+        _present(self)
+    Window.__init__, Window.show, Renderer.present = init, show, present
+    note('the game\'s windows stay hidden; their frames go to %s' % spec)
+
+
+# --- the display link on another port than the one the game knows (VPMU_PROC_DISPLAY=<port>=<other>)
+def display_port(spec):
+    asked, _, at = spec.partition('=')
+    if not at: return
+    import socket
+    _connect = socket.socket.connect
+    def connect(self, address):
+        if isinstance(address, tuple) and address[1:2] == (int(asked),) and address[0] in ('localhost', '127.0.0.1'):
+            address = ('127.0.0.1', int(at))
+        return _connect(self, address)
+    socket.socket.connect = connect
+    note('the display is on port %s, not %s: the game goes there' % (at, asked))
+
+
+# --- the board's calls the cabinet's pinproc has and pypinproc does not
+def i2c_writes():
+    try:
+        import pinproc
+    except ImportError:
+        return
+    base = pinproc.PinPROC
+    if hasattr(base, 'write_i2c_data'): return
+    try:
+        class PinPROC(base):
+            def write_i2c_data(self, address, value):
+                """the P3-ROC's I2C bus: address device << 9 | register, value the byte"""
+                return self.write_data(7, address, value)
+    except TypeError as e:
+        note('pinproc: no write_i2c_data (%s)' % e)
+        return
+    PinPROC.__module__ = base.__module__
+    pinproc.PinPROC = PinPROC
+    note('pinproc: write_i2c_data(device << 9 | register, byte) is write_data(7, ...), the I2C bus')
+
+
+def resolve(name, default):
+    """module.name: that module's; a bare name: the default module's"""
+    if '.' in name:
+        mod, _, attr = name.rpartition('.')
+        return getattr(__import__(mod, fromlist=[attr]), attr)
+    return getattr(default, name)
+
+
+# --- the game
+def main():
+    words = START.split()
+    for w in words[:-1]:     # the start-up's environment first, as it sets it before the game is imported
+        k, _, v = w.partition('=')
+        if k: os.environ[k] = v
+    fields = words[-1].split(':') if words else ['']
+    module, function, argument = (fields + ['', ''])[:3]
+    import ast
+    more = [ast.literal_eval(x) for x in fields[3:]]
+    extra = [p for p in os.environ.get('VPMU_PROC_PATH', '').split(os.pathsep) if p]
+    note('start: %s in %s, state %s, Python %s' % (START, CODE, STATE, sys.version.split()[0]))
+    sys.path[0:0] = extra + [CODE]
+    if SET is not None:
+        sys.path_hooks.insert(0, SetImporter)
+        sys.path_importer_cache.clear()
+        if not _isdir(OVERLAY): _makedirs(OVERLAY)
+        _chdir(OVERLAY)     # what the game's C libraries write by a relative path goes with its other writes
+        note('the set is one file: the game runs from %s (%d files), nothing unpacked%s'
+             % (SET.path, len(SET.files), ', mapped' if SET.base else ''))
+    else:
+        _chdir(CODE)
+    if SET is not None or TRACE: sdl_loaders()
+    if SET is not None: sys.meta_path.insert(0, PygameHook())
+    for var, setup in (('VPMU_PROC_CONFIG', cabinet_config), ('VPMU_PROC_FRAMES', screens),
+                       ('VPMU_PROC_DISPLAY', display_port)):
+        if os.environ.get(var):
+            try:
+                setup(os.environ[var])
+            except Exception:
+                note('%s not set up:\n%s' % (var, traceback.format_exc()))
+    i2c_writes()
+    sys.argv = [os.path.join(CODE, *(module.split('.'))) + '.py']
+    try:
+        # as a module, so its __main__ block (the cabinet's start-up) does not run
+        game = __import__(module, fromlist=['_'] if '.' in module else [])
+        start = getattr(game, function)
+        start(*([resolve(argument, game)] + more)) if argument else start(*more)
+        note('the game returned')
+    except SystemExit as e:
+        note('the game ended (%s)' % (e.code,))
+        raise
+    except BaseException:
+        note('the game stopped with an error:\n' + traceback.format_exc())
+        raise
+
+if __name__ == '__main__':
+    main()

@@ -37,6 +37,13 @@
 // game's 12 (its factory setting) as loud as the kit's 13. The packs' per-cue gains (about 120 in
 // the kit's) are not applied.
 //
+// The kit's buttons take the machine's volume to 100 (adjustment 19), the classic ROM's to 31: past
+// 25 and 23 a voice here plays louder than its file (a volume of 71, 2.84 times). What the mix sums
+// to past full scale is limited, not clipped (mix(); a volume of 71 clipped, before: garbled voices,
+// static on the music). This model's choice: the kit's daemon has a law of its own, (n / 100)^2 of
+// a category's gain / 10 and each sound at most at its file's level, and hands its sum to
+// SFML/OpenAL, whose output stage is not traced.
+//
 // Whirlwind's Total Chaos is no pack but a folder on the same stick (open_folder), the files as its
 // author left them: /mnt/audio/Whirlwind_20/<category>/<cue>-<name>/*.wav, PCM of 16 or 24 bits, mono
 // or stereo, 44.1 or 48 kHz. Its config names it and says nothing of the mix, so the daemon's own
@@ -137,6 +144,7 @@ private:
 	int m_wpc_volume = 12;  // its 79 v ~v
 	int m_wpc_state = 0;    // 0 a command, 1 after 7A, 2 after 79, 3 after 79 v
 	uint8_t m_wpc_arg = 0;
+	double m_limit = 1.0;   // the output limiter's gain (mix())
 	uint64_t m_plays = 0, m_unknown = 0, m_bad = 0, m_serial = 0, m_bus = 0;
 
 	static bool read_config(pack &p, const std::vector<uint8_t> &box, std::string &checksum, int &version, std::vector<std::pair<unsigned, unsigned>> *stops = nullptr);

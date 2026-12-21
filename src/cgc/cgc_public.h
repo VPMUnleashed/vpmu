@@ -8,8 +8,8 @@
    Pulp Fiction (2020) is Play Mechanix's `pin`, an ARMv7 Linux program on a BeagleBone Black: it
    runs with its own Ubuntu 12.10 libraries from the set (every name under root/), talks to its
    controller board through the PRU, reads the cabinet switches on GPIO and plays its sound through
-   /dev/dsp (src/cgc/cgc_devices.cpp). Switches are the program's own indices 0-79 (its name table
-   at 0xea584), as the wire has them (closed = the contact made; an opto is closed while its beam is
+   /dev/dsp (src/cgc/cgc_devices.cpp). Switches are the program's own indices 0-79 (its name table;
+   1.02's at 0xea584), as the wire has them (closed = the contact made; an opto is closed while its beam is
    clear) */
 
 #pragma once
@@ -57,6 +57,9 @@ unsigned pf_pinmame_read_memory(unsigned address, unsigned char *buffer, unsigne
 /* The FRAM's 8 KB (settings, audits, high scores), copied into dst when it fits */
 unsigned pf_pinmame_fram(unsigned char *dst, unsigned capacity);
 
+/* Where the running program keeps its message words (8 bytes each), its coil test's records and its
+   lamp test's (its release's addresses: cgc_pf_program.h); 0 before a start */
+int pf_pinmame_tables(unsigned *words, unsigned *coil_test, unsigned *lamp_test);
 const char *pf_pinmame_switch_name(int index); /* "" for an index the program has no name for */
 int pf_pinmame_switch_closed(int index);
 void pf_pinmame_set_switch(int index, int closed);

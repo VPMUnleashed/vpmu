@@ -1,7 +1,7 @@
 'Chicago Gaming: Pulp Fiction (2020)
 
 'The start of a table's script, with the set name defined first:
-'   Const cGameName = "pulpf_102"
+'   Const cGameName = "pulpf_102"    ' or "pulpf_104"
 '   ExecuteGlobal GetTextFile("controller.vbs")
 '   Set Controller = CreateObject("VPMU.Controller") : Controller.GameName = cGameName
 'VPMU (VPMUnleashed's VPX plugin, id VPMU) has this script built in: naming the game adds it to the

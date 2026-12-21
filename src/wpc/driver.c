@@ -3708,6 +3708,7 @@ DRIVERNV(venom_107)      //Spike 2:  2023    Venom (Pro 1.07.0)
 #if HAS_CGC
 // Chicago Gaming's own machine: a BeagleBone Black running an ARMv7 Linux program (src/cgc)
 DRIVER(pulpf,102)       //CGC:      2020    Pulp Fiction (1.02)
+DRIVER(pulpf,104)       //CGC:      2026    Pulp Fiction (1.04)
 DRIVER(ccr,115)         //CGC:      2021    Cactus Canyon (Chicago Gaming remake, 1.15 Saloon)
 DRIVER(ccr,117)         //CGC:      2026    Cactus Canyon (Chicago Gaming remake, 1.1.7 Saloon)
 DRIVER(mmr,300)         //CGC:      2020    Medieval Madness (Chicago Gaming remake, 3.0.0)
@@ -3719,6 +3720,16 @@ DRIVER(fh2,11)          //CGC:      2024    FunHouse 2.0: Rudy's Nightmare (1.1)
 DRIVER(whirltc,070)     //CGC:      2023    Whirlwind: Total Chaos (0.70)
 // Pedretti's remake of Williams' Tales of the Arabian Nights: a Raspberry Pi 4 running an AArch64 Linux program (src/cgc)
 DRIVER(totanr,0992)     //CGC:      2026    Tales of the Arabian Nights (Pedretti remake, 0.9.92)
+#endif
+
+#if HAS_SPOOKY
+DRIVER(evildead,261030) //Spooky:   2025    Evil Dead (2026.10.30)
+#endif
+
+#if HAS_PROC
+DRIVER(acnc,1105)       //P-ROC:    2018    Alice Cooper's Nightmare Castle (1.1.0.5)
+DRIVER(houdini,211025)  //P-ROC:    2017    Houdini (21.10.25)
+DRIVER(hotwheels,211024) //P-ROC:   2021    Hot Wheels (21.10.24)
 #endif
 
 #ifdef PIN2K_SOUND_TEST

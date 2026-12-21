@@ -186,6 +186,7 @@ cgc_linux::cgc_linux(cgc_cpu &cpu, cgc_memory &mem) : m_cpu(cpu), m_mem(mem), m_
 	// code the guest maps over, unmaps or changes must not run from the translation cache
 	m_mem.on_change([this](uint32_t addr, uint32_t len) { m_cpu.invalidate(addr, len); });
 	m_cpu.set_fault([this](const std::string &what) { fault(what); });
+	m_cpu.set_undefined([this](uint32_t pc, uint32_t word) { return undefined_instruction(pc, word); });
 	m_cpu.set_note([this](const std::string &what) { log(what); });
 }
 
@@ -583,6 +584,28 @@ void cgc_linux::deliver_signal()
 	t.sigmask |= sa.mask | ((sa.flags & SA_NODEFER_) ? 0 : 1ull << (sig - 1));
 	if (sa.flags & SA_RESETHAND_) m_sigactions[sig].handler = 0;
 	log("signal " + std::to_string(sig) + " handled by thread " + std::to_string(t.tid) + " (" + t.name + ")");
+}
+
+// An instruction the CPU does not have raises SIGILL, as the kernel does: a program that catches it
+// gets it at that instruction (si_code ILL_ILLOPC, si_addr the instruction). Libraries probe this
+// way for what the CPU can do - OpenSSL runs an ARMv8 instruction under a SIGILL handler, then
+// longjmps out of the handler (1.04's libraries: the BeagleBone's Cortex-A8 has no such
+// instructions either). Uncaught, or with SIGILL blocked, it stops the machine as before
+bool cgc_linux::undefined_instruction(uint32_t pc, uint32_t word)
+{
+	constexpr uint32_t SIGILL_ = 4; // the guest's; SIGILL is a macro of the Mac's <signal.h>
+	if (!m_current || m_sigactions[SIGILL_].handler <= 1 || (m_current->sigmask & (1ull << (SIGILL_ - 1)))) return false;
+	m_cpu.set_reg(15, pc); // the interrupted registers' pc: the instruction itself
+	std::vector<uint8_t> info(128, 0);
+	const int32_t signo = int32_t(SIGILL_), code = 1; // ILL_ILLOPC
+	std::memcpy(&info[0], &signo, 4);
+	std::memcpy(&info[8], &code, 4);
+	std::memcpy(&info[12], &pc, 4);                // si_addr
+	m_current->sig_pending &= ~(1ull << (SIGILL_ - 1)); // this one, not an older one queued
+	send_signal(*m_current, SIGILL_, info);
+	if (m_sigill_logged++ < 8) log("SIGILL: undefined instruction " + hex(word) + " at " + hex(pc) + ", thread " + std::to_string(m_current->tid) + " catches it");
+	deliver_signal();
+	return true;
 }
 
 void cgc_linux::block(uint64_t wake_ns, bool retry, int32_t timeout_result)

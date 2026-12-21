@@ -1,0 +1,63 @@
+// license:BSD-3-Clause
+//
+// VPMU's P-ROC subsystem, the display of an American Pinball game: its drawing. Each frame the scene's shown
+// objects are drawn, back to front (z, then the order they were defined in), into a frame of the screen's size,
+// 0x00RRGGBB, top row first, as PinMAME's screen takes it:
+//   - Container: its fillColor, then its children inside its box (scaled with it). One that is opaque and fills
+//     its parent hides the siblings below it.
+//   - Rectangle: fillColor, borderWidth/borderColor. Image: a still, or a sequence (pathnames, a "%03d"
+//     pattern) by frameIndex or framesPerImage; sourceRect, autoscale, angle, flip_x/flip_y.
+//   - Video: an H.264 file, frames by the clock at its rate; frameCallbacks tell the game a frame was reached (-1:
+//     the end, or each pass when it loops); a video that ends keeps its last frame.
+//   - Text: a TrueType font (pointSize: pixels to the em) or a sprite font (a 10-column atlas from ASCII 32 and a
+//     CSV of widths); textColor, borderWidth outline, hollow text, shadows, autoscale to its box, justify, cycling
+//     lines (textLineDuration).
+//   - Placement: width/height (numbers or "NN%"), x/y offsets, halign/valign (left/center/right or "NN%"), scale
+//     (Text about its centre, others from the top-left unless centerPoint is "center"), alpha 0-255.
+// Portable but for videos, which Windows' Media Foundation decodes (av_video.h).
+
+#ifndef VPMU_PROC_AV_DRAW_H
+#define VPMU_PROC_AV_DRAW_H
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace vpmu_proc {
+
+class av_scene;
+class av_files;
+struct av_obj;
+
+// pixels, premultiplied 0xAARRGGBB, top row first
+struct av_bitmap {
+	int w = 0, h = 0;
+	std::vector<uint32_t> px;
+	bool opaque = false;   // every pixel's alpha is 255
+};
+
+class av_draw {
+public:
+	using log_fn = void (*)(void *, const std::string &);
+	av_draw(av_scene &scene, av_files &files);
+	~av_draw();
+	av_draw(const av_draw &) = delete;
+	av_draw &operator=(const av_draw &) = delete;
+
+	// the scene's show and hide (videos start and stop, sequences and text lines count from there)
+	void shown(av_obj *o);
+	void hidden(av_obj *o);
+	// a frame: width x height, 0x00RRGGBB
+	void draw(uint32_t *dst, int width, int height);
+	// a line for the log: images, texts, videos
+	std::string describe() const;
+
+	struct impl;
+private:
+	std::unique_ptr<impl> m;
+};
+
+} // namespace vpmu_proc
+
+#endif

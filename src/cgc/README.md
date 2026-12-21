@@ -77,12 +77,22 @@ which), and a 64-bit build:
 `scripts/cgc/make_pf_romset.py` builds the set from an extracted copy of the machine's root
 filesystem:
 
-    make_pf_romset.py <rootfs> <roms folder> [--set pulpf_102] [--block <file>] [--zip]
+    make_pf_romset.py <rootfs> <roms folder> [--set pulpf_102|pulpf_104] [--block <file>] [--zip]
 
-The set is the folder `pulpf_102/`, or `pulpf_102.zip` with `--zip`. The zip must be stored, not
-compressed, and PinMAME uses the folder if both are there. Each file sits under `root/` at its
-path on the BeagleBone. The small files (the program, its PRU firmware, the libraries) load as
-PinMAME ROMs. The sound banks are mapped from the set when the game reads them.
+The set is the folder `pulpf_102/` or `pulpf_104/`, or the same name `.zip` with `--zip`. The zip
+must be stored, not compressed, and PinMAME uses the folder if both are there. Each file sits under
+`root/` at its path on the BeagleBone. The small files (the program, its PRU firmware, the
+libraries) load as PinMAME ROMs. The sound banks are mapped from the set when the game reads them.
+
+`pulpf_102` is the program 1.02. `pulpf_104` is 1.04, from CGC's 2026 update card, which added
+Scorbit. Only the program and `/etc/ld.so.cache` differ: the sound banks, the PRU firmware and 1.02's
+libraries are the same files. 1.04 also loads three more libraries: OpenSSL 1.0's libcrypto,
+Scorbit's SDK and libjansson. The set leaves out the machine's own Scorbit keys
+(`scorbit_key.txt`, `hardware-key.json`), which belong to one machine; the game runs without them.
+The driver tells the programs apart by their CRC, and a program it does not know does not start:
+`cgc_pf_program.h` has each one's addresses (its tables and the variables the driver reads).
+OpenSSL, in 1.04, tries ARMv8 instructions to see what the CPU has. It catches the SIGILL each one
+raises, and `cgc_linux` raises it as the kernel does.
 
 Cactus Canyon's set is built the same way by `scripts/cgc/make_cc_romset.py` (the folder `ccr_115/`
 or `ccr_115.zip`); `CC_Z5.md` has the details and a test run.
@@ -186,7 +196,7 @@ Rows come in that kind order, each kind by number, mechs after the numbers.
 Where the names come from:
 
 - **Pulp Fiction** reads them from the program once it runs (`cgcpf.c`, `pf_devices`): its switch
-  names, its coil test's 31 records and its lamp test's 197 (`PF_LAMPS.md`), at 1.02's addresses.
+  names, its coil test's 31 records and its lamp test's 197 (`PF_LAMPS.md`), at each program's addresses.
   The briefcase motor (63, 64, mech 0) and the commas (226-253) are named by the driver. The six lamp
   outputs that drive coils are listed as those coils (51, 52, 54-57), the other 22 the lamp test leaves
   out as lamps without a name.
@@ -209,6 +219,7 @@ Where the names come from:
 pinmame-nvram-maps, which VPX's PinMAME plugin loads from its `memmaps` folder:
 
     pf_memmap.py -o pulpf_102.map.json --platform chicago-gaming-pulp-fiction.json
+    pf_memmap.py --set pulpf_104 -o pulpf_104.map.json
 
 The map has the game state (the program's own state: starting, attract, game, service menu, ball
 search; game over, players, player up, ball, credits, the four scores), the high scores and mode
@@ -220,7 +231,8 @@ settings carry their value texts, scores their scale and times their units.
 The game program runs in the subsystem's memory, not as PinMAME's CPU 0, so libpinmame reads it
 through the driver (`core_readMemoryHook`, `pf_pinmame_read_memory`), from any thread. The program
 has no symbol table: the addresses are those of `pin` 1.02, found by reading its memory while it
-played. The ball, the player up and that player's score are in a block the program allocates for
+played. 1.04's (the script's `PROGRAMS`) were found from those by the code that uses each, then checked
+the same way. The FRAM's layout and the settings table are the same in both. The ball, the player up and that player's score are in a block the program allocates for
 each game, not at a fixed address, so the driver answers those at 0x1000-0x101f
 (`src/cgc/cgc_pinmame.cpp` has the layout). Everything else is at the program's own addresses.
 

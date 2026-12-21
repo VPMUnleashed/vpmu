@@ -4,6 +4,8 @@
 // directory, a disk image nested in a file), a Stern .spk package, the zip written, and a folder's build
 
 #include "internal.h"
+#include "package.h"
+#include "unity.h"
 #include "../sha256.h"
 
 #include <algorithm>
@@ -1591,7 +1593,9 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
             found.push_back(path);
          kits.push_back(kit);
       }
-      else if (ends_with_any(name, { ".iso.zip", ".sdcard.raw.zip", ".spk" }))
+      else if (ends_with_any(name, { ".iso.zip", ".sdcard.raw.zip", ".spk" }) || spooky_is_package(name))
+         found.push_back(path);
+      else if (spooky_is_pkg(name) && spooky_pkg_zip_length(path) >= 0)
          found.push_back(path);
       else if (ends_with_i(name, ".7z"))
       {
@@ -1600,7 +1604,7 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
       }
       else if (ends_with_i(name, ".zip"))
       {
-         if (zip_holds_image(path))
+         if (zip_holds_image(path) || proc_game_of_zip(path))
             found.push_back(path);
       }
       else if (ends_with_any(name, { ".iso", ".img", ".bin", ".raw" }))
@@ -1620,7 +1624,8 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
 // order: .iso.zip, .sdcard.raw.zip and .spk files; .iso, .img, .bin and .raw files that start with a partition table
 // (a whole card or eMMC image, not a partition image or a game's own image.bin); a .7z whose largest file is such an
 // image (or that can not be listed: its build says why); each Pedretti kit's files once for a folder, the build finding
-// the others beside the one given. Links to other folders and the system's hidden folders are not followed
+// the others beside the one given; a Spooky Pinball game's package (its build takes Unity's installer from beside
+// it, when it is there). Links to other folders and the system's hidden folders are not followed
 std::vector<fs::path> Builder::find_software(const fs::path& folder)
 {
    std::vector<fs::path> found;
@@ -1755,6 +1760,10 @@ std::string Builder::build_folder(const fs::path& folder_in, const fs::path& out
          one.keep_existing = true;
          one.known_sets_only = true;
          one.place = place;
+         one.python_dir = python_dir;
+         one.unity_dir = unity_dir;
+         one.may_download = may_download;
+         one.user_agent = user_agent;
          one.log = log;
          one.progress = [this, count](const std::string& s, double f) { stage(count + s, f); };
          std::string kind, text;
@@ -1849,24 +1858,51 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
          kit = pedretti_kit_with(name_of(in));
    if (kit)
       return build_kit(*kit, inputs, out_dir);
+   // Spooky Pinball's and American Pinball's games, on a system VPMU does not run them on: one line, and nothing read
+   if (const std::string why = not_on_this_system(inputs); !why.empty())
+   {
+      if (known_sets_only)
+         throw SetSkipped(why);
+      throw BuildError(why);
+   }
+   // A P-ROC game (Spooky Pinball's, American Pinball's): its encrypted update (or that update already decrypted, as a
+   // .zip), and Unity's installer if the user has it
+   if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) {
+          return spooky_is_pkg(name_of(in)) || (ends_with_i(name_of(in), ".zip") && proc_game_of_zip(in));
+       }))
+      return build_proc(inputs, out_dir);
+   // A Spooky Pinball game: its package, and Unity's installer if the user has it
+   if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) { return spooky_is_package(name_of(in)) || unity_is_installer(name_of(in)); }))
+      return build_spooky(inputs, out_dir);
    if (inputs.size() != 1)
-      throw BuildError("Choose one file - only FunHouse 2.0's and Whirlwind: Total Chaos's sets take several.");
+      throw BuildError("Choose one file - only FunHouse 2.0's, Whirlwind: Total Chaos's and Spooky Pinball's sets take several.");
    const fs::path& input = inputs[0];
    if (!fs::exists(input, ec))
       throw BuildError(u8(input) + " is not there.");
    if (spike2_is_download(u8(input)))
       return build_spike2(input, out_dir);
-   // A Chicago Gaming game by its name: the file's, or for a .7z the card image's inside it
+   // A Chicago Gaming game by its name: the file's, or for a .7z or a .zip the card image's inside it
    std::vector<std::string> names { name_of(input) };
    if (ends_with_i(names[0], ".7z"))
    {
       m_listed = std::make_shared<ImageSource>(input);
       names.push_back(m_listed->entry_name);
    }
+   else if (ends_with_i(names[0], ".zip"))
+   {
+      // a zip that cannot be read so far is read again by the build, which says why
+      try
+      {
+         names.push_back(ImageSource(input).entry_name);
+      }
+      catch (const std::exception&)
+      {
+      }
+   }
    for (const auto& name : names)
    {
       if (pulp_fiction_is_download(name))
-         return build_cgc(pulp_fiction, input, out_dir, false);
+         return build_cgc(pulp_fiction_codes, input, out_dir, false);
       if (cactus_canyon_is_download(name))
          return build_cactus_canyon(input, out_dir, false);
       if (const CgcGame* remake = wpc_remake_for_download(name))

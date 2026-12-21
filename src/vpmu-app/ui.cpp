@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <condition_variable>
+#include <cstring>
 #include <map>
 #include <mutex>
 
@@ -173,6 +175,16 @@ struct App::BuildRun
    // once it has ended
    bool stopped = false;
    std::string target, error, summary;
+   // the build's question before it fetches a part of the set from its maker's server: asked by the window, the
+   // build waiting for the answer (-1 while there is none) or its stop
+   std::condition_variable answered;
+   std::string question;
+   bool asking = false, shown = false;
+   int answer = -1;
+   // or for an encrypted update's key: typed in the window, handed to the build, then wiped
+   bool asking_key = false;
+   std::string key;
+   char typed[128] = {};
 };
 
 // What a dialog chose, until the window picks it up
@@ -926,7 +938,22 @@ const char* const software_text =
    "takes three files, sdcard10.zip, pinball-fh2-10.code and pinball-fh2-1010_1.code, and Whirlwind: Total Chaos's two, sdcard11.zip and "
    "pinball-ww-070.code: choose one, and the others are found beside it. "
    "Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's "
-   "software, the card image in it, or a dump of the machine's eMMC. Nothing in them is changed. Choose the software, or drop it on "
+   "software, the card image in it, or a dump of the machine's eMMC. "
+#if VPMU_SPOOKY_PROC
+   "Spooky Pinball's Evil Dead: the game's update package (.ed). Spooky Pinball's Alice Cooper's Nightmare Castle (ac-gamecode.pkg) "
+   "and American Pinball's Houdini and Hot Wheels (houdini-gamecode_21.10.25.pkg, hotwheels-gamecode_21.10.24.pkg): the game's "
+   "update, which is encrypted: VPMU asks for its key, uses it for that build only and keeps it nowhere. "
+#ifdef _WIN32
+   "These four run on Windows only for now. "
+#endif
+   "What they run on is not in VPMU: Unity's player for Evil Dead and Alice Cooper (about 20 MB each), Python 2.7 with its packages for "
+   "Alice Cooper, Houdini and Hot Wheels. The first time, VPMU asks to fetch it from its makers, or takes it from beside the update, and "
+   "keeps it once in its own folder. "
+#else
+   "Spooky Pinball's Evil Dead and Alice Cooper's Nightmare Castle and American Pinball's Houdini and Hot Wheels run on Windows only for "
+   "now. "
+#endif
+   "Nothing in the game's files is changed. Choose the software, or drop it on "
    "this window. Or a folder: a set is made from each game's software in it and its subfolders, one at a time; a set already in the "
    "roms folder is kept, and a stopped build goes on where it left off.";
 
@@ -1120,8 +1147,11 @@ void App::build_clicked()
    if (!folder && !files)
    {
       message("Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .raw, .7z) or .spk, one of "
-              "FunHouse 2.0's or Whirlwind: Total Chaos's files, or a Chicago Gaming game's software or card image; or a folder that holds "
-              "the software.", true);
+              "FunHouse 2.0's or Whirlwind: Total Chaos's files, or a Chicago Gaming game's software or card image"
+#if VPMU_SPOOKY_PROC
+              ", or a Spooky Pinball or American Pinball game's update (.ed, .pkg)"
+#endif
+              "; or a folder that holds the software.", true);
       return;
    }
    // a folder's build that did not finish: go on with it, or start over
@@ -1178,7 +1208,37 @@ void App::start_build(bool go_on)
    auto run = std::make_shared<BuildRun>();
    run->folder = software.size() == 1 && is_dir(software[0]);
    run->builder.continue_run = go_on;
+   run->builder.user_agent = std::string("VPMU/") + VPMU_VERSION;
    BuildRun* r = run.get();   // the builder is the run's: what it is handed holds no reference to the run
+   run->builder.may_download = [r](const std::string& question) {
+      std::unique_lock<std::mutex> lock(r->m);
+      r->question = question;
+      r->answer = -1;
+      r->shown = false;
+      r->asking = true;
+      r->answered.wait(lock, [r] { return r->answer >= 0 || r->builder.cancelled(); });
+      r->asking = false;
+      const bool yes = r->answer == 1 && !r->builder.cancelled();
+      r->log += question + (yes ? " Yes.\n" : " No.\n");
+      return yes;
+   };
+   run->builder.ask_key = [r](const std::string& question) {
+      std::unique_lock<std::mutex> lock(r->m);
+      r->question = question;
+      r->answer = -1;
+      r->shown = false;
+      r->key.clear();
+      r->asking_key = true;
+      r->asking = true;
+      r->answered.wait(lock, [r] { return r->answer >= 0 || r->builder.cancelled(); });
+      r->asking = false;
+      r->asking_key = false;
+      std::string key = r->answer == 1 && !r->builder.cancelled() ? r->key : std::string();
+      std::fill(r->key.begin(), r->key.end(), '\0');
+      r->key.clear();
+      r->log += question + (key.empty() ? " No key.\n" : " A key was typed.\n");
+      return key;
+   };
    run->builder.log = [r](const std::string& line) {
       std::lock_guard<std::mutex> lock(r->m);
       r->log += line;
@@ -1189,6 +1249,12 @@ void App::start_build(bool go_on)
       r->stage = stage + (f >= 0 && f < 1 ? " (" + std::to_string(static_cast<int>(f * 100)) + "%)" : "");
       r->fraction = f;
    };
+   // VPMU's Python and Unity's player, for a game that runs on them: once, beside the VPMU VPX uses (in no set)
+   if (!m_vpx.plugin().empty())
+   {
+      run->builder.python_dir = m_vpx.plugin() / "python";
+      run->builder.unity_dir = m_vpx.plugin() / "unity";
+   }
    // each set with its table: placed once the build knows which set it is (the games and tables as they are now)
    if (target.by_game)
       run->builder.place = [r, x = m_vpx, rows = m_rows](const std::string& set) {
@@ -1249,11 +1315,77 @@ void App::stop_build()
    m_stopping = true;
    m_run->builder.cancel();
    m_run->builder.set_pause(false);
+   {
+      std::lock_guard<std::mutex> lock(m_run->m);
+      m_run->answered.notify_all();
+   }
 }
 
 void App::draw_build_popups()
 {
    const float wrap = ImGui::GetFontSize() * 30;
+   // the build asks before it fetches a part of the set from its maker's server
+   std::string question;
+   if (m_run && m_builder.busy())
+   {
+      std::lock_guard<std::mutex> lock(m_run->m);
+      if (m_run->asking && !m_run->shown)
+      {
+         m_run->shown = true;
+         ImGui::OpenPopup(m_run->asking_key ? "The update's key" : "Download from the maker?");
+      }
+      question = m_run->question;
+   }
+   // the build asks for an encrypted update's key: typed here, never shown or kept
+   if (ImGui::BeginPopupModal("The update's key", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+   {
+      ImGui::PushTextWrapPos(wrap);
+      ImGui::TextWrapped("%s", question.c_str());
+      ImGui::PopTextWrapPos();
+      if (m_run && ImGui::IsWindowAppearing())
+         ImGui::SetKeyboardFocusHere();
+      static char none[1] = {};
+      char* typed = m_run ? m_run->typed : none;
+      const bool enter = ImGui::InputText("Key", typed, m_run ? sizeof(m_run->typed) : sizeof(none),
+         ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+      auto answer = [this](int a) {
+         ImGui::CloseCurrentPopup();
+         if (!m_run)
+            return;
+         std::lock_guard<std::mutex> lock(m_run->m);
+         m_run->key = a == 1 ? std::string(m_run->typed) : std::string();
+         std::memset(m_run->typed, 0, sizeof(m_run->typed));
+         m_run->answer = a;
+         m_run->answered.notify_all();
+      };
+      if (ImGui::Button("Build") || enter)
+         answer(1);
+      ImGui::SameLine();
+      if (ImGui::Button("Stop"))
+         answer(0);
+      ImGui::EndPopup();
+   }
+   if (ImGui::BeginPopupModal("Download from the maker?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+   {
+      ImGui::PushTextWrapPos(wrap);
+      ImGui::TextWrapped("%s", question.c_str());
+      help_text("Don't download: the build stops, and says which file to download yourself and choose with the game's package.");
+      ImGui::PopTextWrapPos();
+      auto answer = [this](int a) {
+         ImGui::CloseCurrentPopup();
+         if (!m_run)
+            return;
+         std::lock_guard<std::mutex> lock(m_run->m);
+         m_run->answer = a;
+         m_run->answered.notify_all();
+      };
+      if (ImGui::Button("Download"))
+         answer(1);
+      ImGui::SameLine();
+      if (ImGui::Button("Don't download"))
+         answer(0);
+      ImGui::EndPopup();
+   }
    if (m_ask_earlier)
    {
       ImGui::OpenPopup("Go on with the earlier build?");
@@ -1749,7 +1881,7 @@ void App::draw_update_popup()
 void App::draw_about()
 {
    ImGui::Text("VPMU %s", VPMU_VERSION);
-   ImGui::TextWrapped("VPMUnleashed's PinMAME for the systems it adds (Stern SPIKE 2, Chicago Gaming, Pedretti Gaming), "
+   ImGui::TextWrapped("VPMUnleashed's PinMAME for the systems it adds (Stern SPIKE 2, Chicago Gaming, Pedretti Gaming, Spooky Pinball, American Pinball), "
                       "a plugin for Visual Pinball X beside VPX's own PinMAME.");
    ImGui::Spacing();
    ImGui::BeginDisabled(m_update.busy());
