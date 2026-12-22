@@ -1109,15 +1109,24 @@ static Bytes local_header(const FoundFile& f)
 // when it is refused. A set that needs it - over 4 GB, or of 65535 files and more (a Spike 2 set) - is a ZIP64 zip:
 // the entries past 4 GB carry their place in a ZIP64 field of the directory, and the directory's own place and count
 // are in a ZIP64 end record. A smaller set's zip has none of it
+// The set's own folder, when the caller places each set (a table's roms folder); else the output folder
+fs::path Builder::set_folder(const fs::path& out_dir, const std::string& set_name)
+{
+   if (!place)
+      return out_dir;
+   if (m_placed != set_name)
+   {
+      m_placed_dir = place(set_name);
+      m_placed = set_name;
+   }
+   return m_placed_dir.empty() ? out_dir : m_placed_dir;
+}
+
 std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_name, std::vector<std::shared_ptr<FoundFile>>& files,
    const std::function<std::string(OutFile&)>& verify)
 {
    std::error_code ec;
-   // the set's own folder, when the caller places each set (a table's roms folder); else the output folder
-   fs::path dir = out_dir;
-   if (place)
-      if (fs::path p = place(set_name); !p.empty() && p != out_dir)
-         dir = std::move(p);
+   const fs::path dir = set_folder(out_dir, set_name);
    fs::create_directories(dir, ec);
    const fs::path target = dir / path_u8(set_name + ".zip");
    if (keep_existing && fs::exists(target, ec))
@@ -1763,6 +1772,7 @@ std::string Builder::build_folder(const fs::path& folder_in, const fs::path& out
          one.python_dir = python_dir;
          one.unity_dir = unity_dir;
          one.may_download = may_download;
+         one.ask_key = ask_key;
          one.user_agent = user_agent;
          one.log = log;
          one.progress = [this, count](const std::string& s, double f) { stage(count + s, f); };

@@ -623,6 +623,23 @@ bool zip_has(const std::string &zip_u8, const std::string &name)
 	return false;
 }
 
+bool zip_places(const std::string &zip_u8, std::vector<place> &out)
+{
+	in_file f;
+	std::vector<zip_entry> entries;
+	std::string error;
+	out.clear();
+	if (!f.open(to_path(zip_u8)) || !zip_list(f, entries, error)) return false;
+	for (const zip_entry &z : entries) {
+		place p;
+		p.name = z.name;
+		p.at = z.local;
+		p.size = z.packed + 30 + z.name.size();   // and its local header, but for that one's extra field
+		out.push_back(p);
+	}
+	return true;
+}
+
 bool zip_copy_out(const std::string &zip_u8, const std::string &prefix, const std::string &to_u8_, int &copied, std::string &error,
 	const std::string &skip)
 {

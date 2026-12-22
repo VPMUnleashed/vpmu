@@ -6,7 +6,8 @@
 #  game's process and the start of the game's processes (proc_public.h) into
 #  the PinMAME library. Beside the library: on Windows VPMU's stand-in for
 #  FTDI's D2XX library, ftd2xx.dll (the game's own libpinproc loads it and
-#  reaches the board through it), and the game's Python host, proc_host.py.
+#  reaches the board through it; it also holds the video decoder for a game
+#  that shows its videos itself), and the game's Python host, proc_host.py.
 #  A game's Unity display runs under Spooky's host (spooky_host.exe:
 #  -DPINMAME_SPOOKY=ON builds it). And pinproc.pyd, libpinproc's Python
 #  module for the game's Python (Python 2.7, 64-bit): libpinproc and
@@ -67,7 +68,10 @@ function(_pinmame_proc_add_libraries reference_target)
 
    # the USB chip's library, as libpinproc on Windows loads it: our own, beside the PinMAME library
    if(WIN32)
-      add_library(proc_ftd2xx SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftd2xx/ftd2xx_vpmu.cpp)
+      # with the video decoder a game that shows its videos itself gets their frames from (host_video.cpp)
+      add_library(proc_ftd2xx SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftd2xx/ftd2xx_vpmu.cpp
+         ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_video.cpp
+         ${_PINMAME_PROC_LIST_DIR}/../src/proc/av/av_video.cpp)
       set_target_properties(proc_ftd2xx PROPERTIES
          OUTPUT_NAME ftd2xx
          CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
@@ -76,10 +80,10 @@ function(_pinmame_proc_add_libraries reference_target)
       if(MSVC)
          # no runtime to install beside it
          set_target_properties(proc_ftd2xx PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-         target_compile_options(proc_ftd2xx PRIVATE /EHsc /W4)
+         target_compile_options(proc_ftd2xx PRIVATE /EHsc /W4 /Zc:__cplusplus)
          target_compile_definitions(proc_ftd2xx PRIVATE _CRT_SECURE_NO_WARNINGS)
       endif()
-      target_link_libraries(proc_ftd2xx PRIVATE ws2_32)
+      target_link_libraries(proc_ftd2xx PRIVATE ws2_32 ole32)
       if(CMAKE_SIZEOF_VOID_P EQUAL 8)
          _pinmame_proc_add_pinproc()
       endif()

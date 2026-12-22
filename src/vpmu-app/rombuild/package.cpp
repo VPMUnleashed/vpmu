@@ -219,36 +219,81 @@ int64_t spooky_pkg_zip_length(const fs::path& p)
    return 24 + (zip + 15) / 16 * 16 == length ? static_cast<int64_t>(zip) : -1;
 }
 
+// What a copy from a page, a mail or a text file brings along around a key: spaces (a web page's too), a line's end, a
+// text file's byte order mark; and one pair of quotes
+static std::string bare_key(std::string t)
+{
+   const auto trim = [&t] {
+      static const char* const around[] = { " ", "\t", "\r", "\n", "\xC2\xA0", "\xE2\x80\x8B", "\xEF\xBB\xBF" };
+      for (bool again = true; again;)
+      {
+         again = false;
+         for (const std::string s : around)
+         {
+            if (t.size() >= s.size() && t.compare(0, s.size(), s) == 0)
+               t.erase(0, s.size()), again = true;
+            if (t.size() >= s.size() && t.compare(t.size() - s.size(), s.size(), s) == 0)
+               t.erase(t.size() - s.size()), again = true;
+         }
+      }
+   };
+   trim();
+   if (t.size() >= 2 && t.front() == t.back() && (t.front() == '"' || t.front() == '\''))
+   {
+      t = t.substr(1, t.size() - 2);
+      trim();
+   }
+   return t;
+}
+
+// The hex digits of a key written as such, whatever spaces, commas and 0x stand between them; empty when it holds
+// anything else
+static std::string hex_digits(const std::string& t)
+{
+   std::string digits;
+   for (size_t i = 0; i < t.size(); i++)
+   {
+      const char c = t[i];
+      if (c == '0' && i + 1 < t.size() && (t[i + 1] == 'x' || t[i + 1] == 'X') && digits.size() % 2 == 0)
+         i++;
+      else if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
+         digits += c;
+      else if (c != ' ' && c != ',' && c != '\t')
+         return {};
+   }
+   return digits;
+}
+
+const char* const spooky_pkg_key_format = "The key is 32 characters, or the same key as 64 hex digits (0-9, a-f).";
+const char* const video_key_format = "The key is 32 hex digits (0-9, a-f).";
+
 std::array<uint8_t, 32> spooky_pkg_key(const std::string& typed)
 {
-   std::string t = typed;
-   while (!t.empty() && (t.back() == '\r' || t.back() == '\n'))
-      t.pop_back();
+   std::string line = typed;
+   while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+      line.pop_back();
+   // 32 characters are the key as they are, whatever they are; else without what came along around them
+   const std::string t = line.size() == 32 ? line : bare_key(line);
    std::array<uint8_t, 32> key {};
    if (t.size() == 32)
    {
       std::memcpy(key.data(), t.data(), 32);
       return key;
    }
-   const auto nibble = [](char c) -> int {
-      if (c >= '0' && c <= '9')
-         return c - '0';
-      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-      return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-   };
-   if (t.size() == 64)
+   const std::string hex = hex_digits(t);
+   if (hex.size() == 64)
    {
-      bool hex = true;
-      for (size_t i = 0; i < 32 && hex; i++)
-      {
-         const int a = nibble(t[2 * i]), b = nibble(t[2 * i + 1]);
-         hex = a >= 0 && b >= 0;
-         key[i] = static_cast<uint8_t>(a << 4 | b);
-      }
-      if (hex)
-         return key;
+      for (size_t i = 0; i < 32; i++)
+         key[i] = static_cast<uint8_t>(std::stoi(hex.substr(2 * i, 2), nullptr, 16));
+      return key;
    }
-   throw BuildError("The key is " + std::to_string(t.size()) + " characters long: it is 32 characters (or 64 hex digits).");
+   throw BuildError("What was typed is " + std::to_string(t.size()) + (t.size() == 1 ? " character" : " characters") + " long. " + spooky_pkg_key_format);
+}
+
+std::string video_key_digits(const std::string& typed)
+{
+   const std::string hex = hex_digits(bare_key(typed));
+   return hex.size() == 32 ? hex : std::string();
 }
 
 std::unique_ptr<Stream> open_spooky_pkg(const fs::path& p, const std::array<uint8_t, 32>& key)

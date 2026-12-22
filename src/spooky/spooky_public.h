@@ -30,12 +30,25 @@ typedef struct {
 	const char *zip;        /* <set>.zip, or NULL */
 	const char *state;      /* the folder for what the game writes (PinMAME's nvram\<set>); NULL: the set's game\ */
 	const char *player;     /* the game's own player folder below /game (code/uptest), main_Data's */
-	const char *folders;    /* the cabinet's folders below /game the game writes in, space-separated: made when not there */
+	const char *folders;    /* the cabinet's folders below /game the game writes in, space-separated: made when not there.
+	                           One in code/ (Scooby-Doo's code/config) is the state folder's too, not the set's */
 	int width, height;      /* the game's window */
 	int fullscreen;
 	const char *unity_args; /* more for Unity's command line, or NULL */
+	const char *second;     /* a second program of the game's, for a display of its own (Scooby-Doo's topper): its folder
+	                           below /game and its name, "code/uptest/topper/topper"; NULL: none. It starts once the game
+	                           opens the line to it (loaded by then: the two do not read the disk at once) and stops
+	                           with the game, which goes on without it */
+	const char *second_line; /* the serial line between the two, "/dev/sd_main=/dev/sd_topper": the game's end, the
+	                           program's (on the cabinet a bridge of two pseudo-terminals) */
+	int second_width, second_height; /* its window */
+	const char *shell;      /* what the cabinet's shell answers the game: "text in the command=answer;...", or NULL. The
+	                           game's shell commands are never run; any other gets no answer and success */
 	const char *unity;      /* the Unity version the game was made with (2022.3.6f1): on Windows its player is kept once
 	                           beside VPMU, in unity\<version>\, and a set that holds none is run with that one */
+	const char *loaded;     /* a text of the line the game logs once it has loaded (Evil Dead's "Load complete"): while it
+	                           loads, its frames run at the host's loading rate (240 a second), not the slower one it asks
+	                           for, as a game that loads a file a frame loads that much faster. NULL: its own rate */
 } spooky_start_info;
 
 void spooky_pinmame_set_log(spooky_log_fn log);
@@ -60,12 +73,14 @@ int spooky_pinmame_led_count(void);
 void spooky_pinmame_led(int index, unsigned char rgb[3], double now_ms);
 int spooky_pinmame_cabinet_lights(void);
 int spooky_pinmame_flippers_enabled(void);
+int spooky_pinmame_autocoils_on(void);          /* 1 while the board has a coil to fire from a switch by itself (slingshots) */
 /* the k-th flipper rule the game put on the board (0-7): 1 and its switches and coils, 0 for none */
 int spooky_pinmame_flipper_rule(int k, int *button, int *high, int *low, int *eos);
-/* the game's LCD, from the machine's thread: its newest frame scaled into dst, width x height 32-bit pixels
+/* a screen, from the machine's thread - 0: the game's LCD, 1: its second program's, a quarter turn counter-clockwise
+   from its window (that LCD stands upright): its newest frame scaled into dst, width x height 32-bit pixels
    (0x00RRGGBB, PinMAME's 32-bit colour), rows dst_pitch pixels apart, top first. 1: a new frame is in dst;
    0: none new, dst untouched; -1: none yet, or one written over while read (dropped; dst may hold part) */
-int spooky_pinmame_frame(unsigned int *dst, int dst_pitch, int width, int height);
+int spooky_pinmame_screen(int screen, unsigned int *dst, int dst_pitch, int width, int height);
 /* one line: the link, what went each way, the board's counts */
 void spooky_pinmame_counters(char *buffer, int size);
 

@@ -7,12 +7,16 @@
 //  - a set from a Stern Spike 1 package (.spk) through Builder::build, as `VPMU --build` makes it: its zip byte for
 //    byte, and a ZIP64 zip for 65535 files and more
 //  - a folder's build and what it finds, in folders of UTF-8 names
+//  - the keys a user types: an encrypted update's (.pkg) and a Spike 1 game's videos', as they are pasted; the update
+//    opened with its key, asked for again when it is wrong, in a folder's build too
 // Built with -DVPMU_ROMBUILD_TESTS=ON. It writes only in VPMU_TEST_DIR, which it needs (an empty scratch folder): about
 // 30 MB, and three files of 4 GB that are sparse where the file system keeps holes (NTFS, ext4, APFS).
 //    VPMU_TEST_BIG=0     leaves out the files past 4 GB
 #include "common.h"
 #include "sha256.h"
 #include "rombuild/builder.h"
+#include "rombuild/package.h"
+#include "rombuild/sets.h"
 #include "rombuild/source.h"
 #include "rombuild_fixtures.h"
 
@@ -667,6 +671,158 @@ void test_folder(const fs::path& dir)
    }
 }
 
+// The keys as users paste them
+void test_keys()
+{
+   const std::string key = "VPMU made-up key, for tests only";   // 32 characters, the fixture's
+   std::string hex, spaced, prefixed;
+   for (const char c : key)
+   {
+      char b[8];
+      std::snprintf(b, sizeof b, "%02x", static_cast<unsigned char>(c));
+      hex += b;
+      spaced += (spaced.empty() ? "" : " ") + std::string(b);
+      std::snprintf(b, sizeof b, "0x%02X", static_cast<unsigned char>(c));
+      prefixed += (prefixed.empty() ? "" : ", ") + std::string(b);
+   }
+   const auto opens = [&key](const std::string& typed) {
+      try
+      {
+         const auto k = rombuild::spooky_pkg_key(typed);
+         return std::memcmp(k.data(), key.data(), 32) == 0;
+      }
+      catch (const rombuild::BuildError&)
+      {
+         return false;
+      }
+   };
+   check(opens(key) && opens(key + "\r\n"), "an update's key: 32 characters");
+   check(opens(" " + key + "  ") && opens("\t" + key + " \r\n") && opens("\xEF\xBB\xBF" + key) && opens("\xC2\xA0" + key + "\xE2\x80\x8B"),
+      "an update's key: spaces, a line's end and a byte order mark around it");
+   check(opens("\"" + key + "\"") && opens(" '" + key + "' "), "an update's key: in quotes");
+   check(opens(hex) && opens(" " + hex + "\n") && opens(spaced) && opens(prefixed), "an update's key: 64 hex digits");
+   std::string own = " " + key.substr(0, 31);   // 32 characters, the first a space: the key as it is
+   check(rombuild::spooky_pkg_key(own)[0] == ' ', "an update's key: 32 characters that start with a space stay as they are");
+   std::string why;
+   try
+   {
+      rombuild::spooky_pkg_key("too short");
+   }
+   catch (const rombuild::BuildError& x)
+   {
+      why = x.what();
+   }
+   check(why.find("9 characters") != std::string::npos && why.find("32 characters") != std::string::npos && why.find("64 hex digits") != std::string::npos,
+      "an update's key: one that is too short, and what a key looks like");
+   check(!opens(hex.substr(0, 63)) && !opens(hex.substr(0, 63) + "g") && !opens(""), "an update's key: 63 digits, no digit, none");
+
+   const std::string digits = hex.substr(0, 32);
+   check(rombuild::video_key_digits(digits) == digits && rombuild::video_key_digits(" " + spaced.substr(0, 47) + "\r\n") == digits
+      && rombuild::video_key_digits(prefixed.substr(0, 94)).size() == 32, "the videos' key: 32 hex digits, with spaces, commas and 0x");
+   check(rombuild::video_key_digits(digits + "0").empty() && rombuild::video_key_digits(key).empty() && rombuild::video_key_digits("").empty(),
+      "the videos' key: 33 digits, no digits, none");
+}
+
+// An encrypted update: opened with its key, and the build that asks for it
+void test_pkg(const fs::path& dir)
+{
+   const std::string key = "VPMU made-up key, for tests only";
+   const fs::path in = dir / "updates", out = dir / "updates-out";
+   fs::create_directories(in);
+   fs::create_directories(out);
+   const fs::path pkg = in / "houdini-gamecode_1.pkg";
+   save(pkg, unbase64(fixture_pkg));
+   const int64_t length = rombuild::spooky_pkg_zip_length(pkg);
+   check(length > 0 && rombuild::spooky_pkg_zip_length(dir / "vpmutest.spk") < 0, "an encrypted update by its shape");
+   try
+   {
+      auto zip = rombuild::open_spooky_pkg(pkg, rombuild::spooky_pkg_key(key));
+      const auto files = rombuild::list_zip(*zip, length, "the update");
+      check(files.size() == 2 && files[0].name == "readme.txt" && files[1].size == 300, "an encrypted update opened with its key");
+   }
+   catch (const std::exception& x)
+   {
+      check(false, std::string("an encrypted update opened with its key: ") + x.what());
+   }
+   bool refused = false;
+   try
+   {
+      rombuild::open_spooky_pkg(pkg, rombuild::spooky_pkg_key("Another made-up key for the test"));
+   }
+   catch (const rombuild::BuildError&)
+   {
+      refused = true;
+   }
+   check(refused, "an encrypted update not opened with another key");
+
+   // What is asked, and what is answered in turn
+   std::vector<rombuild::KeyRequest> asked;
+   std::vector<std::string> answers;
+   const auto build = [&](const fs::path& what, Log& log, rombuild::Builder& b) {
+      asked.clear();
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      b.ask_key = [&](const rombuild::KeyRequest& ask) {
+         asked.push_back(ask);
+         return asked.size() <= answers.size() ? answers[asked.size() - 1] : std::string();
+      };
+      try
+      {
+         b.build({ what }, out);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+      return std::string();
+   };
+#if VPMU_SPOOKY_PROC && !defined(__APPLE__)
+   {
+      Log log;
+      rombuild::Builder b;
+      answers = { "short", "Another made-up key for the test", " " + key + " " };
+      const std::string why = build(pkg, log, b);
+      const bool ok = asked.size() == 3 && asked[0].wrong.empty() && !asked[0].optional && asked[0].format.find("64 hex digits") != std::string::npos
+         && asked[1].wrong.find("5 characters") != std::string::npos && asked[2].wrong.find("does not open") != std::string::npos;
+      check(ok, "an update's key asked for again, with what was wrong");
+      check(log.has("The key opens it: 2 files") && why.find("version PinMAME has a set for") != std::string::npos, "the third answer opens the update");
+      check(std::none_of(log.lines.begin(), log.lines.end(), [&key](const std::string& l) { return l.find(key) != std::string::npos; }),
+         "the key is not in the log");
+      if (failures)
+         log.show();
+   }
+   {
+      Log log;
+      rombuild::Builder b;
+      answers = {};
+      check(build(pkg, log, b).find("No key was given") != std::string::npos && asked.size() == 1, "no key: the build stops");
+      answers = { "short" };
+      rombuild::Builder c;
+      check(build(pkg, log, c).find("5 characters") != std::string::npos && asked.size() == 2, "a wrong key, then none: the build stops and says what was wrong");
+   }
+   {
+      // a folder of two updates: each asks for its own key; one whose set is there already asks for none
+      save(in / "ac-gamecode.pkg", unbase64(fixture_pkg));
+      save(out / "acnc_1105.zip", Bytes(10, 'x'));
+      Log log;
+      rombuild::Builder b;
+      answers = { key };
+      build(in, log, b);
+      check(asked.size() == 1 && asked[0].question.find("houdini-gamecode_1.pkg") != std::string::npos, "a folder's build asks for an update's key");
+      check(b.results.size() == 2 && b.results[0].text.find("acnc_1105.zip is in") != std::string::npos && log.has("The key opens it: 2 files"),
+         "a folder's build: no key asked for a set that is there already");
+      if (failures)
+         log.show();
+   }
+#else
+   {
+      Log log;
+      rombuild::Builder b;
+      answers = { key };
+      check(!build(pkg, log, b).empty() && asked.empty(), "an update VPMU does not run here: no key asked for");
+   }
+#endif
+}
+
 } // namespace
 
 int main()
@@ -685,6 +841,8 @@ int main()
       std::printf("(VPMU_TEST_BIG=0: past 4 GB left out)\n");
    test_spk(dir);
    test_folder(dir);
+   test_keys();
+   test_pkg(dir);
    std::printf("%d passed, %d failed\n", passes, failures);
    return failures ? 1 : 0;
 }

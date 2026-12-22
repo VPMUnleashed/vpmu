@@ -174,15 +174,17 @@ around it emulated. How it works: [src/cgc/README.md](src/cgc/README.md).
 
 ### Spooky Pinball
 
-Spooky Pinball's games run on a PC in the cabinet, their screen a Unity program. VPMU starts the game as Spooky ships it,
-in the background, under a small host program of its own, and emulates the board behind it: the Warden (Evil Dead) or
-Multimorphic's P-ROC (Alice Cooper's Nightmare Castle). Windows only for now. Each game's switches, coils, servos
+Spooky Pinball's games run on a PC in the cabinet, their screen a Unity program (Rick and Morty's a Python one). VPMU starts the game as Spooky ships it,
+in the background, under a small host program of its own, and emulates the board behind it: the Warden (Evil Dead, Scooby-Doo) or
+Multimorphic's P3-ROC (Alice Cooper's Nightmare Castle, Rick and Morty). Windows only for now. Each game's switches, coils, servos
 and lamps: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c) and [src/wpc/proc.c](src/wpc/proc.c).
 
 | Machine | Set |
 |---|---|
 | Alice Cooper's Nightmare Castle (1.1.0.5) | `acnc_1105` |
 | Evil Dead (2026.10.30) | `evildead_261030` |
+| Rick and Morty (2023.03.22) | `rickmorty_230322` |
+| Scooby-Doo, Where Are You! (2026.09.30) | `scooby_260930` |
 
 ### American Pinball
 
@@ -203,16 +205,21 @@ app recognises the machine and code version, writes `<set>.zip` into the `roms` 
 against the set's CRCs; given a folder, it makes a set from each game's software in it and its subfolders. Without
 the window: `VPMU --build <file or folder> [--out <folder>]` ([src/vpmu-app/README.md](src/vpmu-app/README.md)).
 It also makes Stern SPIKE 1 sets, which PinMAME plays (Visual PinMAME, or VPX's own PinMAME plugin), not VPMU.
+WWE WrestleMania LE's LCD videos need a key too (32 hex digits), which you obtain yourself: Add a game asks for it once the
+set is made, and puts it in `wwe_135h.txt` beside the set.
 
 Spooky Pinball's and American Pinball's games need parts VPMU does not ship. Add a game says what it would fetch, from
 where and how much, and asks first: Unity's player from Unity's own server, and Python's parts from their makers, each
-checked by its SHA-256. They go once in VPMU's plugin folder (`unity` and `python`), and in no set. Three of the updates are encrypted: Add a game asks for the key, which you obtain yourself.
+checked by its SHA-256. They go once in VPMU's plugin folder (`unity` and `python`), and in no set. Four of the updates are encrypted: Add a game asks for the key, which you obtain yourself.
+It is 32 characters, or the same key as 64 hex digits: paste it in the window that opens when Add a game reaches the update.
 VPMU has none, uses the one you type for that build only and keeps it nowhere.
 
 | Game | The update you give | Key | Fetched once, after you agree |
 |---|---|---|---|
 | Evil Dead | `2026.10.30.ed` | no | Unity 2022.3.6f1's player (18 MB, from Unity) |
+| Scooby-Doo | `v2026.09.30.14.scooby` | no | Unity 2022.3.36f1's player (about 18 MB, from Unity) |
 | Alice Cooper's Nightmare Castle | `ac-gamecode.pkg` | yes | Unity 2019.3.0b10's player (11 MB), Python 2.7 and its packages (31 MB, from python.org, PyPI and libsdl-org) |
+| Rick and Morty | `rm-gamecode-20230322.pkg` | yes | Python 2.7 and its packages (31 MB, the same as Alice Cooper's: nothing if that set is made already) |
 | Houdini | `houdini-gamecode_21.10.25.pkg` | yes | Python 2.7 and its packages (32 MB) |
 | Hot Wheels | `hotwheels-gamecode_21.10.24.pkg` | yes | Python 2.7 and its packages (32 MB, unless Houdini's set is made already) |
 
@@ -384,13 +391,13 @@ coils, lamps and mechs, and
 - These tables load no system script of VPMU's, and neither `LoadVPM` nor `LoadVPMALT`: they make the controller
   themselves (below) and read `ChangedLamps`, `ChangedSolenoids` and `GetMech` from a timer. A table that also loads
   `core.vbs` for its other parts sets `UseSolenoids = 0` and `UseLamps = 0`.
-- Numbers are the game's own: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c) (Evil Dead) and
+- Numbers are the game's own: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c) (Evil Dead, Scooby-Doo) and
   [src/wpc/proc.c](src/wpc/proc.c) (the others) list switches, coils, lamps and servos, game by game. An RGB LED is
   three lamps. GAME ON is solenoid 33. The servos are mechs.
 - Switches are logical: True is a ball there or a button pressed, optos too. After `Run`, set each trough switch a
   ball rests on once.
-- The game's screen is display 0; Houdini's marquee is display 1. Evil Dead shows its loading screen for a minute or
-  more on a slow disk, and START does nothing before it ends.
+- The game's screen is display 0; Houdini's marquee and Scooby-Doo's bookcase topper (540x960) are display 1. Evil Dead shows its loading screen for about ten
+  seconds (longer the first time from a slow disk), and START does nothing before it ends.
 
 ```vbscript
 ExecuteGlobal GetTextFile("controller.vbs")

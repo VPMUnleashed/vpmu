@@ -1321,6 +1321,8 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 		m.watch_was = motor_input_active(node, m.id_watch);
 		m.settle1 = n >= 17 ? uint16_t(data[15] | (data[16] << 8)) : 0;
 		m.settle2 = n >= 19 ? uint16_t(data[17] | (data[18] << 8)) : 0;
+		m.accel = n >= 11 ? data[10] : 0;
+		m.decel = n >= 12 ? data[11] : 0;
 		if (cmd == 0x51) {
 			m.drive = 0;
 			m.settling = false;
@@ -1978,6 +1980,9 @@ void spike2_devices::motor_run(uint8_t node, motor &m, motor::run_kind kind, uin
 	uint64_t now_ns)
 {
 	motor_watch(node, now_ns); // a turning flag gets to now with the run it had
+	// the drive fades up from nothing unless the line was already driving this way (the board fades from
+	// the line's level, 0x5024)
+	if (!(m.drive == drive && drive && !m.settling)) m.run_start_ns = now_ns;
 	m.kind = kind;
 	m.id_until = (until & 0x40) ? until : 0;
 	m.until = m.id_until ? int8_t(m.id_until & 0x3f) : int8_t(-1);
@@ -2117,6 +2122,11 @@ struct toy_rule
 	uint32_t lock_ms;
 	uint8_t drive;               // BY_CHANNEL: the motor channel whose set-up names its switches
 	const char *out[3];          // BY_COIL: the coil; BY_LINES: the LED lines enable (or none), toward B, toward A
+	// BY_CHANNEL, for a toy the game runs at more than one power: travel_ms is end to end at this power, not
+	// counting the soft start (0: travel_ms at any power, no soft start). The board drives the line at
+	// power + 1 of 256 (a pulse-density output, linear; nothing under 7), so a run's speed is taken as
+	// (power + 1) / (ref_power + 1) of the reference's, after the set-up's soft start (toy_run)
+	uint8_t ref_power;
 };
 const toy_rule toy_rules[] = {
 	// node 9 channel 0, A CPU Unload, B Load; the game's position table 0x545a88 puts Flat before Unload
@@ -2133,8 +2143,16 @@ const toy_rule toy_rules[] = {
 	// the game asks for Up / Down open at the place (state 2 in its table 0x5e36d8)
 	{ "Elvira's house ramp", { "HOUSE RAMP MOTOR DOWN", "HOUSE RAMP MOTOR UP" }, true, true, 2000, 0.04, 0.0, nullptr, 0 },
 	{ "Elvira's turret", { "TURRET OPTO 4", "TURRET OPTO 3", "TURRET OPTO 2", "TURRET OPTO 1" }, true, false, 4000, 0.03, 0.0, nullptr, 0 },
+	// JAWS' fin (node 9 channel 0, A Position 1, B Position 7; set-up 00 66 60 ... 23 0a 32: soft start 35, stop
+	// 10). The game runs it at its Fin Motor Speed adjustments (0x4c790 sends the fin's speed as the power):
+	// Slow 20 - the harpoon, to Position 7, the one move a player watches - Normal 83, Fast 105, Encounter
+	// Jackpot 13 / 24, Self Test 15; it allows 3000 + 12000 * (1 - power / 118) ms a move (13.0 s at 20, 6.6 s
+	// at 83) and 20 s for the self-test. The harpoon's sweep takes about 7.5 s on the machine (videos: the fin
+	// near Position 3 as the inlane post drops, which the game does 4 s into its Harpoon Ready show, 0x1cc844),
+	// so 7.22 s end to end at 20 plus half the 0.56 s soft start: Normal 2.1 s, Fast 1.7 s, Self Test 9.8 s,
+	// Encounter Jackpot 11.1 s / 6.4 s - each inside the game's time for it
 	{ "JAWS' shark fin", { "SHARK POSITION 1", "SHARK POSITION 2", "SHARK POSITION 3", "SHARK POSITION 4", "SHARK POSITION 5", "SHARK POSITION 6",
-		"SHARK POSITION 7" }, false, false, 4000, 0.03, 0.5, nullptr, 0 },
+		"SHARK POSITION 7" }, false, false, 7220, 0.03, 0.5, nullptr, 0, BY_CHANNEL, {}, 20 },
 	// node 9 channel 0, A T-Rex Up, B T-Rex Down (set-up 00 44 46, settle 1 175 ms); the game sends the head to
 	// Mid (0x55 00 45 ... 204e: 20 s at most) and reads how each run ended (0x1d1f08)
 	{ "Jurassic Park's T-Rex head", { "T-REX UP", "T-REX MID", "T-REX DOWN" }, false, false, 1500, 0.04, 0.0, nullptr, 0 },
@@ -2264,6 +2282,7 @@ void spike2_devices::toys_find()
 		t.loop = r.loop;
 		t.open_at_place = r.open_at_place;
 		t.travel_ns = uint64_t(r.travel_ms) * 1000000;
+		t.ref_power = r.drive == BY_CHANNEL ? r.ref_power : 0;
 		t.half = r.half;
 		t.x = r.start;
 		for (const toy &old : m_toys) if (old.name == t.name && old.node == t.node) t.x = old.x;
@@ -2356,7 +2375,17 @@ void spike2_devices::toy_run(uint8_t node, motor &m, toy &t, uint64_t now_ns)
 			t.at_ns = m.drive && m.settling && m.settle_end_ns > t.at_ns ? std::min(now_ns, m.settle_end_ns) : now_ns;
 		} else {
 			const uint64_t step = std::min<uint64_t>(TICK_NS, now_ns - t.at_ns);
-			t.x += double(m.drive) * double(step) / double(t.travel_ns);
+			double travel = double(t.travel_ns), drive = double(m.drive);
+			if (t.ref_power) {
+				// the run's power is its drive line's level, power + 1 of 256, which the board fades up over
+				// the set-up's soft start (16 ms a unit) and gives no output under 7 (pinnode 1.33.0: 0x5024,
+				// 0x4934, 0x4a40, run in a bench)
+				travel *= double(t.ref_power + 1) / double(m.power + 1);
+				const uint64_t soft_ns = uint64_t(m.accel) * 16000000ull, into = t.at_ns + step / 2 - std::min(t.at_ns, m.run_start_ns);
+				if (soft_ns && into < soft_ns) drive *= double(into) / double(soft_ns);
+				if (m.power < 7) drive = 0.0;
+			}
+			t.x += drive * double(step) / travel;
 			t.x = t.loop ? t.x - std::floor(t.x) : std::clamp(t.x, 0.0, 1.0);
 			t.rest_ns = UINT64_MAX;
 			t.at_ns += step;

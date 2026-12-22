@@ -190,3 +190,10 @@ static const char* const fixture_lzma2_7z =
    "P3s8n84e15fMpzHycEEc6XQmHX1Aujj3i+5wUg80s0JTHC7qwwdcO5JLx8I4DVCyG8+NqcZsdIOrX6D0tc9GwnX2LyWpyUbgiY/u32/apxs54A"
    "qt9ggGwjs3fsGveNKRhqPcAAABBAYAAQmIpgAHCwEAASEhAQkMwcguAAgKAYj5WKMAAAUBGQkAAAAAAAAAAAAREwBjAGEAcgBkAC4AaQBtAGcA"
    "AAAZABUGAQAgAAAAAAA=";
+
+// A P-ROC game's update (.pkg) in shape: a zip of two made-up files, encrypted with the made-up key in the tests
+static const char fixture_pkg[] =
+   "BwEAAAAAAAABAgMEBQYHCAkKCwwNDg8Q//ElZRR79NfT8J1LGhvjW3zpx2HA4NvPE/tYHn3Uf7AlSgkefieRW+lgtIuF6P5ZbPRR2LBaJxBvvC"
+   "FlFIgblUJAk3tIyWtw/VZ26VpYj6eb1EolEe0VY06NhJQBdmoXX3xnh7a/Bqi+8MKDOk6nPMJdadNNyImaknEsxRYy8IeNrhSCgASkgIfbKSWl"
+   "WCdWAXt/4+JWZGKQfyzhPYOnWGI+34h+7MN0oA6f/fqdrMUulG9+Zu7TAUt4mho47ZLMrzTHa98Xrml5MbI2z1G3o04nePevQDnPbf2IbfCS6N"
+   "ts3bjGXSfLi5on/BStWHGe7wHpeIa+THO6lQFyzxr7l1Sk40sihl38+NYuZcp1J/k=";

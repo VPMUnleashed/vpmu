@@ -292,6 +292,12 @@ private:
 		bool watch_was = false;
 		int8_t drive = 0;              // -1 toward A, +1 toward B, 0 stopped (running: settling too)
 		uint8_t power = 0;             // the run's power byte (0-255)
+		// The set-up's soft start and stop (bytes 10 and 11): the board fades a run's drive line up from
+		// nothing over `accel` units and down over `decel` as it stops, a unit 20.48 of its ticks (16 ms at
+		// its 1280 Hz; pinnode 1.33.0's LED fade, 0x4934 and 0x4a40). JAWS' fin: 35 and 10, the game's Fin
+		// Motor Acceltime / Deceltime. `run_start_ns`: when the drive this run has started from nothing
+		uint8_t accel = 0, decel = 0;
+		uint64_t run_start_ns = 0;
 		uint64_t countdown_ns = 0;     // the run's countdown, 0: none (the game sends 0 for "no limit")
 		uint64_t run_end_ns = 0;       // when it runs out: UINT64_MAX with none
 		// What the run stops on: an end (0x53 / 0x54), a target (0x55; with none and flags bit 1, the
@@ -376,6 +382,7 @@ private:
 		int16_t out[3] = { -1, -1, -1 }; // a coil: [0]; LED lines: the enable (-1: none), toward B, toward A
 		bool loop = false, open_at_place = false;
 		uint64_t travel_ns = 1000000000ull;
+		uint8_t ref_power = 0;         // a channel's: travel_ns is end to end at this power (0: at any power)
 		double half = 0.03, x = 0.0;
 		std::vector<std::pair<uint8_t, double>> places; // input, place 0-1
 		int8_t lock = -1;

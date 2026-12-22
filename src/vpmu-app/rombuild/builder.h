@@ -29,6 +29,15 @@ struct SetSkipped : BuildError
    using BuildError::BuildError;
 };
 
+// A key the build asks the user for (ask_key)
+struct KeyRequest
+{
+   std::string question;    // what it opens, and what becomes of it
+   std::string format;      // what such a key looks like
+   std::string wrong;       // why the key given last was not taken; empty the first time it is asked
+   bool optional = false;   // the set is made without it: the key goes in a file beside the set
+};
+
 struct Partition;
 struct Nest;
 struct FoundFile;
@@ -78,10 +87,12 @@ public:
    // true: go ahead. Not set, or false: the build stops and says how to give that part instead. Called on the
    // build's thread
    std::function<bool(const std::string& question)> may_download;
-   // Asked when the game's software is encrypted with a key that is the user's (a Spooky Pinball update): the
-   // question says which. The answer is the key as typed, empty to stop; the build uses it and keeps it nowhere.
-   // Not set: the build stops and says how to give the key. Called on the build's thread
-   std::function<std::string(const std::string& question)> ask_key;
+   // Asked when the game's software is encrypted with a key that is the user's (a P-ROC game's .pkg): the build uses
+   // it and keeps it nowhere. And, once the set is made, when PinMAME reads a key from a file beside it (optional: a
+   // Spike 1 game's LCD videos), but not in a folder's build, which goes on by itself. The answer is the key as typed,
+   // empty for none; one that is not taken is asked for again, with what was wrong. Not set: the build stops, or for
+   // an optional key goes on, and says how to give the key. Called on the build's thread
+   std::function<std::string(const KeyRequest&)> ask_key;
    // The User-Agent of those requests
    std::string user_agent = "VPMU";
    // Where a folder's build keeps its record of the files it finished (RunRecord)
@@ -149,6 +160,7 @@ private:
    void read_spk(const fs::path& path);
 
    // the zip
+   fs::path set_folder(const fs::path& out_dir, const std::string& set_name);   // where the set goes: place's, else out_dir
    std::string write_zip(const fs::path& out_dir, const std::string& set_name, std::vector<std::shared_ptr<FoundFile>>& files,
       const std::function<std::string(OutFile&)>& verify);
 
@@ -158,6 +170,7 @@ private:
    std::string tally() const;
    std::shared_ptr<ImageSource> image_of(const fs::path& path);
    std::string build_spike1(const fs::path& image, const fs::path& out_dir);
+   void video_key_file(const std::string& set, const fs::path& folder);
    std::string build_spike2(const fs::path& image, const fs::path& out_dir);
    std::string build_cactus_canyon(const fs::path& image, const fs::path& out_dir, bool again);
    std::string build_cgc(const CgcGame& game, const fs::path& image, const fs::path& out_dir, bool again);
@@ -189,11 +202,14 @@ private:
    };
    void install_files(const Installed& had, const std::string& record_name, std::string record, const std::vector<PlayerFile>& files,
       const std::string& what, const std::string& made_of);
+   bool runs_already(const ProcGame& game) const;   // what the game runs on besides its set is installed
    static std::string not_on_this_system(const std::vector<fs::path>& inputs);
 
    std::atomic<bool> m_cancel { false }, m_pause { false };
    Builder* m_parent = nullptr;
    std::string m_partial;   // the zip write_zip is writing, until it is finished
+   std::string m_placed;    // the set `place` was asked for last, and what it said
+   fs::path m_placed_dir;
 
    std::vector<std::unique_ptr<Request>> m_pending;
    std::vector<std::shared_ptr<Partition>> m_partitions;

@@ -35,6 +35,8 @@ struct av_bitmap {
 	int w = 0, h = 0;
 	std::vector<uint32_t> px;
 	bool opaque = false;   // every pixel's alpha is 255
+	std::vector<uint8_t> yuv;   // a video's frame as I420 planes instead (av_video::open): Y, then U and V at half size
+	double at = 0;              // and its time in the video, in seconds
 };
 
 class av_draw {

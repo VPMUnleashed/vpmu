@@ -8,9 +8,10 @@
 // stepper, the RGB LEDs, the cabinet lights - and the switches a table sets.
 //
 // The model holds no I/O and no clock of its own: the caller feeds it the game's bytes, takes the
-// bytes it answers with, gives it the time, and reads the outputs. It is written from the game's
-// own use of the board (Evil Dead 2026.10.30): what each command it sends means, what each answer it
-// reads must look like.
+// bytes it answers with, gives it the time, and reads the outputs. It is written from the games'
+// own use of the board (Evil Dead 2026.10.30, Scooby-Doo 2026.09.30.14): what each command they send
+// means, what each answer they read must look like. How the lights move and how a flipper drops to
+// its hold are the board's own, as its firmware (Scooby-Doo's update carries version 6) does them.
 //
 // Switches are logical: a table sets a switch the way the game names it (a ball on an opto, a
 // button pressed, a target hit = active). The board on the machine turns the raw lines into that
@@ -27,8 +28,8 @@ class spooky_warden
 {
 public:
 	static constexpr int SWITCHES = 96;
-	static constexpr int OUTPUTS = 64;  // coils and PWM outputs; 32-47 also drive servos
-	static constexpr int LEDS = 256;    // the two chains together (Evil Dead: 53 + 76)
+	static constexpr int OUTPUTS = 64;  // coils, PWM outputs and servos (Evil Dead's on 32-38, Scooby-Doo's on 29-31)
+	static constexpr int LEDS = 256;    // the two chains together (Evil Dead: 53 + 76, Scooby-Doo: 100 + 19)
 	static constexpr int FLIPPERS = 8;
 	static constexpr int AUTOACTIONS = 32;
 
@@ -75,6 +76,7 @@ public:
 	int led_count() const { return m_chain[0] + m_chain[1]; }
 	uint8_t cabinet_lights() const { return m_cabinet; }
 	bool flippers_enabled() const;                   // any flipper rule on (the game puts them on with a ball in play)
+	bool autoactions_on() const;                     // any coil the board fires from a switch by itself (the slingshots')
 	int flipper_rule(int k, int *button, int *high, int *low, int *eos) const;
 	const counters &stats() const { return m_stats; }
 	// the last unknown opcode, for a log line (0 for none since the last call)
@@ -89,11 +91,13 @@ private:
 		double pulse_end = 0, hold_end = 0; // hold_end < 0: until told otherwise
 		bool used = false;
 	};
+	// what an LED does. On the overlay NONE is transparent (the base shows), and a solid black is NONE;
+	// any other effect there hides the base, in its dark half too
 	struct led_state {
-		enum mode_t : uint8_t { NONE, SOLID, BLINK, BREATHE } mode = NONE;
+		enum mode_t : uint8_t { NONE, SOLID, BLINK, PALETTE_BLINK, BREATHE, CROSSFADE, CHIRP, RAINBOW } mode = NONE;
 		uint8_t rgb[3] = { 0, 0, 0 };
-		uint8_t speed = 0;
-		double since = 0;
+		uint8_t rgb2[3] = { 0, 0, 0 };  // the second colour: PALETTE_BLINK's, CROSSFADE's, what CHIRP rests at
+		uint8_t speed = 0;              // the blinks': 0 slow, 1 medium, 2 fast
 	};
 	struct flipper {
 		int button = -1, high = -1, low = -1, eos = -1;
@@ -117,10 +121,11 @@ private:
 	void pulse(int n, unsigned ms, uint8_t pwm, bool then_hold, double hold_ms, double now);
 	void steady(int n, uint8_t pwm);
 	void off(int n);
-	void set_led(int layer, int index, led_state::mode_t mode, const uint8_t rgb[3], uint8_t speed, double now);
+	void set_leds(bool overlay, int index, int count, led_state::mode_t mode, const uint8_t rgb[3], const uint8_t *rgb2 = nullptr, uint8_t speed = 0);
 	void run_flippers(double now);
 	void run_stepper(double now);
 	static void unpack(uint8_t packed, uint8_t rgb[3]);
+	static void palette(uint8_t index, uint8_t rgb[3]);
 
 	uint8_t m_switch[SWITCHES];
 	uint8_t m_inverted[SWITCHES];
@@ -133,7 +138,7 @@ private:
 	int m_chain[2];
 	uint8_t m_cabinet = 0;
 	bool m_pwm_enabled = false, m_hv_enabled = false;
-	uint8_t m_flip_high_ms = 40;
+	uint8_t m_flip_high_ms = 100;   // the firmware's own until the game sets it
 	flipper m_flip[FLIPPERS];
 	autoaction m_auto[AUTOACTIONS];
 	stepper m_stepper;

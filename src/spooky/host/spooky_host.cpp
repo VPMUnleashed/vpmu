@@ -10,11 +10,13 @@
 //   2. The board's serial device. Mono's WinSerialStream reaches kernel32 by name (P/Invoke through
 //      GetProcAddress); for "\\.\/dev/<name>" the host hands back a port of its own that carries the bytes
 //      over TCP (bench) and behaves like a Win32 comm handle with Mono's timeouts.
-//   3. /bin/bash. Mono's Process.Start ends in CreateProcessW; the host runs itself as an inert shell.
+//   3. /bin/bash. Mono's Process.Start ends in CreateProcessW; the host runs itself as an inert shell, which
+//      answers only what SPOOKY_HOST_SHELL lists (the cabinet's "uname -r").
 //   4. The cabinet's /game. The game names its files by absolute /game paths; Windows sees them as
 //      X:\game\... (current drive added) or \\game\... (Unity reads file:////game/... as a share).
 //      The host maps every form onto the real folder, so no drive letter or folder link is needed.
-//   5. The data folder. Unity finds <exe>_Data from GetModuleFileNameW(NULL); the host answers main.exe's path.
+//   5. The data folder. Unity finds <exe>_Data from GetModuleFileNameW(NULL); the host answers main.exe's path
+//      (a second program of the game's: <its name>.exe's).
 //   6. Unity's Windows player beside the game, not in it. The game's folder is Spooky's as shipped (main_Data
 //      and the Linux player); the Windows player's UnityPlayer.dll, MonoBleedingEdge\ and its Windows base
 //      class library (Managed\, over main_Data\Managed's Linux one, file by file) are served from a folder
@@ -26,10 +28,14 @@
 //
 // Settings come from the environment, so Unity's command line stays exactly what the caller passed:
 //   SPOOKY_HOST_GAME       the game's folder, holding main_Data (default: the current directory)
+//   SPOOKY_HOST_NAME       the program's name in it, <name>_Data's: "main" when not set
 //   SPOOKY_HOST_PLAYER     Unity's Windows player: UnityPlayer.dll, MonoBleedingEdge\, Managed\ (default: the
 //                          game's folder, the player copied in)
 //   SPOOKY_HOST_CODE       the folder that is /game/code, when it is not <game root>\code (the game's files apart
 //                          from what it writes)
+//   SPOOKY_HOST_CODE_WRITES  "config;...": folders of /game/code the game writes in, which are <game root>\code\...
+//                          all the same
+//   SPOOKY_HOST_SHELL      "uname -r=5.10.0-19-amd64;...": a shell command that holds the text gets the answer
 //   SPOOKY_HOST_LINKS      "/dev/WARDEN=tcp:127.0.0.1:49070@11520#token;..."  (@bps = UART pacing, optional;
 //                          #token = the first line sent on the link, which the board's end checks, optional)
 //   SPOOKY_HOST_GAME_ROOT  the folder that is /game on the cabinet (default: two folders above the player)
@@ -40,6 +46,11 @@
 //   SPOOKY_HOST_FRAMES     the name of the library's frame block (spooky_frames.h); none: no frames
 //   SPOOKY_HOST_WINDOW     "show" leaves the game's window as Unity makes it; by default it is parked while
 //                          there is a frame block
+//   SPOOKY_HOST_LOADED     a text of the line the game logs once it has loaded (the library's, from the game's entry in
+//                          spooky.c): until then its frames run at the loading rate, not the slower one it asks for
+//                          (Application.targetFrameRate); 300 s after the start at the latest. None: its own rate
+//   SPOOKY_HOST_LOAD_FPS   the loading rate: 240 frames a second when not given, -1 as many as it can, 0 the game's own
+//   SPOOKY_HOST_FPS_LOG=1  a line each second: the frames the game showed in it and the set's files it opened
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <winsock2.h>
@@ -133,8 +144,10 @@ std::wstring g_self;        // this exe
 std::wstring g_game_dir;    // ...\uptest (main_Data)
 std::wstring g_player_dir;  // Unity's Windows player (UnityPlayer.dll, MonoBleedingEdge, Managed)
 std::wstring g_fake_exe;    // g_game_dir\main.exe
+std::wstring g_managed_dir; // g_game_dir\main_Data\Managed, its last slash with it
 std::wstring g_game_root;   // where /game is, for \\game\ paths
 std::wstring g_code_dir;    // where /game/code is, when it is not g_game_root\code
+std::vector<std::wstring> g_code_writes; // folders of /game/code that are g_game_root\code\...
 std::set<std::wstring> g_managed_over;   // the player's Managed\ files, lower case: served over main_Data\Managed
 std::string g_os_name = "linux";
 std::vector<Link> g_links;
@@ -360,8 +373,13 @@ bool map_game(LPCWSTR p, std::wstring& out) {
     if (!rest) return false;
     out = g_game_root;
     if (!g_code_dir.empty() && sep(rest[0]) && _wcsnicmp(rest + 1, L"code", 4) == 0 && (rest[5] == 0 || sep(rest[5]))) {
-        out = g_code_dir;
-        rest += 5;
+        bool own = false;
+        for (const std::wstring& w : g_code_writes)
+            if (rest[5] && _wcsnicmp(rest + 6, w.c_str(), w.size()) == 0 && (rest[6 + w.size()] == 0 || sep(rest[6 + w.size()]))) own = true;
+        if (!own) {
+            out = g_code_dir;
+            rest += 5;
+        }
     }
     while (!out.empty() && out.back() == L'\\') out.pop_back();
     for (; *rest; ++rest) out += (*rest == L'/') ? L'\\' : *rest;
@@ -395,7 +413,7 @@ bool overlay(std::wstring& path) {
         path = head + g_player_dir + L"\\UnityPlayer.dll";
         return true;
     }
-    const std::wstring managed = g_game_dir + L"\\main_Data\\Managed\\";
+    const std::wstring& managed = g_managed_dir;
     if (n.size() > managed.size() && _wcsnicmp(n.c_str(), managed.c_str(), managed.size()) == 0) {
         const std::wstring name = n.substr(managed.size());
         if (name.find(L'\\') == std::wstring::npos && g_managed_over.count(lower(name))) {
@@ -2150,6 +2168,98 @@ void install_icalls() {
     logf("[os] registered GetOSName = \"%s\"", g_os_name.c_str());
 }
 
+// ------------------------------------------------------------------------------ the frame rate while loading
+// A game that loads its files one a frame (Evil Dead: a coroutine for its voices and one for its effects, each
+// waiting for every WAV it loads) loads as fast as its frame rate goes, which it caps (30). With SPOOKY_HOST_LOADED the
+// rate the game asks for is kept and the loading rate used until the line it logs once loaded; then the game's own.
+// The game's logic runs on Unity's fixed time step (FixedUpdate), which does not follow the frame rate, so its time
+// runs as before; only what it does once a frame runs more often while it loads. Both calls are Unity's internal
+// calls, which UnityPlayer.dll registers with Mono by name: the host registers its own in their place and calls
+// Unity's. Called on Unity's main thread only: the rate is set from the thread the game set it from.
+using set_int_t = void (*)(int);
+using internal_log_t = void (*)(int, int, void*, void*);
+using mono_string_to_utf8_t = char* (*)(void*);
+using mono_free_t = void (*)(void*);
+mono_add_internal_call_t real_add_icall;
+set_int_t real_set_target_fps;
+internal_log_t real_internal_log;
+mono_string_to_utf8_t p_mono_string_to_utf8;
+mono_free_t p_mono_free;
+bool g_load_fast = false;               // the loading rate is used: the game has a line that ends its loading
+std::atomic<bool> g_loading{false};     // and it has not loaded yet
+constexpr int k_load_fps = 240;
+int g_load_fps = k_load_fps;
+std::string g_load_end;                 // SPOOKY_HOST_LOADED
+std::atomic<int> g_wanted_fps{-2};      // the rate the game asked for; -2: none yet
+std::atomic<DWORD> g_main_thread{0};    // the thread that asked: Unity's main one
+constexpr double k_load_max_s = 300;
+bool g_fps_log = false;
+
+double host_s() {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return double(t.QuadPart - g_t0.QuadPart) / double(g_freq.QuadPart);
+}
+
+// the rate while loading for the one the game asks for: the loading rate, unless the game's is as fast already
+int loading_rate(int want) {
+    if (want <= 0) return want;   // as many as it can (-1), or Unity's own (0)
+    return g_load_fps < 0 ? -1 : std::max(want, g_load_fps);
+}
+
+// the game's own rate from now; on Unity's main thread
+void load_done(const char* why) {
+    if (!g_loading.exchange(false)) return;
+    const int want = g_wanted_fps;
+    if (real_set_target_fps && want != -2) real_set_target_fps(want);
+    logf("[fps] loaded (%s) at %.1f s: the game's own %d frames a second from now", why, host_s(), want);
+}
+
+void h_set_target_fps(int fps) {
+    g_wanted_fps = fps;
+    DWORD none = 0;
+    g_main_thread.compare_exchange_strong(none, GetCurrentThreadId());
+    if (g_loading && GetCurrentThreadId() == g_main_thread) {
+        if (host_s() > k_load_max_s) load_done("time");
+        else {
+            logf("[fps] the game asks for %d frames a second: %d while it loads", fps, loading_rate(fps));
+            real_set_target_fps(loading_rate(fps));
+            return;
+        }
+    }
+    real_set_target_fps(fps);
+}
+
+void h_internal_log(int type, int options, void* msg, void* obj) {
+    if (g_loading && GetCurrentThreadId() == g_main_thread) {
+        if (host_s() > k_load_max_s) load_done("time");
+        else if (msg && p_mono_string_to_utf8 && p_mono_free) {
+            char* s = p_mono_string_to_utf8(msg);
+            const bool end = s && strstr(s, g_load_end.c_str());
+            if (s) p_mono_free(s);
+            if (end) load_done("the game's log");
+        }
+    } else if (g_loading && !g_main_thread && host_s() > k_load_max_s) {
+        g_loading = false;   // the game never set a rate: nothing to give back
+    }
+    real_internal_log(type, options, msg, obj);
+}
+
+void h_add_icall(const char* name, const void* fn) {
+    if (name && fn && strcmp(name, "UnityEngine.Application::set_targetFrameRate") == 0) {
+        real_set_target_fps = reinterpret_cast<set_int_t>(const_cast<void*>(fn));
+        fn = reinterpret_cast<const void*>(&h_set_target_fps);
+        logf("[fps] Application.targetFrameRate: %d frames a second (or the game's, when faster) until it logs \"%s\"",
+             g_load_fps, g_load_end.c_str());
+    } else if (name && fn && strcmp(name, "UnityEngine.DebugLogHandler::Internal_Log") == 0) {
+        p_mono_string_to_utf8 = reinterpret_cast<mono_string_to_utf8_t>(GetProcAddress(g_mono, "mono_string_to_utf8"));
+        p_mono_free = reinterpret_cast<mono_free_t>(GetProcAddress(g_mono, "mono_free"));
+        real_internal_log = reinterpret_cast<internal_log_t>(const_cast<void*>(fn));
+        fn = reinterpret_cast<const void*>(&h_internal_log);
+    }
+    real_add_icall(name, fn);
+}
+
 // Older Monos (Unity 2019's) answer RuntimeInformation.IsOSPlatform from Environment.OSVersion.Platform, not
 // from GetOSName. OSVersion is made once, from the internal call Environment::get_Platform, and kept in the
 // static field Environment.os, while the class library's own "is this Windows" asks get_Platform every time.
@@ -2227,6 +2337,10 @@ FARPROC WINAPI unity_GetProcAddress(HMODULE m, LPCSTR name) {
         if (strcmp(name, "mono_jit_init") == 0) {
             real_mono_jit_init = reinterpret_cast<mono_jit_init_t>(f);
             return reinterpret_cast<FARPROC>(&my_mono_jit_init);
+        }
+        if (g_load_fast && strcmp(name, "mono_add_internal_call") == 0) {
+            real_add_icall = reinterpret_cast<mono_add_internal_call_t>(f);
+            return reinterpret_cast<FARPROC>(&h_add_icall);
         }
     }
     return f;
@@ -2364,7 +2478,22 @@ void *gl_proc(const char *name) {
     return p;
 }
 
+// SPOOKY_HOST_FPS_LOG: the frames shown and the set's files opened, each second
+void fps_tick() {
+    static double next = 0;
+    static uint64_t frames = 0, opens = 0;
+    ++frames;
+    const double now = host_s();
+    if (now < next) return;
+    const uint64_t o = g_zip_opens.load();
+    if (next > 0) logf("[fps] %llu frames, %llu files opened", (unsigned long long)frames, (unsigned long long)(o - opens));
+    frames = 0;
+    opens = o;
+    next = now + 1.0;
+}
+
 BOOL WINAPI h_SwapBuffers(HDC dc) {
+    if (g_fps_log) fps_tick();
     if (g_frames.header() && g_grab_state >= 0) {
         RECT r {};
         HWND w = WindowFromDC(dc);
@@ -2566,9 +2695,28 @@ int fail(const wchar_t* what) {
 
 }  // namespace
 
+// The inert shell: what the game's /bin/bash calls run as. Nothing is run; the output is the answer SPOOKY_HOST_SHELL
+// has for a command with that text in it, else nothing. Exit 0
+int inert_shell(const wchar_t* command) {
+    const std::wstring answers = env(L"SPOOKY_HOST_SHELL");
+    for (size_t at = 0; at < answers.size();) {
+        size_t end = answers.find(L';', at);
+        if (end == std::wstring::npos) end = answers.size();
+        const std::wstring item = answers.substr(at, end - at);
+        const size_t eq = item.find(L'=');
+        if (eq != std::wstring::npos && eq > 0 && wcsstr(command, item.substr(0, eq).c_str())) {
+            const std::string out = u8(item.c_str() + eq + 1);
+            DWORD n;
+            WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), out.data(), DWORD(out.size()), &n, nullptr);
+            break;
+        }
+        at = end + 1;
+    }
+    return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int show) {
-    // The inert shell: what the game's /bin/bash calls run as. No output, exit 0.
-    if (cmdline && wcsncmp(cmdline, L"--shell", 7) == 0) return 0;
+    if (cmdline && wcsncmp(cmdline, L"--shell", 7) == 0) return inert_shell(cmdline + 7);
 
     QueryPerformanceFrequency(&g_freq);
     QueryPerformanceCounter(&g_t0);
@@ -2577,6 +2725,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int show) {
     std::wstring logp = env(L"SPOOKY_HOST_LOG");
     if (!logp.empty()) g_log = _wfopen(logp.c_str(), L"w");
     g_trace = env(L"SPOOKY_HOST_TRACE") == L"1";
+    g_fps_log = env(L"SPOOKY_HOST_FPS_LOG") == L"1";
+    {
+        const std::wstring lf = env(L"SPOOKY_HOST_LOAD_FPS");
+        if (!lf.empty()) g_load_fps = _wtoi(lf.c_str());
+        g_load_end = u8(env(L"SPOOKY_HOST_LOADED").c_str());
+        g_load_fast = g_loading = !g_load_end.empty() && g_load_fps != 0;
+    }
 
     wchar_t cwd[MAX_PATH];
     GetCurrentDirectoryW(MAX_PATH, cwd);
@@ -2588,10 +2743,22 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int show) {
         return f;
     };
     g_game_dir = folder(g_game_dir);
-    g_fake_exe = g_game_dir + L"\\main.exe";
+    std::wstring name = env(L"SPOOKY_HOST_NAME");
+    if (name.empty()) name = L"main";
+    g_fake_exe = g_game_dir + L"\\" + name + L".exe";
+    g_managed_dir = g_game_dir + L"\\" + name + L"_Data\\Managed\\";
     g_player_dir = folder(env(L"SPOOKY_HOST_PLAYER"));
     if (g_player_dir.empty()) g_player_dir = g_game_dir;
     g_code_dir = folder(env(L"SPOOKY_HOST_CODE"));
+    {
+        const std::wstring w = env(L"SPOOKY_HOST_CODE_WRITES");
+        for (size_t at = 0; at < w.size();) {
+            size_t end = w.find(L';', at);
+            if (end == std::wstring::npos) end = w.size();
+            if (end > at) g_code_writes.push_back(w.substr(at, end - at));
+            at = end + 1;
+        }
+    }
     if (_wcsicmp(g_player_dir.c_str(), g_game_dir.c_str()) != 0) {
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW((g_player_dir + L"\\Managed\\*").c_str(), &fd);

@@ -114,7 +114,10 @@ computer's own VPX is not looked for); `--vpx-ini`, a settings file VPX is start
 (`installer/windows/Test-Setup.ps1`, `installer/unix/test-install.sh`).
 `--build` is Add a game without the window: one file, a Pedretti kit's files (a `--build` each), or a folder; the sets
 go in `--out`, else as Add a game's first choice puts them (with their tables, or the shared roms folder; the log
-says where and why); `--continue` goes on with a folder's build that did not finish. `--games` adds where each set
+says where and why); `--continue` goes on with a folder's build that did not finish. `--key-file <file>` gives the
+key of an encrypted update (32 characters, or 64 hex digits; used for that build only, kept nowhere) or of WWE
+WrestleMania LE's LCD videos (32 hex digits; it goes in `wwe_135h.txt` beside the set), a line of a text file, or of
+standard input for `-`; the window asks for it. `--games` adds where each set
 is (the tables' names, "roms folder").
 Its log on stdout; exit 0, 1 (a set not built), 2 (usage); Ctrl+C stops it.
 
@@ -128,7 +131,7 @@ Tests, in a build of their own (never a release's): `-DVPMU_APP_TESTS=ON` builds
 app_tests.cpp`: finding VPX, places that do not answer, choosing it, its tables and where Add a game puts a set, the
 update's download and checks, on scratch folders; its header says how to run it), `-DVPMU_ROMBUILD_TESTS=ON` builds
 `vpmu_rombuild_tests` (`tests/rombuild_tests.cpp`: the ROM builder on files it makes itself, no game's software - the
-card image's readers, files past 4 GB, a Spike 1 `.spk`'s set byte for byte, ZIP64, a folder's build; CI runs it on
+card image's readers, files past 4 GB, a Spike 1 `.spk`'s set byte for byte, ZIP64, a folder's build, the keys a user types; CI runs it on
 Windows, Linux x64 and macOS), and `-DVPMU_UPDATE_TEST=ON` makes the app read a release from the folder `VPMU_UPDATE_FROM` names instead
 of GitHub (`--version` says so), for the installers' update tests. All three are off by default.
 

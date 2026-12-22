@@ -23,9 +23,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cinttypes>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <random>
 #include <string>
@@ -40,6 +42,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <share.h>
 #pragma comment(lib, "ws2_32.lib")
 #include "zlib.h"
 #else
@@ -72,19 +75,22 @@ spooky_log_fn g_log = nullptr;
 spooky_warden g_board;
 double g_now = 0;
 
-// the game's LCD: the block its host puts each frame in (spooky_frames.h), made before the game starts
-spooky_frames::Mapping g_frames;
-uint32_t g_frames_seen = 0;     // the block's frame count at the last frame taken
-uint64_t g_frames_taken = 0;
+// the screens, the game's LCD and its second program's: the block each one's host puts its frames in
+// (spooky_frames.h), made before the program starts
+struct screen_state {
+	spooky_frames::Mapping block;
+	uint32_t seen = 0;     // the block's frame count at the last frame taken
+	uint64_t taken = 0;
+} g_screens[2];
 
 // the set's zip, unpacked once into its folder (spooky_unpack.h)
 spooky_unpack::set_unpack g_unpack;
 
 // what start() was given, kept for a start after the unpack
 struct start_copy {
-	std::string set, zip, state, player, folders, unity_args, unity;
+	std::string set, zip, state, player, folders, unity_args, unity, shell, second, second_line, loaded;
 	bool one_file = false;   // Windows: the game runs from the zip as it is (spooky_unpack::one_file)
-	int width = 0, height = 0, fullscreen = 0;
+	int width = 0, height = 0, fullscreen = 0, second_width = 0, second_height = 0;
 	bool wanted = false;
 	std::string failed;   // why the game will not start, once it is known
 } g_start;
@@ -130,13 +136,19 @@ std::string narrow(const std::wstring &w)
 #endif
 
 // --- the link
+// What the games' hosts connect their serial devices to. The board's is read and answered here; the two ends of the
+// line between the game and its second program are joined: what one sends goes to the other, kept until it is there
+enum { k_board, k_line_game, k_line_second, k_ends };
+constexpr size_t k_line_keep = 65536;   // bytes kept for an end that is not there: then dropped, as a full UART would
 struct link_state {
 	SOCKET listener = INVALID_SOCKET;
-	SOCKET client = INVALID_SOCKET;   // the game's, once it gave the token
+	SOCKET client[k_ends] = { INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET };   // each once it gave its token
 	int port = 0;
-	std::string token;
+	std::string token;                // the board's; the line's ends have it with -1 and -2 after it
 	std::mutex mu;                    // client, incoming, notes
 	std::vector<uint8_t> incoming;
+	std::vector<uint8_t> line[k_ends];   // what waits to go to each end of the line (the link's thread's)
+	uint64_t line_bytes[k_ends] = {};    // what each end sent
 	std::vector<std::string> notes;   // log lines from the link's thread, logged by the machine's
 	bool fresh = false;               // a new connection since the last pump
 	std::atomic<bool> run { false };
@@ -147,13 +159,15 @@ struct link_state {
 // --- the game's process
 #ifdef _WIN32
 struct process_state {
-	HANDLE job = nullptr, process = nullptr;
-	DWORD pid = 0;
+	HANDLE job = nullptr, process = nullptr, second = nullptr;   // second: the game's second program
+	DWORD pid = 0, second_pid = 0;
 	bool wsa = false;
 } g_proc;
 #else
 struct process_state {
 	pid_t pid = 0;        // the game's, and its process group's
+	pid_t second = 0;     // its second program's, in the same group
+	int life_in = -1;     // the lifeline's other end, which the game's programs hold
 	int lifeline = -1;    // the pipe's end we hold: when it closes (we stop, or our process goes) the game ends
 	bool ended = false;   // reaped: status holds how
 	int status = 0;
@@ -193,6 +207,7 @@ bool game_suspend(bool on)
 	if (on == g_pause.suspended || (on && !g_pause.watch) || !g_proc.process) return false;
 	const nt_process_fn fn = on ? suspend : resume;
 	if (!fn || fn(g_proc.process) < 0) return false;
+	if (g_proc.second) fn(g_proc.second);
 	g_pause.suspended = on;
 	if (on) g_pause.pauses++;
 	return true;
@@ -209,6 +224,9 @@ bool game_suspend(bool on)
 }
 #endif
 
+// an end's token
+std::string end_token(int end) { return end == k_board ? g_link.token : g_link.token + (end == k_line_game ? "-1" : "-2"); }
+
 // from the link's thread
 void pause_watch()
 {
@@ -217,8 +235,8 @@ void pause_watch()
 		note("the machine is paused: the game is suspended with it");
 }
 
-// the first line a new connection sends must be the token; it has two seconds
-bool check_token(SOCKET s)
+// the first line a new connection sends must be a token; it has two seconds. Which end it is, -1 for none
+int check_token(SOCKET s)
 {
 	std::string got;
 	const uint64_t until = tick_ms() + 2000;
@@ -229,11 +247,26 @@ bool check_token(SOCKET s)
 		timeval tv { 0, 50000 };
 		if (select(int(s) + 1, &rd, nullptr, nullptr, &tv) <= 0) continue;
 		char c;
-		if (recv(s, &c, 1, 0) != 1) return false;
-		if (c == '\n') return got == g_link.token;
+		if (recv(s, &c, 1, 0) != 1) return -1;
+		if (c == '\n') {
+			for (int end = 0; end < k_ends; end++) if (got == end_token(end)) return end;
+			return -1;
+		}
 		got += c;
 	}
-	return false;
+	return -1;
+}
+
+// what waits for an end of the line, as far as its socket takes it now (it does not block)
+void line_send(int end)
+{
+	std::vector<uint8_t> &q = g_link.line[end];
+	const SOCKET s = g_link.client[end];
+	if (s != INVALID_SOCKET && !q.empty()) {
+		const int n = int(send(s, reinterpret_cast<const char *>(q.data()), int(q.size()), SPOOKY_SEND_FLAGS));
+		if (n > 0) q.erase(q.begin(), q.begin() + n);
+	}
+	if (q.size() > k_line_keep) q.clear();
 }
 
 void link_thread()
@@ -243,38 +276,57 @@ void link_thread()
 		fd_set rd;
 		FD_ZERO(&rd);
 		FD_SET(g_link.listener, &rd);
-		SOCKET client;
+		SOCKET clients[k_ends];
+		SOCKET top = g_link.listener;
 		{
 			std::lock_guard<std::mutex> lk(g_link.mu);
-			client = g_link.client;
+			for (int end = 0; end < k_ends; end++) clients[end] = g_link.client[end];
 		}
-		if (client != INVALID_SOCKET) FD_SET(client, &rd);
+		for (SOCKET s : clients)
+			if (s != INVALID_SOCKET) {
+				FD_SET(s, &rd);
+				if (s > top) top = s;
+			}
 		timeval tv { 0, 20000 };
-		const int top = int(client != INVALID_SOCKET && client > g_link.listener ? client : g_link.listener);
-		const int ready = select(top + 1, &rd, nullptr, nullptr, &tv);
+		const int ready = select(int(top) + 1, &rd, nullptr, nullptr, &tv);
 		pause_watch();
+		line_send(k_line_game);
+		line_send(k_line_second);
 		if (ready <= 0) continue;
 		if (FD_ISSET(g_link.listener, &rd)) {
 			SOCKET s = accept(g_link.listener, nullptr, nullptr);
 			if (s != INVALID_SOCKET) {
-				if (check_token(s)) {
+				const int end = check_token(s);
+				if (end >= 0) {
 					int nd = 1;
 					setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&nd), sizeof nd);
 #ifdef SO_NOSIGPIPE
 					setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &nd, sizeof nd);
 #endif
+					if (end != k_board) {   // the line's sends must not hold up the board's bytes
+#ifdef _WIN32
+						u_long on = 1;
+						ioctlsocket(s, FIONBIO, &on);
+#else
+						fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+#endif
+					}
 					SOCKET old;
 					{
 						std::lock_guard<std::mutex> lk(g_link.mu);
-						old = g_link.client;
-						g_link.client = s;
-						g_link.incoming.clear();
-						g_link.fresh = true;
-						g_link.connects++;
+						old = g_link.client[end];
+						g_link.client[end] = s;
+						if (end == k_board) {
+							g_link.incoming.clear();
+							g_link.fresh = true;
+							g_link.connects++;
+						}
 					}
 					if (old != INVALID_SOCKET) closesocket(old);
-					note(old != INVALID_SOCKET ? "the game opened its board again (the old link is closed)" : "the game opened its board");
-					client = INVALID_SOCKET; // read the new one on the next round
+					if (end == k_line_game) note("the game opened its line to the second program");
+					else if (end == k_line_second) note("the second program opened its line to the game");
+					else note(old != INVALID_SOCKET ? "the game opened its board again (the old link is closed)" : "the game opened its board");
+					clients[end] = INVALID_SOCKET; // read the new one on the next round
 				} else {
 					closesocket(s);
 					std::lock_guard<std::mutex> lk(g_link.mu);
@@ -282,18 +334,31 @@ void link_thread()
 				}
 			}
 		}
-		if (client != INVALID_SOCKET && FD_ISSET(client, &rd)) {
+		for (int end = 0; end < k_ends; end++) {
+			const SOCKET client = clients[end];
+			if (client == INVALID_SOCKET || !FD_ISSET(client, &rd)) continue;
 			const int n = int(recv(client, reinterpret_cast<char *>(buf.data()), int(buf.size()), 0));
+#ifdef _WIN32
+			if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) continue;
+#else
+			if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+#endif
 			std::lock_guard<std::mutex> lk(g_link.mu);
-			if (n > 0) {
-				if (g_link.client == client) {
-					g_link.incoming.insert(g_link.incoming.end(), buf.begin(), buf.begin() + n);
-					g_link.bytes_in += unsigned(n);
-				}
-			} else if (g_link.client == client) {
+			if (g_link.client[end] != client) continue;
+			if (n > 0 && end == k_board) {
+				g_link.incoming.insert(g_link.incoming.end(), buf.begin(), buf.begin() + n);
+				g_link.bytes_in += unsigned(n);
+			} else if (n > 0) {
+				const int to = end == k_line_game ? k_line_second : k_line_game;
+				g_link.line[to].insert(g_link.line[to].end(), buf.begin(), buf.begin() + n);
+				g_link.line_bytes[end] += unsigned(n);
+				line_send(to);
+			} else {
+				static const char *const closed[k_ends] = { "the game closed its board", "the game closed its line to the second program",
+					"the second program closed its line to the game" };
 				closesocket(client);
-				g_link.client = INVALID_SOCKET;
-				g_link.notes.push_back("the game closed its board");
+				g_link.client[end] = INVALID_SOCKET;
+				g_link.notes.push_back(closed[end]);
 			}
 		}
 	}
@@ -328,6 +393,7 @@ bool link_open(std::string &error)
 	char token[40];
 	snprintf(token, sizeof token, "%08x%08x%08x%08x", rd(), rd(), rd(), rd());
 	g_link.token = token;
+	for (uint64_t &n : g_link.line_bytes) n = 0;
 	g_link.run = true;
 	g_link.thread = std::thread(link_thread);
 	return true;
@@ -338,11 +404,177 @@ void link_close()
 	g_link.run = false;
 	if (g_link.thread.joinable()) g_link.thread.join();
 	std::lock_guard<std::mutex> lk(g_link.mu);
-	if (g_link.client != INVALID_SOCKET) closesocket(g_link.client);
+	for (int end = 0; end < k_ends; end++) {
+		if (g_link.client[end] != INVALID_SOCKET) closesocket(g_link.client[end]);
+		g_link.client[end] = INVALID_SOCKET;
+		g_link.line[end].clear();
+	}
 	if (g_link.listener != INVALID_SOCKET) closesocket(g_link.listener);
-	g_link.client = g_link.listener = INVALID_SOCKET;
+	g_link.listener = INVALID_SOCKET;
 	g_link.incoming.clear();
 	g_link.notes.clear();
+}
+
+// the game's own folders in /game/code, which are the state folder's: "config" of "code/config logs", ;-separated
+std::string code_writes(const std::string &folders)
+{
+	std::string out;
+	for (size_t at = 0; at < folders.size();) {
+		size_t end = folders.find(' ', at);
+		if (end == std::string::npos) end = folders.size();
+		if (folders.compare(at, 5, "code/") == 0 && end > at + 5) out += (out.empty() ? "" : ";") + folders.substr(at + 5, end - at - 5);
+		at = end + 1;
+	}
+	return out;
+}
+
+// one of the game's programs: the game itself, which process_start starts, then its second one (second_start)
+struct program {
+	int screen;                // its screen: 0 the game's LCD, 1 the second program's
+	std::string folder, name;  // its folder below /game, and the program's name there: <name>_Data, <name>.x86_64
+	std::string links;         // SPOOKY_HOST_LINKS: its serial devices
+	std::string tag;           // before the names of its logs and temporary folder in vpmu/
+	std::string args, shell;
+	int width, height, fullscreen;
+	std::string loaded;        // SPOOKY_HOST_LOADED: the game's line once loaded (the game's own program only)
+};
+
+std::string link_of(const std::string &device, int end)
+{
+	return device.empty() ? std::string() : device + "=tcp:127.0.0.1:" + std::to_string(g_link.port) + "@11520#" + end_token(end);
+}
+
+program main_program(const start_copy &info)
+{
+	std::string links = link_of("/dev/WARDEN", k_board);
+	const size_t eq = info.second_line.find('=');
+	if (!info.second.empty() && eq != std::string::npos) links += ";" + link_of(info.second_line.substr(0, eq), k_line_game);
+	return { 0, info.player.empty() ? "code/uptest" : info.player, "main", links, "", info.unity_args, info.shell,
+		info.width > 0 ? info.width : 1280, info.height > 0 ? info.height : 720, info.fullscreen, info.loaded };
+}
+
+program second_program(const start_copy &info)
+{
+	const size_t eq = info.second_line.find('='), slash = info.second.find_last_of('/');
+	const std::string name = slash == std::string::npos ? info.second : info.second.substr(slash + 1);
+	return { 1, slash == std::string::npos ? std::string() : info.second.substr(0, slash), name,
+		eq == std::string::npos ? std::string() : link_of(info.second_line.substr(eq + 1), k_line_second), name + "-", "", "",
+		info.second_width > 0 ? info.second_width : 960, info.second_height > 0 ? info.second_height : 540, 0 };
+}
+
+// the block for a program's frames, with room for its window or 1080p, whichever is bigger; its name, empty when none
+std::string make_block(const program &p)
+{
+	static unsigned made = 0;
+#ifdef _WIN32
+	const long self = long(GetCurrentProcessId());
+#else
+	const long self = long(getpid());
+#endif
+	const std::string name = "spooky_frames_" + std::to_string(self) + "_" + std::to_string(++made);
+	screen_state &s = g_screens[p.screen];
+	s.seen = 0;
+	s.taken = 0;
+	if (s.block.create(name, uint32_t(std::max(p.width, 1920)) * uint32_t(std::max(p.height, 1080)) * 4)) return name;
+	logf("no block for the frames of %s: its screen stays black", p.name.c_str());
+	return std::string();
+}
+
+// --- the set read ahead
+// A game reads most of its files as it starts, gigabytes of them in small pieces here and there: from a hard disk that
+// takes minutes, unless the system's file cache has them already. So a thread reads them beside it, in big pieces and in
+// order, which a disk does at its full speed, and the game finds them in the cache: first what the game loads as it
+// starts, then its second program's files, then .resource, Unity's sound and video (Scooby-Doo takes sounds from it right
+// after, so it is read at full speed too). As much as the memory has room for beside the game
+struct ahead_piece {
+	std::filesystem::path file;
+	uint64_t at, size;
+	int turn;
+};
+struct read_ahead_state {
+	std::thread thread;
+	std::atomic<bool> stop { false };
+} g_ahead;
+constexpr uint64_t k_ahead_room = uint64_t(2) << 30;    // the memory left to the game and the rest
+constexpr uint64_t k_ahead_least = uint64_t(256) << 20; // a smaller set starts fast enough without
+
+uint64_t memory_available()
+{
+#ifdef _WIN32
+	MEMORYSTATUSEX m {};
+	m.dwLength = sizeof m;
+	return GlobalMemoryStatusEx(&m) ? m.ullAvailPhys : 0;
+#else
+	uint64_t kb = 0;
+	if (FILE *f = fopen("/proc/meminfo", "r")) {
+		char line[128];
+		while (fgets(line, sizeof line, f)) if (sscanf(line, "MemAvailable: %" SCNu64, &kb) == 1) break;
+		fclose(f);
+	}
+	return kb * 1024;
+#endif
+}
+
+void read_ahead_stop()
+{
+	g_ahead.stop = true;
+	if (g_ahead.thread.joinable()) g_ahead.thread.join();
+	g_ahead.stop = false;
+}
+
+// name: the file's path below the set
+int ahead_turn(const std::string &name)
+{
+	const auto ends = [&name](const char *e) { const size_t n = strlen(e); return name.size() >= n && !name.compare(name.size() - n, n, e); };
+	if (ends(".resource")) return 2;
+	const size_t slash = g_start.second.find_last_of('/');
+	return slash != std::string::npos && !name.compare(0, 5 + slash + 1, "game/" + g_start.second.substr(0, slash + 1)) ? 1 : 0;
+}
+
+void read_ahead(std::vector<ahead_piece> pieces)
+{
+	read_ahead_stop();
+	uint64_t total = 0;
+	for (const ahead_piece &p : pieces) total += p.size;
+	const uint64_t memory = memory_available();
+	if (total < k_ahead_least || memory < k_ahead_room + k_ahead_least) return;
+	std::stable_sort(pieces.begin(), pieces.end(), [](const ahead_piece &a, const ahead_piece &b) { return a.turn < b.turn; });
+	g_ahead.thread = std::thread([pieces, total, room = memory - k_ahead_room] {
+		const uint64_t t0 = tick_ms();
+		std::vector<char> part(8 << 20);
+		std::filesystem::path open;
+		FILE *f = nullptr;
+		uint64_t read = 0;
+		for (const ahead_piece &p : pieces) {
+			if (g_ahead.stop || read >= room) break;
+			if (!f || p.file != open) {
+				if (f) fclose(f);
+				open = p.file;
+#ifdef _WIN32
+				f = _wfsopen(open.c_str(), L"rb", _SH_DENYNO);
+#else
+				f = fopen(open.c_str(), "rb");
+#endif
+				if (!f) continue;
+				setvbuf(f, nullptr, _IONBF, 0);
+			}
+#ifdef _WIN32
+			if (_fseeki64(f, int64_t(p.at), SEEK_SET) != 0) continue;
+#else
+			if (fseeko(f, off_t(p.at), SEEK_SET) != 0) continue;
+#endif
+			for (uint64_t left = p.size; left && read < room && !g_ahead.stop;) {
+				const size_t n = fread(part.data(), 1, size_t(std::min<uint64_t>(left, part.size())), f);
+				if (!n) break;
+				left -= n;
+				read += n;
+			}
+		}
+		if (f) fclose(f);
+		char line[128];
+		snprintf(line, sizeof line, "read ahead: %.2f of the set's %.2f GB in %.1f s", read / 1e9, total / 1e9, (tick_ms() - t0) / 1e3);
+		if (!g_ahead.stop) note(line);
+	});
 }
 
 #ifdef _WIN32
@@ -423,6 +655,60 @@ bool unity_player(const start_copy &info, std::wstring &player, std::string &err
 	return ok;
 }
 
+// where a set's programs find what they need
+struct places {
+	std::wstring set, root, work, host, player;
+	bool one_file, apart;
+	std::string code_writes;
+} g_places;
+
+// one program started under the host, in the job; its process in pi. False with why it did not start in error
+bool launch(const program &p, const places &at, PROCESS_INFORMATION &pi, std::string &error)
+{
+	std::wstring game = at.set + L"\\game\\" + widen(p.folder);
+	for (wchar_t &c : game) if (c == L'/') c = L'\\';
+	const std::wstring tag = at.work + L"\\" + widen(p.tag);
+	if (!make_dirs(tag + L"temp")) { error = "the game's state folder cannot be made: " + narrow(tag + L"temp"); return false; }
+	std::vector<wchar_t> env = environment({
+		{ L"SPOOKY_HOST_GAME", game },
+		{ L"SPOOKY_HOST_NAME", widen(p.name) },
+		{ L"SPOOKY_HOST_PLAYER", at.player },
+		{ L"SPOOKY_HOST_CODE", at.apart ? at.set + L"\\game\\code" : std::wstring() },
+		{ L"SPOOKY_HOST_CODE_WRITES", widen(at.code_writes) },
+		{ L"SPOOKY_HOST_SHELL", widen(p.shell) },
+		{ L"SPOOKY_HOST_GAME_ROOT", at.root },
+		{ L"SPOOKY_HOST_LINKS", widen(p.links) },
+		{ L"SPOOKY_HOST_LOG", tag + L"host.log" },
+		{ L"SPOOKY_HOST_OS", L"linux" },
+		{ L"SPOOKY_HOST_FRAMES", widen(make_block(p)) },
+		{ L"SPOOKY_HOST_ZIP", at.one_file ? at.set : std::wstring() },
+		{ L"SPOOKY_HOST_ZIP_WRITES", at.one_file ? at.work + L"\\zip" : std::wstring() },
+		{ L"SPOOKY_HOST_LOADED", widen(p.loaded) },
+		{ L"TEMP", tag + L"temp" },
+		{ L"TMP", tag + L"temp" },
+	});
+	// Unity's own command line: the Linux player's shaders are OpenGL's, so the GL core renderer
+	wchar_t args[1024];
+	swprintf(args, 1024, L"\"%ls\" -force-glcore -screen-fullscreen %d -screen-width %d -screen-height %d -logFile \"%lsplayer.log\" %hs",
+		at.host.c_str(), p.fullscreen ? 1 : 0, p.width, p.height, tag.c_str(), p.args.c_str());
+	std::wstring cmd(args);
+	STARTUPINFOW si {};
+	si.cb = sizeof si;
+	if (!CreateProcessW(at.host.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+			env.data(), at.one_file ? at.work.c_str() : game.c_str(), &si, &pi)) {
+		char e[64];
+		snprintf(e, sizeof e, "the game does not start (error %lu)", GetLastError());
+		error = e;
+		return false;
+	}
+	if (g_proc.job && !AssignProcessToJobObject(g_proc.job, pi.hProcess))
+		logf("the game's process is in no job of ours (error %lu): it is stopped by hand", GetLastError());
+	ResumeThread(pi.hThread);
+	CloseHandle(pi.hThread);
+	logf("%s runs: process %lu, %s", p.screen ? "the game's second program" : "the game", pi.dwProcessId, narrow(cmd).c_str());
+	return true;
+}
+
 bool process_start(const start_copy &info, std::string &error)
 {
 	// a set run from its zip: the host reads paths into the zip as it reads a folder's (spooky_host.cpp)
@@ -453,7 +739,7 @@ bool process_start(const start_copy &info, std::string &error)
 	const bool apart = !info.state.empty();
 	const std::wstring root = apart ? widen(info.state) : set + L"\\game";
 	const std::wstring work = root + L"\\vpmu";
-	if (!make_dirs(work + L"\\temp")) { error = "the game's state folder cannot be made: " + narrow(root); return false; }
+	if (!make_dirs(work)) { error = "the game's state folder cannot be made: " + narrow(root); return false; }
 	// the cabinet's folders the game writes in, as the cabinet has them before its first boot
 	for (size_t at = 0; at < info.folders.size();) {
 		size_t end = info.folders.find(' ', at);
@@ -462,65 +748,19 @@ bool process_start(const start_copy &info, std::string &error)
 		at = end + 1;
 	}
 
-	// the LCD: a block for the game's frames, with room for its window or 1080p, whichever is bigger
-	std::wstring frames;
-	{
-		static unsigned made = 0;
-		char name[64];
-		snprintf(name, sizeof name, "spooky_frames_%lu_%u", GetCurrentProcessId(), ++made);
-		const uint32_t w = uint32_t(std::max(info.width > 0 ? info.width : 1280, 1920));
-		const uint32_t h = uint32_t(std::max(info.height > 0 ? info.height : 720, 1080));
-		g_frames_seen = 0;
-		g_frames_taken = 0;
-		if (g_frames.create(name, w * h * 4)) frames = widen(name);
-		else logf("no block for the game's frames (error %lu): PinMAME's screen stays black", GetLastError());
-	}
-
-	wchar_t links[256];
-	swprintf(links, 256, L"/dev/WARDEN=tcp:127.0.0.1:%d@11520#%hs", g_link.port, g_link.token.c_str());
-	std::vector<wchar_t> env = environment({
-		{ L"SPOOKY_HOST_GAME", game },
-		{ L"SPOOKY_HOST_PLAYER", player },
-		{ L"SPOOKY_HOST_CODE", apart ? set + L"\\game\\code" : std::wstring() },
-		{ L"SPOOKY_HOST_GAME_ROOT", root },
-		{ L"SPOOKY_HOST_LINKS", links },
-		{ L"SPOOKY_HOST_LOG", work + L"\\host.log" },
-		{ L"SPOOKY_HOST_OS", L"linux" },
-		{ L"SPOOKY_HOST_FRAMES", frames },
-		{ L"SPOOKY_HOST_ZIP", one_file ? set : std::wstring() },
-		{ L"SPOOKY_HOST_ZIP_WRITES", one_file ? work + L"\\zip" : std::wstring() },
-		{ L"TEMP", work + L"\\temp" },
-		{ L"TMP", work + L"\\temp" },
-	});
-	// Unity's own command line: the Linux player's shaders are OpenGL's, so the GL core renderer
-	wchar_t args[1024];
-	swprintf(args, 1024, L"\"%ls\" -force-glcore -screen-fullscreen %d -screen-width %d -screen-height %d -logFile \"%ls\\player.log\" %hs",
-		host.c_str(), info.fullscreen ? 1 : 0, info.width > 0 ? info.width : 1280, info.height > 0 ? info.height : 720,
-		work.c_str(), info.unity_args.c_str());
-	std::wstring cmd(args);
-
 	g_proc.job = CreateJobObjectW(nullptr, nullptr);
 	if (g_proc.job) {
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li {};
 		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 		SetInformationJobObject(g_proc.job, JobObjectExtendedLimitInformation, &li, sizeof li);
 	}
-	STARTUPINFOW si {};
-	si.cb = sizeof si;
+	g_places = { set, root, work, host, player, one_file, apart, apart ? code_writes(info.folders) : std::string() };
 	PROCESS_INFORMATION pi {};
-	if (!CreateProcessW(host.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
-			env.data(), one_file ? work.c_str() : game.c_str(), &si, &pi)) {
-		char e[64];
-		snprintf(e, sizeof e, "the game does not start (error %lu)", GetLastError());
-		error = e;
+	if (!launch(main_program(info), g_places, pi, error)) {
 		if (g_proc.job) CloseHandle(g_proc.job);
 		g_proc.job = nullptr;
 		return false;
 	}
-	if (g_proc.job && !AssignProcessToJobObject(g_proc.job, pi.hProcess))
-		logf("the game's process is in no job of ours (error %lu): it is stopped by hand", GetLastError());
-	ResumeThread(pi.hThread);
-	CloseHandle(pi.hThread);
 	{
 		std::lock_guard<std::mutex> lk(g_pause.mu);
 		g_proc.process = pi.hProcess;
@@ -528,7 +768,23 @@ bool process_start(const start_copy &info, std::string &error)
 		g_pause.watch = true;
 	}
 	g_proc.pid = pi.dwProcessId;
-	logf("the game runs: process %lu, %s", g_proc.pid, narrow(cmd).c_str());
+	std::vector<spooky_unpack::place> places;
+	if (one_file && spooky_unpack::zip_places(info.zip, places)) {
+		std::vector<ahead_piece> pieces;
+		for (const spooky_unpack::place &p : places) pieces.push_back({ std::filesystem::path(set), p.at, p.size, ahead_turn(p.name) });
+		read_ahead(std::move(pieces));
+	}
+	return true;
+}
+
+// the game's second program, once the game wants it
+bool second_start(const start_copy &info, std::string &error)
+{
+	PROCESS_INFORMATION pi {};
+	if (!launch(second_program(info), g_places, pi, error)) return false;
+	std::lock_guard<std::mutex> lk(g_pause.mu);
+	g_proc.second = pi.hProcess;
+	g_proc.second_pid = pi.dwProcessId;
 	return true;
 }
 
@@ -545,19 +801,25 @@ void process_stop()
 		// asked first, as the cabinet's power button would; then the job ends whatever is left
 		if (WaitForSingleObject(g_proc.process, 0) == WAIT_TIMEOUT) {
 			EnumWindows(close_windows, LPARAM(g_proc.pid));
+			if (g_proc.second) EnumWindows(close_windows, LPARAM(g_proc.second_pid));
 			if (WaitForSingleObject(g_proc.process, 3000) == WAIT_TIMEOUT) logf("the game did not close: stopped");
 		}
 		if (g_proc.job) TerminateJobObject(g_proc.job, 1);
-		else TerminateProcess(g_proc.process, 1);
+		else {
+			TerminateProcess(g_proc.process, 1);
+			if (g_proc.second) TerminateProcess(g_proc.second, 1);
+		}
 		WaitForSingleObject(g_proc.process, 2000);
+		if (g_proc.second) WaitForSingleObject(g_proc.second, 2000);
 		std::lock_guard<std::mutex> lk(g_pause.mu);
 		CloseHandle(g_proc.process);
-		g_proc.process = nullptr;
+		if (g_proc.second) CloseHandle(g_proc.second);
+		g_proc.process = g_proc.second = nullptr;
 	}
 	if (g_proc.job) CloseHandle(g_proc.job);
-	g_proc.process = g_proc.job = nullptr;
-	g_proc.pid = 0;
-	g_frames.close();
+	g_proc.process = g_proc.second = g_proc.job = nullptr;
+	g_proc.pid = g_proc.second_pid = 0;
+	for (screen_state &s : g_screens) s.block.close();
 }
 
 // the game's process: 1 while it runs, else 0 and how it ended
@@ -639,75 +901,42 @@ std::vector<std::string> split_args(const std::string &s)
 	return out;
 }
 
-bool process_start(const start_copy &info, std::string &error)
+#ifndef __APPLE__
+// where a set's programs find what they need
+struct places {
+	std::string set, root, work, shim, code_writes;
+	bool apart;
+	int life = -1;       // the lifeline's end the programs hold
+	pid_t group = 0;     // the game's process group; 0: this program starts it
+} g_places;
+
+// one program started on its own Linux player with the host's library in it; its process, 0 with why in error
+pid_t launch(const program &p, const places &at, std::string &error)
 {
-#ifdef __APPLE__
-	(void)info;
-	error = "Spooky's games do not run on macOS yet (Unity's Mac player is still to come)";
-	return false;
-#else
-	const std::string set = info.set;
-	const std::string game = set + "/game/" + (info.player.empty() ? "code/uptest" : info.player);
-	// Spooky's own Linux player, as the cabinet runs it
-	const std::string exe = game + "/main.x86_64";
-	const std::string shim = library_folder() + "/libspooky_host.so";
-	if (!is_file(shim)) { error = "libspooky_host.so is not beside the library"; return false; }
-	if (!is_dir(game + "/main_Data")) { error = "the set has no game in " + game + " (main_Data)"; return false; }
-	if (!is_file(exe)) { error = "the set has no Linux player for the game (" + exe + ")"; return false; }
-	if (access(exe.c_str(), X_OK) != 0) { error = "the game's player is not executable: " + exe; return false; }
-	// what the game writes - its /game but code/ - goes in the state folder; without one, in the set's game/ (as
-	// the cabinet has it). The host's and Unity's logs and the game's temporary files go in vpmu/ there
-	const bool apart = !info.state.empty();
-	const std::string root = apart ? info.state : set + "/game";
-	const std::string work = root + "/vpmu";
-	if (!make_dirs(work + "/temp")) { error = "the game's state folder cannot be made: " + root; return false; }
-	for (size_t at = 0; at < info.folders.size();) {
-		size_t end = info.folders.find(' ', at);
-		if (end == std::string::npos) end = info.folders.size();
-		if (end > at) make_dirs(root + "/" + info.folders.substr(at, end - at));
-		at = end + 1;
-	}
-
-	// the LCD: a block for the game's frames, with room for its window or 1080p, whichever is bigger
-	std::string frames;
-	{
-		static unsigned made = 0;
-		char name[64];
-		snprintf(name, sizeof name, "spooky_frames_%ld_%u", long(getpid()), ++made);
-		const uint32_t w = uint32_t(std::max(info.width > 0 ? info.width : 1280, 1920));
-		const uint32_t h = uint32_t(std::max(info.height > 0 ? info.height : 720, 1080));
-		g_frames_seen = 0;
-		g_frames_taken = 0;
-		if (g_frames.create(name, w * h * 4)) frames = name;
-		else logf("no block for the game's frames (%s): PinMAME's screen stays black", strerror(errno));
-	}
-
-	// the lifeline: the game holds the read end; when ours closes, the host ends the game's process group
-	int life[2];
-	if (pipe(life) != 0) { error = "no pipe for the game's lifeline"; return false; }
-	fcntl(life[0], F_SETFD, FD_CLOEXEC);
-	fcntl(life[1], F_SETFD, FD_CLOEXEC);
-
-	char links[256], lifeline[16];
-	snprintf(links, sizeof links, "/dev/WARDEN=tcp:127.0.0.1:%d@11520#%s", g_link.port, g_link.token.c_str());
-	snprintf(lifeline, sizeof lifeline, "%d", life[0]);
+	const std::string game = at.set + "/game/" + p.folder, exe = game + "/" + p.name + ".x86_64", tag = at.work + "/" + p.tag;
+	if (!is_dir(game + "/" + p.name + "_Data")) { error = "the set has no game in " + game + " (" + p.name + "_Data)"; return 0; }
+	if (!is_file(exe)) { error = "the set has no Linux player for the game (" + exe + ")"; return 0; }
+	if (access(exe.c_str(), X_OK) != 0) { error = "the game's player is not executable: " + exe; return 0; }
+	if (!make_dirs(tag + "temp")) { error = "the game's state folder cannot be made: " + tag + "temp"; return 0; }
 	const char *pre = getenv("LD_PRELOAD");
 	const std::vector<std::string> env = environment({
-		{ "LD_PRELOAD", shim + (pre && *pre ? std::string(":") + pre : std::string()) },
+		{ "LD_PRELOAD", at.shim + (pre && *pre ? std::string(":") + pre : std::string()) },
 		{ "SPOOKY_HOST_GAME", game },
-		{ "SPOOKY_HOST_CODE", apart ? set + "/game/code" : std::string() },
-		{ "SPOOKY_HOST_GAME_ROOT", root },
-		{ "SPOOKY_HOST_LINKS", links },
-		{ "SPOOKY_HOST_LOG", work + "/host.log" },
-		{ "SPOOKY_HOST_FRAMES", frames },
-		{ "SPOOKY_HOST_LIFELINE", lifeline },
-		{ "TMPDIR", work + "/temp" },
+		{ "SPOOKY_HOST_CODE", at.apart ? at.set + "/game/code" : std::string() },
+		{ "SPOOKY_HOST_CODE_WRITES", at.code_writes },
+		{ "SPOOKY_HOST_SHELL", p.shell },
+		{ "SPOOKY_HOST_GAME_ROOT", at.root },
+		{ "SPOOKY_HOST_LINKS", p.links },
+		{ "SPOOKY_HOST_LOG", tag + "host.log" },
+		{ "SPOOKY_HOST_FRAMES", make_block(p) },
+		{ "SPOOKY_HOST_LIFELINE", std::to_string(at.life) },
+		{ "SPOOKY_HOST_LOADED", p.loaded },
+		{ "TMPDIR", tag + "temp" },
 	});
 	// Unity's own command line, as on Windows
-	std::vector<std::string> args = { exe, "-force-glcore", "-screen-fullscreen", info.fullscreen ? "1" : "0",
-		"-screen-width", std::to_string(info.width > 0 ? info.width : 1280),
-		"-screen-height", std::to_string(info.height > 0 ? info.height : 720), "-logFile", work + "/player.log" };
-	for (const std::string &a : split_args(info.unity_args)) args.push_back(a);
+	std::vector<std::string> args = { exe, "-force-glcore", "-screen-fullscreen", p.fullscreen ? "1" : "0",
+		"-screen-width", std::to_string(p.width), "-screen-height", std::to_string(p.height), "-logFile", tag + "player.log" };
+	for (const std::string &a : split_args(p.args)) args.push_back(a);
 	std::vector<char *> argv, envp;
 	for (const std::string &a : args) argv.push_back(const_cast<char *>(a.c_str()));
 	argv.push_back(nullptr);
@@ -718,31 +947,100 @@ bool process_start(const start_copy &info, std::string &error)
 
 	// the child does only system calls between fork and exec: everything it needs is made above
 	const pid_t pid = fork();
-	if (pid < 0) {
-		close(life[0]);
-		close(life[1]);
-		error = std::string("the game does not start (") + strerror(errno) + ")";
-		return false;
-	}
+	if (pid < 0) { error = std::string("the game does not start (") + strerror(errno) + ")"; return 0; }
 	if (pid == 0) {
-		setpgid(0, 0);
-		fcntl(life[0], F_SETFD, 0);
+		setpgid(0, at.group);
+		fcntl(at.life, F_SETFD, 0);
 		if (chdir(game.c_str()) != 0) _exit(126);
 		execve(exe.c_str(), argv.data(), envp.data());
 		_exit(127);
 	}
-	setpgid(pid, pid);   // also here, so it holds before the parent signals the group
-	close(life[0]);
+	setpgid(pid, at.group ? at.group : pid);   // also here, so it holds before the parent signals the group
+	logf("%s runs: process %ld, %s", p.screen ? "the game's second program" : "the game", long(pid), cmd.c_str());
+	return pid;
+}
+#endif
+
+bool process_start(const start_copy &info, std::string &error)
+{
+#ifdef __APPLE__
+	(void)info;
+	error = "Spooky's games do not run on macOS yet (Unity's Mac player is still to come)";
+	return false;
+#else
+	// Spooky's own Linux player, as the cabinet runs it
+	const std::string set = info.set;
+	const std::string shim = library_folder() + "/libspooky_host.so";
+	if (!is_file(shim)) { error = "libspooky_host.so is not beside the library"; return false; }
+	// what the game writes - its /game but code/ - goes in the state folder; without one, in the set's game/ (as
+	// the cabinet has it). The host's and Unity's logs and the game's temporary files go in vpmu/ there
+	const bool apart = !info.state.empty();
+	const std::string root = apart ? info.state : set + "/game";
+	const std::string work = root + "/vpmu";
+	if (!make_dirs(work)) { error = "the game's state folder cannot be made: " + root; return false; }
+	for (size_t at = 0; at < info.folders.size();) {
+		size_t end = info.folders.find(' ', at);
+		if (end == std::string::npos) end = info.folders.size();
+		if (end > at) make_dirs(root + "/" + info.folders.substr(at, end - at));
+		at = end + 1;
+	}
+
+	// the lifeline: the game holds the read end; when ours closes, the host ends the game's process group
+	int life[2];
+	if (pipe(life) != 0) { error = "no pipe for the game's lifeline"; return false; }
+	fcntl(life[0], F_SETFD, FD_CLOEXEC);
+	fcntl(life[1], F_SETFD, FD_CLOEXEC);
+
+	g_places.set = set;
+	g_places.root = root;
+	g_places.work = work;
+	g_places.shim = shim;
+	g_places.code_writes = apart ? code_writes(info.folders) : std::string();
+	g_places.apart = apart;
+	g_places.life = life[0];
+	g_places.group = 0;
+	const pid_t pid = launch(main_program(info), g_places, error);
+	if (!pid) {
+		close(life[0]);
+		close(life[1]);
+		return false;
+	}
+	g_places.group = pid;
 	{
 		std::lock_guard<std::mutex> lk(g_pause.mu);
 		g_proc.pid = pid;
+		g_proc.life_in = life[0];   // for the second program, should there be one
 		g_proc.ended = false;
 		g_proc.status = 0;
 		g_proc.lifeline = life[1];
 		g_pause.suspended = false;
 		g_pause.watch = true;
 	}
-	logf("the game runs: process %ld, %s", long(pid), cmd.c_str());
+	std::vector<ahead_piece> pieces;
+	std::error_code ec;
+	for (std::filesystem::recursive_directory_iterator i(set + "/game/" + main_program(info).folder, ec), end; !ec && i != end; i.increment(ec)) {
+		std::error_code bad;
+		const uint64_t n = i->is_regular_file(bad) ? i->file_size(bad) : 0;
+		if (n && !bad) pieces.push_back({ i->path(), 0, n, ahead_turn(i->path().string().substr(set.size() + 1)) });
+	}
+	std::sort(pieces.begin(), pieces.end(), [](const ahead_piece &a, const ahead_piece &b) { return a.file < b.file; });
+	read_ahead(std::move(pieces));
+	return true;
+#endif
+}
+
+// the game's second program, once the game wants it
+bool second_start(const start_copy &info, std::string &error)
+{
+#ifdef __APPLE__
+	(void)info;
+	(void)error;
+	return false;
+#else
+	const pid_t pid = launch(second_program(info), g_places, error);
+	if (!pid) return false;
+	std::lock_guard<std::mutex> lk(g_pause.mu);
+	g_proc.second = pid;
 	return true;
 #endif
 }
@@ -785,11 +1083,13 @@ void process_stop()
 			if (waitpid(g_proc.pid, &st, 0) == g_proc.pid) g_proc.status = st;
 			g_proc.ended = true;
 		}
+		if (g_proc.second) waitpid(g_proc.second, nullptr, 0);
 	}
 	if (g_proc.lifeline >= 0) close(g_proc.lifeline);
+	if (g_proc.life_in >= 0) close(g_proc.life_in);
 	std::lock_guard<std::mutex> lk(g_pause.mu);
 	g_proc = process_state();
-	g_frames.close();
+	for (screen_state &s : g_screens) s.block.close();
 }
 
 // the game's process: 1 while it runs, else 0 and how it ended
@@ -823,6 +1123,12 @@ int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_s
 	g_start.state = info->state ? info->state : "";
 	g_start.player = info->player ? info->player : "";
 	g_start.folders = info->folders ? info->folders : "";
+	g_start.shell = info->shell ? info->shell : "";
+	g_start.second = info->second ? info->second : "";
+	g_start.second_line = info->second_line ? info->second_line : "";
+	g_start.loaded = info->loaded ? info->loaded : "";
+	g_start.second_width = info->second_width;
+	g_start.second_height = info->second_height;
 	g_start.unity_args = info->unity_args ? info->unity_args : "";
 	g_start.width = info->width;
 	g_start.height = info->height;
@@ -867,6 +1173,7 @@ int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_s
 void spooky_pinmame_stop(void)
 {
 	g_unpack.stop();
+	read_ahead_stop();
 	process_stop();
 	link_close();
 	g_board.reset();
@@ -920,15 +1227,22 @@ void spooky_pinmame_pump(double now_ms)
 	}
 	std::vector<uint8_t> in;
 	std::vector<std::string> notes;
-	bool fresh;
+	bool fresh, line_up;
 	{
 		std::lock_guard<std::mutex> lk(g_link.mu);
+		line_up = g_link.client[k_line_game] != INVALID_SOCKET;
 		in.swap(g_link.incoming);
 		notes.swap(g_link.notes);
 		fresh = g_link.fresh;
 		g_link.fresh = false;
 	}
 	for (const std::string &n : notes) logf("%s", n.c_str());
+	// the second program, once the game is up and opened its line to it
+	if (!g_start.second.empty() && (line_up || g_start.second_line.empty()) && !g_start.wanted) {
+		std::string why;
+		if (!second_start(g_start, why)) logf("the game plays without its second program: %s", why.c_str());
+		g_start.second.clear();
+	}
 	if (fresh) g_board.restart_link();
 	if (!in.empty()) g_board.receive(in.data(), in.size(), now_ms);
 	else g_board.tick(now_ms);
@@ -938,10 +1252,10 @@ void spooky_pinmame_pump(double now_ms)
 	g_board.take_outgoing(out);
 	if (!out.empty()) {
 		std::lock_guard<std::mutex> lk(g_link.mu);
-		if (g_link.client != INVALID_SOCKET) {
+		if (g_link.client[k_board] != INVALID_SOCKET) {
 			size_t sent = 0;
 			while (sent < out.size()) {
-				const int n = int(send(g_link.client, reinterpret_cast<const char *>(out.data() + sent), int(out.size() - sent), SPOOKY_SEND_FLAGS));
+				const int n = int(send(g_link.client[k_board], reinterpret_cast<const char *>(out.data() + sent), int(out.size() - sent), SPOOKY_SEND_FLAGS));
 				if (n <= 0) break;
 				sent += size_t(n);
 			}
@@ -960,12 +1274,25 @@ int spooky_pinmame_led_count(void) { return g_board.led_count(); }
 void spooky_pinmame_led(int index, unsigned char rgb[3], double now_ms) { g_board.led(index, rgb, now_ms); }
 int spooky_pinmame_cabinet_lights(void) { return g_board.cabinet_lights(); }
 int spooky_pinmame_flippers_enabled(void) { return g_board.flippers_enabled() ? 1 : 0; }
+int spooky_pinmame_autocoils_on(void) { return g_board.autoactions_on() ? 1 : 0; }
 int spooky_pinmame_flipper_rule(int k, int *button, int *high, int *low, int *eos) { return g_board.flipper_rule(k, button, high, low, eos); }
 
-int spooky_pinmame_frame(unsigned int *dst, int dst_pitch, int width, int height)
+int spooky_pinmame_screen(int screen, unsigned int *dst, int dst_pitch, int width, int height)
 {
-	const int r = spooky_frames::read_newest(g_frames.header(), g_frames_seen, reinterpret_cast<uint32_t *>(dst), dst_pitch, width, height);
-	if (r > 0) g_frames_taken++;
+	if (screen < 0 || screen > 1) return -1;
+	screen_state &s = g_screens[screen];
+	int r;
+	if (screen == 0) r = spooky_frames::read_newest(s.block.header(), s.seen, reinterpret_cast<uint32_t *>(dst), dst_pitch, width, height);
+	else {
+		// as its window has it, height x width, then a quarter turn counter-clockwise
+		static std::vector<uint32_t> lying;
+		lying.resize(size_t(width) * size_t(height));
+		r = spooky_frames::read_newest(s.block.header(), s.seen, lying.data(), height, height, width);
+		if (r > 0)
+			for (int y = 0; y < height; y++)
+				for (int x = 0; x < width; x++) dst[size_t(y) * size_t(dst_pitch) + size_t(x)] = lying[size_t(x) * size_t(height) + size_t(height - 1 - y)];
+	}
+	if (r > 0) s.taken++;
 	return r;
 }
 
@@ -977,14 +1304,17 @@ void spooky_pinmame_counters(char *buffer, int size)
 	{
 		std::lock_guard<std::mutex> lk(g_link.mu);
 		bin = g_link.bytes_in; bout = g_link.bytes_out; conn = g_link.connects; refused = g_link.refused;
-		up = g_link.client != INVALID_SOCKET;
+		up = g_link.client[k_board] != INVALID_SOCKET;
 	}
-	const spooky_frames::Header *fh = g_frames.header();
-	snprintf(buffer, size_t(size), "link %s (%llu connects, %llu refused), %llu bytes in, %llu out; %llu commands, %llu unknown bytes, %llu messages (%llu switch changes), %llu pulses, %llu LED commands, stepper %d mm status %02X; LCD %u frames from the game, %llu shown",
+	const spooky_frames::Header *fh = g_screens[0].block.header(), *sh = g_screens[1].block.header();
+	const int n = snprintf(buffer, size_t(size), "link %s (%llu connects, %llu refused), %llu bytes in, %llu out; %llu commands, %llu unknown bytes, %llu messages (%llu switch changes), %llu pulses, %llu LED commands, stepper %d mm status %02X; LCD %u frames from the game, %llu shown",
 		up ? "up" : "down", (unsigned long long)conn, (unsigned long long)refused, (unsigned long long)bin, (unsigned long long)bout,
 		(unsigned long long)c.commands, (unsigned long long)c.unknown, (unsigned long long)c.replies, (unsigned long long)c.switch_events,
 		(unsigned long long)c.pulses, (unsigned long long)c.led_commands, spooky_pinmame_stepper_mm(), g_board.stepper_status(),
-		fh ? fh->frames.load() : 0u, (unsigned long long)g_frames_taken);
+		fh ? fh->frames.load() : 0u, (unsigned long long)g_screens[0].taken);
+	if (sh && n > 0 && n < size)
+		snprintf(buffer + n, size_t(size - n), "; second screen %u frames, %llu shown; its line %llu bytes to it, %llu back", sh->frames.load(),
+			(unsigned long long)g_screens[1].taken, (unsigned long long)g_link.line_bytes[k_line_game], (unsigned long long)g_link.line_bytes[k_line_second]);
 }
 
 } // extern "C"

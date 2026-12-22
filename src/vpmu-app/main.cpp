@@ -33,8 +33,9 @@
 // folder; --continue goes on with a folder's build that did not finish; --download agrees to fetch a part of a set that
 // VPMU does not ship from its maker's server (Unity's player, for a Spooky Pinball game; a P-ROC game's Python 2.7 and
 // its packages), else the build says what it would fetch and stops; --key-file gives the key of an encrypted update (a
-// P-ROC game's .pkg, Spooky's or American Pinball's): the first line of the user's file, or of standard input for "-".
-// The build uses it and keeps it nowhere. What a game runs on besides its set - Python 2.7 (a P-ROC game's), Unity's
+// P-ROC game's .pkg, Spooky's or American Pinball's; the build uses it and keeps it nowhere) or of a Spike 1 game's LCD
+// videos (WWE WrestleMania LE's; it goes in <set>.txt beside the set, where PinMAME reads it): a line of the user's file,
+// or of standard input for "-". Several keys, a line each: the build takes the first that fits. What a game runs on besides its set - Python 2.7 (a P-ROC game's), Unity's
 // player (Evil Dead, Alice Cooper's display) - the build installs once beside VPMU, in the python and unity folders of
 // VPX's VPMU, and puts in no set; --python and --unity name other folders for them, and with --out and neither the
 // build installs none. Those games are made on Windows only for now. The log on stdout; exit 0, 1 (a set not built),
@@ -249,31 +250,55 @@ int build_command(const Options& o)
       print(question + (o.download ? " Yes (--download).\n" : " No: run the build again with --download to agree.\n"));
       return o.download;
    };
-   // An encrypted update's key: the first line of the user's file, or of standard input
-   builder.ask_key = [&o](const std::string& question) {
+   // A key (an encrypted update's, a Spike 1 game's videos'): the lines of the user's file or of standard input, each read
+   // when the ones before it did not fit
+   std::vector<std::string> keys;
+   std::ifstream key_lines;
+   bool key_lines_open = false;
+   size_t next_key = 0;
+   builder.ask_key = [&](const rombuild::KeyRequest& ask) {
+      const bool first = ask.wrong.empty();
       if (o.key_file.empty())
       {
-         print(question + " No key: give it with --key-file <file> (the key on its first line), or --key-file - to read it from standard input.\n");
+         if (!ask.optional)
+            print(ask.question + " " + ask.format + " No key: give it with --key-file <file> (a text file with the key on a line), or --key-file - to read "
+               "it from standard input.\n");
          return std::string();
       }
-      std::string key;
-      if (o.key_file == "-")
+      if (first)
+         next_key = 0;
+      if (o.key_file != "-" && !key_lines_open)
       {
-         int c;
-         while ((c = std::fgetc(stdin)) != EOF && c != '\n')
-            key += static_cast<char>(c);
-      }
-      else
-      {
-         std::ifstream f(path_u8(o.key_file), std::ios::binary);
-         if (!f)
+         key_lines.open(path_u8(o.key_file), std::ios::binary);
+         if (!key_lines)
             throw rombuild::BuildError("The key file " + o.key_file + " can not be read.");
-         std::getline(f, key);
+         key_lines_open = true;
       }
-      while (!key.empty() && key.back() == '\r')
-         key.pop_back();
-      print(question + (key.empty() ? " The key file's first line is empty.\n" : " A key was given (--key-file).\n"));
-      return key;
+      while (next_key >= keys.size())
+      {
+         std::string line;
+         bool more = true;
+         if (o.key_file == "-")
+         {
+            int c;
+            while ((c = std::fgetc(stdin)) != EOF && c != '\n')
+               line += static_cast<char>(c);
+            more = c != EOF;
+         }
+         else
+            more = static_cast<bool>(std::getline(key_lines, line));
+         if (line.find_first_not_of(" \t\r") != std::string::npos)
+            keys.push_back(line);
+         else if (!more)
+         {
+            if (first)
+               print(ask.question + " " + ask.format + " There is no key in what --key-file names.\n");
+            return std::string();
+         }
+      }
+      if (first)
+         print(ask.question + " " + ask.format + " A key was given (--key-file).\n");
+      return keys[next_key++];
    };
    if (by_game)
       builder.place = [&x, &games](const std::string& set) {

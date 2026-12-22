@@ -780,4 +780,40 @@ ROM_START(hotwheels_211024)
 ROM_END
 CORE_GAMEDEF(hotwheels, 211024, "Hot Wheels (21.10.24)", 2021, "American Pinball", proc_snd, 0)
 
+/*-------------------------------------------------------------------
+/ Rick and Morty (Spooky Pinball, 2020)
+/ A P3-ROC with two PD-16s (board 6: drivers 32-47; board 5: 48-63) and five PD-LED boards (addresses 0-4,
+/ config/RM_PROTOTYPE1.yaml PRLEDs, all polarity False: 255 is off): an LED's A<board>-R<r>-G<g>-B<b> is lamps
+/ 84 board + r + 1, + g + 1 and + b + 1, a digit's segment or a meter's light its R alone; no servos. Solenoids:
+/ 1 right drops reset, 2 right drop down, 3 scoop, 4 ship post, 5 diverter, 6 topper motor, 7 and 8 topper
+/ flashers, 10 portal eject flasher, 11 garage flasher, 12 left drop down, 13 left drops reset, 14 portal trough
+/ eject, 15 pop, 16 left flipper, 17 trough eject, 18 autoplunger, 19 right flipper, 20 right sling, 21 antigravity
+/ magnet, 22 upper right flipper, 23 knocker, 24 shaker, 25 and 26 the launch and start buttons' lights, 27 portal
+/ flasher, 28 backbox LED, 29 flooble crank flasher, 30-32 the speaker lights' blue, green and red.
+/ Flipper buttons: lower left 14 (driver 47), lower right 8 (50), upper right 10 (53), one coil each, held by
+/ its patter; EOS left 58, right 57. 16 NC switches (optos): 16-23 (subway, garage, the ship's two on the left, its
+/ gate, its two on the right, left ramp made) and 40-47 (house, the ramps, the portal trough's first and jam, the
+/ trough's jam and trough1). At rest the trough's five balls are on 47 and 52-55 (trough1-5; 44, 60 and 59 are the
+/ portal trough's). Start 15, coin 0 (coin1), tilt 13, launch 11, antigravity 9; the service buttons exit 7, down
+/ 6, up 5, enter 4.
+/ The set: the maker's update 2023.03.22 (rm-gamecode-20230322.pkg, decrypted with the key the user gives VPMU's ROM
+/ builder) as game/RickAndMorty, the cabinet's /game/RickAndMorty. The game draws its 1280x720 screen itself, with
+/ PySDL2, and plays its videos (H.264) with ffpyplayer in a process of its own: VPMU_PROC_PLAYER has proc_host.py
+/ stand in for both with VPMU's decoder
+/-------------------------------------------------------------------*/
+PROC_INIT(rickmorty, 5, FLIP_SW(FLIP_L | FLIP_UR) | FLIP_SOL(FLIP_L | FLIP_UR),
+  0, "VPMU_PROC_PLAYER=ffpyplayer RMGame:run_proc_game:RMGame", NULL, 0, 1280, 720, "",
+  { { 14, 8, 58, 57, -1, 10, -1, -1 }, { 47, -1, 50, -1, -1, -1, 53, -1 }, 0, 15, 11, 13, { 7, 6, 5, 4 } },
+  { 16, 17, 18, 19, 20, 21, 22, 23, 40, 41, 42, 43, 44, 45, 46, 47, -1 }, { 0, 1, 2, 3, 4, -1 }, 1, -1,
+  "RickAndMorty", "1280x720")
+ROM_START(rickmorty_230322)
+  ROM_REGION(0x0003b000, REGION_USER1, 0)
+    ROM_LOAD("game/RickAndMorty/config.yaml", 0x00000000, 0x00000c31, CRC(d054320e) SHA1(26684bfa64b5d10d201a64f386879d60beb106b1))
+    ROM_LOAD("game/RickAndMorty/config/RM_PROTOTYPE1.yaml", 0x00001000, 0x0000c1f7, CRC(00bd7750) SHA1(78b0207d7962f72fd30a4bf1b49bbd2a65dddeb0))
+    ROM_LOAD("game/RickAndMorty/RMGame.pyc", 0x0000e000, 0x0000aae1, CRC(fc9154b8) SHA1(9628a3f09e56d8934ad8b133147275b666b5f822))
+    ROM_LOAD("game/RickAndMorty/my_modes/DimensionController.pyc", 0x00019000, 0x00012ca2, CRC(03eb5592) SHA1(8a010f6dcbdf5017cc164b8caa414cc4283d0a55))
+    ROM_LOAD("game/RickAndMorty/procgame/game/skeletongame.pyc", 0x0002c000, 0x0000e2be, CRC(48acdcb2) SHA1(007a1f445c176ac675cdb3b28bf71716f13a4e11))
+ROM_END
+CORE_GAMEDEF(rickmorty, 230322, "Rick and Morty (2023.03.22)", 2020, "Spooky Pinball", proc, 0)
+
 #endif /* HAS_PROC */

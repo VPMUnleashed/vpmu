@@ -56,6 +56,65 @@ std::shared_ptr<FoundFile> find_named(const std::vector<std::shared_ptr<FoundFil
 
 // ---------- Stern Spike 1
 
+// The key of a game's LCD videos, which PinMAME reads from <set>.txt beside the set (spike1_read_video_key,
+// src/wpc/spike1.c) and the set does not hold: asked for once the set is made, and written there. A key that is there
+// stays. Not asked in a folder's build, which would wait for the answer with the files after this one still to do
+void Builder::video_key_file(const std::string& set, const fs::path& folder)
+{
+   const std::string name = set + ".txt";
+   const fs::path file = folder / path_u8(name);
+   std::error_code ec;
+   const bool there = fs::exists(file, ec);
+   if (there)
+   {
+      std::ifstream f(file, std::ios::binary);
+      std::string text(512, '\0');
+      f.read(text.data(), static_cast<std::streamsize>(text.size()));
+      text.resize(static_cast<size_t>(f.gcount()));
+      std::replace_if(text.begin(), text.end(), [](char c) { return c == '\r' || c == '\n'; }, ' ');
+      if (!video_key_digits(text).empty())
+      {
+         say("The LCD videos' key is in " + name + " beside the zip already.");
+         return;
+      }
+   }
+   const std::string by_hand = "The LCD videos also need their key, which is not in the set: put it (32 hex digits) in a text file named " + name
+      + " beside the zip, in " + u8(folder) + (there ? ". The " + name + " there holds no key." : ".");
+   if (!ask_key || m_parent)
+   {
+      say(by_hand);
+      return;
+   }
+   KeyRequest ask;
+   ask.optional = true;
+   ask.question = "The set is made. The game's LCD videos also need their key, which is not in the set and which VPMU does not have: you obtain it "
+      "yourself. VPMU puts it in " + name + " beside the set, where PinMAME reads it" + (there ? " (the " + name + " there holds no key: it is replaced)" : "")
+      + ". Without it the game runs, but shows no videos.";
+   ask.format = video_key_format;
+   for (;;)
+   {
+      const std::string typed = ask_key(ask);
+      if (typed.empty())
+      {
+         say(by_hand);
+         return;
+      }
+      const std::string digits = video_key_digits(typed);
+      if (digits.empty())
+      {
+         ask.wrong = std::string("That is not such a key. ") + video_key_format;
+         say(ask.wrong);
+         continue;
+      }
+      std::ofstream f(file, std::ios::binary | std::ios::trunc);
+      f << digits << "\n";
+      f.close();
+      say(f ? "The LCD videos' key is in " + name + " beside the zip. VPMU can not tell whether it is the right one: the game's videos show it."
+            : name + " could not be written. " + by_hand);
+      return;
+   }
+}
+
 std::string Builder::build_spike1(const fs::path& path, const fs::path& out_dir)
 {
    m_image = image_of(path);
@@ -199,7 +258,7 @@ std::string Builder::build_spike1(const fs::path& path, const fs::path& out_dir)
    });
    say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files" + (set ? ", all CRCs match" : "") + ")");
    if (set && set->video_key)
-      say(std::string("The LCD videos also need their key: put it (32 hex digits) in ") + set->set + ".txt beside the zip.");
+      video_key_file(set->set, path_u8(target).parent_path());
    say("A Stern Spike 1 set: PinMAME plays it (Visual PinMAME, or VPX's PinMAME plugin), not VPMU.");
    stage("Done", 1);
    return target;
@@ -1180,12 +1239,12 @@ std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs:
             "installer if you have it.");
    }
    if (package.empty())
-      throw BuildError("Choose the game's package too (Spooky's update for the game, such as 2026.10.30.ed): the set is made of it.");
+      throw BuildError("Choose the game's package too (Spooky's update for the game, such as 2026.10.30.ed or v2026.09.30.14.scooby): the set is made of it.");
    std::error_code ec;
    if (!fs::exists(package, ec))
       throw BuildError(u8(package) + " is not there.");
 
-   // The package: every file, by its path in /game/code
+   // The package: every file, by its path in the package
    const std::string file = name_of(package);
    say("Package: " + file + " (" + mb_of(u8(package)) + " MB)");
    const std::vector<TarEntry> members = list_tar(*this, package, [this] { check(); }, [this](const std::string& s) { stage(s, -1); },
@@ -1210,8 +1269,8 @@ std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs:
       if (!ends_with_i(file, g.extension))
          continue;
       known += std::string(known.empty() ? "" : ", ") + g.set + " (" + g.code + ")";
-      const bool all = std::all_of(g.roms.begin(), g.roms.end(), [&code](const KnownFile& rom) {
-         const std::string name = std::string(rom.name).substr(std::strlen("game/code/"));
+      const bool all = std::all_of(g.roms.begin(), g.roms.end(), [&code, &g](const KnownFile& rom) {
+         const std::string name = std::string(rom.name).substr(std::strlen("game/code/") + std::strlen(g.folder));
          const auto it = code.find(name);
          return it != code.end() && it->second->size == rom.size;
       });
@@ -1226,13 +1285,27 @@ std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs:
       throw BuildError(why);
    }
    say(std::string(game->name) + " " + game->code + ": " + std::to_string(code.size()) + " files, made with Unity " + game->unity);
+   if (*game->folder)   // from here on by its path in /game/code
+   {
+      std::map<std::string, const TarEntry*> placed;
+      for (const auto& [path, member] : code)
+         placed[game->folder + path] = member;
+      code.swap(placed);
+   }
 
-   // The game's class library files: Windows's of the same names go with Unity's player, in its Managed/
+   // The class library files of the game and of a second program of its own (Scooby-Doo's topper): Windows's of the same
+   // names go with Unity's player, in its Managed/
    std::vector<std::string> managed;
-   const std::string managed_dir = std::string(game->player) + "/main_Data/Managed/";
    for (const auto& entry : code)
-      if (entry.first.rfind(managed_dir, 0) == 0 && entry.first.find('/', managed_dir.size()) == std::string::npos)
-         managed.push_back(entry.first.substr(managed_dir.size()));
+   {
+      const std::string dir = "_Data/Managed/";
+      const size_t at = entry.first.find(dir);
+      if (at == std::string::npos || entry.first.find('/', at + dir.size()) != std::string::npos)
+         continue;
+      const std::string name = entry.first.substr(at + dir.size());
+      if (std::find(managed.begin(), managed.end(), name) == managed.end())
+         managed.push_back(name);
+   }
    if (!code.count(std::string(game->player) + "/main_Data/globalgamemanagers") && !code.count(std::string(game->player) + "/main_Data/data.unity3d"))
       say("(The package has no " + std::string(game->player) + "/main_Data/globalgamemanagers: is it the whole game?)");
 
@@ -1968,6 +2041,28 @@ std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const st
    return files;
 }
 
+// What VPMU installs beside itself for the game is there: its Python with the game's parts, Unity's player of the
+// game's version. True where this build installs none (no folder given, or a system whose sets hold their own)
+bool Builder::runs_already([[maybe_unused]] const ProcGame& game) const
+{
+#ifndef _WIN32
+   return true;
+#else
+   if (!python_dir.empty())
+   {
+      const Installed python(python_dir, "vpmu-python.txt");
+      const std::set<std::string> parts = python.of("part");
+      if (!python.all_there())
+         return false;
+      for (const std::span<const KitPart>& kit : { game.kit, game.more_kit })
+         for (const KitPart& k : kit)
+            if (!parts.count(k.sha256))
+               return false;
+   }
+   return !game.unity || unity_dir.empty() || Installed(unity_dir / path_u8(game.unity), "vpmu-unity.txt").all_there();
+#endif
+}
+
 // VPMU's Python, installed once in python_dir for every game that runs on it and in no set. Its record,
 // vpmu-python.txt, lists the parts of the kit it is made of and every file VPMU put there. A game whose parts the
 // record has, each file there at its size, needs nothing. Else the record's parts and the game's are put together again
@@ -2078,12 +2173,12 @@ const ProcGame* proc_game_of_zip(const fs::path& p)
    }
 }
 
-// The set (ProcGame, sets.h): the game's update under game/<folder>/ (code for Spooky's, the game's own folder for
-// American Pinball's), each file of the zip in the maker's .pkg as the cabinet's update program puts it in that folder.
+// The set (ProcGame, sets.h): the game's update under game/<folder>/ (code for Alice Cooper, the game's own folder for
+// the others), each file of the zip in the maker's .pkg as the cabinet's update program puts it in that folder.
 // What the game runs on is in no set on Windows: VPMU's own Python (install_python) and, for a game whose display is a
 // Unity program, Unity's player for Windows (install_unity), each once beside VPMU. On Linux the set holds its Python,
-// under player/linux/python/, and the display is the update's own Linux player: Spooky's game only, American Pinball's
-// are made on Windows only for now. A Mac: not yet. The package is encrypted: the user types its key, which the build
+// under player/linux/python/, and the display is the update's own Linux player: Alice Cooper only, the others are made
+// on Windows only for now. A Mac: not yet. The package is encrypted: the user types its key, which the build
 // uses for its reads and keeps nowhere. An update already decrypted (the same zip, as a .zip) needs no key. Which set:
 // the one whose ROMs the zip's directory lists at their sizes and CRCs
 std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir)
@@ -2143,21 +2238,43 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
       std::string games;
       for (size_t i = 0; i < proc_game_count; i++)
          if (iequals(file, proc_games[i].package))
-            games = std::string(proc_games[i].name) + " (" + proc_games[i].package + ")";
+         {
+            games = proc_games[i].name;
+            // a folder's build keeps a set that is there: no key to ask for, when what it runs on is there too
+            const fs::path dir = keep_existing ? set_folder(out_dir, proc_games[i].set) : fs::path();
+            if (keep_existing && fs::exists(dir / path_u8(std::string(proc_games[i].set) + ".zip"), ec) && runs_already(proc_games[i]))
+               throw SetSkipped(std::string(proc_games[i].set) + ".zip is in " + (dir == out_dir ? std::string("the output folder") : u8(dir))
+                  + " already.");
+         }
       if (games.empty())
          for (size_t i = 0; i < proc_game_count; i++)
             games += std::string(i ? ", " : "") + proc_games[i].name + " (" + proc_games[i].package + ")";
       if (!ask_key)
          throw BuildError(file + " is encrypted with a key VPMU does not have: build the set in VPMU's window, which asks for the key, or "
             "with VPMU --build, which reads it.");
-      std::string typed = ask_key(file + " is encrypted. Type its key: the one the cabinet's update program uses for " + games
-         + ". VPMU uses it for this build only and keeps it nowhere.");
-      check();
-      if (typed.empty())
-         throw BuildError("No key was given: the set is not built.");
-      const std::array<uint8_t, 32> key = spooky_pkg_key(typed);
-      std::fill(typed.begin(), typed.end(), '\0');
-      open = [package, key] { return open_spooky_pkg(package, key); };
+      KeyRequest ask;
+      ask.question = file + " is encrypted. Type or paste its key: the one the cabinet's update program uses for " + games
+         + ". VPMU does not have it: you obtain it yourself. It is used for this build only and kept nowhere.";
+      ask.format = spooky_pkg_key_format;
+      while (!open)
+      {
+         std::string typed = ask_key(ask);
+         check();
+         if (typed.empty())
+            throw BuildError(ask.wrong.empty() ? std::string("No key was given: the set is not built.") : ask.wrong);
+         try
+         {
+            const std::array<uint8_t, 32> key = spooky_pkg_key(typed);
+            open_spooky_pkg(package, key);   // throws when the key does not open it
+            open = [package, key] { return open_spooky_pkg(package, key); };
+         }
+         catch (const BuildError& x)
+         {
+            ask.wrong = x.what();
+            say(ask.wrong);
+         }
+         std::fill(typed.begin(), typed.end(), '\0');
+      }
    }
    else
    {
@@ -2170,7 +2287,7 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
    stage("Reading the update's directory", -1);
    std::vector<ZipMember> members;
    {
-      std::unique_ptr<Stream> zip = open();   // throws when the key does not open it
+      std::unique_ptr<Stream> zip = open();
       members = list_zip(*zip, zip_length, file);
    }
    if (encrypted)
@@ -2196,8 +2313,7 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
 
 #ifndef _WIN32
    if (!game->unity)
-      throw BuildError(std::string(game->name) + "'s set can be made on Windows only for now: VPMU does not run " + game->maker
-         + "'s games on this system yet.");
+      throw BuildError(std::string(game->name) + "'s set can be made on Windows only for now: VPMU does not run it on this system yet.");
 #endif
    std::vector<PlayerFile> python;   // Linux: the set's own
 #ifdef _WIN32

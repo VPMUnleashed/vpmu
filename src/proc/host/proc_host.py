@@ -33,6 +33,10 @@
 #     it, from one of the update's with a few keys changed (VPMU_PROC_CONFIG).
 #   - A game that draws its own windows with PySDL2: they stay hidden, and each frame is taken as the game shows
 #     it, into the library's block for that window (spooky_frames.h), for PinMAME's screen (VPMU_PROC_FRAMES).
+#   - A game that plays videos with ffpyplayer in processes of its own (Rick and Morty): VPMU's decoder stands in for
+#     the player and reads them where they lie, in the set's zip, and a thread runs what the process would
+#     (VPMU_PROC_PLAYER).
+#   - /proc/meminfo and os.getloadavg, which that game logs, where the OS has none (Windows).
 #
 # The library sets it up through the environment:
 #   VPMU_PROC_CODE    the game's code folder (the cabinet's /game/code), or that folder inside the set's zip
@@ -50,6 +54,7 @@
 #   VPMU_PROC_FRAMES  <block>=<width>x<height> ..., the game's windows by their size
 #   VPMU_PROC_DISPLAY the display link's port: the master volume the game sets with amixer goes there; <port>=<other>: the
 #                     link is on another port, where the game's connections to <port> go
+#   VPMU_PROC_PLAYER  ffpyplayer: the game's videos as above (set by the game's own VPMU_PROC_START)
 #
 # Python 2.7 and 3.
 
@@ -74,6 +79,7 @@ if not CODE_PARTS or CODE_PARTS[0] in ('', '.', '..'):
     GAME, CODE_PARTS = os.path.dirname(CODE), [os.path.basename(CODE)]
 OVERLAY = os.path.join(STATE, *CODE_PARTS)
 ROOT = os.path.join(STATE, 'vpmu', 'root')
+MEMINFO = os.path.join(ROOT, 'proc', 'meminfo')     # the cabinet's /proc/meminfo
 WINDOWS = os.name == 'nt'
 PY2 = sys.version_info[0] == 2
 TRACE = os.environ.get('VPMU_PROC_TRACE') == '1'
@@ -386,6 +392,7 @@ def writes(mode):
 def set_read(path, mode, text_io, k):
     """a file of the set's zip, open to read; None for any other file"""
     traced('read', path)
+    if WINDOWS and path == MEMINFO: return io.TextIOWrapper(io.BytesIO(meminfo())) if text_io else io.BytesIO(meminfo())
     if SET is None: return None
     i = SET.entry(path)
     if i is not None: return set_file(i, path, mode, text_io, k)
@@ -761,22 +768,63 @@ def sdl_loaders():
     if SET is not None: note("SDL's loaders read the set's files from its zip: " + ', '.join(done))
 
 
-# --- pygame's sounds and music: its own SDL opens a path itself, so a file of the set's zip goes to it as open() gives it
+# --- pygame's sounds and music: its own SDL opens a path itself, so a file of the set's zip goes to it as open() gives
+#     it; and a WAV its SDL 1.2 has no reader for (24-bit, 32-bit float: 40 of Rick and Morty's) goes to it as 16-bit
+def wav_as_16_bit(data):
+    """a WAV file's bytes as 16-bit PCM when it is 24-bit PCM or 32-bit float; None for any other file"""
+    if data[:4] != b'RIFF' or data[8:12] != b'WAVE': return None
+    at, fmt = 12, None
+    while at + 8 <= len(data):
+        name, n = struct.unpack('<4sI', data[at:at + 8])
+        if name == b'fmt ' and n >= 16:
+            fmt = struct.unpack('<HHIIHH', data[at + 8:at + 24])
+            if fmt[0] == 0xFFFE and n >= 26: fmt = struct.unpack('<H', data[at + 32:at + 34]) + fmt[1:]   # extensible
+            if (fmt[0], fmt[5]) not in ((1, 24), (3, 32)): return None
+        elif name == b'data' and fmt:
+            pcm = data[at + 8:at + 8 + n]
+            if fmt[5] == 24:
+                pcm = pcm[:len(pcm) // 3 * 3]
+                out = bytearray(len(pcm) // 3 * 2)
+                out[0::2], out[1::2] = pcm[1::3], pcm[2::3]
+                out = bytes(out)
+            else:
+                import array
+                a = array.array('f', pcm[:len(pcm) // 4 * 4])
+                scale = 32767.0 / max([1.0] + ([max(a), -min(a)] if a else []))
+                a = array.array('h', [int(x * scale) for x in a])
+                out = a.tobytes() if hasattr(a, 'tobytes') else a.tostring()
+            align = fmt[1] * 2
+            return (struct.pack('<4sI4s4sIHHIIHH4sI', b'RIFF', 36 + len(out), b'WAVE', b'fmt ', 16, 1, fmt[1], fmt[2],
+                                fmt[2] * align, align, 16, b'data', len(out)) + out)
+        at += 8 + n + (n & 1)
+    return None
+
 def pygame_sounds():
     mixer = sys.modules.get('pygame.mixer')
     if mixer is None: return note("pygame has no mixer: its sounds stay as they are")
 
-    def inside(name):
-        """the file open to read when it is one of the set's zip; None for any other, and for what is no path"""
+    def inside(name, sound=False):
+        """the file open to read when it is one of the set's zip, or a sound to give as 16-bit; None for any other, and
+        for what is no path"""
         if not isinstance(name, (bytes, _text)): return None
         path = for_read(name)
         traced('pygame', path)
-        return builtins.open(name, 'rb') if SET.entry(path) is not None else None
+        zipped = SET is not None and SET.entry(path) is not None
+        if sound and str(name).lower().endswith('.wav') and (zipped or _isfile(path)):
+            f = builtins.open(name, 'rb')
+            try:
+                data = f.read()
+            finally:
+                f.close()
+            other = wav_as_16_bit(data)
+            if other: return io.BytesIO(other)
+            return io.BytesIO(data) if zipped else None
+        return builtins.open(name, 'rb') if zipped else None
 
     real = mixer.Sound
     class Sound(real):
         def __init__(self, *a, **k):
-            f = inside(a[0] if len(a) == 1 and not k else k.get('file') if not a else None)
+            f = inside(a[0] if len(a) == 1 and not k else k.get('file') if not a else None, True)
             if f is not None: real.__init__(self, file=f)
             else: real.__init__(self, *a, **k)
     mixer.Sound = Sound
@@ -791,7 +839,7 @@ def pygame_sounds():
             playing[:] = [f]     # SDL_mixer reads it as it plays
         music.load = load_music
         done.append('music.load')
-    note("pygame's mixer reads the set's files from its zip: " + ', '.join(done))
+    if SET is not None: note("pygame's mixer reads the set's files from its zip: " + ', '.join(done))
 
 
 class PygameHook(object):
@@ -885,10 +933,26 @@ if hasattr(subprocess, 'run'): subprocess.run = no_process('subprocess.run')
 if not hasattr(os, 'fdatasync'): os.fdatasync = os.fsync
 
 
+# --- the cabinet's memory and load, which a game logs (Rick and Morty, at each reset), where the OS has neither
+def meminfo():
+    """/proc/meminfo, as Linux writes it, from Windows' own numbers"""
+    import ctypes
+    class Status(ctypes.Structure):
+        _fields_ = [('size', ctypes.c_uint32), ('load', ctypes.c_uint32)] + \
+                   [(n, ctypes.c_uint64) for n in ('total', 'free', 'page', 'pagefree', 'virtual', 'virtualfree', 'more')]
+    s = Status(size=ctypes.sizeof(Status))
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s))
+    return ''.join('%-16s%8d kB\n' % (n + ':', v // 1024) for n, v in
+                   (('MemTotal', s.total), ('MemFree', s.free), ('MemAvailable', s.free))).encode('ascii')
+
+if not hasattr(os, 'getloadavg'): os.getloadavg = _func(lambda: (0.0, 0.0, 0.0))
+
+
 # --- the clock as the cabinet's C library has it. Windows' own refuses, with an error that stops the game, the formats of
 #     glibc it does not know (Hot Wheels' race time is '%-M:%S': minutes without a leading 0) and times before 1970
+import re
 if WINDOWS:
-    import re, datetime
+    import datetime
     _strftime, _gmtime, _localtime = time.strftime, time.gmtime, time.localtime
     _FORMAT = re.compile(r'%([-_0^#]*)(\d*)([EO]?)(.)', re.S)
     _SHORT = { 'D': '%m/%d/%y', 'F': '%Y-%m-%d', 'R': '%H:%M', 'T': '%H:%M:%S', 'r': '%I:%M:%S %p', 'h': '%b' }
@@ -1104,6 +1168,228 @@ def screens(spec):
     note('the game\'s windows stay hidden; their frames go to %s' % spec)
 
 
+# --- the game's videos (VPMU_PROC_PLAYER=ffpyplayer): procgame's nxpvideocontroller has a process of its own that
+#     plays them with ffpyplayer and hands each frame back through a queue. Here a thread runs that process's function,
+#     its queues are the thread's, and MediaPlayer, as it calls it, is VPMU's decoder (host_video.cpp, in the library
+#     pinproc uses): it decodes in threads of its own and reads a video where it lies in the set's zip
+class _WorkerEnded(BaseException):
+    pass
+
+def video_player(kind):
+    import ctypes, threading, multiprocessing
+    from collections import deque
+    if kind != 'ffpyplayer': raise ValueError('no player %r' % kind)
+    path = os.path.join(os.path.dirname(_abspath(__file__)), 'ftd2xx.dll')
+    lib = ctypes.CDLL(path)
+    P, I, D = ctypes.c_void_p, ctypes.c_int, ctypes.c_double
+    lib.vpmu_video_open.restype, lib.vpmu_video_error.restype = P, ctypes.c_char_p
+    lib.vpmu_video_open.argtypes = [P, ctypes.c_ulonglong, ctypes.c_char_p, I, I, I, I]
+    lib.vpmu_video_next.argtypes = [P, I, P, P, P, ctypes.POINTER(D), ctypes.POINTER(I)]
+    lib.vpmu_video_info.argtypes = [P, ctypes.POINTER(I), ctypes.POINTER(I), ctypes.POINTER(D), ctypes.POINTER(D)]
+    lib.vpmu_video_info.restype = None
+    lib.vpmu_video_error.argtypes = [P]
+    lib.vpmu_video_close.argtypes, lib.vpmu_video_close.restype = [P], None
+    clock = time.clock if WINDOWS and PY2 else time.time     # Windows' time.time() moves in steps of a tick
+    WAIT_MS = 5         # the longest a call waits: the thread looks for the game's next command between calls
+    LATE = 0.5          # seconds behind its time a video still catches up
+
+    class Image(object):
+        """ffpyplayer.pic.Image: a frame in yuv420p"""
+        def __init__(self, size, planes):
+            self._size, self._planes = size, planes
+        def get_size(self): return self._size
+        def get_pixel_format(self): return 'yuv420p'
+        def get_linesizes(self, keep_align=False): return (self._size[0], self._size[0] // 2, self._size[0] // 2, 0)
+        def to_bytearray(self, keep_align=False): return self._planes + [None]
+
+    class MediaPlayer(object):
+        """ffpyplayer.player.MediaPlayer for a video without its sound (an, sn). Its frames keep the video's time, as
+        there: one is given when it is due, and one whose follower is due too is left out, so a 30 frames a second
+        video keeps its speed in a game that shows 24. A video of 24 or fewer gives every frame: the game counts them
+        to know the end. The time starts with the first frame taken, not when the video was loaded ahead"""
+        def __init__(self, filename, callback=None, loglevel='', ff_opts=None, thread_lib='SDL', audio_sink='SDL',
+                     lib_opts=None, **k):
+            opts = ff_opts or {}
+            self.name, self.v, self.paused, self.ended, self.taken = filename, None, False, False, 0
+            self.size = (int(opts.get('x', 1280)) & ~1, int(opts.get('y', 720)) & ~1)
+            self.loop = opts.get('loop', 1) == 0
+            self.ahead, self.start, self.base, self.last = None, None, 0.0, 0.0
+            p = for_read(filename)
+            traced('video', p)
+            i = SET.entry(p) if SET is not None else None
+            at = SET.address(i) if i is not None else None
+            if at is not None:
+                SET.prefetch(i)
+                data, size = at, i.file_size
+            else:
+                f = builtins.open(filename, 'rb')
+                try:
+                    self._own = f.read()
+                finally:
+                    f.close()
+                data, size = ctypes.cast(ctypes.c_char_p(self._own), P), len(self._own)
+            ext = os.path.splitext(filename)[1][1:].lower().encode('ascii')
+            self.v = lib.vpmu_video_open(data, size, ext, self.loop, self.size[0], self.size[1], at is None)
+            self._own = None
+            if not self.v: note('no decoder for the video %s' % filename)
+
+        def _info(self):
+            w, h, fps, length = I(), I(), D(), D()
+            lib.vpmu_video_info(self.v, ctypes.byref(w), ctypes.byref(h), ctypes.byref(fps), ctypes.byref(length))
+            return w.value, h.value, fps.value, length.value
+
+        def _next(self, wait):
+            """the next frame into self.ahead: (its time, its image); False when there is none yet or none any more"""
+            if self.ahead is not None: return True
+            if self.ended or not self.v: return False
+            n = self.size[0] * self.size[1]
+            planes = [bytearray(n), bytearray(n // 4), bytearray(n // 4)]
+            at, again = D(), I()
+            got = lib.vpmu_video_next(self.v, wait, (ctypes.c_char * n).from_buffer(planes[0]),
+                                      (ctypes.c_char * (n // 4)).from_buffer(planes[1]),
+                                      (ctypes.c_char * (n // 4)).from_buffer(planes[2]), ctypes.byref(at), ctypes.byref(again))
+            if got == 0: return False
+            if got < 0:
+                self.ended = True
+                why = lib.vpmu_video_error(self.v)
+                if why: note('the video %s: %s' % (self.name, why))
+                return False
+            if again.value: self.base = self.last + 1.0 / (self._info()[2] or 24.0)   # a new pass, with no gap
+            self.last = self.base + at.value
+            self.ahead = (self.last, Image(self.size, planes))
+            return True
+
+        def get_frame(self, force_refresh=False, show=True, *a):
+            if self.paused:
+                time.sleep(WAIT_MS / 1000.0)
+                return None, 'paused'
+            if not self.v or (self.ended and self.ahead is None): return None, 'eof'
+            if not self._next(WAIT_MS): return None, ('eof' if self.ended else 0.01)
+            now = clock()
+            if self.start is None: self.start = now - self.ahead[0]
+            fps = self._info()[2]
+            if fps > 24.5:
+                early = self.start + self.ahead[0] - now
+                if early < -LATE:       # the machine was paused, not slow: the video goes on where it stood
+                    self.start, early = now - self.ahead[0], 0.0
+                if early > 0 and not force_refresh:
+                    time.sleep(min(early, WAIT_MS / 1000.0))
+                    return None, early
+                while True:         # late: the newest that is due
+                    due, self.ahead = self.ahead, None
+                    if not self._next(0) or self.start + self.ahead[0] > now: break
+            else:
+                due, self.ahead = self.ahead, None
+            self.taken += 1
+            return (due[1], due[0]), 0.0
+
+        def get_metadata(self):
+            w, h, fps, length = self._info()
+            if abs(fps * 1.001 - round(fps * 1.001)) < 0.001 and abs(fps - round(fps)) > 0.001:
+                rate = (int(round(fps * 1.001)) * 1000, 1001)
+            else:
+                rate = (int(round(fps * 1000)), 1000)
+            return { 'title': '', 'src_vid_size': (w, h), 'sink_vid_size': (0, 0), 'frame_rate': rate, 'duration': length,
+                     'src_pix_fmt': 'yuv420p' }
+
+        # the game asks for the start again when a looping video gives it no frame for a while: it starts over by itself
+        def seek(self, pts, relative=True, seek_by_bytes='auto', accurate=True): pass
+        def set_output_pix_fmt(self, fmt):
+            if fmt != 'yuv420p': note('the video %s: no %s, only yuv420p' % (self.name, fmt))
+        def set_size(self, width=-1, height=-1): pass
+        def set_volume(self, volume): pass
+        def set_mute(self, state): pass
+        def get_pts(self): return self.last
+        def get_pause(self): return self.paused
+        def set_pause(self, state): self.paused = bool(state)
+        def toggle_pause(self): self.paused = not self.paused
+        def close_player(self):
+            v, self.v, self.ahead = self.v, None, None
+            if v: lib.vpmu_video_close(v)
+        def __del__(self):
+            self.close_player()
+
+    class Queue(object):
+        """multiprocessing.Queue between the game and that thread"""
+        def __init__(self, maxsize=0):
+            self.max, self.items, self.changed, self.ended = maxsize, deque(), threading.Condition(), False
+        def qsize(self): return len(self.items)
+        def empty(self):
+            if self.ended: raise _WorkerEnded()     # only the worker asks: its process was ended
+            return not self.items
+        def full(self): return self.max > 0 and len(self.items) >= self.max
+        def put(self, item, block=True, timeout=None):
+            import Queue as errors
+            with self.changed:
+                until = None if timeout is None else clock() + timeout
+                while self.full() and not self.ended:
+                    left = 0.05 if until is None else until - clock()
+                    if not block or left <= 0: raise errors.Full
+                    self.changed.wait(min(left, 0.05))
+                self.items.append(item)
+                self.changed.notify_all()
+        def get(self, block=True, timeout=None):
+            import Queue as errors
+            with self.changed:
+                until = None if timeout is None else clock() + timeout
+                while not self.items:
+                    left = 0.05 if until is None else until - clock()
+                    if not block or left <= 0: raise errors.Empty
+                    self.changed.wait(min(left, 0.05))
+                item = self.items.popleft()
+                self.changed.notify_all()
+                return item
+        def put_nowait(self, item): self.put(item, False)
+        def get_nowait(self): return self.get(False)
+        def cancel_join_thread(self): pass
+        def join_thread(self): pass
+        def close(self): pass
+
+    class Process(threading.Thread):
+        """multiprocessing.Process: a thread of the game's own process"""
+        def __init__(self, group=None, target=None, name=None, args=(), kwargs=None):
+            threading.Thread.__init__(self, None, target, name, args, kwargs or {})
+            self.exitcode, self.pid = None, os.getpid()
+            self._work, self._queues = (target, args, kwargs or {}), [a for a in args if isinstance(a, Queue)]
+        def start(self):
+            for q in self._queues: q.ended = False
+            threading.Thread.start(self)
+        def run(self):
+            try:
+                self._work[0](*self._work[1], **self._work[2])
+                self.exitcode = 0
+            except _WorkerEnded:
+                self.exitcode = -15
+            except BaseException:
+                self.exitcode = 1
+                note('a worker stopped with an error:\n' + traceback.format_exc())
+        def terminate(self):
+            for q in self._queues: q.ended = True
+
+    multiprocessing.Process, multiprocessing.Queue = Process, Queue
+    multiprocessing.Event = lambda: threading.Event()
+
+    def module(name, **what):
+        m = sys.modules[name] = types.ModuleType(name)
+        m.__file__ = '<VPMU host>'
+        m.__dict__.update(what)
+        return m
+    def has(name):
+        try:
+            __import__(name)
+            return True
+        except ImportError:
+            return False
+    player = module('ffpyplayer.player', MediaPlayer=MediaPlayer)
+    module('ffpyplayer', player=player, __path__=[], version='4.3.0')
+    # imported by the same modules, for their other way to play a video, which the game does not take
+    if not has('cv2'): module('cv2', __version__='4.1.2')
+    if not has('fcntl'): module('fcntl')
+    if not has('pkg_resources'):
+        module('pkg_resources', parse_version=lambda v: tuple(int(x) for x in re.findall('[0-9]+', v)))
+    note("the game's videos: VPMU's decoder in place of ffpyplayer, in a thread of the game's process")
+
+
 # --- the display link on another port than the one the game knows (VPMU_PROC_DISPLAY=<port>=<other>)
 def display_port(spec):
     asked, _, at = spec.partition('=')
@@ -1170,9 +1456,9 @@ def main():
     else:
         _chdir(CODE)
     if SET is not None or TRACE: sdl_loaders()
-    if SET is not None: sys.meta_path.insert(0, PygameHook())
+    sys.meta_path.insert(0, PygameHook())
     for var, setup in (('VPMU_PROC_CONFIG', cabinet_config), ('VPMU_PROC_FRAMES', screens),
-                       ('VPMU_PROC_DISPLAY', display_port)):
+                       ('VPMU_PROC_DISPLAY', display_port), ('VPMU_PROC_PLAYER', video_player)):
         if os.environ.get(var):
             try:
                 setup(os.environ[var])

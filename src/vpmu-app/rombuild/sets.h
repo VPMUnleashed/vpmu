@@ -144,7 +144,8 @@ extern const std::span<const KnownFile> totan_files;
 #endif
 
 // Spooky Pinball's Unity games (src/wpc/spooky.c). The set is the game's package - Spooky's update, a gzipped tar
-// of the cabinet's /game/code - under game/code/, on every system. On Linux the game's own Linux player runs it; on
+// of the cabinet's /game/code (Evil Dead's) or of the player's folder in it (Scooby-Doo's) - under game/code/, on every
+// system. On Linux the game's own Linux player runs it; on
 // Windows Unity's player for Windows, of the Unity version the game was made with, which the builder installs once in
 // VPMU's folder (unity/<version>/, Builder::unity_dir) for every such game, in no set: UnityPlayer.dll,
 // MonoBleedingEdge/, and in Managed/ the Windows base class library's files of the names the game's own
@@ -162,21 +163,22 @@ struct SpookyGame
    const char* unity;       // the Unity version the game was made with,
    const char* changeset;   // and Unity's changeset for it
    std::span<const KnownFile> roms;   // the driver's ROMs, by their paths in the set
+   const char* folder = "";           // the folder below /game/code the package is of ("uptest/"; "": /game/code itself)
 };
 extern const SpookyGame spooky_games[];
 extern const size_t spooky_game_count;
 bool spooky_is_package(const std::string& name);   // a Spooky game's package, by its name
 
-// P-ROC games (src/wpc/proc.c), Spooky Pinball's and American Pinball's: the game is Python 2.7 on procgame; Spooky's
-// display is a Unity app, American Pinball's games draw their own. The set is the game's update - the maker's .pkg, a
+// P-ROC games (src/wpc/proc.c), Spooky Pinball's and American Pinball's: the game is Python 2.7 on procgame; Alice
+// Cooper's display is a Unity app, the others draw their own. The set is the game's update - the maker's .pkg, a
 // zip the cabinet's update program decrypts with a key VPMU does not have: the user types it (package.h); or that zip
-// already decrypted - under game/<folder>/, each file as the cabinet holds it in /game/<folder> (Spooky's code,
-// American Pinball's the game's own: houdini). A Unity display runs on Windows on Unity's player for Windows, once
+// already decrypted - under game/<folder>/, each file as the cabinet holds it in /game/<folder> (Alice Cooper's code,
+// the others' the game's own: houdini). A Unity display runs on Windows on Unity's player for Windows, once
 // beside VPMU, as for spooky_games; on Linux on the display's own Linux player, in the update.
 // The game runs on Python 2.7 with the packages it imports, made of their makers' own files (KitPart). On Windows that
 // is VPMU's own, installed once in VPMU's folder (python/, Builder::python_dir) for every such game, in no set. On
-// Linux it is in the set, under player/linux/python/, for Spooky's game; American Pinball's are made on Windows only
-// for now, and a Mac makes none yet
+// Linux it is in the set, under player/linux/python/, for Alice Cooper; the others are made on Windows only for now,
+// and a Mac makes none yet
 //
 // A file VPMU's Python is made of, as its maker publishes it: given beside the update or fetched from its maker,
 // and taken only when its SHA-256 is this one. What VPMU's Python takes from it, by kind (Linux's site-packages are

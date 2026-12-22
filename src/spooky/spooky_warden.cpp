@@ -35,30 +35,42 @@ int payload_length(uint8_t op)
 	case 0x85:                                  // pulse c
 	case 0x88: case 0x9C:                       // set at start-up (88 10, 9C 00)
 	case 0x98:                                  // switch state s
+	case 0x9B: case 0xAE:                       // all LEDs colour (the second of each LED pair: on the overlay)
 	case 0xA8:                                  // coil configuration c
-	case 0xAE:                                  // all LEDs one packed colour
+	case 0xA9:                                  // report the coils' pulses: on or off
+	case 0xAA: case 0xAC:                       // rainbow LED which
 	case 0xBA: case 0xBB:                       // pulse and hold c, pulse and hold indefinitely c
 	case 0xBC:                                  // cabinet lights
 	case 0xBE:                                  // flipper high time
 	case 0xCD: case 0xCE: case 0xCF:            // stepper current, decay, step mode
 		return 1;
+	case 0x80: case 0xB5:                       // LED which colour
 	case 0x83:                                  // PWM c level
 	case 0x84:                                  // pulse c ms
 	case 0x99:                                  // servo s degrees
 	case 0x9A:                                  // LED chain bank length
+	case 0x9F: case 0xB0:                       // breathe LED which colour
+	case 0xA3: case 0xB3:                       // chirp LED which colour
+	case 0xA4: case 0xB2:                       // palette chirp LED which palette(2 x 4 bits)
 	case 0xA1:                                  // invert switch s flag
 	case 0xA5:                                  // debounce s ms
 	case 0xBD:                                  // switch line as an output s level
 		return 2;
 	case 0x92:                                  // auto-action sw coil delay
 	case 0x95:                                  // pulse c ms pwm
+	case 0x9D: case 0xAF:                       // blink LED which colour speed
+	case 0xA0: case 0xB1:                       // palette blink LED which palette(2 x 4 bits) speed
 	case 0xA6:                                  // pulse c ms(16, big-endian)
+	case 0xA7: case 0xB4:                       // LED which r(4 bits) g b(4 bits each)
+	case 0xB8: case 0xB9:                       // crossfade LED which colour colour
 	case 0xBF:                                  // pulse and hold c ms(16) / a 360 servo's value(16)
-	case 0xC5:                                  // pulse LED which count colour
+	case 0xC0: case 0xC1:                       // LEDs which count colour
+	case 0xC5:                                  // breathe LEDs which count colour (overlay)
 		return 3;
 	case 0x90:                                  // flipper rule button high low eos
-	case 0xAD:                                  // LED which r g b
-	case 0xC3:                                  // blink LED which 1 colour speed
+	case 0xAB: case 0xAD:                       // LED which r g b
+	case 0xB6: case 0xB7:                       // breathe LED which r g b (0xB6 the overlay's)
+	case 0xC2: case 0xC3:                       // blink LEDs which count colour speed
 	case 0xD0: case 0xD1: case 0xD2:            // stepper accel, speed, move to: 32 bits big-endian
 		return 4;
 	case 0x8F:                                  // configure coil c pulse_ms pulse_pwm hold_ms hold_pwm
@@ -70,8 +82,12 @@ int payload_length(uint8_t op)
 
 uint32_t be32(const uint8_t *p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3]; }
 
-// the servo outputs: a 0x99 or 0xBF on one of them drives a servo
+// the outputs that drive nothing but servos: a 0xBF on one of them is a continuous servo's value
 bool is_servo_output(int n) { return n >= 32 && n < 48; }
+
+// The lights' clock, from the board's firmware: every effect moves together, a step each 64 x 16384 cycles of its
+// 24 MHz clock, 16 steps round (0.7 s); the rainbow has 24
+constexpr double k_led_step_ms = 64.0 * 16384.0 / 24000.0;
 
 } // namespace
 
@@ -93,7 +109,7 @@ void spooky_warden::reset()
 	m_chain[0] = m_chain[1] = 0;
 	m_cabinet = 0;
 	m_pwm_enabled = m_hv_enabled = false;
-	m_flip_high_ms = 40;
+	m_flip_high_ms = 100;
 	for (flipper &f : m_flip) f = flipper();
 	for (autoaction &a : m_auto) a = autoaction();
 	m_stepper = stepper();
@@ -182,21 +198,32 @@ void spooky_warden::off(int n)
 
 void spooky_warden::unpack(uint8_t packed, uint8_t rgb[3])
 {
-	// the game's 2-3-3 colour: r in bits 7-6, g in 5-3, b in 2-0 - each brought back to 0-255
-	const unsigned r = (packed >> 6) & 3, g = (packed >> 3) & 7, b = packed & 7;
-	rgb[0] = uint8_t(r * 255 / 3);
-	rgb[1] = uint8_t(g * 255 / 7);
-	rgb[2] = uint8_t(b * 255 / 7);
+	// the game's 2-3-3 colour: r in bits 7-6, g in 5-3, b in 2-0 - the top bits of what the board gives the LED
+	rgb[0] = uint8_t(packed & 0xC0);
+	rgb[1] = uint8_t((packed & 0x38) << 2);
+	rgb[2] = uint8_t((packed & 0x07) << 5);
 }
 
-void spooky_warden::set_led(int layer, int index, led_state::mode_t mode, const uint8_t rgb[3], uint8_t speed, double now)
+void spooky_warden::palette(uint8_t index, uint8_t rgb[3])
 {
-	if (index < 0 || index >= LEDS) return;
-	led_state &l = m_led[layer][index];
-	l.mode = mode;
-	std::memcpy(l.rgb, rgb, 3);
-	l.speed = speed;
-	l.since = now;
+	// the board's own colours: black, blue, green, orange, red, purple, yellow, white, light blue, Cutler's green, (none), cyan
+	static const uint8_t colours[16][3] = {
+		{ 0, 0, 0 }, { 0, 0, 255 }, { 48, 255, 16 }, { 255, 63, 0 }, { 255, 0, 0 }, { 192, 0, 255 }, { 255, 255, 0 }, { 255, 255, 255 },
+		{ 32, 192, 255 }, { 75, 255, 0 }, { 0, 0, 0 }, { 0, 255, 255 }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
+	std::memcpy(rgb, colours[index & 15], 3);
+}
+
+void spooky_warden::set_leds(bool overlay, int index, int count, led_state::mode_t mode, const uint8_t rgb[3], const uint8_t *rgb2, uint8_t speed)
+{
+	if (mode == led_state::SOLID && !rgb[0] && !rgb[1] && !rgb[2]) mode = led_state::NONE;
+	for (int i = std::max(index, 0); i < std::min(index + count, int(LEDS)); i++) {
+		led_state &l = m_led[overlay ? 1 : 0][i];
+		l.mode = mode;
+		std::memcpy(l.rgb, rgb, 3);
+		if (rgb2) std::memcpy(l.rgb2, rgb2, 3);
+		else std::memset(l.rgb2, 0, 3);
+		l.speed = speed;
+	}
 	m_stats.led_commands++;
 }
 
@@ -243,7 +270,7 @@ void spooky_warden::command(const uint8_t *c, size_t n, double now)
 	case 0x83:
 		if (p[0] < OUTPUTS) {
 			steady(p[0], p[1]);
-			if (is_servo_output(p[0]) && !p[1]) m_servo[p[0]] = m_servo360[p[0]] = -1; // a servo off
+			if (!p[1]) m_servo[p[0]] = m_servo360[p[0]] = -1; // a servo off
 		}
 		break;
 	case 0x85: if (p[0] < OUTPUTS) pulse(p[0], m_out[p[0]].pulse_ms, m_out[p[0]].pulse_pwm, false, 0, now); break;
@@ -305,32 +332,48 @@ void spooky_warden::command(const uint8_t *c, size_t n, double now)
 
 	// --- LEDs (the chains together: bank 0's LEDs, then bank 1's)
 	case 0x9A: if (p[0] < 2) m_chain[p[0]] = std::min<int>(p[1], LEDS / 2); break;
-	case 0xAD: {
-		const uint8_t rgb[3] = { p[1], p[2], p[3] };
-		set_led(0, p[0], led_state::SOLID, rgb, 0, now);
-		m_led[1][p[0]].mode = led_state::NONE; // a colour ends a blink or a pulse
+	// each LED command has two opcodes, for the base layer and for the overlay on top of it
+	case 0x80: case 0xB5: { uint8_t a[3]; unpack(p[1], a); set_leds(op == 0xB5, p[0], 1, led_state::SOLID, a); break; }
+	case 0xC0: case 0xC1: { uint8_t a[3]; unpack(p[2], a); set_leds(op == 0xC1, p[0], p[1], led_state::SOLID, a); break; }
+	case 0x9B: case 0xAE: { uint8_t a[3]; unpack(p[0], a); set_leds(op == 0xAE, 0, LEDS, led_state::SOLID, a); break; }
+	case 0xA7: case 0xB4: {
+		const uint8_t a[3] = { uint8_t(p[1] << 4), uint8_t(p[2] & 0xF0), uint8_t(p[2] << 4) };
+		set_leds(op == 0xB4, p[0], 1, led_state::SOLID, a);
 		break;
 	}
-	case 0xAE: {
-		uint8_t rgb[3];
-		unpack(p[0], rgb);
-		for (int i = 0; i < LEDS; i++) { set_led(0, i, led_state::SOLID, rgb, 0, now); m_led[1][i].mode = led_state::NONE; }
+	case 0xAB: case 0xAD: set_leds(op == 0xAD, p[0], 1, led_state::SOLID, p + 1); break;
+	case 0x9D: case 0xAF: { uint8_t a[3]; unpack(p[1], a); set_leds(op == 0xAF, p[0], 1, led_state::BLINK, a, nullptr, p[2]); break; }
+	case 0xC2: case 0xC3: { uint8_t a[3]; unpack(p[2], a); set_leds(op == 0xC3, p[0], p[1], led_state::BLINK, a, nullptr, p[3]); break; }
+	case 0xA0: case 0xB1: {
+		uint8_t a[3], b[3];
+		palette(p[1] & 15, a);
+		palette(p[1] >> 4, b);
+		set_leds(op == 0xB1, p[0], 1, led_state::PALETTE_BLINK, a, b, p[2]);
 		break;
 	}
-	case 0xC3: { // which, 1, colour, speed (0 the fastest, 2 the slowest)
-		uint8_t rgb[3];
-		unpack(p[2], rgb);
-		set_led(1, p[0], led_state::BLINK, rgb, p[3], now);
+	case 0x9F: case 0xB0: { uint8_t a[3]; unpack(p[1], a); set_leds(op == 0xB0, p[0], 1, led_state::BREATHE, a); break; }
+	case 0xC5: { uint8_t a[3]; unpack(p[2], a); set_leds(true, p[0], p[1], led_state::BREATHE, a); break; }
+	case 0xB7: case 0xB6: set_leds(op == 0xB6, p[0], 1, led_state::BREATHE, p + 1); break;
+	case 0xB8: case 0xB9: {
+		uint8_t a[3], b[3];
+		unpack(p[1], a);
+		unpack(p[2], b);
+		set_leds(op == 0xB9, p[0], 1, led_state::CROSSFADE, a, b);
 		break;
 	}
-	case 0xC5: { // which, how many, colour
-		uint8_t rgb[3];
-		unpack(p[2], rgb);
-		set_led(1, p[0], led_state::BREATHE, rgb, p[1], now);
+	case 0xA3: case 0xB3: { uint8_t a[3]; unpack(p[1], a); set_leds(op == 0xB3, p[0], 1, led_state::CHIRP, a); break; }
+	case 0xA4: case 0xB2: {
+		uint8_t a[3], b[3];
+		palette(p[1] >> 4, a);
+		palette(p[1] & 15, b);
+		set_leds(op == 0xB2, p[0], 1, led_state::CHIRP, a, b);
 		break;
 	}
+	case 0xAA: case 0xAC: { const uint8_t none[3] = { 0, 0, 0 }; set_leds(op == 0xAC, p[0], 1, led_state::RAINBOW, none); break; }
 
-	// --- cabinet lights: bit 0 clear = the start button's light on, bit 1 clear = the launch button's
+	case 0xA9: break; // report the coils' pulses: the games never turn it on
+
+	// --- cabinet lights: bits 0 and 1 clear = the start and launch buttons' lights on (Scooby-Doo: the other way round)
 	case 0xBC: m_cabinet = p[0]; break;
 
 	// --- the stepper (Evil Dead's hand)
@@ -392,7 +435,9 @@ void spooky_warden::run_flippers(double now)
 			if (eos || now - f.since >= m_flip_high_ms) {
 				f.engaged = false;
 				f.holding = true;
-				if (f.high >= 0 && f.high != f.low) off(f.high);
+				// each coil drops to its own hold level: Evil Dead's high windings to none, Scooby-Doo's stay on a little,
+				// which is all that holds its upper flippers (one winding each; the low coil in their rules is on nothing)
+				if (f.high >= 0 && f.high != f.low) steady(f.high, m_out[f.high].hold_pwm);
 				if (f.low >= 0) {
 					const output &o = m_out[f.low];
 					steady(f.low, o.hold_pwm ? o.hold_pwm : (o.pulse_pwm ? o.pulse_pwm : 255));
@@ -502,6 +547,12 @@ bool spooky_warden::flippers_enabled() const
 	return false;
 }
 
+bool spooky_warden::autoactions_on() const
+{
+	for (const autoaction &a : m_auto) if (a.sw >= 0) return true;
+	return false;
+}
+
 int spooky_warden::flipper_rule(int k, int *button, int *high, int *low, int *eos) const
 {
 	if (k < 0 || k >= FLIPPERS || m_flip[k].button < 0) return 0;
@@ -513,21 +564,40 @@ void spooky_warden::led(int index, uint8_t rgb[3], double now) const
 {
 	rgb[0] = rgb[1] = rgb[2] = 0;
 	if (index < 0 || index >= LEDS) return;
-	const led_state &top = m_led[1][index];
-	const led_state &base = m_led[0][index];
-	if (top.mode == led_state::BLINK) {
-		// half a period of 125, 250 or 375 ms for the speeds 0, 1, 2
-		const double half = 125.0 * (std::min<int>(top.speed, 7) + 1);
-		const bool on = std::fmod(std::max(0.0, now - top.since), 2.0 * half) < half;
-		if (on) std::memcpy(rgb, top.rgb, 3);
-		return;
+	const led_state &l = m_led[1][index].mode != led_state::NONE ? m_led[1][index] : m_led[0][index];
+	const int64_t steps = int64_t(std::max(0.0, now) / k_led_step_ms);
+	const int step = int(steps & 15);
+	switch (l.mode) {
+	case led_state::NONE: break;
+	case led_state::SOLID: std::memcpy(rgb, l.rgb, 3); break;
+	case led_state::BLINK:
+	case led_state::PALETTE_BLINK: {
+		// the first half of 16, 8 or 2 steps for the speeds 0, 1, 2; a higher speed does not blink
+		const bool first = l.speed == 0 ? step < 8 : l.speed == 1 ? (step & 7) < 4 : l.speed == 2 ? !(step & 1) : true;
+		if (l.mode == led_state::PALETTE_BLINK) std::memcpy(rgb, first ? l.rgb : l.rgb2, 3);
+		else if (first != (l.speed == 1)) std::memcpy(rgb, l.rgb, 3); // the medium blink is lit in its second half
+		break;
 	}
-	if (top.mode == led_state::BREATHE) {
-		// up and down once a second
-		const double t = std::fmod(std::max(0.0, now - top.since), 1000.0) / 1000.0;
-		const double k = t < 0.5 ? t * 2.0 : (1.0 - t) * 2.0;
-		for (int c = 0; c < 3; c++) rgb[c] = uint8_t(top.rgb[c] * k + 0.5);
-		return;
+	case led_state::BREATHE: {
+		// the LED's own brightness, 0-31: up in 8 steps and down in 8
+		const int bright = step < 8 ? 4 * step : 31 - 4 * (step - 8);
+		for (int c = 0; c < 3; c++) rgb[c] = uint8_t(l.rgb[c] * bright / 31);
+		break;
 	}
-	if (base.mode == led_state::SOLID) std::memcpy(rgb, base.rgb, 3);
+	case led_state::CROSSFADE: {
+		const int k = step < 8 ? step : 16 - step; // eighths of the second colour
+		for (int c = 0; c < 3; c++) rgb[c] = uint8_t((l.rgb[c] * (8 - k) + l.rgb2[c] * k) / 8);
+		break;
+	}
+	case led_state::CHIRP: std::memcpy(rgb, step == 0 ? l.rgb : l.rgb2, 3); break;
+	case led_state::RAINBOW: {
+		// blue, green and red a third of the round apart, each up to 0x80 and down over 16 steps, dark for 8
+		const int at = int(steps % 24);
+		for (int c = 0; c < 3; c++) {
+			const int k = (at + 8 * (2 - c)) % 24;
+			rgb[c] = uint8_t(16 * (k <= 8 ? k : k < 16 ? 16 - k : 0));
+		}
+		break;
+	}
+	}
 }

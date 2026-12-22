@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace spooky_unpack {
 
@@ -23,6 +24,12 @@ namespace spooky_unpack {
 bool one_file(const std::string &folder, const std::string &zip, std::string &note);
 // whether the zip has the file or folder (a folder's name ends in '/'); false when it does not or cannot be read
 bool zip_has(const std::string &zip, const std::string &name);
+// where the zip has each of its files: from its local header on, with the bytes after it
+struct place {
+	std::string name;
+	uint64_t at = 0, size = 0;
+};
+bool zip_places(const std::string &zip, std::vector<place> &out);
 // the zip's files below prefix ("player/windows/") into the folder to, as they lie below it, every file's CRC checked;
 // a file there already of the same size is kept. copied: how many were not; false with why. skip: a part of it to leave
 bool zip_copy_out(const std::string &zip, const std::string &prefix, const std::string &to, int &copied, std::string &error,

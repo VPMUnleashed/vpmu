@@ -2965,8 +2965,15 @@ static const KnownFile ed_261030_roms[] = {
    { "game/code/uptest/main.x86_64", 0x00003980, 0xe59730bb },
    { "game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00164c00, 0xc92a97a1 },
 };
+static const KnownFile scooby_260930_roms[] = {
+   { "game/code/uptest/version.txt", 0x0000000f, 0xe1a830ab },
+   { "game/code/uptest/main.x86_64", 0x00003980, 0x8d09adb1 },
+   { "game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x000faa00, 0x53cbee95 },
+};
 const SpookyGame spooky_games[] = {
    { "Evil Dead", "evildead_261030", "Evil Dead (2026.10.30)", "2026.10.30", ".ed", "uptest", "2022.3.6f1", "b9e6e7e9fa2d", ed_261030_roms },
+   { "Scooby-Doo", "scooby_260930", "Scooby-Doo, Where Are You! (2026.09.30)", "v2026.09.30.14", ".scooby", "uptest", "2022.3.36f1", "95a4219250e5",
+     scooby_260930_roms, "uptest/" },
 };
 const size_t spooky_game_count = sizeof(spooky_games) / sizeof(spooky_games[0]);
 
@@ -3039,6 +3046,17 @@ static const KitPart python27_linux_kit[] = {
 #define VPMU_PYTHON27_KIT python27_kit
 #endif
 
+// Rick and Morty 2023.03.22: its update is the cabinet's /game/RickAndMorty. The game draws its display and plays its
+// sound with python27_kit alone; ffpyplayer, which plays its videos on the cabinet, VPMU's own decoder stands in for.
+// Made on Windows only for now, as American Pinball's
+static const KnownFile rickmorty_230322_roms[] = {
+   { "game/RickAndMorty/config.yaml", 0x00000c31, 0xd054320e },
+   { "game/RickAndMorty/config/RM_PROTOTYPE1.yaml", 0x0000c1f7, 0x00bd7750 },
+   { "game/RickAndMorty/RMGame.pyc", 0x0000aae1, 0xfc9154b8 },
+   { "game/RickAndMorty/my_modes/DimensionController.pyc", 0x00012ca2, 0x03eb5592 },
+   { "game/RickAndMorty/procgame/game/skeletongame.pyc", 0x0000e2be, 0x48acdcb2 },
+};
+
 // ---------- American Pinball's P-ROC games (src/wpc/proc.c): the update is the cabinet's /game/<game> folder. Their
 // sets are made on Windows only for now (build_proc)
 static const KnownFile houdini_211025_roms[] = {
@@ -3070,6 +3088,8 @@ static const KnownFile hotwheels_211024_roms[] = {
 const ProcGame proc_games[] = {
    { "Alice Cooper's Nightmare Castle", "acnc_1105", "Alice Cooper's Nightmare Castle (1.1.0.5)", "1.1.0.5", "ac-gamecode.pkg", "uptest",
       "2019.3.0b10", "7955ac590a97", acnc_1105_roms, VPMU_PYTHON27_KIT },
+   { "Rick and Morty", "rickmorty_230322", "Rick and Morty (2023.03.22)", "2023.03.22", "rm-gamecode-20230322.pkg", nullptr, nullptr, nullptr,
+      rickmorty_230322_roms, VPMU_PYTHON27_KIT, "RickAndMorty" },
    { "Houdini", "houdini_211025", "Houdini (21.10.25)", "21.10.25", "houdini-gamecode_21.10.25.pkg", nullptr, nullptr, nullptr,
       houdini_211025_roms, VPMU_PYTHON27_KIT, "houdini", "American Pinball", ap_python27_more },
    { "Hot Wheels", "hotwheels_211024", "Hot Wheels (21.10.24)", "21.10.24", "hotwheels-gamecode_21.10.24.pkg", nullptr, nullptr, nullptr,

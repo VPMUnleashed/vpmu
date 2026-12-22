@@ -181,10 +181,11 @@ struct App::BuildRun
    std::string question;
    bool asking = false, shown = false;
    int answer = -1;
-   // or for an encrypted update's key: typed in the window, handed to the build, then wiped
-   bool asking_key = false;
+   // or for a key (an encrypted update's, a Spike 1 game's videos'): typed in the window, handed to the build, then wiped
+   bool asking_key = false, show_key = false;
+   rombuild::KeyRequest ask;
    std::string key;
-   char typed[128] = {};
+   char typed[256] = {};
 };
 
 // What a dialog chose, until the window picks it up
@@ -940,18 +941,19 @@ const char* const software_text =
    "Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's "
    "software, the card image in it, or a dump of the machine's eMMC. "
 #if VPMU_SPOOKY_PROC
-   "Spooky Pinball's Evil Dead: the game's update package (.ed). Spooky Pinball's Alice Cooper's Nightmare Castle (ac-gamecode.pkg) "
-   "and American Pinball's Houdini and Hot Wheels (houdini-gamecode_21.10.25.pkg, hotwheels-gamecode_21.10.24.pkg): the game's "
-   "update, which is encrypted: VPMU asks for its key, uses it for that build only and keeps it nowhere. "
+   "Spooky Pinball's Evil Dead and Scooby-Doo: the game's update package (.ed, .scooby). Spooky Pinball's Alice Cooper's Nightmare Castle (ac-gamecode.pkg) "
+   "and Rick and Morty (rm-gamecode-20230322.pkg) and American Pinball's Houdini and Hot Wheels (houdini-gamecode_21.10.25.pkg, "
+   "hotwheels-gamecode_21.10.24.pkg): the game's update, which is encrypted: VPMU asks for its key, uses it for that build only and "
+   "keeps it nowhere. "
 #ifdef _WIN32
-   "These four run on Windows only for now. "
+   "These six run on Windows only for now. "
 #endif
-   "What they run on is not in VPMU: Unity's player for Evil Dead and Alice Cooper (about 20 MB each), Python 2.7 with its packages for "
-   "Alice Cooper, Houdini and Hot Wheels. The first time, VPMU asks to fetch it from its makers, or takes it from beside the update, and "
-   "keeps it once in its own folder. "
+   "What they run on is not in VPMU: Unity's player for Evil Dead, Scooby-Doo and Alice Cooper (about 20 MB each), Python 2.7 with its packages for "
+   "Alice Cooper, Rick and Morty, Houdini and Hot Wheels. The first time, VPMU asks to fetch it from its makers, or takes it from "
+   "beside the update, and keeps it once in its own folder. "
 #else
-   "Spooky Pinball's Evil Dead and Alice Cooper's Nightmare Castle and American Pinball's Houdini and Hot Wheels run on Windows only for "
-   "now. "
+   "Spooky Pinball's Evil Dead, Scooby-Doo, Alice Cooper's Nightmare Castle and Rick and Morty and American Pinball's Houdini and Hot Wheels run on "
+   "Windows only for now. "
 #endif
    "Nothing in the game's files is changed. Choose the software, or drop it on "
    "this window. Or a folder: a set is made from each game's software in it and its subfolders, one at a time; a set already in the "
@@ -1149,7 +1151,7 @@ void App::build_clicked()
       message("Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .raw, .7z) or .spk, one of "
               "FunHouse 2.0's or Whirlwind: Total Chaos's files, or a Chicago Gaming game's software or card image"
 #if VPMU_SPOOKY_PROC
-              ", or a Spooky Pinball or American Pinball game's update (.ed, .pkg)"
+              ", or a Spooky Pinball or American Pinball game's update (.ed, .scooby, .pkg)"
 #endif
               "; or a folder that holds the software.", true);
       return;
@@ -1222,9 +1224,10 @@ void App::start_build(bool go_on)
       r->log += question + (yes ? " Yes.\n" : " No.\n");
       return yes;
    };
-   run->builder.ask_key = [r](const std::string& question) {
+   run->builder.ask_key = [r](const rombuild::KeyRequest& ask) {
       std::unique_lock<std::mutex> lock(r->m);
-      r->question = question;
+      r->question = ask.question;
+      r->ask = ask;
       r->answer = -1;
       r->shown = false;
       r->key.clear();
@@ -1236,7 +1239,9 @@ void App::start_build(bool go_on)
       std::string key = r->answer == 1 && !r->builder.cancelled() ? r->key : std::string();
       std::fill(r->key.begin(), r->key.end(), '\0');
       r->key.clear();
-      r->log += question + (key.empty() ? " No key.\n" : " A key was typed.\n");
+      if (ask.wrong.empty())
+         r->log += ask.question + "\n" + ask.format + "\n";
+      r->log += key.empty() ? "No key.\n" : "A key was typed.\n";
       return key;
    };
    run->builder.log = [r](const std::string& line) {
@@ -1326,28 +1331,54 @@ void App::draw_build_popups()
    const float wrap = ImGui::GetFontSize() * 30;
    // the build asks before it fetches a part of the set from its maker's server
    std::string question;
+   rombuild::KeyRequest ask;
    if (m_run && m_builder.busy())
    {
       std::lock_guard<std::mutex> lock(m_run->m);
       if (m_run->asking && !m_run->shown)
       {
          m_run->shown = true;
-         ImGui::OpenPopup(m_run->asking_key ? "The update's key" : "Download from the maker?");
+         m_run->show_key = false;
+         ImGui::OpenPopup(m_run->asking_key ? "###key" : "Download from the maker?");
       }
       question = m_run->question;
+      ask = m_run->ask;
    }
-   // the build asks for an encrypted update's key: typed here, never shown or kept
-   if (ImGui::BeginPopupModal("The update's key", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+   // the build asks for a key: typed or pasted here, shown only when the user wants to see it, and not kept. One that
+   // is not taken is asked for again, with what was wrong with it
+   if (ImGui::BeginPopupModal(ask.optional ? "The videos' key###key" : "The update's key###key", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
    {
       ImGui::PushTextWrapPos(wrap);
       ImGui::TextWrapped("%s", question.c_str());
+      if (!ask.wrong.empty())
+      {
+         ImGui::Spacing();
+         ImGui::TextColored(red, "%s", ask.wrong.c_str());
+      }
+      ImGui::Spacing();
       ImGui::PopTextWrapPos();
       if (m_run && ImGui::IsWindowAppearing())
          ImGui::SetKeyboardFocusHere();
       static char none[1] = {};
+      static bool no_show = false;
       char* typed = m_run ? m_run->typed : none;
+      bool& show = m_run ? m_run->show_key : no_show;
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
       const bool enter = ImGui::InputText("Key", typed, m_run ? sizeof(m_run->typed) : sizeof(none),
-         ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+         (show ? 0 : ImGuiInputTextFlags_Password) | ImGuiInputTextFlags_EnterReturnsTrue);
+      ImGui::SameLine();
+      ImGui::Checkbox("Show", &show);
+      const size_t length = std::strlen(typed);
+      ImGui::PushTextWrapPos(wrap);
+#ifdef __APPLE__
+      const char* const paste = "Cmd+V";
+#else
+      const char* const paste = "Ctrl+V";
+#endif
+      help_text(ask.format.c_str());
+      help_text((length == 0 ? std::string(paste) + " pastes it." : std::to_string(length) + (length == 1 ? " character" : " characters") + " typed.").c_str());
+      ImGui::Spacing();
+      ImGui::PopTextWrapPos();
       auto answer = [this](int a) {
          ImGui::CloseCurrentPopup();
          if (!m_run)
@@ -1358,10 +1389,12 @@ void App::draw_build_popups()
          m_run->answer = a;
          m_run->answered.notify_all();
       };
-      if (ImGui::Button("Build") || enter)
+      ImGui::BeginDisabled(length == 0);
+      if (ImGui::Button(ask.optional ? "Save the key" : "Build") || (enter && length > 0))
          answer(1);
+      ImGui::EndDisabled();
       ImGui::SameLine();
-      if (ImGui::Button("Stop"))
+      if (ImGui::Button(ask.optional ? "Not now" : m_run && m_run->folder ? "Leave this game out" : "Stop"))
          answer(0);
       ImGui::EndPopup();
    }

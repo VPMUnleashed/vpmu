@@ -20,8 +20,14 @@ namespace rombuild
 //
 // The zip's length when the file has that shape (its length agrees with its header), else -1
 int64_t spooky_pkg_zip_length(const fs::path& p);
-// The key as the user typed it: 32 characters, taken as they are, or 64 hex digits. Throws BuildError
+// The key as the user typed or pasted it: 32 characters, taken as they are, or 64 hex digits (spaces, commas and 0x
+// between them allowed). What a copy brings along around it is left out: spaces, a line's end, quotes. Throws BuildError
+extern const char* const spooky_pkg_key_format;
 std::array<uint8_t, 32> spooky_pkg_key(const std::string& typed);
+// A Spike 1 game's LCD videos' key, as PinMAME reads it from <set>.txt beside the set: 32 hex digits, allowed the
+// same. Returns the digits alone; empty when it is not one
+extern const char* const video_key_format;
+std::string video_key_digits(const std::string& typed);
 // The zip, decrypted where it is read (seekable). Throws BuildError when the key does not open the package
 std::unique_ptr<Stream> open_spooky_pkg(const fs::path& p, const std::array<uint8_t, 32>& key);
 

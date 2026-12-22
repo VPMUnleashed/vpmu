@@ -1,7 +1,7 @@
 // license:BSD-3-Clause
 
 /************************************************************************************************
-  Spooky Pinball - the PC games on the Warden board (2023 on: Evil Dead, ...)
+  Spooky Pinball - the PC games on the Warden board (2023 on: Scooby-Doo, Evil Dead, ...)
 
   The game is a Unity program for Linux on a PC in the cabinet; it drives the playfield through one
   serial board, the Warden, and draws its own screen and plays its own sound. src/spooky runs it as
@@ -31,10 +31,13 @@
                       output + 1
     solenoids 51-66   Warden outputs 48-63
     solenoid 33       GAME ON, as SAM's and Spike's: on while the game has flipper rules on the board
+    solenoid 67       SLINGS ON: on while the board has coils to fire from a switch by itself (the slingshots;
+                      the game takes them off with the ball over, at a tilt and when the game ends)
     lamps 1-n         the RGB LEDs' channels: LED k (counted from 0 across both chains) is lamps
                       3k+1, 3k+2, 3k+3 (red, green, blue); then the start and launch buttons' lights
-    mech 0-15         the servos on outputs 32-47: the angle the game set (0-180), for a continuous
-                      servo its value (a 0xBF command); -1 before the game set one
+    mech 0-15         the servos, from the title's first servo output on (Evil Dead: 32, Scooby-Doo:
+                      29): the angle the game set (0-180), for a continuous servo its value (a 0xBF
+                      command); -1 before the game set one
     mech 16           the stepper's position, mm from home
   Coils, flashers and LEDs are levels: modulated outputs hold them as 0-1, the solenoid and lamp
   bits say whether they are on at all.
@@ -58,14 +61,16 @@
 #define SPOOKY_GAMEONSOL  33
 #define SPOOKY_GAMEONBIT  0x10   /* its bit in solenoids2, where the core takes SAM's */
 #define SPOOKY_FIRSTCUSTSOL CORE_FIRSTCUSTSOL /* 51: outputs 48-63 */
-#define SPOOKY_NCUSTSOLS  16
-#define SPOOKY_FIRSTSERVO 32
+#define SPOOKY_NCUSTSOLS  17
+#define SPOOKY_SLINGSOL   67     /* the last custom one: no output, SLINGS ON */
 #define SPOOKY_SERVOS     16
 #define SPOOKY_STEPPERMECH 16
 #define SPOOKY_COILSHOW_MS 40.0 /* the least time a pulse shows to a table (spooky_sync_coils) */
 #define SPOOKY_MECHS      17
 #define SPOOKY_WIDTH      1280   /* PinMAME's screen: the game's LCD (spooky_video), scaled to this size */
 #define SPOOKY_HEIGHT     720
+#define SPOOKY_WIDTH2     540    /* a second screen, upright (Scooby-Doo's topper), below the first */
+#define SPOOKY_HEIGHT2    960
 
 /* A title's switch numbers PinMAME's keys reach, its LEDs and its window */
 typedef struct {
@@ -82,6 +87,13 @@ typedef struct {
   spooky_tSwitches sw;
   int leds;              /* the RGB LEDs on the board's chains */
   int width, height;     /* the game's window */
+  int firstServo;        /* the output of its first servo, mech 0 */
+  int startLight;        /* the start button's light in the board's two cabinet-light bits, 0 or 1; the launch button's is the other */
+  const char *shell;     /* what the cabinet's shell answers the game, "text in the command=answer;..." (NULL: nothing) */
+  const char *second;    /* its second program, for a display of its own: folder below /game and name (NULL: none), */
+  const char *secondLine; /* and the serial line between the two, "the game's device=the program's" */
+  const char *loaded;    /* a text of the line the game logs once it has loaded, for a game that loads a file a frame:
+                            until then its frames run faster than the rate it asks for (NULL: its own rate throughout) */
 } spooky_tGameData;
 
 static const spooky_tGameData *spooky_game(void) { return (const spooky_tGameData *)core_gameData; }
@@ -97,7 +109,8 @@ static struct {
   UINT8 coilLevel[SPOOKY_OUTPUTS];     /* the level PinMAME shows: the board's, a pulse held on */
   double coilShowUntil[SPOOKY_OUTPUTS];
   unsigned frames;
-  int lcdShown;                        /* the screen has had a frame of the game's */
+  int slingsOn;                        /* solenoid 67 */
+  int lcdShown, lcdShown2;             /* the screens have had a frame of the game's */
 } locals;
 
 #ifdef LIBPINMAME
@@ -299,6 +312,8 @@ static void spooky_sync_coils(double now)
     if (gameOn) coreGlobals.solenoids2 |= SPOOKY_GAMEONBIT;
     coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + SPOOKY_GAMEONSOL - 1].value = gameOn ? 1.0f : 0.0f;
   }
+  locals.slingsOn = spooky_pinmame_autocoils_on();
+  coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + SPOOKY_SLINGSOL - 1].value = locals.slingsOn ? 1.0f : 0.0f;
 }
 
 static INTERRUPT_GEN(spooky_io)
@@ -328,7 +343,7 @@ static void spooky_sync_lamps(void)
   }
   /* the buttons' lights after the LEDs: start, launch. The board's bits are on when clear */
   for (c = 0; c < 2; c++) {
-    const int lamp = 3 * leds + c, on = !(cab & (1 << c));
+    const int lamp = 3 * leds + c, on = !(cab & (1 << (c ^ spooky_game()->startLight)));
     coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = on ? 1.0f : 0.0f;
     if (on) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
   }
@@ -341,8 +356,8 @@ static INTERRUPT_GEN(spooky_vblank)
   if (locals.running) {
     spooky_sync_lamps();
     for (i = 0; i < SPOOKY_SERVOS; i++) {
-      const int v = spooky_pinmame_servo360(SPOOKY_FIRSTSERVO + i);
-      locals.mech[i] = v >= 0 ? v : spooky_pinmame_servo(SPOOKY_FIRSTSERVO + i);
+      const int out = spooky_game()->firstServo + i, v = spooky_pinmame_servo360(out);
+      locals.mech[i] = v >= 0 ? v : spooky_pinmame_servo(out);
     }
     locals.mech[SPOOKY_STEPPERMECH] = spooky_pinmame_stepper_mm();
     /* the log: how the first minute goes, then once a minute */
@@ -379,16 +394,17 @@ static int spooky_getMech(int mechNo)
   return mechNo >= 0 && mechNo < SPOOKY_MECHS ? locals.mech[mechNo] : 0;
 }
 
-/* the solenoids PinMAME numbers 51 on: outputs 48-63 */
+/* the solenoids PinMAME numbers 51 on: outputs 48-63, then SLINGS ON */
 static int spooky_getSol(int solNo)
 {
   if (solNo < SPOOKY_FIRSTCUSTSOL || solNo >= SPOOKY_FIRSTCUSTSOL + SPOOKY_NCUSTSOLS) return 0;
+  if (solNo == SPOOKY_SLINGSOL) return locals.slingsOn;
   return locals.coilLevel[48 + solNo - SPOOKY_FIRSTCUSTSOL]; /* as spooky_sync_coils shows it */
 }
 
 /*-------------------------------------------------
 /  PinMAME's screen: the game's LCD. The game draws in a window of its own; its host takes each frame
-/  there and the subsystem hands the newest over (spooky_pinmame_frame), scaled to this screen. Black
+/  there and the subsystem hands the newest over (spooky_pinmame_screen), scaled to this screen. Black
 /  until the first; a frame not new leaves the screen as it is
 /-------------------------------------------------*/
 static PINMAME_VIDEO_UPDATE(spooky_video)
@@ -397,14 +413,39 @@ static PINMAME_VIDEO_UPDATE(spooky_video)
   (void)layout; (void)cliprect;
   if (bitmap->depth == 32 && bitmap->width >= SPOOKY_WIDTH && bitmap->height >= SPOOKY_HEIGHT) {
     const int pitch = (int)(((UINT8 *)bitmap->line[1] - (UINT8 *)bitmap->line[0]) / 4);
-    r = spooky_pinmame_frame((unsigned int *)bitmap->line[0], pitch, SPOOKY_WIDTH, SPOOKY_HEIGHT);
+    r = spooky_pinmame_screen(0, (unsigned int *)bitmap->line[0], pitch, SPOOKY_WIDTH, SPOOKY_HEIGHT);
   }
   if (r > 0) locals.lcdShown = 1;
-  else if (!locals.lcdShown) fillbitmap(bitmap, 0, NULL);
+  else if (!locals.lcdShown) {
+    struct rectangle own = { 0, SPOOKY_WIDTH - 1, 0, SPOOKY_HEIGHT - 1 };   /* not a second screen's part below */
+    fillbitmap(bitmap, 0, &own);
+  }
 }
 
 static core_tLCDLayout spooky_lcd[] = {
   {0, 0, SPOOKY_HEIGHT, SPOOKY_WIDTH, CORE_VIDEO, (genf *)spooky_video, NULL},
+  {0}
+};
+
+/* a second program's screen goes below the first on PinMAME's, as display 1 of its own for a table */
+static PINMAME_VIDEO_UPDATE(spooky_video2)
+{
+  int r = -1;
+  (void)layout; (void)cliprect;
+  if (bitmap->depth == 32 && bitmap->width >= SPOOKY_WIDTH2 && bitmap->height >= SPOOKY_HEIGHT + SPOOKY_HEIGHT2) {
+    const int pitch = (int)(((UINT8 *)bitmap->line[1] - (UINT8 *)bitmap->line[0]) / 4);
+    r = spooky_pinmame_screen(1, (unsigned int *)bitmap->line[SPOOKY_HEIGHT], pitch, SPOOKY_WIDTH2, SPOOKY_HEIGHT2);
+  }
+  if (r > 0) locals.lcdShown2 = 1;
+  else if (!locals.lcdShown2 && bitmap->height >= SPOOKY_HEIGHT + SPOOKY_HEIGHT2) {
+    struct rectangle below = { 0, SPOOKY_WIDTH - 1, SPOOKY_HEIGHT, SPOOKY_HEIGHT + SPOOKY_HEIGHT2 - 1 };
+    fillbitmap(bitmap, 0, &below);
+  }
+}
+
+static core_tLCDLayout spooky_lcd2[] = {
+  {0, 0, SPOOKY_HEIGHT, SPOOKY_WIDTH, CORE_VIDEO, (genf *)spooky_video, NULL},
+  {SPOOKY_HEIGHT, 0, SPOOKY_HEIGHT2, SPOOKY_WIDTH2, CORE_VIDEO, (genf *)spooky_video2, NULL},
   {0}
 };
 
@@ -472,6 +513,12 @@ static MACHINE_INIT(spooky)
   info.player = spooky_game()->player;
   info.unity = spooky_game()->unity;
   info.folders = spooky_game()->folders;
+  info.shell = spooky_game()->shell;
+  info.second = spooky_game()->second;
+  info.second_line = spooky_game()->secondLine;
+  info.loaded = spooky_game()->loaded;
+  info.second_width = SPOOKY_HEIGHT2;   /* its window lies on its side */
+  info.second_height = SPOOKY_WIDTH2;
   info.width = spooky_game()->width;
   info.height = spooky_game()->height;
   if (!spooky_pinmame_start(&info, error, sizeof(error))) {
@@ -508,6 +555,13 @@ MACHINE_DRIVER_START(spooky)
   MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN)   /* 32-bit colour, as the game's */
 MACHINE_DRIVER_END
 
+/* a game with a second program: PinMAME's screen holds that one's below the LCD (spooky_lcd2) */
+MACHINE_DRIVER_START(spooky2)
+  MDRV_IMPORT_FROM(spooky)
+  MDRV_SCREEN_SIZE(SPOOKY_WIDTH, SPOOKY_HEIGHT + SPOOKY_HEIGHT2)
+  MDRV_VISIBLE_AREA(0, SPOOKY_WIDTH - 1, 0, SPOOKY_HEIGHT + SPOOKY_HEIGHT2 - 1)
+MACHINE_DRIVER_END
+
 /*-------------------------------------------------
 /  the games
 /-------------------------------------------------*/
@@ -520,12 +574,12 @@ MACHINE_DRIVER_END
 /* lamps: the LEDs' three channels each, then the two buttons' lights, in whole columns past the 8
    standard ones */
 #define SPOOKY_LAMPCOLS(leds) ((3 * (leds) + 2 + 7) / 8 > CORE_CUSTLAMPCOL ? (3 * (leds) + 2 + 7) / 8 - CORE_CUSTLAMPCOL : 0)
-#define SPOOKY_CORE(leds) \
-  { GEN_SPOOKY, spooky_lcd, \
+#define SPOOKY_CORE(leds, lcd) \
+  { GEN_SPOOKY, lcd, \
     { FLIP_SW(FLIP_L | FLIP_UL | FLIP_UR) | FLIP_SOL(FLIP_L), 0, SPOOKY_LAMPCOLS(leds), SPOOKY_NCUSTSOLS, 0, 0, 0, 0, spooky_getSol, NULL, spooky_getMech } }
-#define SPOOKY_INIT(name, player, unity, folders, leds, width, height, ...) \
+#define SPOOKY_INIT(name, lcd, player, second, line, unity, folders, shell, loaded, leds, servo, start, width, height, ...) \
   SPOOKY_INPUT_PORTS(name) \
-  static spooky_tGameData name##GameData = { SPOOKY_CORE(leds), player, unity, folders, __VA_ARGS__, leds, width, height }; \
+  static spooky_tGameData name##GameData = { SPOOKY_CORE(leds, lcd), player, unity, folders, __VA_ARGS__, leds, width, height, servo, start, shell, second, line, loaded }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
 
 /*-------------------------------------------------------------------
@@ -540,9 +594,11 @@ MACHINE_DRIVER_END
 / The set: Spooky's 2026.10.30 update as game/code and, built on Windows, Unity 2022.3.6f1's Windows player as
 / player/windows (evildead_261030.zip, from VPMU's ROM builder). The cabinet's /game also holds the folders the game
 / writes in: audits and game_settings (it makes them when they are not there), logs (it does not),
-/ media and screenshots
+/ media and screenshots. It caps its frames at 30 a second and loads its 2,393 voices and effects (WAV) one a frame
+/ in each of two loaders: its start runs faster until it logs "Load complete, starting attract mode" (a minute
+/ less; its game time does not follow the frame rate)
 /-------------------------------------------------------------------*/
-SPOOKY_INIT(evildead, "code/uptest", "2022.3.6f1", "audits game_settings logs media screenshots", 129, 1280, 720,
+SPOOKY_INIT(evildead, spooky_lcd, "code/uptest", NULL, NULL, "2022.3.6f1", "audits game_settings logs media screenshots", NULL, "Load complete, starting attract mode", 129, 32, 0, 1280, 720,
   { { 86, 80, 52, 21, 83, 82, 17, 20 }, 90, 87, 85, 81, 84, { 94, 93, 92, 91 } })
 ROM_START(evildead_261030)
   ROM_REGION(0x00170000, REGION_USER1, 0)
@@ -552,5 +608,36 @@ ROM_START(evildead_261030)
     ROM_LOAD("game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00006000, 0x00164c00, CRC(c92a97a1) SHA1(58aee6a6da42eba0f0e69f1ee50c9265e2f642fc))
 ROM_END
 CORE_GAMEDEF(evildead, 261030, "Evil Dead (2026.10.30)", 2025, "Spooky Pinball", spooky, 0)
+
+/*-------------------------------------------------------------------
+/ Scooby-Doo, Where Are You! (Spooky Pinball, 2023)
+/ 119 RGB LEDs on two chains (100 + 19). Coils (the game's numbers, solenoid = coil + 1): 0, 2, 4 the
+/ slingshots (middle, right, left), 1 + 3 the left flipper (hold, power), 5 + 7 the right one's, 15 and 14
+/ the upper left and upper right flippers (one winding each), 6 and 12 the trap door (raise, drop), 8 the
+/ auto launcher, 9 the Mystery Machine, 10 the barrel's eject, 11, 13 and 19 magnets, 16 and 17 the VUKs,
+/ 18 and 20 the drop targets, 21 the knocker, 23 the shaker, 24 and 27 the spotlights (levels), 25 and
+/ 26 Captain Cutler's hands. Servos on 29 (the right apron lock's gate, mech 0), 30 (Scooby's barrel,
+/ mech 1) and 31 (the left apron lock's, mech 2).
+/ Flipper buttons: left 86 (EOS 13), right 80 (EOS 21); each one's second stage is a switch of its own,
+/ 83 (the upper left flipper, EOS 72) and 82 (the upper right one, EOS 67), so a table closes both. The
+/ game swaps left and right in one of its modes: a table moves each flipper from its own power coil, on
+/ (at its hold level after the stroke) for as long as the button is in.
+/ At rest the trough's seven balls are on 16 and 30-25, and the trap door is down (9). Start 87,
+/ launch 85, action 81, coin 90.
+/ The set: Spooky's 2026.09.30.14 update as game/code/uptest (scooby_260930.zip, from VPMU's ROM builder).
+/ The game writes its settings and high scores to /game/code/config, and logs. It asks the cabinet's
+/ kernel which PC it is on, and takes its light shows from the set only on one it knows
+/ The bookcase topper: a program of its own in the update (uptest/topper), on an upright LCD and a serial line to the
+/ game. VPMU starts it with the game; its picture is display 1 (machine driver spooky2)
+/-------------------------------------------------------------------*/
+SPOOKY_INIT(scooby, spooky_lcd2, "code/uptest", "code/uptest/topper/topper", "/dev/sd_main=/dev/sd_topper", "2022.3.36f1", "code/config logs media tmp", "uname -r=5.10.0-19-amd64", NULL, 119, 29, 1, 1280, 720,
+  { { 86, 80, 13, 21, 83, 82, 72, 67 }, 90, 87, 85, 81, 84, { 94, 93, 92, 91 } })
+ROM_START(scooby_260930)
+  ROM_REGION(0x00110000, REGION_USER1, 0)
+    ROM_LOAD("game/code/uptest/version.txt", 0x00000000, 0x0000000f, CRC(e1a830ab) SHA1(8320898ba1f40816f640ec70a493a98375f6fe4c))
+    ROM_LOAD("game/code/uptest/main.x86_64", 0x00002000, 0x00003980, CRC(8d09adb1) SHA1(fdeeef7bc74cd222d16ee616a0dab2936a3dbbf0))
+    ROM_LOAD("game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00006000, 0x000faa00, CRC(53cbee95) SHA1(f0dc2c024ac6cc3c2588760ec48d94034550e28c))
+ROM_END
+CORE_GAMEDEF(scooby, 260930, "Scooby-Doo, Where Are You! (2026.09.30)", 2023, "Spooky Pinball", spooky2, 0)
 
 #endif /* HAS_SPOOKY */

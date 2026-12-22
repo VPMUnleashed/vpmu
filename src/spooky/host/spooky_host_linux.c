@@ -12,14 +12,25 @@
 //      has none. The host's own serial ports (/dev/ttyS*, ttyUSB*, ttyACM*, ttyAMA*, /dev/serial/) and any other
 //      /dev/spooky* are not there for the game: a device the cabinet has and this machine does not.
 //   3. Programs. Nothing the game starts runs: the cabinet's shell commands (bash -c "touch ...", a reboot) are
-//      logged and end at once with exit code 0, as on the Windows host (its inert /bin/bash). An exec in the
-//      game's own process fails instead (ENOENT), so the game never stops being the game.
+//      logged and end at once with exit code 0, as on the Windows host (its inert /bin/bash); one that holds a text
+//      SPOOKY_HOST_SHELL lists prints the answer beside it. An exec in the game's own process fails instead (ENOENT),
+//      so the game never stops being the game.
 //   4. The machine's end. SPOOKY_HOST_LIFELINE is a pipe whose other end the library holds: when it closes (the
 //      library stops the game, or its process is gone), the game's whole process group ends.
+//   5. The frame rate while the game loads (as the Windows host does, spooky_host.cpp): with SPOOKY_HOST_LOADED, until
+//      the game logs a line that holds it, Application.targetFrameRate is the loading rate, not the slower one the
+//      game asks for (Evil Dead loads its sounds one a frame). Unity's player (UnityPlayer.so, which the game's own
+//      program needs, so it is in by the time this library starts) finds Mono's functions with dlsym: its own
+//      reference to dlsym is pointed here, so no other library's lookups change; it is given the host's
+//      mono_add_internal_call, which registers the host's two internal calls in place of Unity's and calls Unity's.
 //
 //   SPOOKY_HOST_LINKS   "/dev/WARDEN=tcp:127.0.0.1:49070@11520#token;..."  (@bps: the UART's pace for the game's
 //                       bytes, optional; #token: the first line sent on the link, optional)
+//   SPOOKY_HOST_CODE_WRITES  "config;...": folders of /game/code the game writes in, which are /game's all the same
+//   SPOOKY_HOST_SHELL   "uname -r=5.10.0-19-amd64;...": a command that holds the text prints the answer
 //   SPOOKY_HOST_LOG     log file;  SPOOKY_HOST_TRACE=1 also logs every /game path mapped
+//   SPOOKY_HOST_LOADED  a text of the line the game logs once it has loaded (the library's, from spooky.c); none: off
+//   SPOOKY_HOST_LOAD_FPS  the loading rate: 240 frames a second when not given, -1 as many as it can, 0 off
 //
 // Not here yet: the LCD's frames (SPOOKY_HOST_FRAMES; on Windows the host reads them at the buffer swap).
 
@@ -27,9 +38,11 @@
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <link.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -43,6 +56,7 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -66,6 +80,8 @@ static void *real_of(const char *name, void **slot)
 
 // --- settings and the log
 static char g_root[PATH_MAX], g_code[PATH_MAX];
+static char g_code_writes[256];   // "config;..."
+static char g_shell[1024];        // "text in the command=answer;..."
 static int g_trace;
 static int g_log = -1;
 static pid_t g_game_pid;
@@ -93,6 +109,19 @@ static void logf_(const char *fmt, ...)
 	pthread_mutex_unlock(&g_log_mu);
 }
 
+// a path below /game/code (from its '/' on) in one of the folders the game writes in
+static int code_write(const char *rest)
+{
+	if (rest[0] != '/') return 0;
+	for (const char *w = g_code_writes; *w;) {
+		const char *end = strchr(w, ';');
+		const size_t n = end ? (size_t)(end - w) : strlen(w);
+		if (n && strncmp(rest + 1, w, n) == 0 && (rest[1 + n] == '\0' || rest[1 + n] == '/')) return 1;
+		w += n + (end != NULL);
+	}
+	return 0;
+}
+
 // --- 1. /game: the set's folder in place of the cabinet's. buf holds the new path when one is made
 static const char *map_path(const char *p, char *buf, size_t n)
 {
@@ -101,7 +130,7 @@ static const char *map_path(const char *p, char *buf, size_t n)
 	while (q[1] == '/') q++;   // "//game" too (Unity's file:////game/... URLs)
 	if (strncmp(q, "/game", 5) != 0 || (q[5] != '\0' && q[5] != '/')) return p;
 	const char *rest = q + 5;
-	if (g_code[0] && strncmp(rest, "/code", 5) == 0 && (rest[5] == '\0' || rest[5] == '/'))
+	if (g_code[0] && strncmp(rest, "/code", 5) == 0 && (rest[5] == '\0' || rest[5] == '/') && !code_write(rest + 5))
 		snprintf(buf, n, "%s%s", g_code, rest + 5);
 	else
 		snprintf(buf, n, "%s%s", g_root, rest);
@@ -439,12 +468,32 @@ static void log_program(const char *how, const char *path, char *const argv[])
 	logf_("[shell] %s %s: not run", how, line);
 }
 
+// in the child: the answer the cabinet's shell has for this command, on its output
+static void shell_answer(char *const argv[])
+{
+	for (const char *s = g_shell; *s;) {
+		const char *end = strchr(s, ';'), *eq = strchr(s, '=');
+		if (!end) end = s + strlen(s);
+		if (eq && eq < end && eq > s)
+			for (int i = 0; argv && argv[i]; i++) {
+				const size_t len = strlen(argv[i]), n = (size_t)(eq - s);
+				for (size_t k = 0; k + n <= len; k++)
+					if (strncmp(argv[i] + k, s, n) == 0) {
+						ssize_t w = write(1, eq + 1, (size_t)(end - eq - 1));
+						(void)w;
+						return;
+					}
+			}
+		s = *end ? end + 1 : end;
+	}
+}
+
 // an exec: in a child the game forked, the child ends as if the program had run and succeeded; in the game itself
 // it fails, so the game goes on
 static int no_exec(const char *how, const char *path, char *const argv[])
 {
 	log_program(how, path, argv);
-	if (getpid() != g_game_pid) _exit(0);
+	if (getpid() != g_game_pid) { shell_answer(argv); _exit(0); }
 	errno = ENOENT;
 	return -1;
 }
@@ -506,6 +555,169 @@ static void *lifeline_thread(void *arg)
 	return NULL;
 }
 
+// --- 5. the frame rate while the game loads
+typedef void (*add_icall_fn)(const char *, const void *);
+typedef void (*set_int_fn)(int);
+typedef void (*internal_log_fn)(int, int, void *, void *);
+static add_icall_fn real_add_icall;
+static set_int_fn real_set_fps;
+static internal_log_fn real_internal_log;
+static char *(*p_string_to_utf8)(void *);
+static void (*p_mono_free)(void *);
+static void *g_mono;               // the handle Unity found Mono's functions with
+static char g_load_end[256];       // SPOOKY_HOST_LOADED
+static int g_load_fps = 240;
+static int g_loading;              // the loading rate is on (atomic)
+static int g_wanted = -2;          // the rate the game asked for; -2: none yet
+static int g_main_claimed, g_main_known;
+static pthread_t g_main;           // the thread that set the rate first: Unity's main one
+#define LOAD_MAX_S 300.0
+
+static double since_start(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (double)(t.tv_sec - g_t0.tv_sec) + (t.tv_nsec - g_t0.tv_nsec) / 1e9;
+}
+
+static int on_main(void) { return __atomic_load_n(&g_main_known, __ATOMIC_ACQUIRE) && pthread_equal(pthread_self(), g_main); }
+
+// the rate while loading for the one the game asks for: the loading rate, unless the game's is as fast already
+static int loading_rate(int want)
+{
+	if (want <= 0) return want;   // as many as it can (-1), or Unity's own (0)
+	return g_load_fps < 0 ? -1 : want > g_load_fps ? want : g_load_fps;
+}
+
+// the game's own rate from now; on Unity's main thread
+static void load_done(const char *why)
+{
+	if (!__atomic_exchange_n(&g_loading, 0, __ATOMIC_ACQ_REL)) return;
+	const int want = __atomic_load_n(&g_wanted, __ATOMIC_RELAXED);
+	if (real_set_fps && want != -2) real_set_fps(want);
+	logf_("[fps] loaded (%s) at %.1f s: the game's own %d frames a second from now", why, since_start(), want);
+}
+
+static void h_set_fps(int fps)
+{
+	__atomic_store_n(&g_wanted, fps, __ATOMIC_RELAXED);
+	int none = 0;
+	if (__atomic_compare_exchange_n(&g_main_claimed, &none, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		g_main = pthread_self();
+		__atomic_store_n(&g_main_known, 1, __ATOMIC_RELEASE);
+	}
+	if (__atomic_load_n(&g_loading, __ATOMIC_ACQUIRE) && on_main()) {
+		if (since_start() > LOAD_MAX_S) load_done("time");
+		else {
+			logf_("[fps] the game asks for %d frames a second: %d while it loads", fps, loading_rate(fps));
+			real_set_fps(loading_rate(fps));
+			return;
+		}
+	}
+	real_set_fps(fps);
+}
+
+static void h_internal_log(int type, int options, void *msg, void *obj)
+{
+	if (__atomic_load_n(&g_loading, __ATOMIC_ACQUIRE)) {
+		if (on_main()) {
+			if (since_start() > LOAD_MAX_S) load_done("time");
+			else if (msg && p_string_to_utf8 && p_mono_free) {
+				char *s = p_string_to_utf8(msg);
+				const int end = s && strstr(s, g_load_end);
+				if (s) p_mono_free(s);
+				if (end) load_done("the game's log");
+			}
+		} else if (!__atomic_load_n(&g_main_known, __ATOMIC_ACQUIRE) && since_start() > LOAD_MAX_S) {
+			__atomic_store_n(&g_loading, 0, __ATOMIC_RELEASE);   // the game never set a rate: nothing to give back
+		}
+	}
+	real_internal_log(type, options, msg, obj);
+}
+
+static void h_add_icall(const char *name, const void *fn)
+{
+	if (name && fn && strcmp(name, "UnityEngine.Application::set_targetFrameRate") == 0) {
+		real_set_fps = (set_int_fn)fn;
+		fn = (const void *)h_set_fps;
+		logf_("[fps] Application.targetFrameRate: %d frames a second (or the game's, when faster) until it logs \"%s\"", g_load_fps, g_load_end);
+	} else if (name && fn && strcmp(name, "UnityEngine.DebugLogHandler::Internal_Log") == 0) {
+		p_string_to_utf8 = (char *(*)(void *))dlsym(g_mono, "mono_string_to_utf8");
+		p_mono_free = (void (*)(void *))dlsym(g_mono, "mono_free");
+		real_internal_log = (internal_log_fn)fn;
+		fn = (const void *)h_internal_log;
+	}
+	real_add_icall(name, fn);
+}
+
+// UnityPlayer.so's dlsym. Unity asks with Mono's handle (an RTLD_NEXT from it would be answered as from this library)
+static void *unity_dlsym(void *handle, const char *name)
+{
+	void *f = dlsym(handle, name);
+	if (f && name && strcmp(name, "mono_add_internal_call") == 0) {
+		real_add_icall = (add_icall_fn)f;
+		g_mono = handle;
+		return (void *)h_add_icall;
+	}
+	return f;
+}
+
+#if defined(__x86_64__)
+#define SLOT_RELOC(t) ((t) == R_X86_64_JUMP_SLOT || (t) == R_X86_64_GLOB_DAT)
+#elif defined(__aarch64__)
+#define SLOT_RELOC(t) ((t) == R_AARCH64_JUMP_SLOT || (t) == R_AARCH64_GLOB_DAT)
+#else
+#define SLOT_RELOC(t) 0
+#endif
+
+// UnityPlayer.so's references to dlsym (its GOT) pointed at unity_dlsym; how many in *(int *)data
+static int point_unity_dlsym(struct dl_phdr_info *info, size_t size, void *data)
+{
+	(void)size;
+	const char *n = info->dlpi_name, *b = n ? strrchr(n, '/') : NULL;
+	if (!n || strcmp(b ? b + 1 : n, "UnityPlayer.so") != 0) return 0;
+	const ElfW(Addr) base = info->dlpi_addr;
+	const ElfW(Dyn) *dyn = NULL;
+	ElfW(Addr) relro = 0, relro_end = 0;
+	for (int i = 0; i < info->dlpi_phnum; i++) {
+		const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+		if (ph->p_type == PT_DYNAMIC) dyn = (const ElfW(Dyn) *)(base + ph->p_vaddr);
+		if (ph->p_type == PT_GNU_RELRO) { relro = base + ph->p_vaddr; relro_end = relro + ph->p_memsz; }
+	}
+	if (!dyn) return 1;
+	const ElfW(Sym) *syms = NULL;
+	const char *strs = NULL;
+	const ElfW(Rela) *tables[2] = { NULL, NULL };
+	size_t sizes[2] = { 0, 0 };
+	// the loader has usually moved these to where the library lies; one that is below it has not been
+#define AT(p) ((p) < base ? base + (p) : (p))
+	for (const ElfW(Dyn) *d = dyn; d->d_tag != DT_NULL; d++)
+		switch (d->d_tag) {
+		case DT_SYMTAB: syms = (const ElfW(Sym) *)AT(d->d_un.d_ptr); break;
+		case DT_STRTAB: strs = (const char *)AT(d->d_un.d_ptr); break;
+		case DT_JMPREL: tables[0] = (const ElfW(Rela) *)AT(d->d_un.d_ptr); break;
+		case DT_PLTRELSZ: sizes[0] = d->d_un.d_val; break;
+		case DT_RELA: tables[1] = (const ElfW(Rela) *)AT(d->d_un.d_ptr); break;
+		case DT_RELASZ: sizes[1] = d->d_un.d_val; break;
+		}
+#undef AT
+	if (!syms || !strs) return 1;
+	const long page = sysconf(_SC_PAGESIZE);
+	for (int t = 0; t < 2; t++)
+		for (size_t i = 0; tables[t] && i < sizes[t] / sizeof(ElfW(Rela)); i++) {
+			const ElfW(Rela) *r = &tables[t][i];
+			if (!SLOT_RELOC(ELF64_R_TYPE(r->r_info)) || strcmp(strs + syms[ELF64_R_SYM(r->r_info)].st_name, "dlsym") != 0) continue;
+			void **slot = (void **)(base + r->r_offset);
+			void *const at = (void *)((uintptr_t)slot & ~(uintptr_t)(page - 1));
+			const int ro = (ElfW(Addr))slot >= relro && (ElfW(Addr))slot < relro_end;
+			if (mprotect(at, (size_t)page, PROT_READ | PROT_WRITE) != 0) { logf_("[fps] UnityPlayer.so's dlsym: not writable (%d)", errno); continue; }
+			*slot = (void *)unity_dlsym;
+			if (ro) mprotect(at, (size_t)page, PROT_READ);
+			++*(int *)data;
+		}
+	return 1;
+}
+
 // a child the game forks starts with our locks free, whatever another thread held at the fork
 static void after_fork_child(void)
 {
@@ -523,11 +735,24 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	if (code) snprintf(g_code, sizeof g_code, "%s", code);
 	while (g_root[0] && g_root[strlen(g_root) - 1] == '/') g_root[strlen(g_root) - 1] = '\0';
 	while (g_code[0] && g_code[strlen(g_code) - 1] == '/') g_code[strlen(g_code) - 1] = '\0';
+	const char *writes = getenv("SPOOKY_HOST_CODE_WRITES"), *shell = getenv("SPOOKY_HOST_SHELL");
+	if (writes) snprintf(g_code_writes, sizeof g_code_writes, "%s", writes);
+	if (shell) snprintf(g_shell, sizeof g_shell, "%s", shell);
 	const char *trace = getenv("SPOOKY_HOST_TRACE");
 	g_trace = trace && trace[0] == '1';
 	const char *log = getenv("SPOOKY_HOST_LOG");
 	if (log && *log) g_log = REAL(open)(log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
 	parse_links(getenv("SPOOKY_HOST_LINKS"));
+	const char *loaded = getenv("SPOOKY_HOST_LOADED"), *rate = getenv("SPOOKY_HOST_LOAD_FPS");
+	if (rate && *rate) g_load_fps = atoi(rate);
+	if (loaded && *loaded && g_load_fps != 0) {
+		snprintf(g_load_end, sizeof g_load_end, "%s", loaded);
+		int places = 0;
+		dl_iterate_phdr(point_unity_dlsym, &places);
+		__atomic_store_n(&g_loading, places > 0, __ATOMIC_RELEASE);
+		logf_(places ? "[fps] Unity's player finds Mono through the host (%d place(s)): the loading rate until the game's line"
+			: "[fps] no UnityPlayer.so with a dlsym (%d): the game's own rate", places);
+	}
 	logf_("libspooky_host: /game = %s%s%s; %d link(s)", g_root[0] ? g_root : "(not mapped)", g_code[0] ? ", /game/code = " : "", g_code, g_link_count);
 	const char *life = getenv("SPOOKY_HOST_LIFELINE");
 	if (life && *life) {

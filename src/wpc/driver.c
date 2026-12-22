@@ -3724,12 +3724,14 @@ DRIVER(totanr,0992)     //CGC:      2026    Tales of the Arabian Nights (Pedrett
 
 #if HAS_SPOOKY
 DRIVER(evildead,261030) //Spooky:   2025    Evil Dead (2026.10.30)
+DRIVER(scooby,260930)   //Spooky:   2023    Scooby-Doo, Where Are You! (2026.09.30)
 #endif
 
 #if HAS_PROC
 DRIVER(acnc,1105)       //P-ROC:    2018    Alice Cooper's Nightmare Castle (1.1.0.5)
 DRIVER(houdini,211025)  //P-ROC:    2017    Houdini (21.10.25)
 DRIVER(hotwheels,211024) //P-ROC:   2021    Hot Wheels (21.10.24)
+DRIVER(rickmorty,230322) //P-ROC:   2020    Rick and Morty (2023.03.22)
 #endif
 
 #ifdef PIN2K_SOUND_TEST
