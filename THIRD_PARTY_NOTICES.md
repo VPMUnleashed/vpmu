@@ -40,7 +40,7 @@ such a binary on must pass on these notices with it.
   with its Deflate64 decoder, `contrib/infback9` (`ext/zlib`, `ext/infback9`; zlib licence, Jean-loup Gailly and Mark
   Adler), and the LZMA SDK's 7z reader (`ext/lzma`; public domain, Igor Pavlov). Their licences are below and on the
   app's About page.
-- **Spooky Pinball's and American Pinball's games** (Windows): beside the library, the VPMU workflow's package holds
+- **Spooky Pinball's, American Pinball's and Dutch Pinball's games** (Windows): beside the library, the VPMU workflow's package holds
   three programs and libraries of this repository (`spooky_host.exe`; `ftd2xx.dll`, VPMU's own stand-in for the USB
   chip's library, with none of FTDI's code; `proc_host.py`) and `pinproc.pyd`: libpinproc
   (https://github.com/preble/libpinproc, `bd0046c`) and pypinproc (https://github.com/preble/pypinproc, `9f6c0d7`),

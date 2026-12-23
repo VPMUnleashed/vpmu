@@ -3,18 +3,18 @@
 #include <stdint.h>
 #if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
-/* Little-endian RGBA bytes, four independent 0RRRRRGGGGGBBBBB results.
+/* Little-endian b,g,r,x bytes (0x..RRGGBB words), four independent 0RRRRRGGGGGBBBBB results.
    Only 15 bits are populated, so signed saturating pack is exact. */
 static inline __m128i spike2_pack4_555(__m128i v)
 {
-  const __m128i r = _mm_slli_epi32(_mm_and_si128(v, _mm_set1_epi32(0xf8)), 7);
+  const __m128i r = _mm_and_si128(_mm_srli_epi32(v, 9), _mm_set1_epi32(0x7c00));
   const __m128i g = _mm_and_si128(_mm_srli_epi32(v, 6), _mm_set1_epi32(0x3e0));
-  const __m128i b = _mm_and_si128(_mm_srli_epi32(v, 19), _mm_set1_epi32(0x1f));
+  const __m128i b = _mm_and_si128(_mm_srli_epi32(v, 3), _mm_set1_epi32(0x1f));
   return _mm_or_si128(_mm_or_si128(r, g), b);
 }
 #endif
 
-static inline void spike2_rgba_to_555(uint16_t *line, const uint8_t *src, int width)
+static inline void spike2_bgra_to_555(uint16_t *line, const uint8_t *src, int width)
 {
   int x = 0;
 #if defined(_M_X64) || defined(__SSE2__)
@@ -25,5 +25,5 @@ static inline void spike2_rgba_to_555(uint16_t *line, const uint8_t *src, int wi
   }
 #endif
   for (; x < width; x++, src += 4)
-    line[x] = (uint16_t)(((src[0] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[2] >> 3));
+    line[x] = (uint16_t)(((src[2] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[0] >> 3));
 }

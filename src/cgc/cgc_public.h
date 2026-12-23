@@ -139,9 +139,9 @@ void cc_pinmame_j118(unsigned char *rgb);
    levels, 0-16: BART 1-5, none, SALOON GI, FLASH, LOCK 1, LOCK 2 */
 #define CC_SALOON_STATE 14
 void cc_pinmame_saloon(unsigned char *state);
-/* The picture the program last showed on its display, as RGBA bytes (width x height x 4) into rgba
-   when it is not NULL; the pictures shown so far, 0 before the first */
-unsigned cc_pinmame_display(unsigned char *rgba, unsigned *width, unsigned *height);
+/* The picture the program last showed on its display, as b,g,r,x bytes (width x height x 4: little endian
+   0x00RRGGBB words, the fourth byte unused) into bgra when it is not NULL; the pictures shown so far, 0 before the first */
+unsigned cc_pinmame_display(unsigned char *bgra, unsigned *width, unsigned *height);
 /* Sound: what the game wrote to /dev/dsp, 16-bit stereo at cc_pinmame_audio_rate() */
 unsigned cc_pinmame_audio_rate(void);
 unsigned cc_pinmame_audio(short *dst, unsigned frames);
@@ -184,7 +184,7 @@ void wpc_pinmame_set_switches(const unsigned char *matrix, const unsigned char *
    the cabinet bus - either may be NULL */
 void wpc_pinmame_outputs(unsigned char *pic, unsigned char *cabinet);
 /* As cc_pinmame_display and cc_pinmame_audio */
-unsigned wpc_pinmame_display(unsigned char *rgba, unsigned *width, unsigned *height);
+unsigned wpc_pinmame_display(unsigned char *bgra, unsigned *width, unsigned *height);
 unsigned wpc_pinmame_audio_rate(void);
 unsigned wpc_pinmame_audio(short *dst, unsigned frames);
 /* FunHouse 2.0 / Rudy's Nightmare (2022): Pedretti's kit for the 1990 Williams FunHouse. The game is
@@ -233,10 +233,10 @@ int fh2_pinmame_gi(int n); /* 0-255 */
 /* The FAST board's watchdog: kicks so far (about 95 a second while the game runs) */
 unsigned fh2_pinmame_watchdogs(void);
 /* The LCD panels: display 0 the backbox's (1280x390), 1 the mini playfield's (480x800). The latest
-   frame the game showed, as RGBA bytes, into rgba when it is not NULL (width x height x 4 bytes);
-   the frames shown so far, 0 before the first */
+   frame the game showed, as b,g,r,x bytes (as cc_pinmame_display), into bgra when it is not NULL
+   (width x height x 4 bytes); the frames shown so far, 0 before the first */
 #define FH2_DISPLAYS 2
-unsigned fh2_pinmame_display(int display, unsigned char *rgba, unsigned *width, unsigned *height);
+unsigned fh2_pinmame_display(int display, unsigned char *bgra, unsigned *width, unsigned *height);
 /* Sound: the PinSound board's mix of the cues the game names, 16-bit stereo at FH2_AUDIO_RATE; fills
    `frames` frames (silence when there is no pack in the set) */
 #define FH2_AUDIO_RATE 44100
@@ -288,11 +288,11 @@ unsigned totan_pinmame_driver(int n);
 unsigned totan_pinmame_led(int n);     /* 0xRRGGBB */
 int totan_pinmame_shaker(void);        /* the shaker motor's speed, 0-255 */
 int totan_pinmame_flippers(void);      /* 1 while the program has the flippers enabled */
-/* The backbox's panel as the program last drew it, RGBA bytes, into rgba when it is not NULL; the
-   pictures shown so far, 0 before the first (or when this one is not ready yet) */
+/* The backbox's panel as the program last drew it, b,g,r,x bytes (as cc_pinmame_display), into bgra when
+   it is not NULL; the pictures shown so far, 0 before the first (or when this one is not ready yet) */
 #define TOTAN_LCD_W 1920
 #define TOTAN_LCD_H 445
-unsigned totan_pinmame_display(unsigned char *rgba);
+unsigned totan_pinmame_display(unsigned char *bgra);
 /* The sound played since the last call, 16-bit stereo at TOTAN_AUDIO_RATE: the frames put into dst */
 #define TOTAN_AUDIO_RATE 48000
 unsigned totan_pinmame_audio(short *dst, unsigned frames);

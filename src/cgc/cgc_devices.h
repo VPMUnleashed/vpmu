@@ -114,9 +114,9 @@ public:
 	// A socket's connect(): true when the title models the endpoint, which the handle now reaches
 	bool connect(handle &h, const std::string &endpoint);
 
-	// The picture on the display (the framebuffer the last SETCRTC showed), as RGBA; false when the
-	// game has not shown one yet
-	bool pf_drm_frame(std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h);
+	// The picture on the display (the framebuffer the last SETCRTC showed), as b,g,r,x bytes (little endian
+	// 0x00RRGGBB words, the fourth byte unused); false when the game has not shown one yet
+	bool pf_drm_frame(std::vector<uint8_t> &bgra, uint32_t &w, uint32_t &h);
 	uint64_t pf_drm_shown() const { return m_pf_setcrtc + m_pf_page_flips; } // the pictures shown so far (SETCRTCs, page flips)
 	// Counts for the end-of-run summary
 	std::string pf_summary() const;

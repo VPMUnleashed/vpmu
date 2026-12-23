@@ -17,6 +17,7 @@
 // own; a pipe it holds open ends it when this library's process goes. macOS: not yet.
 
 #include "spooky_public.h"
+#include "spooky_pinheck.h"
 #include "spooky_warden.h"
 #include "spooky_frames.h"
 #include "spooky_unpack.h"
@@ -72,7 +73,11 @@ static int closesocket(int s) { return close(s); }
 namespace {
 
 spooky_log_fn g_log = nullptr;
-spooky_warden g_board;
+// the game's playfield board: the Warden, or the PinHeck (spooky_public.h's board)
+spooky_warden g_warden;
+spooky_pinheck g_pinheck_halloween(0), g_pinheck_ultraman(1);
+spooky_board *g_board = &g_warden;
+bool g_unpaced = false;   // a USB board's link: no line rate to pace it at
 double g_now = 0;
 
 // the screens, the game's LCD and its second program's: the block each one's host puts its frames in
@@ -88,7 +93,8 @@ spooky_unpack::set_unpack g_unpack;
 
 // what start() was given, kept for a start after the unpack
 struct start_copy {
-	std::string set, zip, state, player, folders, unity_args, unity, shell, second, second_line, loaded;
+	std::string set, zip, state, player, folders, unity_args, unity, shell, second, second_line, loaded, seed;
+	std::string device = "/dev/WARDEN";   // the board's serial device, as the game opens it
 	bool one_file = false;   // Windows: the game runs from the zip as it is (spooky_unpack::one_file)
 	int width = 0, height = 0, fullscreen = 0, second_width = 0, second_height = 0;
 	bool wanted = false;
@@ -441,12 +447,13 @@ struct program {
 
 std::string link_of(const std::string &device, int end)
 {
-	return device.empty() ? std::string() : device + "=tcp:127.0.0.1:" + std::to_string(g_link.port) + "@11520#" + end_token(end);
+	return device.empty() ? std::string() : device + "=tcp:127.0.0.1:" + std::to_string(g_link.port) + (end == k_board && g_unpaced ? "" : "@11520") +
+		"#" + end_token(end);
 }
 
 program main_program(const start_copy &info)
 {
-	std::string links = link_of("/dev/WARDEN", k_board);
+	std::string links = link_of(info.device, k_board);
 	const size_t eq = info.second_line.find('=');
 	if (!info.second.empty() && eq != std::string::npos) links += ";" + link_of(info.second_line.substr(0, eq), k_line_game);
 	return { 0, info.player.empty() ? "code/uptest" : info.player, "main", links, "", info.unity_args, info.shell,
@@ -460,6 +467,31 @@ program second_program(const start_copy &info)
 	return { 1, slash == std::string::npos ? std::string() : info.second.substr(0, slash), name,
 		eq == std::string::npos ? std::string() : link_of(info.second_line.substr(eq + 1), k_line_second), name + "-", "", "",
 		info.second_width > 0 ? info.second_width : 960, info.second_height > 0 ? info.second_height : 540, 0 };
+}
+
+// the files the game needs in its state folder (root) before its first boot, from the set (spooky_public.h's seed)
+bool seed_state(const start_copy &info, const std::string &root, std::string &error)
+{
+#ifdef _WIN32
+	const char sep = '\\';
+#else
+	const char sep = '/';
+#endif
+	for (size_t at = 0; at < info.seed.size();) {
+		size_t end = info.seed.find(' ', at);
+		if (end == std::string::npos) end = info.seed.size();
+		const std::string pair = info.seed.substr(at, end - at);
+		at = end + 1;
+		const size_t eq = pair.find('=');
+		if (pair.empty()) continue;
+		if (eq == std::string::npos || eq == 0 || eq + 1 == pair.size()) { error = "the driver's seed is not target=source: " + pair; return false; }
+		std::string target = root + sep + pair.substr(0, eq);
+		for (char &c : target) if (c == '/') c = sep;
+		bool made = false;
+		if (!spooky_unpack::seed_file(info.one_file ? info.zip : info.set, info.one_file, pair.substr(eq + 1), target, made, error)) return false;
+		if (made) logf("the game's %s made from the set's %s, as the cabinet has it before its first boot", pair.substr(0, eq).c_str(), pair.substr(eq + 1).c_str());
+	}
+	return true;
 }
 
 // the block for a program's frames, with room for its window or 1080p, whichever is bigger; its name, empty when none
@@ -747,6 +779,7 @@ bool process_start(const start_copy &info, std::string &error)
 		if (end > at) make_dirs(root + L"\\" + widen(info.folders.substr(at, end - at)));
 		at = end + 1;
 	}
+	if (!seed_state(info, narrow(root), error)) return false;
 
 	g_proc.job = CreateJobObjectW(nullptr, nullptr);
 	if (g_proc.job) {
@@ -984,6 +1017,7 @@ bool process_start(const start_copy &info, std::string &error)
 		if (end > at) make_dirs(root + "/" + info.folders.substr(at, end - at));
 		at = end + 1;
 	}
+	if (!seed_state(info, root, error)) return false;
 
 	// the lifeline: the game holds the read end; when ours closes, the host ends the game's process group
 	int life[2];
@@ -1115,8 +1149,17 @@ void spooky_pinmame_set_log(spooky_log_fn log) { g_log = log; }
 int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_size)
 {
 	std::string why;
-	g_board.reset();
+	const bool pinheck = info->board && std::strcmp(info->board, "pinheck") == 0;
+	if (info->board && !pinheck) {
+		snprintf(error, size_t(error_size), "the game's board is one VPMU does not know: %s", info->board);
+		return 0;
+	}
+	g_board = pinheck ? info->board_title == 1 ? static_cast<spooky_board *>(&g_pinheck_ultraman) : &g_pinheck_halloween : &g_warden;
+	g_unpaced = pinheck;
+	g_board->reset();
 	g_start = start_copy();
+	if (pinheck) g_start.device = "/dev/pinheck";
+	g_start.seed = info->seed ? info->seed : "";
 	g_start.set = info->set ? info->set : "";
 	g_start.zip = info->zip ? info->zip : "";
 	g_start.unity = info->unity ? info->unity : "";
@@ -1176,7 +1219,7 @@ void spooky_pinmame_stop(void)
 	read_ahead_stop();
 	process_stop();
 	link_close();
-	g_board.reset();
+	g_board->reset();
 	g_start = start_copy();
 }
 
@@ -1243,13 +1286,13 @@ void spooky_pinmame_pump(double now_ms)
 		if (!second_start(g_start, why)) logf("the game plays without its second program: %s", why.c_str());
 		g_start.second.clear();
 	}
-	if (fresh) g_board.restart_link();
-	if (!in.empty()) g_board.receive(in.data(), in.size(), now_ms);
-	else g_board.tick(now_ms);
-	const int unknown = g_board.take_unknown_opcode();
-	if (unknown) logf("the board took a command it does not know: 3E %02X", unknown & 0xFF);
+	if (fresh) g_board->restart_link();
+	if (!in.empty()) g_board->receive(in.data(), in.size(), now_ms);
+	else g_board->tick(now_ms);
+	const int unknown = g_board->take_unknown_opcode();
+	if (unknown) logf("the board took a command it does not know: %s %02X", g_unpaced ? "3C" : "3E", unknown & 0xFF);
 	std::vector<uint8_t> out;
-	g_board.take_outgoing(out);
+	g_board->take_outgoing(out);
 	if (!out.empty()) {
 		std::lock_guard<std::mutex> lk(g_link.mu);
 		if (g_link.client[k_board] != INVALID_SOCKET) {
@@ -1264,18 +1307,18 @@ void spooky_pinmame_pump(double now_ms)
 	}
 }
 
-void spooky_pinmame_set_switch(int number, int active, double now_ms) { g_board.set_switch(number, active != 0, now_ms); }
-unsigned spooky_pinmame_output(int number) { return g_board.output_level(number); }
-int spooky_pinmame_output_used(int number) { return g_board.output_used(number) ? 1 : 0; }
-int spooky_pinmame_servo(int number) { return g_board.servo(number); }
-int spooky_pinmame_servo360(int number) { return g_board.servo360(number); }
-int spooky_pinmame_stepper_mm(void) { return int(g_board.stepper_mm() + 0.5); }
-int spooky_pinmame_led_count(void) { return g_board.led_count(); }
-void spooky_pinmame_led(int index, unsigned char rgb[3], double now_ms) { g_board.led(index, rgb, now_ms); }
-int spooky_pinmame_cabinet_lights(void) { return g_board.cabinet_lights(); }
-int spooky_pinmame_flippers_enabled(void) { return g_board.flippers_enabled() ? 1 : 0; }
-int spooky_pinmame_autocoils_on(void) { return g_board.autoactions_on() ? 1 : 0; }
-int spooky_pinmame_flipper_rule(int k, int *button, int *high, int *low, int *eos) { return g_board.flipper_rule(k, button, high, low, eos); }
+void spooky_pinmame_set_switch(int number, int active, double now_ms) { g_board->set_switch(number, active != 0, now_ms); }
+unsigned spooky_pinmame_output(int number) { return g_board->output_level(number); }
+int spooky_pinmame_output_used(int number) { return g_board->output_used(number) ? 1 : 0; }
+int spooky_pinmame_servo(int number) { return g_board->servo(number); }
+int spooky_pinmame_servo360(int number) { return g_board->servo360(number); }
+int spooky_pinmame_stepper_mm(void) { return int(g_board->stepper_mm() + 0.5); }
+int spooky_pinmame_led_count(void) { return g_board->led_count(); }
+void spooky_pinmame_led(int index, unsigned char rgb[3], double now_ms) { g_board->led(index, rgb, now_ms); }
+int spooky_pinmame_cabinet_lights(void) { return g_board->cabinet_lights(); }
+int spooky_pinmame_flippers_enabled(void) { return g_board->flippers_enabled() ? 1 : 0; }
+int spooky_pinmame_autocoils_on(void) { return g_board->autoactions_on() ? 1 : 0; }
+int spooky_pinmame_flipper_rule(int k, int *button, int *high, int *low, int *eos) { return g_board->flipper_rule(k, button, high, low, eos); }
 
 int spooky_pinmame_screen(int screen, unsigned int *dst, int dst_pitch, int width, int height)
 {
@@ -1298,7 +1341,7 @@ int spooky_pinmame_screen(int screen, unsigned int *dst, int dst_pitch, int widt
 
 void spooky_pinmame_counters(char *buffer, int size)
 {
-	const spooky_warden::counters &c = g_board.stats();
+	const spooky_board::counters &c = g_board->stats();
 	uint64_t bin, bout, conn, refused;
 	bool up;
 	{
@@ -1310,7 +1353,7 @@ void spooky_pinmame_counters(char *buffer, int size)
 	const int n = snprintf(buffer, size_t(size), "link %s (%llu connects, %llu refused), %llu bytes in, %llu out; %llu commands, %llu unknown bytes, %llu messages (%llu switch changes), %llu pulses, %llu LED commands, stepper %d mm status %02X; LCD %u frames from the game, %llu shown",
 		up ? "up" : "down", (unsigned long long)conn, (unsigned long long)refused, (unsigned long long)bin, (unsigned long long)bout,
 		(unsigned long long)c.commands, (unsigned long long)c.unknown, (unsigned long long)c.replies, (unsigned long long)c.switch_events,
-		(unsigned long long)c.pulses, (unsigned long long)c.led_commands, spooky_pinmame_stepper_mm(), g_board.stepper_status(),
+		(unsigned long long)c.pulses, (unsigned long long)c.led_commands, spooky_pinmame_stepper_mm(), g_board->stepper_status(),
 		fh ? fh->frames.load() : 0u, (unsigned long long)g_screens[0].taken);
 	if (sh && n > 0 && n < size)
 		snprintf(buffer + n, size_t(size - n), "; second screen %u frames, %llu shown; its line %llu bytes to it, %llu back", sh->frames.load(),

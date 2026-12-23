@@ -3,6 +3,7 @@
 // PinMAME Chicago Gaming subsystem - a 64-bit game's display. See cgc_a64_drm.h
 
 #include "cgc_a64_drm.h"
+#include "../wpc/core_rgb_cxx.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -163,26 +164,19 @@ void cgc_a64_drm::copy_shown()
 	if (!m_mem.read(b->second.addr, m_copy.data(), m_copy.size())) m_copy.clear();
 }
 
-bool cgc_a64_drm::frame(std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h)
+bool cgc_a64_drm::frame(std::vector<uint8_t> &bgra, uint32_t &w, uint32_t &h)
 {
 	const std::lock_guard<std::mutex> lock(m_lock);
 	m_wanted = true;
 	if (m_copy.empty()) return false;
 	w = m_copy_of.width;
 	h = m_copy_of.height;
-	rgba.resize(size_t(w) * h * 4);
+	bgra.resize(size_t(w) * h * 4);
 	for (uint32_t y = 0; y < h; y++) {
 		const uint8_t *src = &m_copy[size_t(y) * m_copy_of.pitch];
-		uint8_t *dst = &rgba[size_t(y) * w * 4];
-		for (uint32_t x = 0; x < w; x++, dst += 4) {
-			if (m_copy_of.bpp == 16) { // RGB565
-				uint16_t p;
-				std::memcpy(&p, src + 2 * x, 2);
-				const unsigned r = p >> 11, g = (p >> 5) & 63, b = p & 31;
-				dst[0] = uint8_t(r << 3 | r >> 2); dst[1] = uint8_t(g << 2 | g >> 4); dst[2] = uint8_t(b << 3 | b >> 2);
-			} else { dst[0] = src[4 * x + 2]; dst[1] = src[4 * x + 1]; dst[2] = src[4 * x]; }
-			dst[3] = 255;
-		}
+		uint8_t *dst = &bgra[size_t(y) * w * 4];
+		if (m_copy_of.bpp != 16) std::memcpy(dst, src, size_t(w) * 4); // XRGB8888: b,g,r,x bytes already
+		else core_rgb565_to_xrgb(reinterpret_cast<UINT32 *>(dst), reinterpret_cast<const UINT16 *>(src), int(w), 255); // RGB565 (SIMD)
 	}
 	return true;
 }

@@ -851,17 +851,17 @@ void cc_pinmame_saloon(unsigned char *state)
 	std::memcpy(state + 4, s.lamps, cgc_cc::SALOON_LAMPS);
 }
 
-unsigned cc_pinmame_display(unsigned char *rgba, unsigned *width, unsigned *height)
+unsigned cc_pinmame_display(unsigned char *bgra, unsigned *width, unsigned *height)
 {
 	if (!g_machine) return 0;
 	cgc_devices &d = g_machine->os.devices();
 	const unsigned shown = unsigned(d.pf_drm_shown());
-	if (!rgba || !shown) return shown;
+	if (!bgra || !shown) return shown;
 	static std::vector<uint8_t> frame;
 	uint32_t w = 0, h = 0;
 	if (!d.pf_drm_frame(frame, w, h)) return 0;
 	if (width && height && *width && *height && (w != *width || h != *height)) { *width = w; *height = h; return 0; }
-	std::memcpy(rgba, frame.data(), frame.size());
+	std::memcpy(bgra, frame.data(), frame.size());
 	if (width) *width = w;
 	if (height) *height = h;
 	return shown;
@@ -971,9 +971,9 @@ void wpc_pinmame_outputs(unsigned char *pic, unsigned char *cabinet)
 	if (cabinet) { if (wpc) std::memcpy(cabinet, wpc->cabinet_outputs(), 2); else std::memset(cabinet, 0, 2); }
 }
 
-unsigned wpc_pinmame_display(unsigned char *rgba, unsigned *width, unsigned *height)
+unsigned wpc_pinmame_display(unsigned char *bgra, unsigned *width, unsigned *height)
 {
-	return cc_pinmame_display(rgba, width, height); // the machine's DRM picture, whichever title
+	return cc_pinmame_display(bgra, width, height); // the machine's DRM picture, whichever title
 }
 
 unsigned wpc_pinmame_audio_rate(void)
@@ -1340,18 +1340,14 @@ void fh2_pinmame_audio(short *dst, unsigned frames)
 	else std::memset(dst, 0, size_t(frames) * 4);
 }
 
-unsigned fh2_pinmame_display(int display, unsigned char *rgba, unsigned *width, unsigned *height)
+unsigned fh2_pinmame_display(int display, unsigned char *bgra, unsigned *width, unsigned *height)
 {
 	uint32_t w = 0, h = 0;
 	uint64_t frames = 0;
 	const uint32_t *px = g_machine && g_machine->video ? g_machine->video->shown(display, w, h, frames) : nullptr;
 	if (width) *width = w;
 	if (height) *height = h;
-	if (px && rgba)
-		for (size_t i = 0, n = size_t(w) * h; i < n; i++) {
-			const uint32_t p = px[i];
-			rgba[4 * i] = uint8_t(p >> 16); rgba[4 * i + 1] = uint8_t(p >> 8); rgba[4 * i + 2] = uint8_t(p); rgba[4 * i + 3] = 255;
-		}
+	if (px && bgra) std::memcpy(bgra, px, size_t(w) * h * 4); // 0x00RRGGBB words: b,g,r,x bytes
 	return unsigned(frames);
 }
 
@@ -1488,17 +1484,17 @@ int totan_pinmame_flippers(void)
 	return g_totan && g_totan->flippers && g_totan->memory.read(g_totan->flippers, &on, 1) && on ? 1 : 0;
 }
 
-unsigned totan_pinmame_display(unsigned char *rgba)
+unsigned totan_pinmame_display(unsigned char *bgra)
 {
 	if (!g_totan) return 0;
 	cgc_a64_drm &panel = g_totan->board.display();
 	const unsigned shown = unsigned(panel.shown());
-	if (!rgba || !shown) return shown;
+	if (!bgra || !shown) return shown;
 	static std::vector<uint8_t> picture;
 	uint32_t w = 0, h = 0;
 	// the program's picture is nine lines taller than the panel it shows it on
 	if (!panel.frame(picture, w, h) || w != TOTAN_LCD_W || h < TOTAN_LCD_H) return 0;
-	std::memcpy(rgba, picture.data(), size_t(TOTAN_LCD_W) * TOTAN_LCD_H * 4);
+	std::memcpy(bgra, picture.data(), size_t(TOTAN_LCD_W) * TOTAN_LCD_H * 4);
 	return shown;
 }
 

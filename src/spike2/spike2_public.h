@@ -137,9 +137,10 @@ int spike2_pinmame_led_motor(unsigned index);
    once the game has set the motor up */
 int spike2_pinmame_led_drives_motor(unsigned index);
 
-/* The LCD: its latest picture as RGBA (its size as spike2_pinmame_set_lcd() set it, top row first) into
-   rgba when it is not NULL; returns how many frames the game has shown, 0 before the first */
-unsigned spike2_pinmame_lcd(unsigned char *rgba);
+/* The LCD: its latest picture as b,g,r,x bytes (little endian 0x00RRGGBB words, the fourth byte unused; its
+   size as spike2_pinmame_set_lcd() set it, top row first) into bgra when it is not NULL; returns how many
+   frames the game has shown, 0 before the first */
+unsigned spike2_pinmame_lcd(unsigned char *bgra);
 /* Borrowed on the emulation thread only, until the next machine step or stop.
    NULL before the first picture or if this is not the configured LCD size. */
 const unsigned char *spike2_pinmame_lcd_view(unsigned width, unsigned height);
@@ -147,7 +148,7 @@ const unsigned char *spike2_pinmame_lcd_view(unsigned width, unsigned height);
 /* The board's other display, a title's playfield mini LCD (Star Wars) or projector (Stranger
    Things LE), its size as spike2_pinmame_set_mini() set it: as spike2_pinmame_lcd(); 0 while the
    game has shown it nothing */
-unsigned spike2_pinmame_mini_lcd(unsigned char *rgba);
+unsigned spike2_pinmame_mini_lcd(unsigned char *bgra);
 
 /* Batman 66's Villain Vision, a small screen on its own node board (an lcdnode) that shows stills it
    holds, by number: the still the game has it show now and its brightness (0-255); 0 while it shows
@@ -155,9 +156,9 @@ unsigned spike2_pinmame_mini_lcd(unsigned char *rgba);
 int spike2_pinmame_tv(unsigned *still, unsigned *level);
 /* Its picture: the stills come from a folder (<number>.ppm, binary PPM, any size), scaled to
    width x height; spike2_pinmame_tv_picture() writes the one shown now, dimmed by its brightness, as
-   RGBA into rgba and returns 1, or 0 when there is nothing to show (black) */
+   b,g,r,a bytes into bgra and returns 1, or 0 when there is nothing to show (black) */
 void spike2_pinmame_set_tv(const char *folder, unsigned width, unsigned height);
-unsigned spike2_pinmame_tv_picture(unsigned char *rgba);
+unsigned spike2_pinmame_tv_picture(unsigned char *bgra);
 
 /* The model the cabinet's identity record (EEPROM 0x50, bytes 0-51) names when the NVRAM has none,
    before spike2_pinmame_start(): Batman 66's "I0" for an LE; NULL or "" leaves the record blank */

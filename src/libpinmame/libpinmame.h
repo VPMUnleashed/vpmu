@@ -184,6 +184,7 @@ enum { // GCC gives values above 32 bits a wider type; MSVC's C compiler truncat
 	PINMAME_HARDWARE_GEN_SPIKE2 = 0x80000000000000,     // Stern Spike 2
 	PINMAME_HARDWARE_GEN_SPOOKY = 0x200000000000000,    // Spooky Pinball, the PC games on the Warden board
 	PINMAME_HARDWARE_GEN_PROC = 0x400000000000000,      // the PC games on Multimorphic's P-ROC and P3-ROC boards
+	PINMAME_HARDWARE_GEN_FAST = 0x1000000000000000,     // the PC games on FAST Pinball's boards (Neuron)
 	PINMAME_HARDWARE_GEN_ALLWPC = 0x00000000000ff,      // All WPC
 	PINMAME_HARDWARE_GEN_ALLS11 = 0x000008000ff00,      // All Sys11
 	PINMAME_HARDWARE_GEN_ALLBY35 = 0x0000047e00000,     // All Bally35 and derivatives
@@ -386,8 +387,9 @@ typedef struct {
 	int32_t width;
 	int32_t height;
 	int32_t depth; // How the frame handed to cb_OnDisplayUpdated is packed: 2 or 4 bits per dot for a DMD,
-	               // and for a VIDEO display either 24 (three bytes per pixel, r,g,b) or 16 (one uint16_t
-	               // per pixel, 5.6.5, red in the high bits)
+	               // and for a VIDEO display 24 (three bytes per pixel, r,g,b), 16 (one uint16_t per pixel,
+	               // 5.6.5, red in the high bits) or, only with a plugin host set by PinmameSetMsgAPI that
+	               // shows such frames, 32 (four bytes per pixel, b,g,r,a, alpha always 255)
 } PinmameDisplayLayout;
 
 typedef struct {

@@ -933,31 +933,75 @@ void App::draw_games()
 namespace
 {
 
-const char* const software_text =
-   "Makes the PinMAME ROM set from the game's software for your machine, which you obtain yourself. Stern: the SD-card image "
-   "(Spike 1: .iso.zip, .iso; Spike 2: .sdcard.raw.zip), a card dump (.bin, .img, .raw, .7z) or update package (.spk). FunHouse 2.0's set "
-   "takes three files, sdcard10.zip, pinball-fh2-10.code and pinball-fh2-1010_1.code, and Whirlwind: Total Chaos's two, sdcard11.zip and "
-   "pinball-ww-070.code: choose one, and the others are found beside it. "
-   "Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes (Medieval Madness, Attack From Mars, Monster Bash): the game's "
-   "software, the card image in it, or a dump of the machine's eMMC. "
+// What to choose for each maker's games: one short row each. The rest is said where it applies: an encrypted update's
+// key in the key's window, Unity's player and Python in the question before their download, a folder's build in
+// Folder...'s tooltip
+struct Choice
+{
+   const char* machine;
+   const char* choose;
+   const char* games;   // nullptr: every game of the system
+   bool windows_only;   // its sets are played on Windows only, for now
+};
+
+#if VPMU_SPOOKY_PROC && defined(_WIN32)
+constexpr bool on_windows = true;
+#elif VPMU_SPOOKY_PROC
+constexpr bool on_windows = false;
+#endif
+
+const Choice choices[] = {
+   { "Stern SPIKE 1", "the SD-card image (.iso.zip, .iso), a card dump (.bin, .img, .raw, .7z) or an update package (.spk)", nullptr, false },
+   { "Stern SPIKE 2", "the SD-card image (.sdcard.raw.zip) or a card dump (.bin, .img, .raw, .7z)", nullptr, false },
+   { "Chicago Gaming", "the game's software, the card image in it, or a dump of the machine's eMMC",
+     "Pulp Fiction, Cactus Canyon, Medieval Madness, Attack From Mars, Monster Bash", false },
+   { "Pedretti Gaming", "any one of the game's files: the others are found beside it", "FunHouse 2.0, Whirlwind: Total Chaos", false },
 #if VPMU_SPOOKY_PROC
-   "Spooky Pinball's Evil Dead and Scooby-Doo: the game's update package (.ed, .scooby). Spooky Pinball's Alice Cooper's Nightmare Castle (ac-gamecode.pkg) "
-   "and Rick and Morty (rm-gamecode-20230322.pkg) and American Pinball's Houdini and Hot Wheels (houdini-gamecode_21.10.25.pkg, "
-   "hotwheels-gamecode_21.10.24.pkg): the game's update, which is encrypted: VPMU asks for its key, uses it for that build only and "
-   "keeps it nowhere. "
-#ifdef _WIN32
-   "These six run on Windows only for now. "
-#endif
-   "What they run on is not in VPMU: Unity's player for Evil Dead, Scooby-Doo and Alice Cooper (about 20 MB each), Python 2.7 with its packages for "
-   "Alice Cooper, Rick and Morty, Houdini and Hot Wheels. The first time, VPMU asks to fetch it from its makers, or takes it from "
-   "beside the update, and keeps it once in its own folder. "
+   { "Spooky Pinball", "the game's update package (.ed, .scooby, .pkg)", "Evil Dead, Scooby-Doo, Halloween, Ultraman, Alice Cooper's Nightmare Castle, Rick and Morty",
+     on_windows },
+   { "American Pinball", "the game's update package (.pkg)", "Houdini, Hot Wheels", on_windows },
+#if defined(_WIN32)
+   { "Dutch Pinball", "the newest update (.zip) and a zip of the machine's game folder: the updates hold only what changed",
+     "The Big Lebowski", true },
 #else
-   "Spooky Pinball's Evil Dead, Scooby-Doo, Alice Cooper's Nightmare Castle and Rick and Morty and American Pinball's Houdini and Hot Wheels run on "
-   "Windows only for now. "
+   { "Dutch Pinball", "the newest update and a zip of the machine's game folder, in VPMU for Windows", "The Big Lebowski", true },
 #endif
-   "Nothing in the game's files is changed. Choose the software, or drop it on "
-   "this window. Or a folder: a set is made from each game's software in it and its subfolders, one at a time; a set already in the "
-   "roms folder is kept, and a stopped build goes on where it left off.";
+#else
+   { "Spooky Pinball", "the game's update package, in VPMU for Windows", "Evil Dead, Scooby-Doo, Halloween, Ultraman, Alice Cooper's Nightmare Castle, Rick and Morty", true },
+   { "American Pinball", "the game's update package, in VPMU for Windows", "Houdini, Hot Wheels", true },
+   { "Dutch Pinball", "the newest update and a zip of the machine's game folder, in VPMU for Windows", "The Big Lebowski", true },
+#endif
+#if VPMU_FAST && defined(_WIN32)
+   { "Barrels of Fun", "the game's update (.fun)", "Labyrinth", true },
+#elif VPMU_FAST
+   { "Barrels of Fun", "the game's update, in VPMU for Windows", "Labyrinth", true },
+#endif
+};
+
+const char* const add_game_footer = "Nothing in the game's files is changed. Stern SPIKE 1 sets are played by PinMAME, not VPMU: the list of games "
+                                    "leaves them out.";
+
+void draw_choices()
+{
+   ImGui::SeparatorText("What to choose");
+   if (!ImGui::BeginTable("choices", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH))
+      return;
+   ImGui::TableSetupColumn("machine", ImGuiTableColumnFlags_WidthFixed);
+   ImGui::TableSetupColumn("choose", ImGuiTableColumnFlags_WidthStretch);
+   for (const Choice& c : choices)
+   {
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(c.machine);
+      if (c.windows_only)
+         ImGui::TextDisabled("Windows only, for now");
+      ImGui::TableNextColumn();
+      ImGui::TextWrapped("%s", c.choose);
+      if (c.games)
+         help_text(c.games);
+   }
+   ImGui::EndTable();
+}
 
 // The software named in the box: one file or folder, or files separated by ';' (a Pedretti kit's set takes two or three)
 std::vector<fs::path> software_of(const std::string& box)
@@ -1033,9 +1077,7 @@ void App::draw_add_game()
       m_adding = false;   // a build goes on beside the list
    ImGui::SameLine();
    ImGui::TextUnformatted("Add a game");
-   help_text(software_text);
-   help_text("Stern Spike 1 sets are played by PinMAME (Visual PinMAME, or VPX's PinMAME plugin), not by VPMU: the list of games shows "
-             "VPMU's games only.");
+   ImGui::TextWrapped("Make a game's ROM set from the game's software for your machine, which you obtain yourself.");
    ImGui::Spacing();
 
    ImGui::BeginDisabled(running);
@@ -1044,7 +1086,7 @@ void App::draw_add_game()
    ImGui::SameLine();
    const float picks = ImGui::CalcTextSize("Files...Folder...").x + ImGui::GetStyle().FramePadding.x * 4 + ImGui::GetStyle().ItemSpacing.x * 2;
    ImGui::SetNextItemWidth(-picks);
-   ImGui::InputTextWithHint("##software", "a file, a kit's files (separated by ;), or a folder", m_software, sizeof(m_software));
+   ImGui::InputTextWithHint("##software", "choose a file or a folder, or drop it on this window", m_software, sizeof(m_software));
    ImGui::SameLine();
    if (ImGui::Button("Files...") && m_picker)
       m_picker(Pick::Software, [box = m_picked](std::vector<std::string> paths) {
@@ -1059,7 +1101,12 @@ void App::draw_add_game()
          box->paths = std::move(paths);
          box->has = true;
       });
+   ImGui::SetItemTooltip("A set is made from each game's software in the folder and its subfolders, one at a time.\n"
+                         "A set already in the roms folder is kept, and a stopped build goes on where it left off.");
    ImGui::EndDisabled();
+   ImGui::Spacing();
+   draw_choices();
+   ImGui::Spacing();
 
    // where the sets go: as the user's setup has it, or a folder they pick
    ImGui::BeginDisabled(running);
@@ -1116,9 +1163,16 @@ void App::draw_add_game()
          stop_build();
       ImGui::EndDisabled();
    }
-   if (!m_run)
-      return;
 
+   // one grey line at the page's foot, under the log of the last build
+   const float footer = ImGui::CalcTextSize(add_game_footer, nullptr, false, ImGui::GetContentRegionAvail().x).y + ImGui::GetStyle().ItemSpacing.y;
+   if (!m_run)
+   {
+      if (ImGui::GetContentRegionAvail().y > footer)
+         ImGui::Dummy(ImVec2(0, ImGui::GetContentRegionAvail().y - footer));
+      help_text(add_game_footer);
+      return;
+   }
    {
       std::lock_guard<std::mutex> lock(m_run->m);
       if (running)
@@ -1133,12 +1187,13 @@ void App::draw_add_game()
          ImGui::TextColored(red, "Not built.");
       else
          ImGui::TextColored(green, "%s", m_run->folder ? m_run->summary.c_str() : ("Done: " + u8(path_u8(m_run->target).filename())).c_str());
-      ImGui::BeginChild("log", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+      ImGui::BeginChild("log", ImVec2(0, -footer), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
       ImGui::TextUnformatted(m_run->log.data(), m_run->log.data() + m_run->log.size());
       if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
          ImGui::SetScrollHereY(1.0f);
       ImGui::EndChild();
    }
+   help_text(add_game_footer);
 }
 
 void App::build_clicked()
@@ -1148,12 +1203,7 @@ void App::build_clicked()
    const bool files = !software.empty() && std::all_of(software.begin(), software.end(), [](const fs::path& p) { return is_file(p); });
    if (!folder && !files)
    {
-      message("Choose the game's software first: Stern's .iso.zip, .iso, .sdcard.raw.zip, a card dump (.bin, .img, .raw, .7z) or .spk, one of "
-              "FunHouse 2.0's or Whirlwind: Total Chaos's files, or a Chicago Gaming game's software or card image"
-#if VPMU_SPOOKY_PROC
-              ", or a Spooky Pinball or American Pinball game's update (.ed, .scooby, .pkg)"
-#endif
-              "; or a folder that holds the software.", true);
+      message("Choose the game's software first (What to choose lists it for each maker), or a folder that holds it.", true);
       return;
    }
    // a folder's build that did not finish: go on with it, or start over
@@ -1914,7 +1964,7 @@ void App::draw_update_popup()
 void App::draw_about()
 {
    ImGui::Text("VPMU %s", VPMU_VERSION);
-   ImGui::TextWrapped("VPMUnleashed's PinMAME for the systems it adds (Stern SPIKE 2, Chicago Gaming, Pedretti Gaming, Spooky Pinball, American Pinball), "
+   ImGui::TextWrapped("VPMUnleashed's PinMAME for the systems it adds (Stern SPIKE 2, Chicago Gaming, Pedretti Gaming, Spooky Pinball, American Pinball, Dutch Pinball), "
                       "a plugin for Visual Pinball X beside VPX's own PinMAME.");
    ImGui::Spacing();
    ImGui::BeginDisabled(m_update.busy());

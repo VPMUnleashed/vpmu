@@ -120,6 +120,7 @@ static struct {
   UINT8 sol[WW_NSOL + 1];
   UINT8 solHold[WW_NSOL + 1]; /* looks left of a short pulse held on */
   unsigned shown;           /* the panel's frame fetched last */
+  UINT32 drawn;             /* the picture drawn last (core_video_key) */
   int classic;              /* the Original game's board runs the playfield (ww_pinmame_classic) */
   int door;                 /* its coin door's buttons */
   int button[WW_BUTTONS];   /* Total Chaos: the roster switch each coin door button holds, 0 for none */
@@ -303,24 +304,25 @@ static int ww_getSol(int solNo) { return solNo >= 1 && solNo <= WW_NSOL ? locals
 
 static PINMAME_VIDEO_UPDATE(ww_video)
 {
-  static UINT8 rgba[WW_LCD_W * WW_LCD_H * 4];
+  static UINT8 bgra[WW_LCD_W * WW_LCD_H * 4];
   unsigned w = 0, h = 0, frames;
   int x, y;
   (void)cliprect;
   /* the latest frame, fetched when the game has shown a new one (25 a second) */
   frames = fh2_pinmame_display(0, NULL, &w, &h);
-  if (frames && w == WW_LCD_W && h == WW_LCD_H && frames != locals.shown && fh2_pinmame_display(0, rgba, &w, &h)) locals.shown = frames;
-  if (!locals.shown) memset(rgba, 0, sizeof(rgba));
+  if (frames && w == WW_LCD_W && h == WW_LCD_H && frames != locals.shown && fh2_pinmame_display(0, bgra, &w, &h)) locals.shown = frames;
+  if (!locals.shown) memset(bgra, 0, sizeof(bgra));
+  if (core_video_key(&locals.drawn, locals.shown) && CORE_VIDEO_KEEP_UNCHANGED) return; /* the same picture: hosts skip it */
   for (y = 0; y < WW_LCD_H && layout->top + y < bitmap->height; y++) {
-    const UINT8 *src = rgba + (size_t)y * WW_LCD_W * 4;
+    const UINT8 *src = bgra + (size_t)y * WW_LCD_W * 4;
     if (bitmap->depth == 32) {
       UINT32 *line = (UINT32 *)bitmap->line[layout->top + y] + layout->left;
-      for (x = 0; x < WW_LCD_W && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = ((UINT32)src[0] << 16) | ((UINT32)src[1] << 8) | src[2];
+      const int available = bitmap->width - layout->left;
+      if (available > 0) memcpy(line, src, (size_t)(available < WW_LCD_W ? available : WW_LCD_W) * 4); /* b,g,r,x: the screen's own words */
     } else {
       UINT16 *line = (UINT16 *)bitmap->line[layout->top + y] + layout->left;
       for (x = 0; x < WW_LCD_W && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = (UINT16)(((src[0] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[2] >> 3));
+        line[x] = (UINT16)(((src[2] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[0] >> 3));
     }
   }
 }
@@ -486,7 +488,7 @@ MACHINE_DRIVER_START(cgcww)
   MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
   MDRV_SCREEN_SIZE(WW_LCD_W, WW_LCD_H)
   MDRV_VISIBLE_AREA(0, WW_LCD_W - 1, 0, WW_LCD_H - 1)
-  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT)
+  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN) /* 32-bit colour, as the display's */
 MACHINE_DRIVER_END
 
 /*-------------------------------------------------

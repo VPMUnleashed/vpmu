@@ -9,11 +9,14 @@
 //  - a folder's build and what it finds, in folders of UTF-8 names
 //  - the keys a user types: an encrypted update's (.pkg) and a Spike 1 game's videos', as they are pasted; the update
 //    opened with its key, asked for again when it is wrong, in a folder's build too
+//  - files encrypted with a passphrase (OpenPGP): GnuPG's, and ones the tests encrypt in each form the reader takes or
+//    refuses; a Spooky Pinball update of that kind built, its passphrase asked for again when it is wrong
 // Built with -DVPMU_ROMBUILD_TESTS=ON. It writes only in VPMU_TEST_DIR, which it needs (an empty scratch folder): about
 // 30 MB, and three files of 4 GB that are sparse where the file system keeps holes (NTFS, ext4, APFS).
 //    VPMU_TEST_BIG=0     leaves out the files past 4 GB
 #include "common.h"
 #include "sha256.h"
+#include "rombuild/aes.h"
 #include "rombuild/builder.h"
 #include "rombuild/package.h"
 #include "rombuild/sets.h"
@@ -823,6 +826,336 @@ void test_pkg(const fs::path& dir)
 #endif
 }
 
+// ---------- files encrypted with a passphrase (OpenPGP)
+
+// An OpenPGP packet (new form): its body in one, or in parts of `part` bytes (a power of 2, 512 or more) and the
+// rest, as gpg writes what it reads from a pipe
+Bytes pgp_packet(int tag, const Bytes& body, size_t part = 0)
+{
+   Bytes p { static_cast<uint8_t>(0xC0 | tag) };
+   size_t at = 0;
+   if (part)
+   {
+      int bits = 0;
+      while ((size_t(1) << bits) < part)
+         bits++;
+      for (; body.size() - at > part; at += part)
+      {
+         p.push_back(static_cast<uint8_t>(0xE0 | bits));
+         p.insert(p.end(), body.begin() + static_cast<std::ptrdiff_t>(at), body.begin() + static_cast<std::ptrdiff_t>(at + part));
+      }
+   }
+   const size_t n = body.size() - at;
+   if (n < 192)
+      p.push_back(static_cast<uint8_t>(n));
+   else if (n < 8384)
+   {
+      p.push_back(static_cast<uint8_t>(((n - 192) >> 8) + 192));
+      p.push_back(static_cast<uint8_t>(n - 192));
+   }
+   else
+   {
+      p.push_back(0xFF);
+      for (int s = 24; s >= 0; s -= 8)
+         p.push_back(static_cast<uint8_t>(n >> s));
+   }
+   p.insert(p.end(), body.begin() + static_cast<std::ptrdiff_t>(at), body.end());
+   return p;
+}
+
+// A message as gpg makes one with a passphrase alone (RFC 4880): the passphrase's packet (S2K iterated and salted,
+// SHA-256), then the encrypted data (AES-256, OpenPGP's CFB, version 1 with the integrity packet: here zeros, which
+// the reader does not read) holding a literal packet of `content`. The options make the kinds it refuses
+struct PgpMade
+{
+   uint8_t cipher = 9;       // 9 AES-256
+   uint8_t hash = 8;         // 8 SHA-256 (the key is made with it whatever this says)
+   int data_tag = 18;        // 18 with an integrity packet, 9 without (the old kind)
+   int inner_tag = 11;       // 11 a file, 8 a compressed one
+   size_t part = 0;          // the packets in parts
+   bool old_form = true;     // the passphrase's packet's header in the old form, as gpg writes it
+};
+
+Bytes pgp_message(const Bytes& content, const std::string& passphrase, const PgpMade& o = {})
+{
+   const uint8_t salt[8] = { 0x56, 0x50, 0x4D, 0x55, 0x74, 0x65, 0x73, 0x74 }, count = 0x60;   // 65536 bytes hashed
+   Bytes m { static_cast<uint8_t>(o.old_form ? 0x8C : 0xC3), 13, 4, o.cipher, 3, o.hash };
+   m.insert(m.end(), salt, salt + 8);
+   m.push_back(count);
+   std::string hashed, data(reinterpret_cast<const char*>(salt), 8);
+   data += passphrase;
+   while (hashed.size() < 65536)
+      hashed.append(data, 0, std::min(data.size(), 65536 - hashed.size()));
+   const std::string hex = sha256_hex(hashed);
+   uint8_t key[32];
+   for (int i = 0; i < 32; i++)
+      key[i] = static_cast<uint8_t>(std::stoi(hex.substr(static_cast<size_t>(2 * i), 2), nullptr, 16));
+   Bytes plain;
+   for (int i = 0; i < 16; i++)
+      plain.push_back(static_cast<uint8_t>(i * 37 + 11));
+   plain.push_back(plain[14]);
+   plain.push_back(plain[15]);
+   Bytes literal { 'b', 10 };
+   for (const char c : std::string("readme.txt"))
+      literal.push_back(static_cast<uint8_t>(c));
+   literal.insert(literal.end(), { 0, 0, 0, 0 });
+   literal.insert(literal.end(), content.begin(), content.end());
+   const Bytes inner = pgp_packet(o.inner_tag, literal, o.part);
+   plain.insert(plain.end(), inner.begin(), inner.end());
+   plain.insert(plain.end(), { 0xD3, 0x14 });
+   plain.resize(plain.size() + 20, 0);
+   // CFB: each block of the data the cipher of the block before it (zeros first) XORed in
+   const rombuild::Aes256Encrypt aes(key);
+   Bytes body { 1 };
+   uint8_t before[16] = {}, stream[16];
+   for (size_t i = 0; i < plain.size(); i++)
+   {
+      if (i % 16 == 0)
+         aes.encrypt_block(before, stream);
+      const uint8_t c = static_cast<uint8_t>(plain[i] ^ stream[i % 16]);
+      before[i % 16] = c;
+      body.push_back(c);
+   }
+   if (o.data_tag != 18)
+      body.erase(body.begin());   // the old kind has no version
+   const Bytes packet = pgp_packet(o.data_tag, body, o.part);
+   m.insert(m.end(), packet.begin(), packet.end());
+   return m;
+}
+
+// What a reader of it gives, read in pieces of odd sizes, none larger than b
+Bytes read_all(rombuild::Stream& s)
+{
+   Bytes all;
+   uint8_t b[1000];
+   for (size_t n = 1;; n = n % 997 + 7)
+   {
+      const size_t got = s.read(b, std::min(n, sizeof b));
+      if (got == 0)
+         return all;
+      all.insert(all.end(), b, b + got);
+   }
+}
+
+// A tar of one file, gzipped (in stored blocks: the gzip is the shape, not the packing): a Spooky Pinball game's
+// package in shape
+Bytes tar_gz(const std::string& name, const Bytes& content)
+{
+   Bytes tar(512, 0);
+   std::memcpy(tar.data(), name.data(), name.size());
+   std::snprintf(reinterpret_cast<char*>(tar.data()) + 124, 12, "%011o", static_cast<unsigned>(content.size()));
+   tar[156] = '0';
+   std::memcpy(tar.data() + 257, "ustar\0" "00", 8);
+   tar.insert(tar.end(), content.begin(), content.end());
+   tar.resize((tar.size() + 511) / 512 * 512 + 1024, 0);
+   Bytes gz { 0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF };
+   for (size_t at = 0; at < tar.size(); at += 65535)
+   {
+      const size_t n = std::min<size_t>(65535, tar.size() - at);
+      gz.insert(gz.end(), { static_cast<uint8_t>(at + n == tar.size()), static_cast<uint8_t>(n), static_cast<uint8_t>(n >> 8),
+                              static_cast<uint8_t>(~n), static_cast<uint8_t>(~n >> 8) });
+      gz.insert(gz.end(), tar.begin() + static_cast<std::ptrdiff_t>(at), tar.begin() + static_cast<std::ptrdiff_t>(at + n));
+   }
+   const uint32_t crc = rombuild::crc32_update(0, tar.data(), tar.size());
+   for (const uint32_t v : { crc, static_cast<uint32_t>(tar.size()) })
+      for (int s = 0; s < 32; s += 8)
+         gz.push_back(static_cast<uint8_t>(v >> s));
+   return gz;
+}
+
+void test_openpgp(const fs::path& dir)
+{
+   const std::string passphrase = "VPMU made-up passphrase, for tests only";
+   const fs::path in = dir / "openpgp";
+   fs::create_directories(in);
+   const auto opened = [&passphrase](const fs::path& p, const std::string& given = std::string()) {
+      auto s = rombuild::open_openpgp(p, given.empty() ? passphrase : given);
+      return read_all(*s);
+   };
+   const auto text = [](const Bytes& b) { return std::string(b.begin(), b.end()); };
+
+   // GnuPG's own
+   const fs::path gpg = in / "readme.gpg";
+   save(gpg, unbase64(fixture_gpg));
+   check(rombuild::openpgp_is_passphrase_file(gpg) && rombuild::openpgp_unreadable(gpg).empty(), "GnuPG's file: one VPMU opens with a passphrase");
+   try
+   {
+      check(text(opened(gpg)) == "VPMU's OpenPGP reader test: a file GnuPG encrypted with a passphrase.\n", "GnuPG's file opened with its passphrase");
+   }
+   catch (const std::exception& x)
+   {
+      check(false, std::string("GnuPG's file opened with its passphrase: ") + x.what());
+   }
+   std::string why;
+   try
+   {
+      opened(gpg, passphrase + " ");
+   }
+   catch (const rombuild::WrongKey& x)
+   {
+      why = x.what();
+   }
+   check(why.find("does not open readme.gpg") != std::string::npos, "GnuPG's file: another passphrase does not open it");
+   const fs::path sha1 = in / "sha1.gpg";
+   save(sha1, unbase64(fixture_gpg_sha1));
+   try
+   {
+      check(rombuild::openpgp_unreadable(sha1).empty()
+            && text(opened(sha1)) == "VPMU's OpenPGP reader test: a key made of the passphrase with SHA-1, 65011712 bytes hashed.\n",
+         "GnuPG's file with a key made with SHA-1 (65 MB hashed, two hashes for AES-256's key): opened");
+   }
+   catch (const std::exception& x)
+   {
+      check(false, std::string("GnuPG's file with a key made with SHA-1: ") + x.what());
+   }
+   why.clear();
+   try
+   {
+      opened(sha1, "VPMU made-up passphrase, for tests only!");
+   }
+   catch (const rombuild::WrongKey& x)
+   {
+      why = x.what();
+   }
+   check(why.find("does not open sha1.gpg") != std::string::npos, "GnuPG's file with a key made with SHA-1: another passphrase does not open it");
+   save(in / "houdini.pkg", unbase64(fixture_pkg));
+   check(!rombuild::openpgp_is_passphrase_file(in / "houdini.pkg") && !rombuild::openpgp_is_passphrase_file(dir / "vpmutest.spk"),
+      "a P-ROC update and a Spike 1 package are not such files");
+
+   // its forms: in one, in parts (each packet, read across their ends), the passphrase's packet's header in the new form
+   Bytes big(300000);
+   for (size_t i = 0; i < big.size(); i++)
+      big[i] = static_cast<uint8_t>((i * 2654435761u) >> 13);
+   bool all = true;
+   for (const size_t part : { size_t(0), size_t(512), size_t(8192) })
+      for (const bool old_form : { true, false })
+      {
+         PgpMade o;
+         o.part = part;
+         o.old_form = old_form;
+         const fs::path f = in / ("big-" + std::to_string(part) + (old_form ? "-old" : "-new") + ".gpg");
+         save(f, pgp_message(big, passphrase, o));
+         try
+         {
+            all = all && rombuild::openpgp_is_passphrase_file(f) && opened(f) == big;
+         }
+         catch (const std::exception& x)
+         {
+            all = false;
+            std::printf("     %s: %s\n", u8(f.filename()).c_str(), x.what());
+         }
+      }
+   check(all, "files of 300 KB in one and in parts of 512 and 8192 bytes, read in pieces: as they were");
+
+   // what it refuses, before a passphrase is asked for, and after
+   PgpMade aes128;
+   aes128.cipher = 7;
+   PgpMade old_kind;
+   old_kind.data_tag = 9;
+   save(in / "aes128.gpg", pgp_message(big, passphrase, aes128));
+   save(in / "old.gpg", pgp_message(big, passphrase, old_kind));
+   check(rombuild::openpgp_unreadable(in / "aes128.gpg").find("not AES-256") != std::string::npos
+         && rombuild::openpgp_unreadable(in / "old.gpg").find("no integrity check") != std::string::npos,
+      "another cipher, the old kind without the integrity packet: refused before a passphrase");
+   PgpMade sha512;
+   sha512.hash = 10;
+   save(in / "sha512.gpg", pgp_message(Bytes(100, 'x'), passphrase, sha512));
+   check(rombuild::openpgp_unreadable(in / "sha512.gpg").find("SHA-256 or SHA-1") != std::string::npos,
+      "a key made with another hash: refused before a passphrase");
+   PgpMade compressed;
+   compressed.inner_tag = 8;
+   save(in / "compressed.gpg", pgp_message(big, passphrase, compressed));
+   why.clear();
+   try
+   {
+      opened(in / "compressed.gpg");
+   }
+   catch (const rombuild::WrongKey&)
+   {
+      why = "wrong key";
+   }
+   catch (const rombuild::BuildError& x)
+   {
+      why = x.what();
+   }
+   check(why.find("compressed") != std::string::npos, "a compressed file inside: refused, not taken for a wrong passphrase");
+   Bytes cut = unbase64(fixture_gpg);
+   cut.resize(60);
+   save(in / "cut.gpg", cut);
+   why.clear();
+   try
+   {
+      opened(in / "cut.gpg");
+   }
+   catch (const std::exception& x)
+   {
+      why = x.what();
+   }
+   check(why.find("ends early") != std::string::npos, "a file cut short: it ends early");
+
+   // A Spooky Pinball update of that kind: the passphrase asked for, again when it is wrong; a folder's build asks
+   // for none when the set is there
+   const fs::path updates = dir / "pinheck", out = dir / "pinheck-out";
+   fs::create_directories(updates);
+   fs::create_directories(out);
+   const fs::path pkg = updates / "code_H78_1.pkg";
+   save(pkg, pgp_message(tar_gz("uptest/readme.txt", Bytes(100, 'x')), passphrase));
+   std::vector<rombuild::KeyRequest> asked;
+   std::vector<std::string> answers;
+   const auto build = [&](const fs::path& what, Log& log, rombuild::Builder& b) {
+      asked.clear();
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      b.ask_key = [&](const rombuild::KeyRequest& ask) {
+         asked.push_back(ask);
+         return asked.size() <= answers.size() ? answers[asked.size() - 1] : std::string();
+      };
+      try
+      {
+         b.build({ what }, out);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+      return std::string();
+   };
+#if VPMU_SPOOKY_PROC && !defined(__APPLE__)
+   {
+      Log log;
+      rombuild::Builder b;
+      answers = { "Another made-up passphrase", passphrase + "\r\n" };
+      why = build(pkg, log, b);
+      check(asked.size() == 2 && asked[0].wrong.empty() && asked[0].question.find("passphrase") != std::string::npos
+            && asked[0].question.find("Halloween") != std::string::npos && asked[1].wrong.find("does not open") != std::string::npos,
+         "a Spooky update's passphrase asked for again, with what was wrong");
+      check(why.find("version PinMAME has a set for") != std::string::npos, "the second answer (a line's end after it) opens the update");
+      check(std::none_of(log.lines.begin(), log.lines.end(), [&passphrase](const std::string& l) { return l.find(passphrase) != std::string::npos; }),
+         "the passphrase is not in the log");
+      if (failures)
+         log.show();
+   }
+   {
+      Log log;
+      rombuild::Builder b;
+      answers = {};
+      check(build(pkg, log, b).find("No passphrase was given") != std::string::npos && asked.size() == 1, "no passphrase: the build stops");
+      save(out / "halloween_119.zip", Bytes(10, 'x'));
+      rombuild::Builder c;
+      answers = { passphrase };
+      build(updates, log, c);
+      check(asked.empty() && c.results.size() == 1 && c.results[0].text.find("halloween_119.zip is in") != std::string::npos,
+         "a folder's build: no passphrase asked for a set that is there already");
+   }
+#else
+   {
+      Log log;
+      rombuild::Builder b;
+      answers = { passphrase };
+      check(!build(pkg, log, b).empty() && asked.empty(), "an update VPMU does not run here: no passphrase asked for");
+   }
+#endif
+}
+
 } // namespace
 
 int main()
@@ -843,6 +1176,7 @@ int main()
    test_folder(dir);
    test_keys();
    test_pkg(dir);
+   test_openpgp(dir);
    std::printf("%d passed, %d failed\n", passes, failures);
    return failures ? 1 : 0;
 }

@@ -1,12 +1,14 @@
 # VPMU: this tree builds VPMU only, vpmu64.dll and its VPX plugin (target vpmu_plugin; see README.md).
 # Spike 2 and Chicago Gaming (Pedretti Gaming included) are on, and on Windows Spooky Pinball's and the P-ROC
-# games (American Pinball's too); the rest of PinMAME is not in this tree.
+# games (American Pinball's and Dutch Pinball's too) and the FAST board model; the rest of PinMAME is not in
+# this tree.
 cmake_minimum_required(VERSION 3.25)
 option(PINMAME_SPIKE2 "Build the Stern Spike 2 subsystem (src/spike2)" ON)
 option(PINMAME_CGC "Build the Chicago Gaming subsystem (src/cgc)" ON)
 if(CMAKE_HOST_WIN32)
    option(PINMAME_SPOOKY "Build the Spooky Pinball subsystem (src/spooky)" ON)
    option(PINMAME_PROC "Build the P-ROC subsystem (src/proc)" ON)
+   option(PINMAME_FAST "Build the FAST Pinball subsystem (src/fast)" ON)
 endif()
 
 set(PLATFORM "win" CACHE STRING "Platform")
@@ -521,6 +523,8 @@ set(PINMAME_SOURCES
    src/wpc/capgames.c
    src/wpc/core.c
    src/wpc/core.h
+   src/wpc/core_rgb.h
+   src/wpc/core_rgb_cxx.h
    src/wpc/dedmd.c
    src/wpc/dedmd.h
    src/wpc/degames.c
@@ -850,6 +854,8 @@ if(PINMAME_VPMU)
       src/wpc/bulb.h
       src/wpc/core.c
       src/wpc/core.h
+      src/wpc/core_rgb.h
+      src/wpc/core_rgb_cxx.h
       src/wpc/driver.c
       src/wpc/gen.h
       src/wpc/mech.c
@@ -1087,4 +1093,14 @@ if(TARGET pinmame_shared)
 endif()
 if(TARGET pinmame_static)
    pinmame_enable_proc(pinmame_static)
+endif()
+
+# --- FAST Pinball subsystem (src/fast)
+# Off by default (-DPINMAME_FAST=ON) - see cmake/fast.cmake
+include(${CMAKE_SOURCE_DIR}/cmake/fast.cmake)
+if(TARGET pinmame_shared)
+   pinmame_enable_fast(pinmame_shared)
+endif()
+if(TARGET pinmame_static)
+   pinmame_enable_fast(pinmame_static)
 endif()

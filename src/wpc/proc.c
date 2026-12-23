@@ -68,12 +68,14 @@
 #define PROC_PDLEDOUTS    84     /* each one's outputs */
 #define PROC_LEDOUTS      16     /* a PCA9685 LED chip's channels */
 #define PROC_SERVOS       16
-#define PROC_NC           24
+#define PROC_NC           64
 #define PROC_COILSHOW_MS  40.0   /* the least time a pulse shows to a table (proc_sync_coils) */
 #define PROC_WIDTH        1368   /* PinMAME's screen: the game's LCD, scaled to this size */
 #define PROC_HEIGHT       768
 #define PROC_WIDTH2       640    /* a game's second window (Houdini's marquee), below the first: display 1 */
 #define PROC_HEIGHT2      480
+#define PROC_WIDTHW       1366   /* a wide display's screen (machine driver proc_wide): The Big Lebowski's */
+#define PROC_HEIGHTW      512
 
 /* A title's switch numbers PinMAME's keys reach, and its flippers' drivers */
 typedef struct {
@@ -82,6 +84,23 @@ typedef struct {
   int coin, start, launch, tilt;
   int menu[4];      /* the service buttons: exit, down, up, enter */
 } proc_tSwitches;
+
+/* A stepper motor the board's outputs drive (Dutch Pinball's): a step on each rise of its step input, an aux port data
+   line (the program the game runs there) or a driver (a patter); its direction and mode lines are drivers. Where it
+   is, in the game's own units (0 to max), sets the switches along its travel, and is mech 16 + its number for a table.
+   It goes a little past either end, where it stops */
+#define PROC_STEPPERS 4
+#define PROC_FAR      0x3fffffff   /* a zone's end beyond the travel */
+typedef struct {
+  int aux;            /* the step input: the aux port's data line 0-7; -1: the driver 'step' */
+  int step;
+  int dir, dir_up;    /* the direction driver; dir_up 1: on moves it toward max, 0: toward 0 */
+  int enable;         /* a driver that, on, holds it (its steps do nothing); -1: none */
+  int mode[3];        /* its mode lines M0-M2 (-1: none): a step moves it 1 << (shift - M0 - 2 M1 - 4 M2 on) units */
+  int shift;
+  int max, start;     /* its travel (0 ends the list) and where it is at power-up */
+  struct { int sw, lo, hi; } zones[4];   /* a switch closed while it is within lo-hi; -1 ends (a switch may be in two) */
+} proc_tStepper;
 
 typedef struct {
   core_tGameData core;
@@ -92,7 +111,7 @@ typedef struct {
   int width, height;     /* the display's window */
   const char *folders;   /* the cabinet's folders below /game that the game writes in, space-separated */
   proc_tSwitches sw;
-  int nc[PROC_NC];       /* the NC switches, -1 ends */
+  int nc[PROC_NC];       /* the switches the board sees inverted (NC switches), -1 ends */
   int pdled[PROC_PDLEDS];/* the PD-LED boards' addresses in lamp order, -1 ends */
   int pdled_invert;      /* 1: the game sends each LED output as 255 - its brightness (255 is off) */
   int servos;            /* the PCA9685's I2C address; -1: none */
@@ -103,16 +122,22 @@ typedef struct {
   const int *cust;       /* the drivers PinMAME's solenoids 51 on show, -1 ends; NULL: drivers 64-79 */
   const int *leds;       /* the PCA9685 LED chips' I2C addresses in lamp order (16 lamps each), -1 ends; NULL: none */
   const char *unity;     /* the Unity version of the display (proc_public.h); NULL: none */
+  const int *sols;       /* the drivers PinMAME's solenoids 1-32 show, -1 ends; NULL: drivers 32-63 */
+  const proc_tStepper *steppers; /* its stepper motors, a max of 0 ends; NULL: none */
 } proc_tGameData;
 
 static const proc_tGameData *proc_game(void) { return (const proc_tGameData *)core_gameData; }
 
-/* the driver behind output i of proc_sync_coils: 0-31 are solenoids 1-32 (drivers 32-63), 32 on the custom
-   solenoids 51 on (the title's cust list, else drivers 64-79); -1: none */
+/* the driver behind output i of proc_sync_coils: 0-31 are solenoids 1-32 (the title's sols list, else drivers
+   32-63), 32 on the custom solenoids 51 on (the title's cust list, else drivers 64-79); -1: none */
 static int proc_driver(int i)
 {
-  const int *c = proc_game()->cust;
+  const int *c = proc_game()->cust, *s = proc_game()->sols;
   int k;
+  if (i < 32 && s) {
+    for (k = 0; k < i; k++) if (s[k] < 0) return -1;
+    return s[i];
+  }
   if (i < 32) return PROC_FIRSTDRIVER + i;
   if (!c) return 64 + i - 32;
   for (k = 0; k < i - 32; k++) if (c[k] < 0) return -1;
@@ -134,6 +159,12 @@ static struct {
   int lcdShown;                      /* the screen has had a frame of the display's */
   int lcdShown2;                     /* and the second window's part of it */
   unsigned servoMoves;               /* servo moves logged this run */
+  double stepRises[PROC_STEPPERS];   /* a stepper's step input's rises when it last moved */
+  double stepPos[PROC_STEPPERS];     /* where it is */
+  double stepLast[PROC_STEPPERS];    /* when it last took a step */
+  int stepSw[PROC_STEPPERS][4];      /* the switch of each zone as last set */
+  int stepMoving[PROC_STEPPERS];     /* as last logged */
+  unsigned stepMoves;                /* stepper moves logged this run */
 } locals;
 #define PROC_SERVOLOG 2000
 
@@ -342,12 +373,62 @@ static void proc_sync_coils(double now)
   }
 }
 
+/* a stepper's switches along its travel, from where it is: a switch in two zones is closed in either */
+static void proc_stepper_switches(int k, int force)
+{
+  const proc_tStepper *m = &proc_game()->steppers[k];
+  const double pos = locals.stepPos[k];
+  int z, y;
+  for (z = 0; z < 4 && m->zones[z].sw >= 0; z++) {
+    int on = 0;
+    for (y = 0; y < z && m->zones[y].sw != m->zones[z].sw; y++) ;
+    if (y < z) continue;   /* the switch's first zone sets it, from all of them */
+    for (y = z; y < 4 && m->zones[y].sw >= 0; y++)
+      if (m->zones[y].sw == m->zones[z].sw && pos >= m->zones[y].lo && pos <= m->zones[y].hi) on = 1;
+    if (force || locals.stepSw[k][z] != on) {
+      locals.stepSw[k][z] = on;
+      core_setSw(m->zones[z].sw, on);
+    }
+  }
+}
+
+/* the steppers: each takes the steps its input has had since the last look, the way its direction and mode lines
+   say now */
+static void proc_sync_steppers(double now)
+{
+  const proc_tStepper *s = proc_game()->steppers;
+  int k, j;
+  for (k = 0; s && k < PROC_STEPPERS && s[k].max > 0; k++) {
+    const proc_tStepper *m = &s[k];
+    const double rises = m->aux >= 0 ? proc_pinmame_aux_rises(m->aux, now) : proc_pinmame_driver_rises(m->step, now);
+    const double steps = rises - locals.stepRises[k];
+    locals.stepRises[k] = rises;    /* fewer: the board started again */
+    if (steps > 0 && !(m->enable >= 0 && proc_pinmame_driver(m->enable, now))) {
+      const double slack = m->max / 100 + 1;
+      const int up = (m->dir >= 0 && proc_pinmame_driver(m->dir, now)) == (m->dir_up != 0);
+      int on = 0, shift;
+      double pos;
+      for (j = 0; j < 3; j++) if (m->mode[j] >= 0 && proc_pinmame_driver(m->mode[j], now)) on |= 1 << j;
+      shift = m->shift - on;
+      if (shift < 0) shift = 0;
+      if (shift > 15) shift = 15;
+      pos = locals.stepPos[k] + steps * (double)(1 << shift) * (up ? 1 : -1);
+      if (pos < -slack) pos = -slack;
+      if (pos > m->max + slack) pos = m->max + slack;
+      locals.stepPos[k] = pos;
+      locals.stepLast[k] = now;
+    }
+    proc_stepper_switches(k, 0);
+  }
+}
+
 static INTERRUPT_GEN(proc_io)
 {
   if (locals.running) {
     const double now = proc_now();
     proc_sync_switches(now);
     proc_pinmame_pump(now);
+    proc_sync_steppers(now);
     proc_sync_coils(now);
   }
 }
@@ -390,6 +471,17 @@ static INTERRUPT_GEN(proc_vblank)
       }
       locals.mech[i] = us;
     }
+    /* a stepper starts and stops (no step for 50 ms): where it is then */
+    for (i = 0; proc_game()->steppers && i < PROC_STEPPERS && proc_game()->steppers[i].max > 0; i++) {
+      const int moving = proc_now() - locals.stepLast[i] < 50.0;
+      if (moving != locals.stepMoving[i] && locals.stepMoves < PROC_SERVOLOG) {
+        char line[96];
+        snprintf(line, sizeof(line), "stepper %d %s at %.0f of %d%s", i, moving ? "moves" : "stops", locals.stepPos[i],
+          proc_game()->steppers[i].max, ++locals.stepMoves == PROC_SERVOLOG ? "; no more stepper moves logged this run" : "");
+        proc_log(line);
+      }
+      locals.stepMoving[i] = moving;
+    }
     /* the log: how the first minute goes, then once a minute */
     locals.frames++;
     if (locals.frames == 60 || locals.frames == 300 || locals.frames == 900 || locals.frames == 1800 || locals.frames % 3600 == 0) {
@@ -418,10 +510,13 @@ static INTERRUPT_GEN(proc_vblank)
   core_updateSw(0); /* the flippers are the board's own (FLIP_SOL) */
 }
 
-/* what the vblank took of it this frame: the host (a VPX table's GetMech) asks from its own thread */
+/* what the vblank took of it this frame: the host (a VPX table's GetMech) asks from its own thread. Mechs 0-15 are
+   the servos (microseconds), 16 on the steppers (where each is, in the game's units) */
 static int proc_getMech(int mechNo)
 {
-  return mechNo >= 0 && mechNo < PROC_SERVOS ? locals.mech[mechNo] : 0;
+  if (mechNo >= 0 && mechNo < PROC_SERVOS) return locals.mech[mechNo];
+  if (mechNo >= PROC_SERVOS && mechNo < PROC_SERVOS + PROC_STEPPERS) return (int)locals.stepPos[mechNo - PROC_SERVOS];
+  return 0;
 }
 
 /* the solenoids PinMAME numbers 51 on: drivers 64-79, or the title's own (proc_driver) */
@@ -439,20 +534,27 @@ static int proc_getSol(int solNo)
 static PINMAME_VIDEO_UPDATE(proc_video)
 {
   int r = -1;
-  (void)layout; (void)cliprect;
-  if (bitmap->depth == 32 && bitmap->width >= PROC_WIDTH && bitmap->height >= PROC_HEIGHT) {
+  const int w = layout && layout->length ? layout->length : PROC_WIDTH, h = layout && layout->start ? layout->start : PROC_HEIGHT;
+  (void)cliprect;
+  if (bitmap->depth == 32 && bitmap->width >= w && bitmap->height >= h) {
     const int pitch = (int)(((UINT8 *)bitmap->line[1] - (UINT8 *)bitmap->line[0]) / 4);
-    r = proc_pinmame_frame((unsigned int *)bitmap->line[0], pitch, PROC_WIDTH, PROC_HEIGHT);
+    r = proc_pinmame_frame((unsigned int *)bitmap->line[0], pitch, w, h);
   }
   if (r > 0) locals.lcdShown = 1;
   else if (!locals.lcdShown) {
-    struct rectangle own = { 0, PROC_WIDTH - 1, 0, PROC_HEIGHT - 1 };   /* not a second window's part below */
+    struct rectangle own = { 0, w - 1, 0, h - 1 };   /* not a second window's part below */
     fillbitmap(bitmap, 0, &own);
   }
 }
 
 static core_tLCDLayout proc_lcd[] = {
   {0, 0, PROC_HEIGHT, PROC_WIDTH, CORE_VIDEO, (genf *)proc_video, NULL},
+  {0}
+};
+
+/* a game whose display is wider than it is high (The Big Lebowski's dot display): machine driver proc_wide */
+static core_tLCDLayout proc_lcdw[] = {
+  {0, 0, PROC_HEIGHTW, PROC_WIDTHW, CORE_VIDEO, (genf *)proc_video, NULL},
   {0}
 };
 
@@ -512,6 +614,12 @@ static MACHINE_INIT(proc)
 
   memset(&locals, 0, sizeof(locals));
   for (i = 0; i < PROC_SERVOS; i++) locals.mech[i] = -1;
+  /* the steppers where they are at power-up, and their switches so, as the board will have them */
+  for (i = 0; g->steppers && i < PROC_STEPPERS && g->steppers[i].max > 0; i++) {
+    locals.stepPos[i] = g->steppers[i].start;
+    locals.stepLast[i] = -1000.0;
+    proc_stepper_switches(i, 1);
+  }
   for (i = 0; i < PROC_NC && g->nc[i] >= 0; i++) if (g->nc[i] < PROC_SWITCHES) locals.nc[g->nc[i]] = 1;
   proc_pinmame_set_log(proc_log);
   if (!proc_find_set(set, sizeof(set), zip, sizeof(zip))) {
@@ -622,6 +730,13 @@ MACHINE_DRIVER_START(proc2)
   MDRV_VISIBLE_AREA(0, PROC_WIDTH - 1, 0, PROC_HEIGHT + PROC_HEIGHT2 - 1)
 MACHINE_DRIVER_END
 
+/* a game whose display is wide (proc_lcdw): The Big Lebowski's dots */
+MACHINE_DRIVER_START(proc_wide)
+  MDRV_IMPORT_FROM(proc)
+  MDRV_SCREEN_SIZE(PROC_WIDTHW, PROC_HEIGHTW)
+  MDRV_VISIBLE_AREA(0, PROC_WIDTHW - 1, 0, PROC_HEIGHTW - 1)
+MACHINE_DRIVER_END
+
 /* a game whose display program plays its sound: VPMU's display mixes it into PinMAME's sound (proc_sndInt) */
 MACHINE_DRIVER_START(proc_snd)
   MDRV_IMPORT_FROM(proc)
@@ -653,6 +768,11 @@ MACHINE_DRIVER_END
 #define PROC_INIT_LEDS(name, chips, flippers, ...) \
   PROC_INPUT_PORTS(name) \
   static proc_tGameData name##GameData = { PROC_CORE_N(proc_lcd, PROC_COLS(PROC_LEDOUTS * (chips)), flippers), __VA_ARGS__ }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
+/* a game with a wide display: machine driver proc_wide */
+#define PROC_INITW(name, boards, flippers, ...) \
+  PROC_INPUT_PORTS(name) \
+  static proc_tGameData name##GameData = { PROC_CORE(proc_lcdw, boards, flippers), __VA_ARGS__ }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
 /* a game with two windows of its own: machine driver proc2 */
 #define PROC_INIT2(name, boards, flippers, ...) \
@@ -815,5 +935,68 @@ ROM_START(rickmorty_230322)
     ROM_LOAD("game/RickAndMorty/procgame/game/skeletongame.pyc", 0x0002c000, 0x0000e2be, CRC(48acdcb2) SHA1(007a1f445c176ac675cdb3b28bf71716f13a4e11))
 ROM_END
 CORE_GAMEDEF(rickmorty, 230322, "Rick and Morty (2023.03.22)", 2020, "Spooky Pinball", proc, 0)
+
+/*-------------------------------------------------------------------
+/ The Big Lebowski (Dutch Pinball, 2019)
+/ A P3-ROC on PDB boards (config/machine.yaml: machineType pdb): 80 switches (SD0-79) and 64 drivers (C0-C63, drivers
+/ 0-63), two PD-LED boards (addresses 4 and 5, all polarity True: an LED's A<board>-N<n> or -R<r>-G<g>-B<b> is lamp
+/ 84 (board - 4) + output + 1), no servos. Solenoids 1-32 are drivers 0-31: 1 right sling, 2 left sling, 3 kickback,
+/ 4 left flipper, 5 autofire, 6 right flipper, 7 and 8 their holds, 9-14, 16, 23 and 24 the bowling pins (pin1-pin10),
+/ 15 trough, 18 bowling return, 19 bowling release (20-32 the steppers' lines); solenoids 51-64 drivers 39-49 and
+/ 61-63: 51 upper flipper hold, 52 its main, 53 shooter lane diverter, 54 VUK, 55 right jet, 56 right ball gate, 57
+/ left ball gate, 58 left ramp diverter, 59 left jet, 60 saucer, 61 scoop, 62 knocker, 63 the mod driver, 64 topper.
+/ Flipper buttons: lower left 67 (main 3, hold 6), lower right 65 (5, 7), upper right 64 (40, 39); no EOS switches.
+/ The game reads a switch whose config has polarity True (all of SD0-63) inverted, and an NC one inverted again: the
+/ board sees the 49 that are not NC (optos 0, 2-5, 12, 14, 33, 35, 37, 40-42, 49, 59) inverted. At rest the five balls
+/ are on 14, 0, 3, 5 and 2 (trough1-5), the alley's ball on 29 and the coin door is shut (70). Start 68, launch 66,
+/ coin 74 (credit1), tilt 69; the service buttons exit 72, down 78, up 77, enter 76.
+/ Its three steppers (A, B, C: mechs 16-18): the bowling alley's ball release (A: aux port line 0, direction 19, enable
+/ 20, mode 30, 31, 24; 885 units; 28 closed at either end, 27 over the right half), the car on the mini playfield (B: a
+/ patter on driver 27, direction 25, enable 26, mode 28, 29, 32; 1637 units; the parking targets 21 and 22 at the
+/ front, carClose 24 at the back) and the rug (C: aux port line 1, direction 33, enable 34, mode 36-38; 126200 units;
+/ 38 at the front, 39 at the back). Its lines are inverted (a driver on is a line low): an enable driver on holds the
+/ stepper; a step moves 1 << (5 - its mode lines on) of the game's units, the bowling alley and the car toward 0 while
+/ their direction driver is on, the rug toward its back.
+/ The game's aux program puts the steps of both on the port at once (one bowling step to 26 of the rug's a pass).
+/ The set: the maker's update 1.15 (TBL-v1.15.zip, a PyInstaller program for the cabinet's Linux) as game/code with
+/ the program's own modules taken out of it (its script start.py and dp, game, requests and their packages, Python
+/ 2.7 bytecode), and in game/code/assets the assets its cabinet had: an update brings only those it changes, so the
+/ builder adds a cabinet's own /game (its version folder's assets first, then the shared ones), and the update's own
+/ win over both. It runs in VPMU's Python 2.7 with the game's packages (pygame 1.9, numpy, PyYAML) as its cabinet
+/ starts it, start's __main__ with the words single_processing os_version 2021-10-14-21; the cabinet's /game/serial,
+/ which the game reads, is made empty. It draws its dot display (272x102 dots at 5 pixels and a border: 1366x512)
+/ itself with pygame, off screen here. The host's stand-ins it needs, and no other game gets (VPMU_PROC_STANDINS): the
+/ aux port's output command, pygame's loaders and window, numpy.fromfile, sqlite3's paths, pywin32
+/-------------------------------------------------------------------*/
+static const int tbl_sols[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+  25, 26, 27, 28, 29, 30, 31, -1 };
+static const int tbl_cust[] = { 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 61, 62, 63, -1 };
+static const proc_tStepper tbl_steppers[] = {
+  { 0, -1, 19, 0, 20, { 30, 31, 24 }, 5, 885, 0, { { 28, -PROC_FAR, 8 }, { 28, 877, PROC_FAR }, { 27, 443, PROC_FAR }, { -1 } } },
+  { -1, 27, 25, 0, 26, { 28, 29, 32 }, 5, 1637, 1637, { { 21, -PROC_FAR, 16 }, { 22, -PROC_FAR, 16 }, { 24, 1621, PROC_FAR }, { -1 } } },
+  { 1, -1, 33, 1, 34, { 36, 37, 38 }, 5, 126200, 0, { { 38, -PROC_FAR, 1262 }, { 39, 124938, PROC_FAR }, { -1 } } },
+  { 0 }
+};
+PROC_INITW(tbl, 2, FLIP_SW(FLIP_L | FLIP_UR) | FLIP_SOL(FLIP_L | FLIP_UR),
+  0, "SDL_VIDEODRIVER=dummy VPMU_PROC_FILES=serial VPMU_PROC_STANDINS=aux,pygame,numpy,sqlite,pywin32 "
+  "start:__main__:single_processing:os_version:2021-10-14-21", NULL, 0,
+  PROC_WIDTHW, PROC_HEIGHTW, "temp",
+  { { 67, 65, -1, -1, -1, 64, -1, -1 }, { 3, 6, 5, 7, -1, -1, 40, 39 }, 74, 68, 66, 69, { 72, 78, 77, 76 } },
+  /* the game reads a switch with polarity True inverted, and its NC switches all have it: the board sees
+     the other playfield switches inverted */
+  { 1, 6, 7, 8, 9, 10, 11, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+    34, 36, 38, 39, 43, 44, 45, 46, 47, 48, 50, 51, 52, 53, 54, 55, 56, 57, 58, 60, 61, 62, 63, -1 },
+  { 4, 5, -1 }, 0, -1,
+  NULL, "1366x512", NULL, tbl_cust, NULL, NULL, tbl_sols, tbl_steppers)
+ROM_START(tbl_115)
+  ROM_REGION(0x00410000, REGION_USER1, 0)
+    ROM_LOAD("game/code/config/machine.yaml", 0x00000000, 0x00013289, CRC(9d7072f1) SHA1(70ee9bef6abad6b5515b5f3a1689f86066dc9c43))
+    ROM_LOAD("game/code/start.py", 0x00014000, 0x000003d9, CRC(8a9b7933) SHA1(fd16240f54373ede4880ce6c2c24c202f6b83154))
+    ROM_LOAD("game/code/dp/main.pyc", 0x00015000, 0x000078fd, CRC(f841a00c) SHA1(30a780671dea406367501b1f201d347b0bfe78df))
+    ROM_LOAD("game/code/game/main.pyc", 0x0001d000, 0x0000d28c, CRC(8471736d) SHA1(270d6812f7aefeae4b53d6d69ee6ada3ab6cb721))
+    ROM_LOAD("game/code/game/modes/mech/bowling_stepper.pyc", 0x0002b000, 0x000041e7, CRC(0aebc1c1) SHA1(8f86afef7e9a812e1a7982488100ef5077e4f816))
+    ROM_LOAD("game/code/start", 0x00030000, 0x003d90e5, CRC(63b22fe9) SHA1(638525ad480e8fcadbbbb9b9da89710808509762))
+ROM_END
+CORE_GAMEDEF(tbl, 115, "The Big Lebowski (1.15)", 2019, "Dutch Pinball", proc_wide, 0)
 
 #endif /* HAS_PROC */

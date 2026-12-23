@@ -1,8 +1,8 @@
 // license:BSD-3-Clause
 
-// AES-256 decryption (FIPS-197), for a game's software that its maker encrypts with a key the user has: the user
-// types it into the builder, which uses it for that build only and keeps it nowhere. Written from the standard;
-// portable, no platform library
+// AES-256 (FIPS-197), for a game's software that its maker encrypts with a key the user has: the user types it into
+// the builder, which uses it for that build only and keeps it nowhere. Decryption (CBC), and the cipher itself for
+// CFB, whose decryption runs it forwards (OpenPGP's). Written from the standard; portable, no platform library
 #pragma once
 
 #include <cstddef>
@@ -26,6 +26,20 @@ public:
 
 private:
    uint32_t m_rk[60];   // the equivalent inverse cipher's round keys
+};
+
+class Aes256Encrypt
+{
+public:
+   explicit Aes256Encrypt(const uint8_t key[32]);
+   ~Aes256Encrypt();
+   Aes256Encrypt(const Aes256Encrypt&) = delete;
+   Aes256Encrypt& operator=(const Aes256Encrypt&) = delete;
+
+   void encrypt_block(const uint8_t in[16], uint8_t out[16]) const;
+
+private:
+   uint32_t m_rk[60];   // the cipher's round keys
 };
 
 } // namespace rombuild

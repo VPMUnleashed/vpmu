@@ -2,6 +2,7 @@
 
 #include "proc_board.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -140,18 +141,158 @@ void board::receive(const uint8_t *bytes, size_t n, double now_ms, std::vector<u
 void board::tick(double now_ms)
 {
 	m_now = now_ms;
-	for (driver_run &r : m_run)
+	for (unsigned d = 0; d < k_drivers; d++) {
+		driver_run &r = m_run[d];
 		if (r.active && r.end >= 0 && now_ms >= r.end) {
+			r.rises += run_rises(r, m_drivers[d], r.end);
 			r.active = false;
 			m_counts.drivers_ended++;
 		}
+	}
 	// the watchdog runs out: the FPGA turns every driver off
 	if (m_wd_enabled && !m_wd_expired && now_ms >= m_wd_due) {
 		m_wd_expired = true;
 		m_counts.watchdog_expired++;
-		for (driver_run &r : m_run) r.active = false;
+		for (unsigned d = 0; d < k_drivers; d++) {
+			driver_run &r = m_run[d];
+			if (r.active) r.rises += run_rises(r, m_drivers[d], m_wd_due);
+			r.active = false;
+		}
 		if (on_watchdog) on_watchdog(true);
 	}
+}
+
+// the times a driver's run turned it on from its start until 'until'
+double board::run_rises(const driver_run &r, const driver_config &c, double until)
+{
+	if (!r.active) return 0;
+	if (r.end >= 0 && until > r.end) until = r.end;
+	if (until < r.start) return 0;
+	double t = until - r.start;
+	if (c.patter()) {
+		double n = 0;
+		if (c.on() && c.drive_ms()) {   // on for drive_ms, then the patter's first on time goes on from it
+			n = 1;
+			if (t < c.drive_ms()) return n;
+			t -= c.drive_ms();
+			const unsigned on = c.patter_on_ms(), off = c.patter_off_ms();
+			if (!on || !off) return n;
+			return n + std::floor(t / double(on + off));
+		}
+		const unsigned on = c.patter_on_ms(), off = c.patter_off_ms();
+		if (!on) return 0;
+		if (!off) return 1;
+		return 1 + std::floor(t / double(on + off));
+	}
+	if (c.timeslots() && !c.future()) {
+		// a schedule: each slot that is on after one that is off, its 32 slots a second
+		const uint32_t s = c.timeslots();
+		unsigned per_second = 0;
+		for (uint32_t b = s & ~((s << 1) | (s >> 31)); b; b &= b - 1) per_second++;
+		const double first = std::floor(r.start / k_slot_ms), last = std::floor(until / k_slot_ms);
+		const double cycles = std::floor((last - first) / 32);
+		double n = cycles * per_second;
+		const double from = first + cycles * 32;
+		bool was = cycles > 0 && ((s >> (unsigned(from - 1) & 31)) & 1);
+		for (double k = from; k <= last; k++) {
+			const bool is = (s >> (unsigned(k) & 31)) & 1;
+			if (is && !was) n++;
+			was = is;
+		}
+		return n;
+	}
+	return 1;
+}
+
+double board::driver_rises(unsigned n, double now_ms) const
+{
+	n %= k_drivers;
+	const driver_run &r = m_run[n];
+	return r.rises + run_rises(r, m_drivers[n], now_ms);
+}
+
+// --- the aux port
+namespace {
+constexpr unsigned k_aux_active = 31, k_aux_command = 16, k_aux_output_delay = 20;
+constexpr uint32_t k_aux_output_delay_mask = 0x7ff, k_aux_delay_mask = 0x3fff;
+constexpr unsigned k_aux_cmd_jump = 0, k_aux_cmd_delay = 1, k_aux_cmd_output = 2;
+} // namespace
+
+void board::aux_settle(double now_ms)
+{
+	aux_engine &e = m_auxrun;
+	if (!e.running || now_ms <= e.since) return;
+	const double passes = std::floor((now_ms - e.since) / e.pass_ms);
+	for (unsigned b = 0; b < 8; b++) e.base[b] += passes * e.per_pass[b];
+	e.since += passes * e.pass_ms;
+}
+
+void board::aux_write(uint32_t address, const uint32_t *words, size_t n)
+{
+	aux_engine &e = m_auxrun;
+	aux_settle(m_now);
+	for (size_t i = 0; i < n; i++) m_aux[(address + i) & 0xff] = words[i];
+
+	// the program from address 0: one pass, from the lines' state 'data', to a jump back to 0 (a loop) or an entry
+	// that is off (the engine stops there)
+	struct pass { double us = 0; unsigned rises[8] = {}; uint8_t data = 0; bool loops = false; };
+	auto run = [&](uint8_t data) {
+		pass p;
+		p.data = data;
+		unsigned pc = 0;
+		for (unsigned step = 0; step < 4096; step++) {
+			const uint32_t w = m_aux[pc];
+			if (!((w >> k_aux_active) & 1)) return p;
+			const unsigned cmd = (w >> k_aux_command) & 3;
+			if (cmd == k_aux_cmd_jump) {
+				pc = w & 0xff;
+				if (pc == 0) { p.loops = true; return p; }
+				continue;
+			}
+			if (cmd == k_aux_cmd_output) {
+				const uint8_t to = uint8_t(w);
+				for (unsigned b = 0; b < 8; b++)
+					if (((to & ~p.data) >> b) & 1) p.rises[b]++;
+				p.data = to;
+				p.us += (w >> k_aux_output_delay) & k_aux_output_delay_mask;
+			}
+			else if (cmd == k_aux_cmd_delay)
+				p.us += w & k_aux_delay_mask;
+			pc = (pc + 1) & 0xff;
+		}
+		p.loops = true;   // a program that never comes back to 0 runs on: count it as a loop of what it did
+		return p;
+	};
+
+	const bool on = (m_aux[0] >> k_aux_active) & 1;
+	if (e.running) {
+		// the engine finishes the pass it is in before it looks at address 0 again
+		for (unsigned b = 0; b < 8; b++) e.base[b] += e.per_pass[b];
+		e.running = false;
+	}
+	if (!on) return;
+	const pass first = run(e.data);
+	if (!first.loops || first.us <= 0) {   // runs once (or does nothing)
+		for (unsigned b = 0; b < 8; b++) e.base[b] += first.rises[b];
+		e.data = first.data;
+		return;
+	}
+	// a loop: count a pass as the engine sees it once running, from the lines' state at the end of a pass
+	const pass steady = run(first.data);
+	e.running = true;
+	e.since = m_now;
+	e.pass_ms = std::max(steady.us, 1.0) / 1000.0;
+	e.data = steady.data;
+	for (unsigned b = 0; b < 8; b++) e.per_pass[b] = steady.rises[b];
+}
+
+double board::aux_rises(unsigned line, double now_ms) const
+{
+	if (line >= 8) return 0;
+	const aux_engine &e = m_auxrun;
+	double n = e.base[line];
+	if (e.running && now_ms > e.since) n += e.per_pass[line] * (now_ms - e.since) / e.pass_ms;
+	return n;
 }
 
 void board::header(uint32_t w, std::vector<uint8_t> &reply)
@@ -222,6 +363,10 @@ void board::write_burst(unsigned module, uint32_t address, const uint32_t *words
 				else m_drivers[d] = c;
 			}
 		}
+		else if (decode == 2) {   // the P-ROC's aux port
+			m_counts.aux_words += n;
+			aux_write(address & 0xff, words, n);
+		}
 		else if (decode == 3) {   // the PDB bus (driver and LED boards)
 			m_counts.pdb_words += n;
 			for (size_t i = 0; i < n; i++) {
@@ -256,9 +401,10 @@ void board::write_burst(unsigned module, uint32_t address, const uint32_t *words
 		}
 		break;
 
-	case k_aux:
+	case k_aux:   // the P3-ROC's aux port (the P-ROC's DMD)
 		m_counts.aux_words += n;
-		store();
+		if (m_chip_id == k_p3_roc_chip_id) aux_write(address, words, n);
+		else store();
 		break;
 
 	case k_i2c:
@@ -301,9 +447,12 @@ void board::write_burst(unsigned module, uint32_t address, const uint32_t *words
 void board::set_driver(unsigned d, uint32_t w0, uint32_t w1, bool from_rule)
 {
 	driver_config &c = m_drivers[d];
+	driver_run &r = m_run[d];
+	// what the run so far did, and whether the driver is on now: a new run that starts on is no new rise then
+	const bool was_on = driver_on(d, m_now);
+	r.rises += run_rises(r, c, m_now);
 	c.w0 = w0;
 	c.w1 = w1;
-	driver_run &r = m_run[d];
 	r.used = true;
 	r.active = c.on() || c.patter();
 	r.start = m_now;
@@ -327,6 +476,7 @@ void board::set_driver(unsigned d, uint32_t w0, uint32_t w1, bool from_rule)
 		else if (c.drive_ms())
 			r.end = m_now + c.drive_ms();
 	}
+	if (was_on && driver_on(d, m_now)) r.rises -= 1;
 	if (on_driver) on_driver(d, c, from_rule);
 }
 

@@ -3,6 +3,7 @@
 #include "package.h"
 
 #include "aes.h"
+#include "../sha256.h"
 
 #include <zlib.h>
 
@@ -431,6 +432,448 @@ std::vector<uint8_t> read_zip_member(std::function<std::unique_ptr<Stream>()> op
       got += k;
    }
    return b;
+}
+
+// ---------- OpenPGP
+
+namespace
+{
+
+// A packet's header, as read from `next` (a byte at a time): its tag, and its body's length - one part of it when
+// more follow (partial), to the end of the data when it says none (indeterminate)
+struct PgpHeader
+{
+   int tag = -1;
+   int64_t length = 0;
+   bool partial = false, indeterminate = false;
+};
+
+template <class Next> int64_t pgp_new_length(uint8_t first, bool& partial, Next next)
+{
+   partial = false;
+   if (first < 192)
+      return first;
+   if (first < 224)
+      return ((first - 192) << 8) + next() + 192;
+   if (first == 255)
+   {
+      int64_t v = 0;
+      for (int i = 0; i < 4; i++)
+         v = v << 8 | next();
+      return v;
+   }
+   partial = true;
+   return int64_t(1) << (first & 0x1f);
+}
+
+template <class Next> PgpHeader pgp_header(Next next)
+{
+   PgpHeader h;
+   const uint8_t b = next();
+   if (!(b & 0x80))
+      return h;
+   if (b & 0x40)
+   {
+      h.tag = b & 0x3f;
+      h.length = pgp_new_length(next(), h.partial, next);
+      return h;
+   }
+   h.tag = (b >> 2) & 0x0f;
+   const int kind = b & 3;
+   if (kind == 3)
+      h.indeterminate = true;
+   else
+      for (int i = 0; i < (1 << kind); i++)
+         h.length = h.length << 8 | next();
+   return h;
+}
+
+constexpr int k_pgp_skesk = 3, k_pgp_literal = 11, k_pgp_marker = 10, k_pgp_compressed = 8, k_pgp_sed = 9, k_pgp_seipd = 18;
+constexpr uint8_t k_pgp_aes256 = 9, k_pgp_sha1 = 2, k_pgp_sha256 = 8;
+
+// SHA-1 (FIPS 180-4), only to make a key of a passphrase as OpenPGP files do with it (S2K): nothing here needs it to
+// resist collisions
+struct Sha1
+{
+   uint32_t h[5] { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 };
+   uint8_t block[64] {};
+   size_t used = 0;
+   uint64_t total = 0;
+
+   static uint32_t rotl(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
+
+   void compress()
+   {
+      uint32_t w[80];
+      for (int i = 0; i < 16; i++)
+         w[i] = static_cast<uint32_t>(block[4 * i]) << 24 | static_cast<uint32_t>(block[4 * i + 1]) << 16
+              | static_cast<uint32_t>(block[4 * i + 2]) << 8 | block[4 * i + 3];
+      for (int i = 16; i < 80; i++)
+         w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+      uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+      for (int i = 0; i < 80; i++)
+      {
+         const uint32_t f = i < 20 ? (b & c) | (~b & d) : i < 40 ? b ^ c ^ d : i < 60 ? (b & c) | (b & d) | (c & d) : b ^ c ^ d;
+         const uint32_t k = i < 20 ? 0x5A827999 : i < 40 ? 0x6ED9EBA1 : i < 60 ? 0x8F1BBCDC : 0xCA62C1D6;
+         const uint32_t t = rotl(a, 5) + f + e + k + w[i];
+         e = d;
+         d = c;
+         c = rotl(b, 30);
+         b = a;
+         a = t;
+      }
+      h[0] += a;
+      h[1] += b;
+      h[2] += c;
+      h[3] += d;
+      h[4] += e;
+      std::memset(w, 0, sizeof(w));
+   }
+
+   void update(const uint8_t* p, size_t n)
+   {
+      total += n;
+      while (n > 0)
+      {
+         const size_t take = std::min(n, sizeof(block) - used);
+         std::memcpy(block + used, p, take);
+         used += take;
+         p += take;
+         n -= take;
+         if (used == sizeof(block))
+         {
+            compress();
+            used = 0;
+         }
+      }
+   }
+
+   std::array<uint8_t, 20> digest()
+   {
+      const uint64_t bits = total * 8;
+      const uint8_t one = 0x80, zero = 0;
+      update(&one, 1);
+      while (used != 56)
+         update(&zero, 1);
+      uint8_t length[8];
+      for (int i = 0; i < 8; i++)
+         length[i] = static_cast<uint8_t>(bits >> (56 - 8 * i));
+      update(length, 8);
+      std::array<uint8_t, 20> out;
+      for (size_t i = 0; i < out.size(); i++)
+         out[i] = static_cast<uint8_t>(h[i / 4] >> (24 - 8 * (i % 4)));
+      std::memset(block, 0, sizeof(block));
+      std::memset(h, 0, sizeof(h));
+      return out;
+   }
+};
+
+// The message's passphrase packet: how the key is made of the passphrase (S2K: 0 simple, 1 salted, 3 iterated and
+// salted; with SHA-256 or SHA-1), and where the encrypted data's packet starts
+struct PgpMessage
+{
+   uint8_t s2k = 0, hash = 0, salt[8] {}, count = 0;
+   int64_t data_at = 0;
+};
+
+PgpMessage pgp_parse(File& f, const std::string& file)
+{
+   const int64_t length = f.length();
+   int64_t at = 0;
+   const auto next = [&f, &at, length, &file]() -> uint8_t {
+      uint8_t b;
+      if (at >= length || f.read(&b, 1) != 1)
+         throw BuildError(file + " ends early. Is the file complete?");
+      at++;
+      return b;
+   };
+   const std::string other = file + " is not a file VPMU can open: ";
+   PgpHeader h;
+   for (;;)
+   {
+      f.seek(at);
+      h = pgp_header(next);
+      if (h.tag != k_pgp_marker)
+         break;
+      at += h.length;
+   }
+   if (h.tag != k_pgp_skesk || h.partial || h.indeterminate || h.length < 4 || h.length > 64)
+      throw BuildError(other + "it is not encrypted with a passphrase alone (OpenPGP).");
+   uint8_t body[64];
+   for (int64_t i = 0; i < h.length; i++)
+      body[i] = next();
+   if (body[0] != 4 || body[1] != k_pgp_aes256)
+      throw BuildError(other + "its cipher is not AES-256.");
+   PgpMessage m;
+   m.s2k = body[2];
+   m.hash = body[3];
+   const size_t s2k_size = m.s2k == 0 ? 2 : m.s2k == 1 ? 10 : m.s2k == 3 ? 11 : 0;
+   if (!s2k_size || (body[3] != k_pgp_sha256 && body[3] != k_pgp_sha1))
+      throw BuildError(other + "its key is not made of the passphrase with SHA-256 or SHA-1.");
+   if (static_cast<size_t>(h.length) != 2 + s2k_size)
+      throw BuildError(other + "its key is a session key of its own, not the passphrase's.");
+   if (m.s2k >= 1)
+      std::memcpy(m.salt, body + 4, 8);
+   if (m.s2k == 3)
+      m.count = body[12];
+   m.data_at = at;
+   return m;
+}
+
+// S2K: the passphrase, after the salt, hashed - repeated to the count's bytes when iterated. SHA-1's 20 bytes are too
+// few for AES-256's key: the rest is the first 12 of a second hash of the same after one zero byte (RFC 4880 3.7.1.1)
+std::array<uint8_t, 32> pgp_key(const PgpMessage& m, const std::string& passphrase)
+{
+   std::string data;
+   if (m.s2k >= 1)
+      data.assign(reinterpret_cast<const char*>(m.salt), 8);
+   data += passphrase;
+   size_t count = data.size();
+   if (m.s2k == 3)
+      count = std::max(count, static_cast<size_t>(16 + (m.count & 15)) << ((m.count >> 4) + 6));
+   std::string hashed;
+   hashed.reserve(count);
+   while (hashed.size() < count)
+      hashed.append(data, 0, std::min(data.size(), count - hashed.size()));
+   std::array<uint8_t, 32> key {};
+   if (m.hash == k_pgp_sha1)
+   {
+      for (size_t zeros = 0, at = 0; at < key.size(); zeros++)
+      {
+         Sha1 sha;
+         const uint8_t zero = 0;
+         for (size_t i = 0; i < zeros; i++)
+            sha.update(&zero, 1);
+         sha.update(reinterpret_cast<const uint8_t*>(hashed.data()), hashed.size());
+         std::array<uint8_t, 20> d = sha.digest();
+         const size_t n = std::min(d.size(), key.size() - at);
+         std::memcpy(key.data() + at, d.data(), n);
+         d.fill(0);
+         at += n;
+      }
+   }
+   else
+   {
+      std::string hex = sha256_hex(hashed);
+      const auto nibble = [](char c) { return static_cast<uint8_t>(c <= '9' ? c - '0' : c - 'a' + 10); };
+      for (size_t i = 0; i < 32; i++)
+         key[i] = static_cast<uint8_t>(nibble(hex[2 * i]) << 4 | nibble(hex[2 * i + 1]));
+      std::fill(hex.begin(), hex.end(), '\0');
+   }
+   std::fill(hashed.begin(), hashed.end(), '\0');
+   std::fill(data.begin(), data.end(), '\0');
+   return key;
+}
+
+// The encrypted data's packet: SEIPD version 1 (with its integrity packet), not the old kind without one
+const char* pgp_data_problem(int tag, int version)
+{
+   if (tag == k_pgp_sed)
+      return "its data has no integrity check (an old OpenPGP kind).";
+   if (tag != k_pgp_seipd)
+      return "no encrypted data follows its passphrase's packet.";
+   if (version != 1)
+      return "its encrypted data is of a later kind.";
+   return nullptr;
+}
+
+// The file the message holds: the encrypted data's packet's body (its parts one after another), decrypted (CFB, the
+// IV zeros), its 18 bytes of prefix checked, then the literal packet's data (its parts one after another). The SHA-1
+// at the end is not read: the gzip's own check covers the file
+class PgpStream : public Stream
+{
+public:
+   PgpStream(const fs::path& p, const std::string& passphrase) : m_f(p), m_file(name_of(p))
+   {
+      const PgpMessage m = pgp_parse(m_f, m_file);
+      std::array<uint8_t, 32> key = pgp_key(m, passphrase);
+      m_aes = std::make_unique<Aes256Encrypt>(key.data());
+      std::fill(key.begin(), key.end(), uint8_t(0));
+      m_f.seek(m.data_at);
+      m_left = m_f.length() - m.data_at;
+      const PgpHeader h = pgp_header([this] { return file_byte(); });
+      m_body = h.indeterminate ? m_left : h.length;
+      m_body_partial = h.partial;
+      if (const char* why = pgp_data_problem(h.tag, h.tag == k_pgp_seipd ? body_byte() : -1))
+         throw BuildError(m_file + " is not a file VPMU can open: " + why);
+      m_aes->encrypt_block(m_prev, m_ks);
+      uint8_t prefix[18];
+      for (uint8_t& b : prefix)
+         b = plain_byte();
+      if (prefix[14] != prefix[16] || prefix[15] != prefix[17])
+         throw WrongKey("That passphrase does not open " + m_file + ". Check it and type it again.");
+      const PgpHeader lit = pgp_header([this] { return plain_byte(); });
+      if (lit.tag == k_pgp_compressed)
+         throw BuildError(m_file + " is not a file VPMU can open: the file in it is compressed.");
+      if (lit.tag != k_pgp_literal)
+         throw BuildError(m_file + " is not a file VPMU can open: it holds no file.");
+      m_lit = lit.indeterminate ? INT64_MAX : lit.length;
+      m_lit_partial = lit.partial;
+      // the literal data's own header: its format, its name, its date
+      lit_byte();
+      const int name = lit_byte();
+      for (int i = 0; i < name + 4; i++)
+         lit_byte();
+   }
+   size_t read(uint8_t* out, size_t n) override
+   {
+      size_t done = 0;
+      while (done < n)
+      {
+         if (m_lit == 0 && !next_lit_part())
+            break;
+         const size_t k = static_cast<size_t>(std::min<int64_t>(static_cast<int64_t>(n - done), m_lit));
+         const size_t got = plain(out + done, k);
+         if (got == 0)
+            break;
+         done += got;
+         m_lit -= static_cast<int64_t>(got);
+      }
+      return done;
+   }
+
+private:
+   uint8_t file_byte()
+   {
+      uint8_t b;
+      if (m_left <= 0 || m_f.read(&b, 1) != 1)
+         throw EndOfStream(m_file + " ends early. Is the file complete?");
+      m_left--;
+      return b;
+   }
+   bool next_body_part()
+   {
+      if (!m_body_partial)
+         return false;
+      m_body = pgp_new_length(file_byte(), m_body_partial, [this] { return file_byte(); });
+      return true;
+   }
+   uint8_t body_byte()
+   {
+      while (m_body == 0)
+         if (!next_body_part())
+            throw EndOfStream(m_file + " ends early. Is the file complete?");
+      m_body--;
+      return file_byte();
+   }
+   // up to n bytes of the body, decrypted
+   size_t plain(uint8_t* out, size_t n)
+   {
+      size_t done = 0;
+      while (done < n)
+      {
+         while (m_body == 0)
+            if (!next_body_part())
+               return done;
+         const size_t k = static_cast<size_t>(std::min<int64_t>({ static_cast<int64_t>(n - done), m_body, m_left }));
+         if (k == 0)
+            throw EndOfStream(m_file + " ends early. Is the file complete?");
+         const size_t got = m_f.read(out + done, k);
+         if (got == 0)
+            throw EndOfStream(m_file + " ends early. Is the file complete?");
+         m_body -= static_cast<int64_t>(got);
+         m_left -= static_cast<int64_t>(got);
+         for (size_t i = 0; i < got; i++)
+         {
+            if (m_at == 16)
+            {
+               m_aes->encrypt_block(m_prev, m_ks);
+               m_at = 0;
+            }
+            const uint8_t c = out[done + i];
+            out[done + i] = static_cast<uint8_t>(c ^ m_ks[m_at]);
+            m_prev[m_at++] = c;
+         }
+         done += got;
+      }
+      return done;
+   }
+   uint8_t plain_byte()
+   {
+      uint8_t b;
+      if (plain(&b, 1) != 1)
+         throw EndOfStream(m_file + " ends early. Is the file complete?");
+      return b;
+   }
+   bool next_lit_part()
+   {
+      if (!m_lit_partial)
+         return false;
+      m_lit = pgp_new_length(plain_byte(), m_lit_partial, [this] { return plain_byte(); });
+      return true;
+   }
+   uint8_t lit_byte()
+   {
+      while (m_lit == 0)
+         if (!next_lit_part())
+            throw EndOfStream(m_file + " ends early. Is the file complete?");
+      m_lit--;
+      return plain_byte();
+   }
+
+   File m_f;
+   std::string m_file;
+   std::unique_ptr<Aes256Encrypt> m_aes;
+   int64_t m_left = 0;                 // the file's bytes still to read
+   int64_t m_body = 0, m_lit = 0;      // the bytes left of the packets' current parts
+   bool m_body_partial = false, m_lit_partial = false;
+   uint8_t m_prev[16] {}, m_ks[16] {};  // CFB: the last block of ciphertext (the IV at first), and the cipher of it
+   int m_at = 0;                       // the place in the block
+};
+
+} // namespace
+
+const char* const openpgp_passphrase_format = "The passphrase is typed as it is: every letter, digit and sign counts, and capitals too.";
+
+bool openpgp_is_passphrase_file(const fs::path& p)
+{
+   try
+   {
+      File f(p);
+      uint8_t h[3] {};
+      if (f.read(h, sizeof(h)) != sizeof(h))
+         return false;
+      // a session key packet (tag 3), old or new form, of the version that takes a passphrase alone (4)
+      return (h[0] == 0x8c && h[2] == 4) || (h[0] == 0xc3 && h[1] < 192 && h[2] == 4);
+   }
+   catch (const std::exception&)
+   {
+      return false;
+   }
+}
+
+std::string openpgp_unreadable(const fs::path& p)
+{
+   const std::string file = name_of(p);
+   try
+   {
+      File f(p);
+      const PgpMessage m = pgp_parse(f, file);
+      const int64_t length = f.length();
+      int64_t at = m.data_at;
+      f.seek(at);
+      const auto next = [&f, &at, length, &file]() -> uint8_t {
+         uint8_t b;
+         if (at >= length || f.read(&b, 1) != 1)
+            throw BuildError(file + " ends early. Is the file complete?");
+         at++;
+         return b;
+      };
+      const PgpHeader h = pgp_header(next);
+      // the version is the body's first byte, in every form of its length
+      if (const char* why = pgp_data_problem(h.tag, h.tag == k_pgp_seipd ? next() : -1))
+         return file + " is not a file VPMU can open: " + why;
+      return "";
+   }
+   catch (const BuildError& x)
+   {
+      return x.what();
+   }
+}
+
+std::unique_ptr<Stream> open_openpgp(const fs::path& p, const std::string& passphrase)
+{
+   return std::make_unique<PgpStream>(p, passphrase);
 }
 
 } // namespace rombuild

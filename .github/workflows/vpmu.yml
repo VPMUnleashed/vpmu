@@ -154,7 +154,7 @@ jobs:
           set -- -DBUILD_STATIC=OFF -DPINMAME_VPMU=ON -DPINMAME_SPIKE2=ON -DPINMAME_CGC=ON \
                  -DSPIKE2_DYNARMIC_DIR="$deps/dynarmic" -DCGC_DYNARMIC_DIR="$deps/dynarmic"
           if [ "$RUNNER_OS" = Windows ]; then
-            cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON "$@"
+            cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON -DPINMAME_FAST=ON "$@"
           elif [ "${{ matrix.arch }}" = aarch64 ]; then
             # ARM64: GCC 14's aarch64 cross compiler (glibc 2.39, as Ubuntu 24.04 has it)
             sudo apt-get update -q

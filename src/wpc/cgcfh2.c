@@ -271,18 +271,21 @@ static int fh2_getSol(int solNo) { return solNo >= 1 && solNo <= FH2_NSOL ? loca
 #define FH2_MINI_H 800
 
 static unsigned fh2_have[FH2_DISPLAYS]; /* the frame of each panel fetched last */
+static UINT32 fh2_drawn[FH2_DISPLAYS]; /* each panel's picture drawn last (core_video_key) */
 
 static void fh2_video(struct mame_bitmap *bitmap, const core_tLCDLayout *layout, int display, int width, int height)
 {
   /* each panel's latest frame, fetched when the game has shown a new one (25 a second) */
-  static UINT8 rgba[FH2_DISPLAYS][FH2_MINI_W * FH2_MINI_H * 4 > FH2_MAIN_W * FH2_MAIN_H * 4 ? FH2_MINI_W * FH2_MINI_H * 4 : FH2_MAIN_W * FH2_MAIN_H * 4];
+  static UINT8 bgra[FH2_DISPLAYS][FH2_MINI_W * FH2_MINI_H * 4 > FH2_MAIN_W * FH2_MAIN_H * 4 ? FH2_MINI_W * FH2_MINI_H * 4 : FH2_MAIN_W * FH2_MAIN_H * 4];
   unsigned w = 0, h = 0, frames;
-  int x, y;
+  int x, y, black;
   if (display < 0 || display >= FH2_DISPLAYS) return;
   frames = fh2_pinmame_display(display, NULL, &w, &h);
-  if (frames && (int)w == width && (int)h == height && frames != fh2_have[display] && fh2_pinmame_display(display, rgba[display], &w, &h))
+  if (frames && (int)w == width && (int)h == height && frames != fh2_have[display] && fh2_pinmame_display(display, bgra[display], &w, &h))
     fh2_have[display] = frames;
-  if (!frames || !fh2_have[display] || (int)w != width || (int)h != height) {
+  black = !frames || !fh2_have[display] || (int)w != width || (int)h != height;
+  if (core_video_key(&fh2_drawn[display], black ? 0 : fh2_have[display]) && CORE_VIDEO_KEEP_UNCHANGED) return; /* the same picture: hosts skip it */
+  if (black) {
     struct rectangle r;
     r.min_x = layout->left; r.max_x = layout->left + width - 1;
     r.min_y = layout->top; r.max_y = layout->top + height - 1;
@@ -290,15 +293,15 @@ static void fh2_video(struct mame_bitmap *bitmap, const core_tLCDLayout *layout,
     return;
   }
   for (y = 0; y < height && layout->top + y < bitmap->height; y++) {
-    const UINT8 *src = rgba[display] + (size_t)y * width * 4;
+    const UINT8 *src = bgra[display] + (size_t)y * width * 4;
     if (bitmap->depth == 32) {
       UINT32 *line = (UINT32 *)bitmap->line[layout->top + y] + layout->left;
-      for (x = 0; x < width && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = ((UINT32)src[0] << 16) | ((UINT32)src[1] << 8) | src[2];
+      const int available = bitmap->width - layout->left;
+      if (available > 0) memcpy(line, src, (size_t)(available < width ? available : width) * 4); /* b,g,r,x: the screen's own words */
     } else {
       UINT16 *line = (UINT16 *)bitmap->line[layout->top + y] + layout->left;
       for (x = 0; x < width && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = (UINT16)(((src[0] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[2] >> 3));
+        line[x] = (UINT16)(((src[2] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[0] >> 3));
     }
   }
 }
@@ -384,6 +387,7 @@ static MACHINE_INIT(cgcfh2)
 
   memset(&locals, 0, sizeof(locals));
   memset(fh2_have, 0, sizeof(fh2_have));
+  memset(fh2_drawn, 0, sizeof(fh2_drawn));
   for (region = rom_first_region(Machine->gamedrv); region; region = rom_next_region(region)) {
     const int type = ROMREGION_GETTYPE(region);
     if (type < REGION_USER1 || type > REGION_USER8) continue;
@@ -474,7 +478,7 @@ MACHINE_DRIVER_START(cgcfh2)
   MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
   MDRV_SCREEN_SIZE(FH2_MAIN_W, FH2_MAIN_H + FH2_MINI_H)
   MDRV_VISIBLE_AREA(0, FH2_MAIN_W - 1, 0, FH2_MAIN_H + FH2_MINI_H - 1)
-  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT)
+  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN) /* 32-bit colour, as the display's */
 MACHINE_DRIVER_END
 
 /*-------------------------------------------------

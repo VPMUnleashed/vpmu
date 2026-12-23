@@ -1604,7 +1604,7 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
       }
       else if (ends_with_any(name, { ".iso.zip", ".sdcard.raw.zip", ".spk" }) || spooky_is_package(name))
          found.push_back(path);
-      else if (spooky_is_pkg(name) && spooky_pkg_zip_length(path) >= 0)
+      else if (spooky_is_pkg(name) && (spooky_pkg_zip_length(path) >= 0 || openpgp_is_passphrase_file(path)))
          found.push_back(path);
       else if (ends_with_i(name, ".7z"))
       {
@@ -1878,11 +1878,13 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
    // A P-ROC game (Spooky Pinball's, American Pinball's): its encrypted update (or that update already decrypted, as a
    // .zip), and Unity's installer if the user has it
    if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) {
-          return spooky_is_pkg(name_of(in)) || (ends_with_i(name_of(in), ".zip") && proc_game_of_zip(in));
+          return (spooky_is_pkg(name_of(in)) && !openpgp_is_passphrase_file(in)) || (ends_with_i(name_of(in), ".zip") && proc_game_of_zip(in));
        }))
       return build_proc(inputs, out_dir);
    // A Spooky Pinball game: its package, and Unity's installer if the user has it
-   if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) { return spooky_is_package(name_of(in)) || unity_is_installer(name_of(in)); }))
+   if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) {
+          return spooky_is_package(name_of(in)) || unity_is_installer(name_of(in)) || (spooky_is_pkg(name_of(in)) && openpgp_is_passphrase_file(in));
+       }))
       return build_spooky(inputs, out_dir);
    if (inputs.size() != 1)
       throw BuildError("Choose one file - only FunHouse 2.0's, Whirlwind: Total Chaos's and Spooky Pinball's sets take several.");

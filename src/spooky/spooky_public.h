@@ -3,9 +3,10 @@
 // PinMAME Spooky subsystem - what the driver (src/wpc/spooky.c) calls. C linkage, so the C driver
 // and the C++ subsystem meet here and nowhere else.
 //
-// The subsystem holds the Warden board (spooky_warden.h), a loopback link the game's host process
-// connects to, and that process: the game, as Spooky ships it, under our Unity host (spooky_host.exe,
-// beside the library), started as a child of this one and stopped with it.
+// The subsystem holds the game's playfield board - the Warden (spooky_warden.h) or the PinHeck
+// (spooky_pinheck.h) - a loopback link the game's host process connects to, and that process: the game,
+// as Spooky ships it, under our Unity host (spooky_host.exe, beside the library), started as a child of
+// this one and stopped with it.
 
 #ifndef INC_SPOOKY_PUBLIC
 #define INC_SPOOKY_PUBLIC
@@ -49,6 +50,12 @@ typedef struct {
 	const char *loaded;     /* a text of the line the game logs once it has loaded (Evil Dead's "Load complete"): while it
 	                           loads, its frames run at the host's loading rate (240 a second), not the slower one it asks
 	                           for, as a game that loads a file a frame loads that much faster. NULL: its own rate */
+	const char *board;      /* the game's playfield board: NULL the Warden (/dev/WARDEN, paced at its line rate), "pinheck"
+	                           the PinHeck (/dev/pinheck, USB: unpaced) */
+	int board_title;        /* the PinHeck's: the game its flash names (0 Halloween, 1 Ultraman) */
+	const char *seed;       /* files the game needs in the state folder before its first boot, from the set's game/:
+	                           "target=source ...", space-separated ("highscores.config=code/config/default_highscores.config").
+	                           One there already is kept. NULL: none */
 } spooky_start_info;
 
 void spooky_pinmame_set_log(spooky_log_fn log);

@@ -30,9 +30,10 @@ public:
 	// mmap() of the device at the offset MAP_DUMB gave: where the buffer is
 	uint64_t memory(uint64_t offset, uint64_t len) const;
 
-	// The picture on the panel, as it was when it went up, as RGBA; false before the first one. From any
-	// thread. The shown buffer is copied only while someone asks for pictures
-	bool frame(std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h);
+	// The picture on the panel, as it was when it went up, as b,g,r,x bytes (little endian 0x00RRGGBB words,
+	// the fourth byte unused); false before the first one. From any thread. The shown buffer is copied only
+	// while someone asks for pictures
+	bool frame(std::vector<uint8_t> &bgra, uint32_t &w, uint32_t &h);
 	uint64_t shown() const { return m_shown; }  // pictures shown so far
 
 private:

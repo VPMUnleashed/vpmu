@@ -143,6 +143,12 @@ extern const std::span<const KnownFile> totan_files;
 #endif
 #endif
 
+// Barrels of Fun's games (FAST boards, on Godot): off until the builder reads their updates and VPMU's library runs
+// them (Windows first). CMake's VPMU_APP_FAST turns them on, for a test build
+#ifndef VPMU_FAST
+#define VPMU_FAST 0
+#endif
+
 // Spooky Pinball's Unity games (src/wpc/spooky.c). The set is the game's package - Spooky's update, a gzipped tar
 // of the cabinet's /game/code (Evil Dead's) or of the player's folder in it (Scooby-Doo's) - under game/code/, on every
 // system. On Linux the game's own Linux player runs it; on
@@ -158,16 +164,19 @@ struct SpookyGame
    const char* set;
    const char* title;
    const char* code;        // the package's version
-   const char* extension;   // the end of the game's packages' names (Spooky's: <version><extension>)
+   const char* extension;   // the end of the game's packages' names (Spooky's: <version><extension>); ".pkg": an
+                            // encrypted package (code_H78.pkg), told from a P-ROC game's by what it holds (package.h)
    const char* player;      // the game's own player folder below /game/code
    const char* unity;       // the Unity version the game was made with,
    const char* changeset;   // and Unity's changeset for it
    std::span<const KnownFile> roms;   // the driver's ROMs, by their paths in the set
    const char* folder = "";           // the folder below /game/code the package is of ("uptest/"; "": /game/code itself)
+   const char* package = nullptr;     // an encrypted package's name up to its version: a folder's build skips a set that is
+                                      // there before the passphrase is asked for
 };
 extern const SpookyGame spooky_games[];
 extern const size_t spooky_game_count;
-bool spooky_is_package(const std::string& name);   // a Spooky game's package, by its name
+bool spooky_is_package(const std::string& name);   // a Spooky game's package, by its name (an encrypted .pkg: by what it holds)
 
 // P-ROC games (src/wpc/proc.c), Spooky Pinball's and American Pinball's: the game is Python 2.7 on procgame; Alice
 // Cooper's display is a Unity app, the others draw their own. The set is the game's update - the maker's .pkg, a
@@ -220,6 +229,13 @@ struct ProcGame
    const char* folder = "code";               // the cabinet's folder below /game the update goes in
    const char* maker = "Spooky Pinball";
    std::span<const KitPart> more_kit = {};    // what its Python takes besides kit (Houdini: SDL2_mixer, for its sound)
+   // Dutch Pinball's: the update's files are in a folder of its zip, its version ("1.15"); its program is a PyInstaller
+   // one, whose Python the set holds as files (`program`, `modules`: their top-level names); and an update holds only
+   // what changed, so the set takes the rest of the game's assets from a copy of a cabinet's /game (cabinet_assets)
+   const char* update_folder = nullptr;
+   const char* program = nullptr;
+   std::span<const char* const> modules = {};
+   bool cabinet_assets = false;
 };
 extern const ProcGame proc_games[];
 extern const size_t proc_game_count;

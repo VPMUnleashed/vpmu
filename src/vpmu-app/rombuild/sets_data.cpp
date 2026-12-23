@@ -1318,6 +1318,48 @@ static const KnownFile s2_kkong_101[] = {
    { "ws2812node-LPC1313-1_42_0.hex", 0x00009e0c, 0xf396b9e0 },
    { "ws2812pinnode-LPC1313-1_42_0.hex", 0x0000cb29, 0x1ced37c7 },
 };
+static const KnownFile s2_kkong_103h[] = {
+   { "coil4_lednode-LPC1313-1_44_0.hex", 0x00010ec1, 0x9aeda38e },
+   { "coil4node-LPC1112_101-1_44_0.hex", 0x00008784, 0xd805f37f },
+   { "coil4node-LPC1112_201-1_44_0.hex", 0x00008784, 0x2b530d51 },
+   { "coil4node-LPC1313-1_44_0.hex", 0x00010ec1, 0x433da3e5 },
+   { "conagent", 0x0003e9cc, 0x934dcf8f },
+   { "game", 0x008937d4, 0x5799f520 },
+   { "hdmi_ws2812node-LPC1313-1_44_0.hex", 0x00009e0c, 0x2d17c26c },
+   { "hdminode-LPC1313-1_44_0.hex", 0x000092c8, 0xd187bad1 },
+   { "lcdnode-LPC1113_302-1_44_0.hex", 0x0000bfe5, 0x00f491c6 },
+   { "magsensornode-LPC812-1_44_0.hex", 0x00008784, 0x7fb0ced9 },
+   { "node4-LPC1124_303-1_44_0.hex", 0x00009e0c, 0x5c1c0f9f },
+   { "node4-LPC812-1_44_0.hex", 0x00008784, 0xf6f755bf },
+   { "pinnode-LPC1112_101-1_44_0.hex", 0x00008784, 0xbb559fb2 },
+   { "pinnode-LPC1112_201-1_44_0.hex", 0x00008784, 0x05b0dab4 },
+   { "pinnode-LPC1313-1_44_0.hex", 0x00011a12, 0xa386a51e },
+   { "tmc2590node-LPC1313-1_44_0.hex", 0x000092c8, 0x95d953e1 },
+   { "tmc5041node-LPC1313-1_44_0.hex", 0x0000a950, 0x59fe1c15 },
+   { "ws2812node-LPC1313-1_44_0.hex", 0x00009e0c, 0xc524035c },
+   { "ws2812pinnode-LPC1313-1_44_0.hex", 0x0000cb29, 0xd7b07846 },
+};
+static const KnownFile s2_kkong_103[] = {
+   { "coil4_lednode-LPC1313-1_44_0.hex", 0x00010ec1, 0x9aeda38e },
+   { "coil4node-LPC1112_101-1_44_0.hex", 0x00008784, 0xd805f37f },
+   { "coil4node-LPC1112_201-1_44_0.hex", 0x00008784, 0x2b530d51 },
+   { "coil4node-LPC1313-1_44_0.hex", 0x00010ec1, 0x433da3e5 },
+   { "conagent", 0x0003e9cc, 0x607f988d },
+   { "game", 0x0087d8c8, 0x398215bf },
+   { "hdmi_ws2812node-LPC1313-1_44_0.hex", 0x00009e0c, 0x2d17c26c },
+   { "hdminode-LPC1313-1_44_0.hex", 0x000092c8, 0xd187bad1 },
+   { "lcdnode-LPC1113_302-1_44_0.hex", 0x0000bfe5, 0x00f491c6 },
+   { "magsensornode-LPC812-1_44_0.hex", 0x00008784, 0x7fb0ced9 },
+   { "node4-LPC1124_303-1_44_0.hex", 0x00009e0c, 0x5c1c0f9f },
+   { "node4-LPC812-1_44_0.hex", 0x00008784, 0xf6f755bf },
+   { "pinnode-LPC1112_101-1_44_0.hex", 0x00008784, 0xbb559fb2 },
+   { "pinnode-LPC1112_201-1_44_0.hex", 0x00008784, 0x05b0dab4 },
+   { "pinnode-LPC1313-1_44_0.hex", 0x00011a12, 0xa386a51e },
+   { "tmc2590node-LPC1313-1_44_0.hex", 0x000092c8, 0x95d953e1 },
+   { "tmc5041node-LPC1313-1_44_0.hex", 0x0000a950, 0x59fe1c15 },
+   { "ws2812node-LPC1313-1_44_0.hex", 0x00009e0c, 0xc524035c },
+   { "ws2812pinnode-LPC1313-1_44_0.hex", 0x0000cb29, 0xd7b07846 },
+};
 static const KnownFile s2_jpark_116h[] = {
    { "coil4_lednode-LPC1313-1_33_0.hex", 0x00010ec1, 0xd1e65858 },
    { "coil4node-LPC1112_101-1_33_0.hex", 0x00008784, 0xcaf83e91 },
@@ -1819,6 +1861,48 @@ static const KnownFile s2_ff_105[] = {
    { "tmc5041node-LPC1313-1_42_0.hex", 0x0000a950, 0x1a4db022 },
    { "ws2812node-LPC1313-1_42_0.hex", 0x00009e0c, 0xaf6404e5 },
    { "ws2812pinnode-LPC1313-1_42_0.hex", 0x0000cb29, 0x7de6ddde },
+};
+static const KnownFile s2_ff_106h[] = {
+   { "coil4_lednode-LPC1313-1_44_0.hex", 0x00010ec1, 0x3e5b8970 },
+   { "coil4node-LPC1112_101-1_44_0.hex", 0x00008784, 0x8719ea35 },
+   { "coil4node-LPC1112_201-1_44_0.hex", 0x00008784, 0x5c748a39 },
+   { "coil4node-LPC1313-1_44_0.hex", 0x00010ec1, 0x34e3eb12 },
+   { "conagent", 0x0003e9cc, 0x8aee078b },
+   { "game", 0x03bf778c, 0x15798314 },
+   { "hdmi_ws2812node-LPC1313-1_44_0.hex", 0x00009e0c, 0x2a21228e },
+   { "hdminode-LPC1313-1_44_0.hex", 0x000092c8, 0x93322396 },
+   { "lcdnode-LPC1113_302-1_44_0.hex", 0x0000bfe5, 0x0ac48dcb },
+   { "magsensornode-LPC812-1_44_0.hex", 0x00008784, 0x793ec783 },
+   { "node4-LPC1124_303-1_44_0.hex", 0x00009e0c, 0xcf60013b },
+   { "node4-LPC812-1_44_0.hex", 0x00008784, 0x33d554e9 },
+   { "pinnode-LPC1112_101-1_44_0.hex", 0x00008784, 0x0f23fada },
+   { "pinnode-LPC1112_201-1_44_0.hex", 0x00008784, 0x5992f694 },
+   { "pinnode-LPC1313-1_44_0.hex", 0x00011a12, 0xf12a1107 },
+   { "tmc2590node-LPC1313-1_44_0.hex", 0x000092c8, 0x061f8e1a },
+   { "tmc5041node-LPC1313-1_44_0.hex", 0x0000a950, 0xa8d0e235 },
+   { "ws2812node-LPC1313-1_44_0.hex", 0x00009e0c, 0xb694fd76 },
+   { "ws2812pinnode-LPC1313-1_44_0.hex", 0x0000cb29, 0x7206542e },
+};
+static const KnownFile s2_ff_106[] = {
+   { "coil4_lednode-LPC1313-1_44_0.hex", 0x00010ec1, 0x3e5b8970 },
+   { "coil4node-LPC1112_101-1_44_0.hex", 0x00008784, 0x8719ea35 },
+   { "coil4node-LPC1112_201-1_44_0.hex", 0x00008784, 0x5c748a39 },
+   { "coil4node-LPC1313-1_44_0.hex", 0x00010ec1, 0x34e3eb12 },
+   { "conagent", 0x0003e9cc, 0x98a220b3 },
+   { "game", 0x03be6ff4, 0x50869fe0 },
+   { "hdmi_ws2812node-LPC1313-1_44_0.hex", 0x00009e0c, 0x2a21228e },
+   { "hdminode-LPC1313-1_44_0.hex", 0x000092c8, 0x93322396 },
+   { "lcdnode-LPC1113_302-1_44_0.hex", 0x0000bfe5, 0x0ac48dcb },
+   { "magsensornode-LPC812-1_44_0.hex", 0x00008784, 0x793ec783 },
+   { "node4-LPC1124_303-1_44_0.hex", 0x00009e0c, 0xcf60013b },
+   { "node4-LPC812-1_44_0.hex", 0x00008784, 0x33d554e9 },
+   { "pinnode-LPC1112_101-1_44_0.hex", 0x00008784, 0x0f23fada },
+   { "pinnode-LPC1112_201-1_44_0.hex", 0x00008784, 0x5992f694 },
+   { "pinnode-LPC1313-1_44_0.hex", 0x00011a12, 0xf12a1107 },
+   { "tmc2590node-LPC1313-1_44_0.hex", 0x000092c8, 0x061f8e1a },
+   { "tmc5041node-LPC1313-1_44_0.hex", 0x0000a950, 0xa8d0e235 },
+   { "ws2812node-LPC1313-1_44_0.hex", 0x00009e0c, 0xb694fd76 },
+   { "ws2812pinnode-LPC1313-1_44_0.hex", 0x0000cb29, 0x7206542e },
 };
 static const KnownFile s2_tmnt_159h[] = {
    { "coil4_lednode-LPC1313-1_33_0.hex", 0x00010ec1, 0x86b6ab61 },
@@ -2509,6 +2593,8 @@ const Spike2Set spike2_sets[] = {
    { "kkong_100h", "king_kong_le", "King Kong: Myth of Terror Island LE 1.00.0", kernel_2021, s2_kkong_100h },
    { "kkong_101h", "king_kong_le", "King Kong: Myth of Terror Island LE 1.01.0", kernel_2021, s2_kkong_101h },
    { "kkong_101", "king_kong_pro", "King Kong: Myth of Terror Island Pro 1.01.0", kernel_2021, s2_kkong_101 },
+   { "kkong_103h", "king_kong_le", "King Kong: Myth of Terror Island LE 1.03.0", kernel_2021, s2_kkong_103h },
+   { "kkong_103", "king_kong_pro", "King Kong: Myth of Terror Island Pro 1.03.0", kernel_2021, s2_kkong_103 },
    { "jpark_116h", "jurassic_park_le", "Jurassic Park LE 1.16.0", kernel_2021, s2_jpark_116h },
    { "jpark_116", "jurassic_park_pro", "Jurassic Park Pro 1.16.0", kernel_2021, s2_jpark_116 },
    { "jpark_105e", "jurassic_park_the_pin", "Jurassic Park Home Edition 1.05.0", { "boot/zImage", 0x005c2e70, 0xd1f37fd2 }, s2_jpark_105e },
@@ -2533,6 +2619,8 @@ const Spike2Set spike2_sets[] = {
    { "ff_104", "foo_fighters_pro", "Foo Fighters Pro 1.04.0", kernel_2021, s2_ff_104 },
    { "ff_105h", "foo_fighters_le", "Foo Fighters LE 1.05.0", kernel_2021, s2_ff_105h },
    { "ff_105", "foo_fighters_pro", "Foo Fighters Pro 1.05.0", kernel_2021, s2_ff_105 },
+   { "ff_106h", "foo_fighters_le", "Foo Fighters LE 1.06.0", kernel_2021, s2_ff_106h },
+   { "ff_106", "foo_fighters_pro", "Foo Fighters Pro 1.06.0", kernel_2021, s2_ff_106 },
    { "tmnt_159h", "turtles_le", "Teenage Mutant Ninja Turtles LE 1.59.0", kernel_2021, s2_tmnt_159h },
    { "tmnt_159", "turtles_pro", "Teenage Mutant Ninja Turtles Pro 1.59.0", kernel_2021, s2_tmnt_159 },
    { "godzilla_114h", "godzilla_le", "Godzilla LE 1.14.0", kernel_2021, s2_godzilla_114h },
@@ -2970,10 +3058,22 @@ static const KnownFile scooby_260930_roms[] = {
    { "game/code/uptest/main.x86_64", 0x00003980, 0x8d09adb1 },
    { "game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x000faa00, 0x53cbee95 },
 };
+static const KnownFile halloween_119_roms[] = {
+   { "game/code/uptest/main.x86_64", 0x00003980, 0x8d09adb1 },
+   { "game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x000f9800, 0x10819625 },
+};
+static const KnownFile ultraman_119_roms[] = {
+   { "game/code/uptest/main.x86_64", 0x00003980, 0x8d09adb1 },
+   { "game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x000f7200, 0x2cf5eec5 },
+};
 const SpookyGame spooky_games[] = {
    { "Evil Dead", "evildead_261030", "Evil Dead (2026.10.30)", "2026.10.30", ".ed", "uptest", "2022.3.6f1", "b9e6e7e9fa2d", ed_261030_roms },
    { "Scooby-Doo", "scooby_260930", "Scooby-Doo, Where Are You! (2026.09.30)", "v2026.09.30.14", ".scooby", "uptest", "2022.3.36f1", "95a4219250e5",
      scooby_260930_roms, "uptest/" },
+   // the PinHeck games: their package is code_H78.pkg, code_UM.pkg, encrypted with a passphrase (package.h)
+   { "Halloween", "halloween_119", "Halloween (v1.19)", "v1.19", ".pkg", "uptest", "2022.3.36f1", "95a4219250e5", halloween_119_roms, "", "code_H78" },
+   { "Ultraman", "ultraman_119", "Ultraman: Kaiju Rumble! (v1.19)", "v1.19", ".pkg", "uptest", "2022.3.36f1", "95a4219250e5", ultraman_119_roms, "",
+     "code_UM" },
 };
 const size_t spooky_game_count = sizeof(spooky_games) / sizeof(spooky_games[0]);
 
@@ -3085,6 +3185,28 @@ static const KnownFile hotwheels_211024_roms[] = {
    { "game/hw/launcher.py", 0x00000124, 0x5bf50ec4 },
 };
 
+// ---------- Dutch Pinball's P-ROC games (src/wpc/proc.c). The update (TBL-v1.15.zip) is a cabinet's version folder,
+// /game/1.15: a PyInstaller program for Linux, `start`, with its libraries and data. The set holds the program's own
+// Python as files (the game's modules dp and game, and what VPMU's Python lacks of the rest: requests and its
+// packages), which VPMU's Python 2.7 runs, with numpy besides python27_kit. An update holds only the files that
+// changed: the rest of the game's assets come from a copy of a cabinet's /game, the version folder's assets/ (what the
+// earlier updates brought) and the shared /game/assets. Made on Windows only for now
+static const KnownFile tbl_115_roms[] = {
+   { "game/code/config/machine.yaml", 0x00013289, 0x9d7072f1 },
+   { "game/code/start", 0x003d90e5, 0x63b22fe9 },
+   { "game/code/start.py", 0x000003d9, 0x8a9b7933 },
+   { "game/code/dp/main.pyc", 0x000078fd, 0xf841a00c },
+   { "game/code/game/main.pyc", 0x0000d28c, 0x8471736d },
+   { "game/code/game/modes/mech/bowling_stepper.pyc", 0x000041e7, 0x0aebc1c1 },
+};
+static const char* const tbl_modules[] = { "dp", "game", "requests", "urllib3", "chardet", "six", "backports" };
+
+static const KitPart dp_python27_more[] = {
+   { "numpy-1.16.6-cp27-cp27m-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/14/ef/9f2eeb4ff0c733ad9149f17266e388c308e171fdb8c2415dbb472e2bbc0f/numpy-1.16.6-cp27-cp27m-win_amd64.whl",
+      11864111, "7a5a1f49a643aa1ab3e0579da0a48b8a48ea4369eb63c5065459d0a37f430237", KitPart::wheel },
+};
+
 const ProcGame proc_games[] = {
    { "Alice Cooper's Nightmare Castle", "acnc_1105", "Alice Cooper's Nightmare Castle (1.1.0.5)", "1.1.0.5", "ac-gamecode.pkg", "uptest",
       "2019.3.0b10", "7955ac590a97", acnc_1105_roms, VPMU_PYTHON27_KIT },
@@ -3094,6 +3216,8 @@ const ProcGame proc_games[] = {
       houdini_211025_roms, VPMU_PYTHON27_KIT, "houdini", "American Pinball", ap_python27_more },
    { "Hot Wheels", "hotwheels_211024", "Hot Wheels (21.10.24)", "21.10.24", "hotwheels-gamecode_21.10.24.pkg", nullptr, nullptr, nullptr,
       hotwheels_211024_roms, VPMU_PYTHON27_KIT, "hw", "American Pinball", ap_python27_more },
+   { "The Big Lebowski", "tbl_115", "The Big Lebowski (1.15)", "1.15", "TBL-v1.15.zip", nullptr, nullptr, nullptr,
+      tbl_115_roms, VPMU_PYTHON27_KIT, "code", "Dutch Pinball", dp_python27_more, "1.15", "start", tbl_modules, true },
 };
 const size_t proc_game_count = sizeof(proc_games) / sizeof(proc_games[0]);
 

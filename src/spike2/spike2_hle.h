@@ -128,7 +128,7 @@ public:
 		uint32_t width = 1360, height = 768; // the LCD (James Bond 60th's: 800x480)
 		// Asked at each frame the game shows (its number, from 1): whether the host wants its pixels
 		std::function<bool (uint64_t frame, uint64_t now_ns)> want_frame;
-		// The frame: RGBA, top row first
+		// The frame: RGBA, top row first (b,g,r,x bytes with bgra: little endian 0x00RRGGBB words, the fourth byte unused)
 		std::function<void (const uint8_t *rgba, uint32_t width, uint32_t height, uint64_t frame, uint64_t now_ns)> on_frame;
 		// The board's other display (Vivante display index 2, /dev/fb2: Star Wars' playfield mini LCD),
 		// which a title draws with its own window surface; its frames, every one the game shows
@@ -137,6 +137,9 @@ public:
 		// Optional primary LCD storage owned by the embedding machine. It must
 		// remain writable and at a stable address until emulation stops.
 		std::span<uint8_t> lcd_storage;
+		// Frames as b,g,r,x bytes (what a 32-bit PinMAME screen holds) rather than r,g,b,a: read back so when
+		// the host GL can (GL_EXT_read_format_bgra), else red and blue swapped while the rows are flipped
+		bool bgra = false;
 	};
 
 	struct config

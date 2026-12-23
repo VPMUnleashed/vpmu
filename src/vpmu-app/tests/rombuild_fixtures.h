@@ -197,3 +197,16 @@ static const char fixture_pkg[] =
    "FlFIgblUJAk3tIyWtw/VZ26VpYj6eb1EolEe0VY06NhJQBdmoXX3xnh7a/Bqi+8MKDOk6nPMJdadNNyImaknEsxRYy8IeNrhSCgASkgIfbKSWl"
    "WCdWAXt/4+JWZGKQfyzhPYOnWGI+34h+7MN0oA6f/fqdrMUulG9+Zu7TAUt4mho47ZLMrzTHa98Xrml5MbI2z1G3o04nePevQDnPbf2IbfCS6N"
    "ts3bjGXSfLi5on/BStWHGe7wHpeIa+THO6lQFyzxr7l1Sk40sihl38+NYuZcp1J/k=";
+
+// A file encrypted with a passphrase alone, made by GnuPG 2.4.7 (gpg --symmetric --cipher-algo AES256
+// --s2k-digest-algo SHA256 --s2k-mode 3 --s2k-count 65536 --compress-algo none) from readme.txt, one made-up line,
+// with the made-up passphrase in the tests
+static const char fixture_gpg[] =
+   "jA0ECQMI8kGwt0zWtylg0oEBQKYwAbEY1J7rdLgs4gzAVzvTwRzfm+RBdNSZtQhuoaW7EKRD/z0knj+OLdqQgLwZJ20C6fACLegJAfbMuvZ/UD/Yrzn7"
+   "ynkOYhLZIXQjyZhmpAHevWNmO9mF3gH1JV4YtSDlgKtasUSvupoWgS2JxGzeOC4xbMkoI68VJRYy1Xc=";
+
+// The same kind as fixture_gpg, its key made with SHA-1 at the highest count, as other makers' files are: GnuPG 2.4.7
+// (gpg --symmetric --cipher-algo AES256 --s2k-digest-algo SHA1 --s2k-mode 3 --s2k-count 65011712 --compress-algo none)
+static const char fixture_gpg_sha1[] =
+   "jA0ECQMCfI+rYg7biuj/0pcBq8vw45LiaRQwtT2lLPEd3NDL7Puw4aXUmeIRy9zror8f6tQmupI+gGpgAxxO5bBts/b1kOeSESn9/qVuF7pIwC4G"
+   "Pko0mnoTsemOMUhDbt2WGh3qEokijAgmFwc2iAkiedz16qXOhe2qR8z+BdUoUteQj5lJ2mxfGByM94UcIjkN7TFQygzc5au7ggEVR7x0zeso2KCG";

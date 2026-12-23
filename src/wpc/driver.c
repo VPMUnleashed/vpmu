@@ -3647,7 +3647,9 @@ DRIVERNV(jb007_106)      //Spike 2:  2022    James Bond 007 (Pro 1.06.0)
 DRIVER(kkong,097h)      //Spike 2:  2025    King Kong: Myth of Terror Island (Limited Edition 0.97.0)
 DRIVER(kkong,100h)      //          2025    King Kong: Myth of Terror Island (Limited Edition 1.00.0)
 DRIVER(kkong,101h)      //          2025    King Kong: Myth of Terror Island (Limited Edition 1.01.0)
+DRIVER(kkong,103h)      //          2025    King Kong: Myth of Terror Island (Limited Edition 1.03.0)
 DRIVERNV(kkong_101)      //          2025    King Kong: Myth of Terror Island (Pro 1.01.0)
+DRIVERNV(kkong_103)      //          2025    King Kong: Myth of Terror Island (Pro 1.03.0)
 DRIVER(jpark,116h)      //Spike 2:  2019    Jurassic Park (Limited Edition 1.16.0)
 DRIVERNV(jpark_116)      //          2019    Jurassic Park (Pro 1.16.0)
 DRIVERNV(jpark_105e)     //          2021    Jurassic Park (Home Edition 1.05.0)
@@ -3672,6 +3674,8 @@ DRIVER(ff,104h)         //Spike 2:  2023    Foo Fighters (Limited Edition 1.04.0
 DRIVERNV(ff_104)         //Spike 2:  2023    Foo Fighters (Pro 1.04.0)
 DRIVER(ff,105h)         //          2023    Foo Fighters (Limited Edition 1.05.0)
 DRIVERNV(ff_105)        //          2023    Foo Fighters (Pro 1.05.0)
+DRIVER(ff,106h)         //          2023    Foo Fighters (Limited Edition 1.06.0)
+DRIVERNV(ff_106)        //          2023    Foo Fighters (Pro 1.06.0)
 DRIVER(tmnt,159h)       //Spike 2:  2020    Teenage Mutant Ninja Turtles (Limited Edition 1.59.0)
 DRIVERNV(tmnt_159)       //          2020    Teenage Mutant Ninja Turtles (Pro 1.59.0)
 DRIVER(godzilla,114h)   //Spike 2:  2021    Godzilla (Limited Edition 1.14.0)
@@ -3725,6 +3729,8 @@ DRIVER(totanr,0992)     //CGC:      2026    Tales of the Arabian Nights (Pedrett
 #if HAS_SPOOKY
 DRIVER(evildead,261030) //Spooky:   2025    Evil Dead (2026.10.30)
 DRIVER(scooby,260930)   //Spooky:   2023    Scooby-Doo, Where Are You! (2026.09.30)
+DRIVER(halloween,119)   //Spooky:   2019    Halloween (v1.19)
+DRIVER(ultraman,119)    //Spooky:   2021    Ultraman: Kaiju Rumble! (v1.19)
 #endif
 
 #if HAS_PROC
@@ -3732,6 +3738,7 @@ DRIVER(acnc,1105)       //P-ROC:    2018    Alice Cooper's Nightmare Castle (1.1
 DRIVER(houdini,211025)  //P-ROC:    2017    Houdini (21.10.25)
 DRIVER(hotwheels,211024) //P-ROC:   2021    Hot Wheels (21.10.24)
 DRIVER(rickmorty,230322) //P-ROC:   2020    Rick and Morty (2023.03.22)
+DRIVER(tbl,115)         //P-ROC:    2019    The Big Lebowski (1.15)
 #endif
 
 #ifdef PIN2K_SOUND_TEST

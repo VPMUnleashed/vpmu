@@ -11,11 +11,12 @@ namespace
 {
 
 // The tables, made once from the field GF(2^8) mod x^8 + x^4 + x^3 + x + 1: the S-box and its inverse, and the
-// inverse round's four tables (InvMixColumns over InvSubBytes, one per byte place)
+// round's and the inverse round's four tables each (MixColumns over SubBytes, InvMixColumns over InvSubBytes, one per
+// byte place)
 struct Tables
 {
    uint8_t s[256], si[256];
-   uint32_t td[4][256];
+   uint32_t te[4][256], td[4][256];
 
    static uint8_t mul(uint8_t a, uint8_t b)
    {
@@ -59,6 +60,12 @@ struct Tables
          td[1][x] = w >> 8 | w << 24;
          td[2][x] = w >> 16 | w << 16;
          td[3][x] = w >> 24 | w << 8;
+         const uint8_t f = s[x];
+         const uint32_t e = static_cast<uint32_t>(mul(f, 2)) << 24 | static_cast<uint32_t>(f) << 16 | static_cast<uint32_t>(f) << 8 | mul(f, 3);
+         te[0][x] = e;
+         te[1][x] = e >> 8 | e << 24;
+         te[2][x] = e >> 16 | e << 16;
+         te[3][x] = e >> 24 | e << 8;
       }
    }
 };
@@ -78,13 +85,10 @@ void store_be(uint8_t* p, uint32_t v)
    p[3] = static_cast<uint8_t>(v);
 }
 
-} // namespace
-
-Aes256Decrypt::Aes256Decrypt(const uint8_t key[32])
+// the cipher's key expansion (Nk 8, 15 round keys)
+void expand_key(const uint8_t key[32], uint32_t w[60])
 {
    const Tables& t = tables();
-   // the cipher's key expansion (Nk 8, 15 round keys)
-   uint32_t w[60];
    for (int i = 0; i < 8; i++)
       w[i] = load_be(key + 4 * i);
    uint8_t rcon = 1;
@@ -104,6 +108,15 @@ Aes256Decrypt::Aes256Decrypt(const uint8_t key[32])
             | static_cast<uint32_t>(t.s[(temp >> 8) & 0xff]) << 8 | t.s[temp & 0xff];
       w[i] = w[i - 8] ^ temp;
    }
+}
+
+} // namespace
+
+Aes256Decrypt::Aes256Decrypt(const uint8_t key[32])
+{
+   const Tables& t = tables();
+   uint32_t w[60];
+   expand_key(key, w);
    // the equivalent inverse cipher's: the round keys last first, InvMixColumns on all but the first and last
    for (int r = 0; r <= 14; r++)
       for (int c = 0; c < 4; c++)
@@ -164,6 +177,47 @@ void Aes256Decrypt::cbc_decrypt(const uint8_t before[16], const uint8_t* in, uin
          out[at + static_cast<size_t>(i)] = static_cast<uint8_t>(plain[i] ^ prev[i]);
       std::memcpy(prev, cur, 16);
    }
+}
+
+Aes256Encrypt::Aes256Encrypt(const uint8_t key[32])
+{
+   expand_key(key, m_rk);
+}
+
+Aes256Encrypt::~Aes256Encrypt()
+{
+   volatile uint32_t* p = m_rk;
+   for (size_t i = 0; i < sizeof(m_rk) / sizeof(m_rk[0]); i++)
+      p[i] = 0;
+}
+
+void Aes256Encrypt::encrypt_block(const uint8_t in[16], uint8_t out[16]) const
+{
+   const Tables& t = tables();
+   const uint32_t* rk = m_rk;
+   uint32_t s0 = load_be(in) ^ rk[0], s1 = load_be(in + 4) ^ rk[1], s2 = load_be(in + 8) ^ rk[2], s3 = load_be(in + 12) ^ rk[3];
+   for (int r = 1; r < 14; r++)
+   {
+      rk += 4;
+      const uint32_t t0 = t.te[0][s0 >> 24] ^ t.te[1][(s1 >> 16) & 0xff] ^ t.te[2][(s2 >> 8) & 0xff] ^ t.te[3][s3 & 0xff] ^ rk[0];
+      const uint32_t t1 = t.te[0][s1 >> 24] ^ t.te[1][(s2 >> 16) & 0xff] ^ t.te[2][(s3 >> 8) & 0xff] ^ t.te[3][s0 & 0xff] ^ rk[1];
+      const uint32_t t2 = t.te[0][s2 >> 24] ^ t.te[1][(s3 >> 16) & 0xff] ^ t.te[2][(s0 >> 8) & 0xff] ^ t.te[3][s1 & 0xff] ^ rk[2];
+      const uint32_t t3 = t.te[0][s3 >> 24] ^ t.te[1][(s0 >> 16) & 0xff] ^ t.te[2][(s1 >> 8) & 0xff] ^ t.te[3][s2 & 0xff] ^ rk[3];
+      s0 = t0;
+      s1 = t1;
+      s2 = t2;
+      s3 = t3;
+   }
+   rk += 4;
+   const uint8_t* s = t.s;
+   const auto last = [s](uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+      return static_cast<uint32_t>(s[a >> 24]) << 24 | static_cast<uint32_t>(s[(b >> 16) & 0xff]) << 16
+         | static_cast<uint32_t>(s[(c >> 8) & 0xff]) << 8 | s[d & 0xff];
+   };
+   store_be(out, last(s0, s1, s2, s3) ^ rk[0]);
+   store_be(out + 4, last(s1, s2, s3, s0) ^ rk[1]);
+   store_be(out + 8, last(s2, s3, s0, s1) ^ rk[2]);
+   store_be(out + 12, last(s3, s0, s1, s2) ^ rk[3]);
 }
 
 } // namespace rombuild

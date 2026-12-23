@@ -677,8 +677,9 @@ libpinmame build expects.)
   entries (2026-11-27, as Star Wars Home's): a table of pointers names device 77, an LED, 112 times and won
   before; the real one (0x582ae4) has 84 entries, one per LED (+12: device << 16 | number), its 83 LEDs 1-226.
 - **The LCD** is a 1360x768 `CORE_VIDEO` display (Bond's 800x480: `SPIKE2_INIT_LCD`, machine
-  driver `spike2_800`, `spike2_pinmame_set_lcd()`); libpinmame hands it over as RGB565. Star
-  Wars' 480x272 playfield LCD is display 1, below the LCD (`spike2_lcd_mini`, machine driver
+  driver `spike2_800`, `spike2_pinmame_set_lcd()`) in 32-bit colour: read back from the GPU as b,g,r,x bytes (with
+  `GL_EXT_read_format_bgra`, else red and blue swapped while the rows are flipped), the screen's own words, which
+  libpinmame hands to a VPX that says it shows 32-bit frames as they are, and to any other as r,g,b bytes. Star Wars' 480x272 playfield LCD is display 1, below the LCD (`spike2_lcd_mini`, machine driver
   `spike2_mini`, `spike2_pinmame_mini_lcd()`), as is Stranger Things LE's 848x480 projector
   (`spike2_lcd_projector`). ANGLE (`libEGL.dll`, `libGLESv2.dll`) is loaded
   from beside the PinMAME library, or from the directory `SPIKE2_ANGLE` names; on Linux
@@ -1114,10 +1115,27 @@ libpinmame build expects.)
   spike2.vbs's `kkong` case fits it as is. lptest: the LE's Guided Setup recipe; four coins on 96 =
   a credit, START 93 = GAME ON (33) and the trough (1); flippers 3, 4, 8, 9 and slings 5, 6 fire in
   play, 33 goes off at each drain and nothing fires after the game; 56.5 fps. No Pro table yet.
+  1.03.0 is `kkong_103h` (2026-12-18): its device lists are 1.01.0's line for line (104 switches, 28
+  coils, 725 LED channels; boards 1, 4, 8, 9, 10), so a table for 1.01 takes it by name alone. Its own
+  program and conagent, system 4.43.0 on OS 2.7.0, node firmware and protocol 1.44 (Godzilla 1.17's
+  sizes); root files and kernel are 1.01.0's. lptest: Guided Setup saved with Service Minus, Select
+  (`--press 33:1011:200 --press 36:1009:200`); a fresh NVRAM sets the Kong servos (24-26) to 174, 145, 168
+  at 13 s. Four coins on 96 = a credit, START 93 = GAME ON (33) and the trough (1); three balls: flippers
+  3, 4, 8, 9 and slings 5, 6 fire in play, 33 goes off at each drain, the Gong and its latch (17, 13)
+  reset at the end, and nothing fires after the game; 57.5 fps.
+  The Pro 1.03.0 is `kkong_103` (2026-12-22), a clone of `kkong_101`: its device lists are 1.01.0's line for
+  line (102 switches, 21 coils, 725 LED channels; boards 1, 4, 8, 9: no Kong figure, so nothing answers as
+  node 10); its own program and conagent; node firmware 1.44, root files and kernel are the LE 1.03.0's.
+  lptest (the LE's recipe): Guided Setup, a credit, START, three balls to the end, no tech alert.
   Foo Fighters: 1.05.0's switches, coils and LEDs are 1.04.0's, model for model (the Pro `ff_105`
-  and `ff_104`, the LE `ff_105h` and `ff_104h`). The Lockdown Button is 100; the upper right
-  flipper's EOS 24; the GI strings 211, 212, 214 and 215. The LE adds the upper left flipper (coil
-  8, its EOS 23), the outlane up post (10) and the Overlord's magnet (17) and hit coil (19).
+  and `ff_104`, the LE `ff_105h` and `ff_104h`), and 1.06.0's are 1.05.0's line for line (`ff_106h` and
+  `ff_106`, 2026-12-22: the LE 105 switches and 721 LED channels, the Pro 96 and 409; boards 1, 4, 8, 9),
+  with their own program and conagent and node firmware and protocol 1.44 (Godzilla 1.17's); root files
+  and kernel are 1.05.0's, and the Pro's other 42 ROMs are the LE's. lptest, both: Guided Setup saved
+  (coin door open, Service Minus, Select), four coins on 106 (the coin meter, 51), START 103 = GAME ON
+  (33), FORK DOWN (13) and the trough (1), Ball 1 with the song pick; 57 fps. The Lockdown Button is 100;
+  the upper right flipper's EOS 24; the GI strings 211, 212, 214 and 215. The LE adds the upper left
+  flipper (coil 8, its EOS 23), the outlane up post (10) and the Overlord's magnet (17) and hit coil (19).
   Batman 66 (`bm66_114h`, 1.14.0: one program for every model; it calls itself BATMAN PRE) numbers
   its switches, drivers and lamps as the manual does, and the game's own device tables agree. The
   crane and the turntable are mechs 0 and 1 (their places, Home 0 to Away 1000); the Batmobile

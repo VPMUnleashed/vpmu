@@ -213,6 +213,7 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 	machine *raw = m.get();
 	raw->lcd.assign(size_t(g_lcd_width) * g_lcd_height * 4, 0);
 	cfg.display.lcd_storage = raw->lcd;
+	cfg.display.bgra = true; // b,g,r,x: the 32-bit screen's own words (wpc/spike2.c)
 	cfg.display.width = g_lcd_width;
 	cfg.display.height = g_lcd_height;
 	cfg.display.gl_dir = angle_directory();
@@ -484,17 +485,17 @@ const unsigned char *spike2_pinmame_lcd_view(unsigned width, unsigned height)
 	return g_machine->lcd.data();
 }
 
-unsigned spike2_pinmame_lcd(unsigned char *rgba)
+unsigned spike2_pinmame_lcd(unsigned char *bgra)
 {
 	if (!g_machine) return 0;
-	if (rgba && g_machine->lcd_frames) std::memcpy(rgba, g_machine->lcd.data(), g_machine->lcd.size());
+	if (bgra && g_machine->lcd_frames) std::memcpy(bgra, g_machine->lcd.data(), g_machine->lcd.size());
 	return g_machine->lcd_frames;
 }
 
-unsigned spike2_pinmame_mini_lcd(unsigned char *rgba)
+unsigned spike2_pinmame_mini_lcd(unsigned char *bgra)
 {
 	if (!g_machine) return 0;
-	if (rgba && g_machine->mini_frames) std::memcpy(rgba, g_machine->mini.data(), g_machine->mini.size());
+	if (bgra && g_machine->mini_frames) std::memcpy(bgra, g_machine->mini.data(), g_machine->mini.size());
 	return g_machine->mini_frames;
 }
 
@@ -576,12 +577,12 @@ static spike2_tv_stills::picture tv_load(uint32_t still)
 	return out;
 }
 
-unsigned spike2_pinmame_tv_picture(unsigned char *rgba)
+unsigned spike2_pinmame_tv_picture(unsigned char *bgra)
 {
 	const spike2_devices *d = devices();
 	uint32_t still = 0, last = 0;
 	uint8_t level = 0;
-	if (!rgba || !g_tv_width || !g_tv_height || !d || !d->tv_at(now_ns(), still, level, &last)) return 0;
+	if (!bgra || !g_tv_width || !g_tv_height || !d || !d->tv_at(now_ns(), still, level, &last)) return 0;
 	// asked for while the screen is dark too: the game sets the next still before it fades in
 	if (!g_tv_stills) g_tv_stills = new spike2_tv_stills(tv_load);
 	if (auto now = g_tv_stills->get(still, last)) {
@@ -593,11 +594,11 @@ unsigned spike2_pinmame_tv_picture(unsigned char *rgba)
 	// a still not read yet: the one before it stays for a frame or two
 	if (!level || !g_tv_shown || g_tv_shown->rgb.empty()) return 0;
 	const uint8_t *src = g_tv_shown->rgb.data();
-	for (size_t i = 0, n = size_t(g_tv_width) * g_tv_height; i < n; i++, src += 3, rgba += 4) {
-		rgba[0] = uint8_t(src[0] * level / 255);
-		rgba[1] = uint8_t(src[1] * level / 255);
-		rgba[2] = uint8_t(src[2] * level / 255);
-		rgba[3] = 255;
+	for (size_t i = 0, n = size_t(g_tv_width) * g_tv_height; i < n; i++, src += 3, bgra += 4) {
+		bgra[0] = uint8_t(src[2] * level / 255);
+		bgra[1] = uint8_t(src[1] * level / 255);
+		bgra[2] = uint8_t(src[0] * level / 255);
+		bgra[3] = 255;
 	}
 	return 1;
 }

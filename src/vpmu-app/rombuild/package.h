@@ -1,7 +1,7 @@
 // license:BSD-3-Clause
 
 // Zips read without unpacking them - a zip inside an encrypted package, a Python wheel, a runtime's zip - and
-// Spooky Pinball's encrypted update packages (.pkg).
+// Spooky Pinball's encrypted update packages (.pkg): its P-ROC games' and its Unity games' on the PinHeck board.
 #pragma once
 
 #include "source.h"
@@ -30,6 +30,29 @@ extern const char* const video_key_format;
 std::string video_key_digits(const std::string& typed);
 // The zip, decrypted where it is read (seekable). Throws BuildError when the key does not open the package
 std::unique_ptr<Stream> open_spooky_pkg(const fs::path& p, const std::array<uint8_t, 32>& key);
+
+// ---------- Files encrypted with a passphrase (OpenPGP)
+
+// A file gpg encrypted with a passphrase alone: an OpenPGP message (RFC 4880) that holds one file, encrypted with
+// AES-256 in OpenPGP's CFB mode under a key the iterated and salted S2K makes of the passphrase with SHA-256 or SHA-1,
+// with its integrity packet (SEIPD). Spooky Pinball's PinHeck games' updates (.pkg, a gzipped tar inside) are such files. The
+// passphrase is the user's: VPMU has none; the build uses it and keeps it nowhere. The file's 2-byte check tells a
+// wrong passphrase; the SHA-1 at its end is not read: what the file holds is checked as it is read (a gzip's CRC).
+//
+// A key or passphrase given that does not open the file (asked for again)
+struct WrongKey : BuildError
+{
+   using BuildError::BuildError;
+};
+extern const char* const openpgp_passphrase_format;   // what a passphrase is, for the question
+// Whether the file starts as such a message (a passphrase's session key packet)
+bool openpgp_is_passphrase_file(const fs::path& p);
+// Why VPMU can not open it with a passphrase (another cipher, a public key's message, no integrity packet); empty: it
+// can, given the right one
+std::string openpgp_unreadable(const fs::path& p);
+// The file it holds, decrypted as it is read, front to back. Throws WrongKey when the passphrase does not open it,
+// BuildError for a message VPMU does not read (openpgp_unreadable) or that holds no plain file (a compressed one)
+std::unique_ptr<Stream> open_openpgp(const fs::path& p, const std::string& passphrase);
 
 // ---------- zips
 

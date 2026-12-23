@@ -94,6 +94,10 @@ int proc_pinmame_rule_driver(int number, int closed);
 int proc_pinmame_driver(int number, double now_ms);
 unsigned proc_pinmame_driver_level(int number, double now_ms);
 int proc_pinmame_driver_used(int number);
+/* a stepper's step input: the times driver 0-255 turned on since the start, or the rising edges on the aux port's
+   data line 0-7 (the program the game runs there), a fraction of a pass while one runs */
+double proc_pinmame_driver_rises(int number, double now_ms);
+double proc_pinmame_aux_rises(int line, double now_ms);
 /* a PD-LED output (board address 0-63, output 0-255): its brightness now, 0-255; -1 when the game has never
    written to that board */
 int proc_pinmame_pdled(int board, int output, double now_ms);

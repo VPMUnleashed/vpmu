@@ -26,6 +26,9 @@
 #     USING_AVCONTROLLER) and the start-up's other arguments (its loop period).
 #   - write_i2c_data(device << 9 | register, byte), which the cabinet's pinproc has and pypinproc does not (procgame's
 #     rgb_led, Hot Wheels' LED boards): the P3-ROC's I2C module's write_data(7, ...), as Houdini's servos write it.
+#   - The aux port's output command of a PDB machine (Lebowski's bowling alley and rug), which pypinproc builds for
+#     the WPC alphanumeric and Stern machines only: the cabinet's pinproc builds it for a PDB machine too, with the
+#     data and delay given, no extra data, no enables, no mux enables (VPMU_PROC_STANDINS aux).
 #   - os.fdatasync where the OS has none (Windows): the game's saves call it.
 #   - The cabinet's locale names (en_US.UTF-8) as Windows names them, when Windows does not take them.
 #   - Its time formats ('%-M:%S') and times before 1970, which Windows' C library refuses.
@@ -33,6 +36,17 @@
 #     it, from one of the update's with a few keys changed (VPMU_PROC_CONFIG).
 #   - A game that draws its own windows with PySDL2: they stay hidden, and each frame is taken as the game shows
 #     it, into the library's block for that window (spooky_frames.h), for PinMAME's screen (VPMU_PROC_FRAMES).
+#   - A game that draws its window with pygame (SDL 1.2): off screen, with SDL's dummy video driver (which its start
+#     sets), at 32 bits; each frame goes to the library's block as the game shows it. Where it would place its window
+#     (user32 on Windows) it places none (VPMU_PROC_STANDINS pygame).
+#   - pygame's image and font loaders, numpy.fromfile and sqlite3.connect on the paths as open() has them: a file of
+#     the set from its zip, the database where the game's writes go (VPMU_PROC_STANDINS pygame, numpy, sqlite).
+#   - A start that is the module's __main__ (module:__main__:word:word...), as a PyInstaller program's script runs on
+#     its cabinet: run with its command line, the words after __main__.
+#   - The cabinet's pywin32, which a game that knows it runs on Windows calls (its priority, the disk's free space,
+#     the drives a USB stick may be on): it changes nothing and finds no USB stick (VPMU_PROC_STANDINS pywin32).
+#   - Files the cabinet has below /game that the game reads and its update does not bring, made empty once
+#     (VPMU_PROC_FILES).
 #   - A game that plays videos with ffpyplayer in processes of its own (Rick and Morty): VPMU's decoder stands in for
 #     the player and reads them where they lie, in the set's zip, and a thread runs what the process would
 #     (VPMU_PROC_PLAYER).
@@ -45,12 +59,18 @@
 #   VPMU_PROC_TRACE   1: every file the game reads from its code folder goes in the log (to compare two runs)
 #   VPMU_PROC_STATE   the state folder (the cabinet's /game, but code/)
 #   VPMU_PROC_START   [NAME=value ...] module:function:argument[:more], e.g. ACGame:run_proc_game:ACGame; an
-#                     argument module.name is that module's; more: the call's other arguments, Python literals
+#                     argument module.name is that module's; more: the call's other arguments, Python literals; or
+#                     module:__main__[:word...], the module run as __main__ with those words its command line
 #   VPMU_PROC_PATH    folders put first on sys.path (pinproc's), separated by os.pathsep
 #   VPMU_PROC_LOG     this host's log
 #   VPMU_PROC_LINK    the board's link, for VPMU's stand-in for the USB chip's library (not read here)
 #   VPMU_PROC_CONFIG  <file below /game>=<file below the code folder, or none>;<key.path>=<YAML value>;... (an
 #                     empty value: the key left out)
+#   VPMU_PROC_FILES   <file below /game>,... made empty when it is not there (Lebowski's serial)
+#   VPMU_PROC_STANDINS which of the stand-ins above marked so the game gets (aux, pygame, numpy, sqlite, pywin32, by
+#                     commas; set by the game's own VPMU_PROC_START): a game that names none runs as it did before them,
+#                     and numpy, which VPMU's Python carries for such a game, is hidden from it (pygame imports
+#                     numpy when it is there)
 #   VPMU_PROC_FRAMES  <block>=<width>x<height> ..., the game's windows by their size
 #   VPMU_PROC_DISPLAY the display link's port: the master volume the game sets with amixer goes there; <port>=<other>: the
 #                     link is on another port, where the game's connections to <port> go
@@ -835,6 +855,7 @@ def pygame_sounds():
         def load_music(name, *a):
             f = inside(name)
             if f is None: return load(name, *a)
+            if PY2: f = io.BytesIO(f.read())   # pygame takes a file of Python 2's by its C file, which one of the set has not
             load(f, *a)
             playing[:] = [f]     # SDL_mixer reads it as it plays
         music.load = load_music
@@ -842,16 +863,233 @@ def pygame_sounds():
     if SET is not None: note("pygame's mixer reads the set's files from its zip: " + ', '.join(done))
 
 
-class PygameHook(object):
-    """import pygame, when the game does (most games have no use for it), then its mixer as above"""
+def set_bytes(name):
+    """a file of the set's zip as bytes in memory, for a C library that takes a Python file (pygame's loaders); None for
+    what is no path and for any other file"""
+    if SET is None or not isinstance(name, (bytes, _text)): return None
+    path = for_read(name)
+    i = SET.entry(path)
+    if i is None: return None
+    traced('read', path)
+    return io.BytesIO(SET.read(i))
+
+def pygame_files():
+    """pygame's image and font loaders: a file of the set from its zip, any other where it is (cabinet paths and
+    paths relative to the code folder as open() has them)"""
+    import pygame
+    done = []
+    image = sys.modules.get('pygame.image')
+    if image is not None:
+        load = image.load
+        def load_image(name, namehint=''):
+            f = set_bytes(name)
+            if f is not None: return load(f, namehint or os.path.basename(name))
+            return load(for_read(name) if isinstance(name, _text) else name, namehint) if namehint else \
+                load(for_read(name) if isinstance(name, _text) else name)
+        image.load = load_image
+        if getattr(image, 'load_extended', None) is load: image.load_extended = load_image
+        done.append('image.load')
+    font = sys.modules.get('pygame.font')
+    if font is not None and hasattr(font, 'Font'):
+        real = font.Font
+        class Font(real):
+            def __init__(self, name, size, *a, **k):
+                f = set_bytes(name)
+                if f is not None: name = f
+                elif isinstance(name, _text): name = for_read(name)
+                real.__init__(self, name, size, *a, **k)
+        font.Font = Font
+        done.append('font.Font')
+    if SET is not None and done: note("pygame's loaders read the set's files from its zip: " + ', '.join(done))
+
+
+def pygame_windows():
+    """A game that draws its window with pygame (SDL 1.2): it draws off screen (SDL's dummy video driver, which the
+    game's start sets), at 32 bits, and each frame goes to the library's block (VPMU_PROC_FRAMES) as the game shows it"""
+    import pygame, ctypes
+    display = pygame.display
+    _set_mode, _update, _flip, _wm_info = display.set_mode, display.update, display.flip, display.get_wm_info
+    blocks = _FRAMES[0] if _FRAMES else None
+    state = { 'block': None, 'tmp': None, 'warned': False, 'frames': 0 }
+
+    def set_mode(size=(0, 0), flags=0, depth=0, *a, **k):
+        flags &= ~(pygame.FULLSCREEN | getattr(pygame, 'OPENGL', 0))
+        s = _set_mode(size, flags, 32)
+        note("the game's window: %dx%d, %d bits (off screen)" % (s.get_width(), s.get_height(), s.get_bitsize()))
+        state['block'] = None
+        return s
+
+    def wm_info():
+        info = dict(_wm_info())
+        info.setdefault('window', 0)    # no window of its own: the calls that place it (user32 on Windows) do nothing
+        return info
+
+    def take():
+        s = display.get_surface()
+        if s is None: return
+        w, h = s.get_size()
+        b = state['block']
+        if b is None or b['slot'] < w * h * 4:
+            # the block made for this size, else the first that holds it
+            b = next((x for x in blocks if (x['w'], x['h']) == (w, h) and _mapped(x) is not None), None) or \
+                next((x for x in blocks if _mapped(x) is not None and x['slot'] >= w * h * 4), None)
+            if b is None:
+                if not state['warned']: note('no block takes the game\'s %dx%d window' % (w, h))
+                state['warned'] = True
+                return
+            state['block'] = b
+            note('the game\'s %dx%d window goes to block %s' % (w, h, b['name']))
+        src = s
+        if s.get_bitsize() != 32 or s.get_masks()[:3] != (0xff0000, 0xff00, 0xff):
+            t = state['tmp']
+            if t is None or t.get_size() != (w, h):
+                t = state['tmp'] = pygame.Surface((w, h), 0, 32, (0xff0000, 0xff00, 0xff, 0))
+            t.blit(s, (0, 0))
+            src = t
+        pitch = w * 4
+        def fill(address):
+            src.lock()
+            try:
+                at, step = src._pixels_address, src.get_pitch()
+                if step == pitch: ctypes.memmove(address, at, pitch * h)
+                else:
+                    for y in range(h): ctypes.memmove(address + y * pitch, at + y * step, pitch)
+            finally:
+                src.unlock()
+            return True
+        _put(b, w, h, fill)
+
+    def taken(real):
+        def f(*a, **k):
+            r = real(*a, **k)
+            try:
+                take()
+            except Exception:
+                if state['frames'] < 5: note('a frame not taken:\n' + traceback.format_exc())
+                state['frames'] += 1
+            return r
+        f.__name__ = real.__name__
+        return f
+
+    display.get_wm_info = wm_info
+    if not blocks:
+        return note("the game's pygame window is not taken: no blocks (VPMU_PROC_FRAMES)")
+    display.set_mode = set_mode
+    display.update, display.flip = taken(_update), taken(_flip)
+    note("the game's pygame window is drawn off screen; its frames go to %s" % ' '.join(x['name'] for x in blocks))
+
+
+class Hidden(object):
+    """A module VPMU's Python carries for another game, hidden from this one: its import fails as if it were not
+    there"""
+    def __init__(self, name):
+        self.name = name
     def find_module(self, name, path=None):
-        if name != 'pygame': return None
+        return self if name == self.name or name.startswith(self.name + '.') else None
+    def load_module(self, name):
+        raise ImportError('No module named %s' % name)
+
+
+class AfterImport(object):
+    """A module the game imports (most games have no use for it), then what the host does to it, once"""
+    def __init__(self, name, *setups):
+        self.name, self.setups = name, setups
+    def find_module(self, name, path=None):
+        if name != self.name: return None
         sys.meta_path.remove(self)
         return self
     def load_module(self, name):
         __import__(name)
-        pygame_sounds()
+        for setup in self.setups:
+            try:
+                setup()
+            except Exception:
+                note('%s: %s not set up:\n%s' % (name, setup.__name__, traceback.format_exc()))
         return sys.modules[name]
+
+
+# --- numpy and sqlite3, on the paths as open() has them
+def numpy_files():
+    """numpy.fromfile: a file of the set (by its name or open) from its zip; on Windows one open as text (Python 2's
+    open(path)) with its own bytes, as the cabinet reads it"""
+    np = sys.modules['numpy']
+    real = np.fromfile
+    def fromfile(file, dtype=float, count=-1, sep='', *a, **k):
+        data = None
+        if isinstance(file, (bytes, _text)):
+            f = set_bytes(file)
+            if f is None: return real(for_read(file), dtype, count, sep, *a, **k)
+            data = f.read()
+        else:
+            try:
+                file.fileno()
+                if WINDOWS and 'b' not in getattr(file, 'mode', 'b') and getattr(file, 'name', None):
+                    at = file.tell()
+                    g = _open(file.name, 'rb')
+                    try:
+                        g.seek(at)
+                        data = g.read()
+                    finally:
+                        g.close()
+                    file.seek(0, 2)
+            except (IOError, OSError, AttributeError, ValueError, io.UnsupportedOperation):
+                data = file.read()     # one of the set's, or in memory: no descriptor
+        if data is None: return real(file, dtype, count, sep, *a, **k)
+        if sep: return np.fromstring(data, dtype=dtype, count=count, sep=sep)
+        size = np.dtype(dtype).itemsize
+        n = len(data) // size if count is None or count < 0 else min(count, len(data) // size)
+        return np.frombuffer(data[:n * size], dtype=dtype).copy()
+    np.fromfile = fromfile
+    note('numpy.fromfile reads the set\'s files from its zip')
+
+def sqlite_paths():
+    """sqlite3.connect: the database where the game's writes go (the state folder; a copy of the set's file the first time)"""
+    sqlite3 = sys.modules['sqlite3']
+    real = sqlite3.connect
+    def connect(database, *a, **k):
+        if isinstance(database, _text) and database != ':memory:' and not database.startswith('file:'):
+            database = for_write(database, keep=True)
+        return real(database, *a, **k)
+    sqlite3.connect = connect
+
+
+# --- the cabinet's pywin32 (Windows): a game that knows it runs on Windows calls it for its process's priority, the
+#     disk's free space and the drives a USB stick may be on. It changes nothing here and finds no USB stick
+def win32_standins():
+    import ctypes
+    have = []
+    def module(name, **what):
+        try:
+            __import__(name)
+            return
+        except ImportError:
+            pass
+        m = types.ModuleType(name)
+        m.__dict__.update(what)
+        m.__doc__ = "VPMU's stand-in for pywin32's %s" % name
+        sys.modules[name] = m
+        have.append(name)
+    def free_space(path=None):
+        sectors, size, free, total = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_ulong()
+        ctypes.windll.kernel32.GetDiskFreeSpaceW(ctypes.c_wchar_p(os.path.splitdrive(STATE)[0] + '\\'), ctypes.byref(sectors),
+                                                 ctypes.byref(size), ctypes.byref(free), ctypes.byref(total))
+        return sectors.value, size.value, free.value, total.value
+    module('win32con', PROCESS_ALL_ACCESS=0x1f0fff, HIGH_PRIORITY_CLASS=0x80, NORMAL_PRIORITY_CLASS=0x20)
+    module('win32api', GetCurrentProcessId=os.getpid, OpenProcess=lambda *a: 0, CloseHandle=lambda *a: None,
+           GetLogicalDriveStrings=lambda: '', EnumDisplayMonitors=lambda *a: [])
+    module('win32process', SetPriorityClass=lambda *a: None, HIGH_PRIORITY_CLASS=0x80, NORMAL_PRIORITY_CLASS=0x20)
+    module('win32file', GetDiskFreeSpace=free_space, GetDriveType=lambda *a: 3, DRIVE_REMOVABLE=2, DRIVE_FIXED=3)
+    if have: note('pywin32 stands in: ' + ', '.join(have))
+
+
+# --- files the cabinet has below /game that the game reads and its update does not bring (VPMU_PROC_FILES)
+def made_files(spec):
+    for name in [x for x in spec.split(',') if x]:
+        target = os.path.join(STATE, *name.split('/'))
+        if _lexists(target): continue
+        _makedirs_for(target)
+        _open(target, 'wb').close()
+        note("made the cabinet's %s (empty, as a new cabinet has it)" % name)
 
 
 # --- no shell
@@ -1072,9 +1310,57 @@ def cabinet_config(spec):
 _HEADER = 128            # spooky_frames::data_offset()
 _MAGIC = 0x52465053      # "SPFR"
 
+_FRAMES = []             # [the blocks] once VPMU_PROC_FRAMES is set up: pygame_windows() takes them when pygame comes
+
+def _mapped(b):
+    """the block's mapping, made the first time; None when it is not there"""
+    import ctypes, mmap
+    if b['map'] is None:
+        b['map'] = False
+        try:
+            if WINDOWS:
+                tag = 'Local\\' + b['name']
+                m = mmap.mmap(-1, _HEADER, tagname=tag)
+                magic, slot = struct.unpack_from('<I', m, 0)[0], struct.unpack_from('<I', m, 8)[0]
+                m.close()
+                if magic == _MAGIC: m = mmap.mmap(-1, _HEADER + 2 * slot, tagname=tag)
+            else:
+                fd = _os_open('/dev/shm/' + b['name'], os.O_RDWR)
+                try:
+                    m = mmap.mmap(fd, 0)
+                finally:
+                    os.close(fd)
+                magic, slot = struct.unpack_from('<I', m, 0)[0], struct.unpack_from('<I', m, 8)[0]
+            if magic != _MAGIC or slot < b['w'] * b['h'] * 4:
+                raise ValueError('not a block for a %dx%d window' % (b['w'], b['h']))
+            b['map'], b['slot'] = m, slot
+            b['buf'] = (ctypes.c_char * (_HEADER + 2 * slot)).from_buffer(m)
+        except Exception as e:
+            note('the %dx%d window is not taken: its block %s (%s)' % (b['w'], b['h'], b['name'], e))
+    return b['map'] or None
+
+def _put(b, w, h, fill):
+    """a frame of w x h into the block's slot that is not the newest: fill(address) writes its pixels there (rows of
+    w * 4 bytes) and says whether it did; then it is the newest"""
+    import ctypes
+    m = _mapped(b)
+    if m is None: return False
+    pitch = w * 4
+    i = 1 - (struct.unpack_from('<I', m, 16)[0] & 1)    # the slot that is not the newest
+    at = 32 + 32 * i
+    seq = struct.unpack_from('<I', m, at)[0] | 1          # odd while it is written
+    struct.pack_into('<I', m, at, seq)
+    ok = fill(ctypes.addressof(b['buf']) + _HEADER + i * b['slot'])
+    struct.pack_into('<IIII', m, at + 4, w, h, pitch, 0)
+    struct.pack_into('<I', m, at, (seq + 1) & 0xffffffff)
+    if not ok: return False
+    struct.pack_into('<I', m, 16, i)
+    struct.pack_into('<I', m, 20, (struct.unpack_from('<I', m, 20)[0] + 1) & 0xffffffff)
+    b['frames'] += 1
+    return True
+
 def screens(spec):
-    import ctypes, mmap, struct
-    import sdl2, sdl2.ext
+    import ctypes
     wanted = []
     for item in spec.split():
         name, _, size = item.partition('=')
@@ -1084,32 +1370,12 @@ def screens(spec):
             continue
         wanted.append({ 'name': name, 'w': w, 'h': h, 'map': None, 'renderer': None, 'frames': 0 })
     if not wanted: return
+    _FRAMES[:] = [wanted]
+    try:
+        import sdl2, sdl2.ext
+    except Exception as e:
+        return note('no PySDL2 (%s): only a pygame window is taken' % e)
     errors = [0]
-
-    def mapped(b):
-        if b['map'] is None:
-            b['map'] = False
-            try:
-                if WINDOWS:
-                    tag = 'Local\\' + b['name']
-                    m = mmap.mmap(-1, _HEADER, tagname=tag)
-                    magic, slot = struct.unpack_from('<I', m, 0)[0], struct.unpack_from('<I', m, 8)[0]
-                    m.close()
-                    if magic == _MAGIC: m = mmap.mmap(-1, _HEADER + 2 * slot, tagname=tag)
-                else:
-                    fd = _os_open('/dev/shm/' + b['name'], os.O_RDWR)
-                    try:
-                        m = mmap.mmap(fd, 0)
-                    finally:
-                        os.close(fd)
-                    magic, slot = struct.unpack_from('<I', m, 0)[0], struct.unpack_from('<I', m, 8)[0]
-                if magic != _MAGIC or slot < b['w'] * b['h'] * 4:
-                    raise ValueError('not a block for a %dx%d window' % (b['w'], b['h']))
-                b['map'], b['slot'] = m, slot
-                b['buf'] = (ctypes.c_char * (_HEADER + 2 * slot)).from_buffer(m)
-            except Exception as e:
-                note('the %dx%d window is not taken: its block %s (%s)' % (b['w'], b['h'], b['name'], e))
-        return b['map'] or None
 
     def take(r):
         ren = r.sdlrenderer
@@ -1127,27 +1393,16 @@ def screens(spec):
                     note('the game\'s %dx%d window goes to block %s' % (w.value, h.value, x['name']))
                     break
             if b is None: return
-        m = mapped(b)
-        if m is None: return
-        pitch = b['w'] * 4
-        i = 1 - (struct.unpack_from('<I', m, 16)[0] & 1)    # the slot that is not the newest
-        at = 32 + 32 * i
-        seq = struct.unpack_from('<I', m, at)[0] | 1          # odd while it is written
-        struct.pack_into('<I', m, at, seq)
-        target = sdl2.SDL_GetRenderTarget(ren)
-        if target: sdl2.SDL_SetRenderTarget(ren, None)
-        ok = sdl2.SDL_RenderReadPixels(ren, None, sdl2.SDL_PIXELFORMAT_RGB888,
-                                       ctypes.byref(b['buf'], _HEADER + i * b['slot']), pitch)
-        if target: sdl2.SDL_SetRenderTarget(ren, target)
-        struct.pack_into('<IIII', m, at + 4, b['w'], b['h'], pitch, 0)
-        struct.pack_into('<I', m, at, (seq + 1) & 0xffffffff)
-        if ok != 0:
-            if errors[0] < 5: note('a frame of the %dx%d window not read: %s' % (b['w'], b['h'], sdl2.SDL_GetError()))
-            errors[0] += 1
-            return
-        struct.pack_into('<I', m, 16, i)
-        struct.pack_into('<I', m, 20, (struct.unpack_from('<I', m, 20)[0] + 1) & 0xffffffff)
-        b['frames'] += 1
+        def fill(address):
+            target = sdl2.SDL_GetRenderTarget(ren)
+            if target: sdl2.SDL_SetRenderTarget(ren, None)
+            ok = sdl2.SDL_RenderReadPixels(ren, None, sdl2.SDL_PIXELFORMAT_RGB888, ctypes.c_void_p(address), b['w'] * 4)
+            if target: sdl2.SDL_SetRenderTarget(ren, target)
+            if ok != 0:
+                if errors[0] < 5: note('a frame of the %dx%d window not read: %s' % (b['w'], b['h'], sdl2.SDL_GetError()))
+                errors[0] += 1
+            return ok == 0
+        _put(b, b['w'], b['h'], fill)
 
     Window, Renderer = sdl2.ext.Window, sdl2.ext.Renderer
     _init, _present = Window.__init__, Renderer.present
@@ -1425,6 +1680,40 @@ def i2c_writes():
     note('pinproc: write_i2c_data(device << 9 | register, byte) is write_data(7, ...), the I2C bus')
 
 
+def aux_outputs():
+    """aux_command_output_primary for a PDB machine: pypinproc returns no command (and sets no exception) for any
+    machine but the WPC alphanumeric and Stern ones; the cabinet's builds a PDB machine's as below"""
+    try:
+        import pinproc
+    except ImportError:
+        return
+    kind = [None]
+    base = pinproc.PinPROC
+    try:
+        class PinPROC(base):
+            def __init__(self, machine_type, *args, **kwargs):
+                try:
+                    kind[0] = pinproc.normalize_machine_type(machine_type)
+                except Exception:
+                    kind[0] = None
+                base.__init__(self, machine_type, *args, **kwargs)
+    except TypeError as e:
+        note('pinproc: the aux port as pypinproc has it (%s)' % e)
+        return
+    PinPROC.__module__ = base.__module__
+    pinproc.PinPROC = PinPROC
+    pdb = getattr(pinproc, 'MachineTypePDB', 7)
+    primary = pinproc.aux_command_output_primary
+
+    def aux_command_output_primary(data, extra_data, delay_time):
+        if kind[0] != pdb:
+            return primary(data=data, extra_data=extra_data, delay_time=delay_time)
+        return {'active': True, 'command': 2, 'data': int(data) & 0xff, 'extraData': 0, 'enables': 0,
+                'muxEnables': False, 'delayTime': int(delay_time) & 0xffff, 'jumpAddr': 0}   # 2: an output
+    pinproc.aux_command_output_primary = aux_command_output_primary
+    note('pinproc: a PDB machine\'s aux output commands as the cabinet\'s pinproc makes them')
+
+
 def resolve(name, default):
     """module.name: that module's; a bare name: the default module's"""
     if '.' in name:
@@ -1441,8 +1730,9 @@ def main():
         if k: os.environ[k] = v
     fields = words[-1].split(':') if words else ['']
     module, function, argument = (fields + ['', ''])[:3]
+    as_main = function == '__main__'    # the game's start is the module's __main__, its other fields its words
     import ast
-    more = [ast.literal_eval(x) for x in fields[3:]]
+    more = [] if as_main else [ast.literal_eval(x) for x in fields[3:]]
     extra = [p for p in os.environ.get('VPMU_PROC_PATH', '').split(os.pathsep) if p]
     note('start: %s in %s, state %s, Python %s' % (START, CODE, STATE, sys.version.split()[0]))
     sys.path[0:0] = extra + [CODE]
@@ -1456,8 +1746,14 @@ def main():
     else:
         _chdir(CODE)
     if SET is not None or TRACE: sdl_loaders()
-    sys.meta_path.insert(0, PygameHook())
-    for var, setup in (('VPMU_PROC_CONFIG', cabinet_config), ('VPMU_PROC_FRAMES', screens),
+    standins = set(x.strip() for x in os.environ.get('VPMU_PROC_STANDINS', '').split(',') if x.strip())
+    for x in sorted(standins - set(['aux', 'pygame', 'numpy', 'sqlite', 'pywin32'])):
+        note('VPMU_PROC_STANDINS: no stand-in %r' % x)
+    sys.meta_path[0:0] = [AfterImport('pygame', pygame_sounds, *([pygame_files, pygame_windows] if 'pygame' in standins else []))]
+    sys.meta_path.insert(0, AfterImport('numpy', numpy_files) if 'numpy' in standins else Hidden('numpy'))
+    if 'sqlite' in standins: sys.meta_path.insert(0, AfterImport('sqlite3', sqlite_paths))
+    if WINDOWS and 'pywin32' in standins: win32_standins()
+    for var, setup in (('VPMU_PROC_CONFIG', cabinet_config), ('VPMU_PROC_FILES', made_files), ('VPMU_PROC_FRAMES', screens),
                        ('VPMU_PROC_DISPLAY', display_port), ('VPMU_PROC_PLAYER', video_player)):
         if os.environ.get(var):
             try:
@@ -1465,12 +1761,26 @@ def main():
             except Exception:
                 note('%s not set up:\n%s' % (var, traceback.format_exc()))
     i2c_writes()
-    sys.argv = [os.path.join(CODE, *(module.split('.'))) + '.py']
+    if 'aux' in standins: aux_outputs()
+    path = os.path.join(CODE, *(module.split('.'))) + '.py'
+    sys.argv = [path] + (fields[2:] if as_main else [])
     try:
-        # as a module, so its __main__ block (the cabinet's start-up) does not run
-        game = __import__(module, fromlist=['_'] if '.' in module else [])
-        start = getattr(game, function)
-        start(*([resolve(argument, game)] + more)) if argument else start(*more)
+        if as_main:
+            # the cabinet's own start (PyInstaller's): the script run as __main__, with its command line
+            f = builtins.open(path, 'rb')
+            try:
+                source = f.read()
+            finally:
+                f.close()
+            game = types.ModuleType('__main__')
+            game.__file__, game.__builtins__ = path, builtins
+            sys.modules['__main__'] = game
+            exec(compile(source, path, 'exec'), game.__dict__)
+        else:
+            # as a module, so its __main__ block (the cabinet's start-up) does not run
+            game = __import__(module, fromlist=['_'] if '.' in module else [])
+            start = getattr(game, function)
+            start(*([resolve(argument, game)] + more)) if argument else start(*more)
         note('the game returned')
     except SystemExit as e:
         note('the game ended (%s)' % (e.code,))

@@ -180,7 +180,7 @@ std::string PedrettiKit::guest_of(const std::string& member) const
 bool spooky_is_package(const std::string& name)
 {
    for (size_t i = 0; i < spooky_game_count; i++)
-      if (ends_with_i(name, spooky_games[i].extension) && name.size() > std::strlen(spooky_games[i].extension))
+      if (ends_with_i(name, spooky_games[i].extension) && name.size() > std::strlen(spooky_games[i].extension) && std::strcmp(spooky_games[i].extension, ".pkg") != 0)
          return true;
    return false;
 }

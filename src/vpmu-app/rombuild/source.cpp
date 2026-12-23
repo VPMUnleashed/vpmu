@@ -118,7 +118,9 @@ private:
 class InflateStream final : public Stream
 {
 public:
-   InflateStream(std::unique_ptr<File> f, bool gzip) : m_file(std::move(f)), m_in(1 << 20)
+   InflateStream(std::unique_ptr<File> f, bool gzip) : InflateStream(gzip) { m_file = std::move(f); }
+   InflateStream(std::unique_ptr<Stream> s, bool gzip) : InflateStream(gzip) { m_stream = std::move(s); }
+   explicit InflateStream(bool gzip) : m_in(1 << 20)
    {
       std::memset(&m_z, 0, sizeof(m_z));
       if (inflateInit2(&m_z, gzip ? 15 + 16 : -15) != Z_OK)
@@ -135,7 +137,7 @@ public:
       {
          if (m_z.avail_in == 0)
          {
-            const size_t got = m_file->read(m_in.data(), m_in.size());
+            const size_t got = m_file ? m_file->read(m_in.data(), m_in.size()) : m_stream->read(m_in.data(), m_in.size());
             if (got == 0)
                break;   // the data ends before the stream does: what is here is all (a read past it says so)
             m_z.next_in = m_in.data();
@@ -155,6 +157,7 @@ public:
 
 private:
    std::unique_ptr<File> m_file;
+   std::unique_ptr<Stream> m_stream;
    std::vector<uint8_t> m_in;
    z_stream m_z;
    bool m_done = false;
@@ -446,6 +449,11 @@ std::unique_ptr<Stream> open_file_stream(const fs::path& p, int64_t base, int64_
 std::unique_ptr<Stream> open_inflate(std::unique_ptr<File> f, bool gzip)
 {
    return std::make_unique<InflateStream>(std::move(f), gzip);
+}
+
+std::unique_ptr<Stream> open_inflate(std::unique_ptr<Stream> s, bool gzip)
+{
+   return std::make_unique<InflateStream>(std::move(s), gzip);
 }
 
 // ---------- the forward reader

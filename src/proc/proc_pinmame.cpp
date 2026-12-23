@@ -211,6 +211,16 @@ int proc_pinmame_driver_used(int number)
 	return g_board && number >= 0 && number < int(vpmu_proc::k_drivers) && g_board->driver_used(unsigned(number)) ? 1 : 0;
 }
 
+double proc_pinmame_driver_rises(int number, double now_ms)
+{
+	return g_board && number >= 0 && number < int(vpmu_proc::k_drivers) ? g_board->driver_rises(unsigned(number), now_ms) : 0;
+}
+
+double proc_pinmame_aux_rises(int line, double now_ms)
+{
+	return g_board && line >= 0 ? g_board->aux_rises(unsigned(line), now_ms) : 0;
+}
+
 int proc_pinmame_pdled(int board, int output, double now_ms)
 {
 	if (!g_board || board < 0 || output < 0 || !g_board->pdled_used(unsigned(board))) return -1;

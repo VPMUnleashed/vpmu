@@ -1,14 +1,15 @@
 // license:BSD-3-Clause
 
 /************************************************************************************************
-  Spooky Pinball - the PC games on the Warden board (2023 on: Scooby-Doo, Evil Dead, ...)
+  Spooky Pinball - the PC games: on the Warden board (2023 on: Scooby-Doo, Evil Dead, ...) and on the
+  PinHeck board (Halloween, Ultraman)
 
   The game is a Unity program for Linux on a PC in the cabinet; it drives the playfield through one
-  serial board, the Warden, and draws its own screen and plays its own sound. src/spooky runs it as
+  serial board, the Warden or the PinHeck, and draws its own screen and plays its own sound. src/spooky runs it as
   Spooky ships it: the Unity player for Windows of the same Unity version, under our host
   (spooky_host.exe, beside this library), started as this machine's child process. The host gives
   the game the cabinet's Linux where it asks (its /game folder, its OS name, its board's serial
-  device) and carries the board's bytes to the Warden model in src/spooky, which this driver
+  device) and carries the board's bytes to the board's model in src/spooky, which this driver
   connects to PinMAME. The game draws its LCD in a window of its own, which the host parks out of
   sight and takes each frame from: PinMAME's screen shows them (spooky_video). The game keeps its own
   settings, audits and high scores in its /game folder, as on the cabinet.
@@ -22,22 +23,24 @@
   Unity's logs and temporary files in vpmu/ there.
 
   PinMAME numbers are the game's own (its switch, coil and servo numbers):
-    switches 0-95     the Warden's switch inputs, logical: active is what the game calls active (a
-                      ball on the trough's optos, a button pressed). The board inverts the raw
-                      lines as the game tells it; a table sets them already the right way round.
-                      The flipper buttons and EOS switches (each title's own, spooky_tGameData)
+    switches 0-95     the board's switch inputs. The Warden's are logical: active is what the game
+                      calls active (a ball on the trough's optos, a button pressed); the board
+                      inverts the raw lines as the game tells it, so a table sets them already the
+                      right way round. The PinHeck's are its raw inputs, as wired: the game inverts
+                      those it wires the other way round itself (each title's comment lists those
+                      closed at rest). The flipper buttons and EOS switches (each title's own, spooky_tGameData)
                       sit in PinMAME's flipper column, so the flipper keys reach them
     solenoids 1-32    Warden outputs 0-31: the coils and the PWM outputs (flashers, motors), as
-                      output + 1
-    solenoids 51-66   Warden outputs 48-63
+                      output + 1. The PinHeck's coils 0-23 likewise
+    solenoids 51-66   Warden outputs 48-63; the PinHeck's lamp and flasher bank, its outputs 0-15
     solenoid 33       GAME ON, as SAM's and Spike's: on while the game has flipper rules on the board
     solenoid 67       SLINGS ON: on while the board has coils to fire from a switch by itself (the slingshots;
                       the game takes them off with the ball over, at a tilt and when the game ends)
     lamps 1-n         the RGB LEDs' channels: LED k (counted from 0 across both chains) is lamps
                       3k+1, 3k+2, 3k+3 (red, green, blue); then the start and launch buttons' lights
     mech 0-15         the servos, from the title's first servo output on (Evil Dead: 32, Scooby-Doo:
-                      29): the angle the game set (0-180), for a continuous servo its value (a 0xBF
-                      command); -1 before the game set one
+                      29; the PinHeck's from servo 0): the angle (0-180), for a continuous servo its
+                      value (a 0xBF command); -1 before the game set one
     mech 16           the stepper's position, mm from home
   Coils, flashers and LEDs are levels: modulated outputs hold them as 0-1, the solenoid and lamp
   bits say whether they are on at all.
@@ -50,6 +53,7 @@
 #include "spooky.h"
 #include "../spooky/spooky_public.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if HAS_SPOOKY
@@ -94,6 +98,10 @@ typedef struct {
   const char *secondLine; /* and the serial line between the two, "the game's device=the program's" */
   const char *loaded;    /* a text of the line the game logs once it has loaded, for a game that loads a file a frame:
                             until then its frames run faster than the rate it asks for (NULL: its own rate throughout) */
+  const char *board;     /* NULL the Warden, "pinheck" the PinHeck */
+  int boardTitle;        /* the PinHeck's: the game its flash names (0 Halloween, 1 Ultraman) */
+  const char *seed;      /* files the game needs in its state folder before its first boot, "target=source ..." */
+  const char *rest;      /* switches the machine starts closed, space-separated: those closed at rest (a table may change them) */
 } spooky_tGameData;
 
 static const spooky_tGameData *spooky_game(void) { return (const spooky_tGameData *)core_gameData; }
@@ -153,7 +161,7 @@ const char *spookycpu_info(void *context, int regnum)
   case CPU_INFO_FAMILY: return "PC (the game's own process)";
   case CPU_INFO_VERSION: return "1.0";
   case CPU_INFO_FILE: return __FILE__;
-  case CPU_INFO_CREDITS: return "the Warden board's model";
+  case CPU_INFO_CREDITS: return "the Warden and PinHeck boards' models";
   }
   return "";
 }
@@ -499,7 +507,17 @@ static MACHINE_INIT(spooky)
   /* the board only reports levels, which the I/O writes as the outputs' values: no integrator */
   core_set_pwm_output_driver_value(CORE_MODOUT_LAMP0, coreGlobals.nLamps);
   core_set_pwm_output_driver_value(CORE_MODOUT_SOL0, coreGlobals.nSolenoids);
-  /* what is active at rest - the trough's balls - starts so in PinMAME's matrix too: a table sets it */
+  /* what is active at rest - the trough's balls - starts so in PinMAME's matrix too: a table sets it. The inputs
+     closed at rest (a PinHeck's optos while empty) start closed here */
+  if (spooky_game()->rest) {
+    const char *p = spooky_game()->rest;
+    while (*p) {
+      const int n = atoi(p);
+      if (n >= 0 && n < SPOOKY_SWITCHES) core_setSw(n, 1);
+      while (*p && *p != ' ') p++;
+      while (*p == ' ') p++;
+    }
+  }
   for (i = 0; i < SPOOKY_SWITCHES; i++) {
     locals.swState[i] = core_getSw(i) ? 1 : 0;
     locals.swSeen[i] = spooky_swChanges[spooky_sw2m(i) & 127];
@@ -521,6 +539,9 @@ static MACHINE_INIT(spooky)
   info.second_height = SPOOKY_WIDTH2;
   info.width = spooky_game()->width;
   info.height = spooky_game()->height;
+  info.board = spooky_game()->board;
+  info.board_title = spooky_game()->boardTitle;
+  info.seed = spooky_game()->seed;
   if (!spooky_pinmame_start(&info, error, sizeof(error))) {
     usrintf_showmessage_secs(30, "Spooky: %s", error);
     spooky_log(error);
@@ -581,6 +602,11 @@ MACHINE_DRIVER_END
   SPOOKY_INPUT_PORTS(name) \
   static spooky_tGameData name##GameData = { SPOOKY_CORE(leds, lcd), player, unity, folders, __VA_ARGS__, leds, width, height, servo, start, shell, second, line, loaded }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
+/* a game on the PinHeck: its flash's title, the files it needs before its first boot, the switches closed at rest */
+#define SPOOKY_PINHECK_INIT(name, title, seed, rest, player, unity, folders, loaded, leds, width, height, ...) \
+  SPOOKY_INPUT_PORTS(name) \
+  static spooky_tGameData name##GameData = { SPOOKY_CORE(leds, spooky_lcd), player, unity, folders, __VA_ARGS__, leds, width, height, 0, 0, NULL, NULL, NULL, loaded, "pinheck", title, seed, rest }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
 
 /*-------------------------------------------------------------------
 / Evil Dead (Spooky Pinball, 2025)
@@ -639,5 +665,51 @@ ROM_START(scooby_260930)
     ROM_LOAD("game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00006000, 0x000faa00, CRC(53cbee95) SHA1(f0dc2c024ac6cc3c2588760ec48d94034550e28c))
 ROM_END
 CORE_GAMEDEF(scooby, 260930, "Scooby-Doo, Where Are You! (2026.09.30)", 2023, "Spooky Pinball", spooky2, 0)
+
+/*-------------------------------------------------------------------
+/ Halloween (Spooky Pinball, 2019) and Ultraman: Kaiju Rumble! (Spooky Pinball, 2021)
+/ One machine, two themes, on the PinHeck board (spooky_pinheck.h); the numbers are the same in both.
+/ 146 RGB lamps on two chains (70 + 76). Coils (solenoid = coil + 1): 19 + 20 the left flipper (power,
+/ hold), 14 + 15 the right one's, 0 + 1 the upper left one's, 2 + 3 the upper right one's; 16 and 9 the
+/ slingshots (left, right); 18 the trough, 21 the auto launcher; 4 the upper drop target's reset, 6 and 7
+/ the middle one's reset and knockdown, 12 and 13 the right front one's knockdown and reset, 11 the drop
+/ bank's reset; 5 the middle scoop, 17 the crossover's dump, 22 the knocker, 23 the shaker. The lamp and
+/ flasher bank (solenoid 51 + output): 1 the topper, 2 and 5-7 the backboard, 10 between the ramps, 11-15
+/ the right inlane, right outlane, right scoop, left outlane and left inlane. Servos 0-5 (mech 0-5): the
+/ left and right lifters, the upper diverter, and the figure's bottom, middle and top.
+/ Flipper buttons: left 81 (EOS 49), right 80 (EOS 36), upper left 83 (EOS 4), upper right 82 (EOS 15).
+/ The upper right flipper works only while the upper diverter sends the ball to it: the game takes its
+/ button away while the diverter points at the ramp, as every ball starts, and gives it back when a mode
+/ turns the diverter (servo 2) to the flipper. A table moves that flipper from solenoids 3 and 4, not
+/ straight from its key.
+/ Switches are the board's raw inputs. Closed with a ball: the trough's 65, 22-20, 16, 19, 18 (its seven
+/ balls at rest), the shooter lane's 23, the rollovers and targets. Closed while empty, open with a ball: the
+/ optos 66-69, 71 and 73-79 (the subways, the crossover, the top lock, the balcony, the right scoop, the
+/ middle ramp, the hedges). Closed while up: the drop bank's 27-29. Closed at rest: the right subway's
+/ lifter 70 and input 3, wired to nothing. The machine starts with those closed; a table keeps them so.
+/ Start 87, launch 84, tilt 85, coin 56 (the game is not on free play out of the box); the menu's
+/ buttons 60-63.
+/ The set: Spooky's v1.19 update as game/code (halloween_119.zip, ultraman_119.zip, from VPMU's ROM
+/ builder). The game writes its settings and high scores to /game itself, and logs; on its first boot it
+/ takes its high scores from the update's defaults, which VPMU puts there before it starts. Its board's flash
+/ names the title, as Spooky sets the board up for it
+/-------------------------------------------------------------------*/
+SPOOKY_PINHECK_INIT(halloween, 0, "highscores.config=code/config/default_highscores.config", "3 27 28 29 66 67 68 69 70 71 73 74 75 76 77 78 79", "code/uptest", "2022.3.36f1", "logs", NULL, 146, 1280, 720,
+  { { 81, 80, 49, 36, 83, 82, 4, 15 }, 56, 87, 84, -1, 85, { 63, 62, 61, 60 } })
+ROM_START(halloween_119)
+  ROM_REGION(0x00100000, REGION_USER1, 0)
+    ROM_LOAD("game/code/uptest/main.x86_64", 0x00000000, 0x00003980, CRC(8d09adb1) SHA1(fdeeef7bc74cd222d16ee616a0dab2936a3dbbf0))
+    ROM_LOAD("game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00004000, 0x000f9800, CRC(10819625) SHA1(9717d6e0c20cdf7c6e6e5d8c0fc92a5d32f5969a))
+ROM_END
+CORE_GAMEDEF(halloween, 119, "Halloween (v1.19)", 2019, "Spooky Pinball", spooky, 0)
+
+SPOOKY_PINHECK_INIT(ultraman, 1, "highscores.config=code/config/default_highscores.config", "3 27 28 29 66 67 68 69 70 71 73 74 75 76 77 78 79", "code/uptest", "2022.3.36f1", "logs", NULL, 146, 1280, 720,
+  { { 81, 80, 49, 36, 83, 82, 4, 15 }, 56, 87, 84, -1, 85, { 63, 62, 61, 60 } })
+ROM_START(ultraman_119)
+  ROM_REGION(0x00100000, REGION_USER1, 0)
+    ROM_LOAD("game/code/uptest/main.x86_64", 0x00000000, 0x00003980, CRC(8d09adb1) SHA1(fdeeef7bc74cd222d16ee616a0dab2936a3dbbf0))
+    ROM_LOAD("game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00004000, 0x000f7200, CRC(2cf5eec5) SHA1(8848b14ea4f8166e4da5d7c08cf5275850c0e642))
+ROM_END
+CORE_GAMEDEF(ultraman, 119, "Ultraman: Kaiju Rumble! (v1.19)", 2021, "Spooky Pinball", spooky, 0)
 
 #endif /* HAS_SPOOKY */

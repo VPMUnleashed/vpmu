@@ -34,6 +34,12 @@ bool zip_places(const std::string &zip, std::vector<place> &out);
 // a file there already of the same size is kept. copied: how many were not; false with why. skip: a part of it to leave
 bool zip_copy_out(const std::string &zip, const std::string &prefix, const std::string &to, int &copied, std::string &error,
 	const std::string &skip = std::string());
+
+// A file the game needs in its state folder before its first boot, from the set: target (UTF-8) made from name, a
+// file of the set's game/ ("code/config/..."), out of the zip (CRC checked) or the set's folder. A target there
+// already is kept. made: whether it was made; false with why
+bool seed_file(const std::string &set_or_zip, bool zip, const std::string &name, const std::string &target, bool &made,
+	std::string &error);
 // Unity's Windows player for a game run from its zip: once beside VPMU for every game of that Unity version, in
 // <libdir>/unity/<version>/ (player). The ROM builder puts it there when it makes the set; a set that holds one
 // under player/windows/ (an earlier builder's) has it put there from the zip (but its python/).

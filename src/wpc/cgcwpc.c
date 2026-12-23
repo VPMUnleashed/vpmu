@@ -81,6 +81,7 @@ static struct {
   int ledsSince;              /* milliseconds since they last changed */
   unsigned audioRate;
   unsigned shown;
+  UINT32 drawn;               /* the picture drawn last (core_video_key) */
 } locals;
 
 static UINT8 wr_fram[WPC_REMAKE_FRAM_SIZE];
@@ -299,7 +300,7 @@ static PINMAME_VIDEO_UPDATE(wr_video)
   static UINT8 lcd[WR_LCD_W * WR_LCD_H * 4];
   static int have;
   const int top = wr_cur ? wr_cur->top : 0, height = layout->start;
-  const UINT8 *rgba = lcd + (size_t)top * WR_LCD_W * 4;
+  const UINT8 *bgra = lcd + (size_t)top * WR_LCD_W * 4;
   unsigned w = WR_LCD_W, h = WR_LCD_H, shown;
   int x, y;
   (void)cliprect;
@@ -308,6 +309,7 @@ static PINMAME_VIDEO_UPDATE(wr_video)
     locals.shown = shown;
     have = 1;
   }
+  if (core_video_key(&locals.drawn, have ? locals.shown : 0) && CORE_VIDEO_KEEP_UNCHANGED) return; /* the same picture: hosts skip it */
   if (!have) {
     struct rectangle r;
     r.min_x = layout->left; r.max_x = layout->left + WR_LCD_W - 1;
@@ -316,15 +318,15 @@ static PINMAME_VIDEO_UPDATE(wr_video)
     return;
   }
   for (y = 0; y < height && layout->top + y < bitmap->height; y++) {
-    const UINT8 *src = rgba + (size_t)y * WR_LCD_W * 4;
+    const UINT8 *src = bgra + (size_t)y * WR_LCD_W * 4;
     if (bitmap->depth == 32) {
       UINT32 *line = (UINT32 *)bitmap->line[layout->top + y] + layout->left;
-      for (x = 0; x < WR_LCD_W && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = ((UINT32)src[0] << 16) | ((UINT32)src[1] << 8) | src[2];
+      const int available = bitmap->width - layout->left;
+      if (available > 0) memcpy(line, src, (size_t)(available < WR_LCD_W ? available : WR_LCD_W) * 4); /* b,g,r,x: the screen's own words */
     } else {
       UINT16 *line = (UINT16 *)bitmap->line[layout->top + y] + layout->left;
       for (x = 0; x < WR_LCD_W && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = (UINT16)(((src[0] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[2] >> 3));
+        line[x] = (UINT16)(((src[2] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[0] >> 3));
     }
   }
 }
@@ -629,7 +631,7 @@ MACHINE_DRIVER_START(cgcwpc_##name) \
   MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO) \
   MDRV_SCREEN_SIZE(WR_LCD_W, WR_H) \
   MDRV_VISIBLE_AREA(0, WR_LCD_W - 1, 0, WR_H - 1) \
-  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT) \
+  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN) /* 32-bit colour, as the display's */ \
 MACHINE_DRIVER_END
 
 WR_MACHINE(mm)

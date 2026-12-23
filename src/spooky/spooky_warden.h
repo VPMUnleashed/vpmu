@@ -19,12 +19,14 @@
 
 #pragma once
 
+#include "spooky_board.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
-class spooky_warden
+class spooky_warden : public spooky_board
 {
 public:
 	static constexpr int SWITCHES = 96;
@@ -37,50 +39,41 @@ public:
 	enum stepper_state : uint8_t { ST_ACCEL = 0, ST_DECEL = 1, ST_MAX_VELOCITY = 2, ST_IDLE = 3, ST_DISABLED = 4, ST_HOMING = 5 };
 	static constexpr uint8_t ST_MAX_LIMIT = 0x40, ST_HOME_LIMIT = 0x80;
 
-	struct counters {
-		uint64_t commands = 0;      // whole commands taken
-		uint64_t unknown = 0;       // bytes dropped: an opcode the board does not know, or no 0x3E
-		uint64_t replies = 0;       // messages sent to the game
-		uint64_t switch_events = 0; // of them, switch changes
-		uint64_t pulses = 0;        // coil pulses started
-		uint64_t led_commands = 0;
-	};
-
 	spooky_warden();
 
 	// the power coming on: everything off, nothing configured. Switches keep their levels
-	void reset();
+	void reset() override;
 	// the game's link dropped and came back: a command it had half sent, and what was waiting for
 	// it, are gone with the old link. The board itself carries on, as the machine's does
-	void restart_link() { m_in.clear(); m_outgoing.clear(); }
+	void restart_link() override { m_in.clear(); m_outgoing.clear(); }
 
 	// the game's bytes, in order. A whole command acts at once; a partial one waits for the rest
-	void receive(const uint8_t *data, size_t size, double now_ms);
+	void receive(const uint8_t *data, size_t size, double now_ms) override;
 	// the bytes for the game since the last call (replies, switch changes)
-	void take_outgoing(std::vector<uint8_t> &out);
+	void take_outgoing(std::vector<uint8_t> &out) override;
 	// the board's own time passing: pulses end, flippers drop to hold, LEDs blink, the stepper moves
-	void tick(double now_ms);
+	void tick(double now_ms) override;
 
 	// a switch's logical level from the table; a change goes to the game at once
-	void set_switch(int number, bool active, double now_ms);
-	bool get_switch(int number) const { return number >= 0 && number < SWITCHES && m_switch[number]; }
+	void set_switch(int number, bool active, double now_ms) override;
+	bool get_switch(int number) const override { return number >= 0 && number < SWITCHES && m_switch[number]; }
 
 	// outputs
-	uint8_t output_level(int number) const;          // 0-255: what the coil or flasher gets now
-	bool output_used(int number) const;              // configured or driven by the game since the reset
-	int servo(int number) const;                     // its angle (0-180), or -1 when it is off or never set
-	int servo360(int number) const;                  // a continuous servo's value (0xBF on a servo output), -1 for none
-	double stepper_mm() const { return m_stepper.position; }
-	uint8_t stepper_status() const;
-	void led(int index, uint8_t rgb[3], double now_ms) const;  // the colour the LED shows now
-	int led_count() const { return m_chain[0] + m_chain[1]; }
-	uint8_t cabinet_lights() const { return m_cabinet; }
-	bool flippers_enabled() const;                   // any flipper rule on (the game puts them on with a ball in play)
-	bool autoactions_on() const;                     // any coil the board fires from a switch by itself (the slingshots')
-	int flipper_rule(int k, int *button, int *high, int *low, int *eos) const;
-	const counters &stats() const { return m_stats; }
+	uint8_t output_level(int number) const override;          // 0-255: what the coil or flasher gets now
+	bool output_used(int number) const override;              // configured or driven by the game since the reset
+	int servo(int number) const override;                     // its angle (0-180), or -1 when it is off or never set
+	int servo360(int number) const override;                  // a continuous servo's value (0xBF on a servo output), -1 for none
+	double stepper_mm() const override { return m_stepper.position; }
+	uint8_t stepper_status() const override;
+	void led(int index, uint8_t rgb[3], double now_ms) const override;  // the colour the LED shows now
+	int led_count() const override { return m_chain[0] + m_chain[1]; }
+	uint8_t cabinet_lights() const override { return m_cabinet; }
+	bool flippers_enabled() const override;                   // any flipper rule on (the game puts them on with a ball in play)
+	bool autoactions_on() const override;                     // any coil the board fires from a switch by itself (the slingshots')
+	int flipper_rule(int k, int *button, int *high, int *low, int *eos) const override;
+	const counters &stats() const override { return m_stats; }
 	// the last unknown opcode, for a log line (0 for none since the last call)
-	int take_unknown_opcode();
+	int take_unknown_opcode() override;
 
 private:
 	struct output {

@@ -670,6 +670,54 @@ bool zip_copy_out(const std::string &zip_u8, const std::string &prefix, const st
 	return true;
 }
 
+bool seed_file(const std::string &set_or_zip, bool zip, const std::string &name, const std::string &target_u8, bool &made,
+	std::string &error)
+{
+	made = false;
+	const path_t target = to_path(target_u8);
+	uint64_t have = 0;
+	if (size_of(target, have)) return true;
+	const path_t rel = safe_path(name);
+	if (rel.empty()) { error = "not a file of the set: " + name; return false; }
+	const size_t slash = target.find_last_of(k_sep);
+	if (slash != path_t::npos && !make_dirs(target.substr(0, slash))) { error = "the folder for " + target_u8 + " cannot be made"; return false; }
+	const path_t part = target + to_path(".vpmu-part");
+	in_file f;
+	if (zip) {
+		std::vector<zip_entry> entries;
+		if (!f.open(to_path(set_or_zip))) { error = "the set's zip cannot be opened"; return false; }
+		if (!zip_list(f, entries, error)) { error = "the set's zip: " + error; return false; }
+		const std::string want = "game/" + name;
+		const zip_entry *z = nullptr;
+		for (const zip_entry &e : entries)
+			if (e.name == want) z = &e;
+		if (!z) { error = "the set's zip has no " + want; return false; }
+		std::vector<uint8_t> in(1 << 16), out(1 << 16);
+		if (!copy_entry(f, *z, part, in, out, nullptr, nullptr, error)) { remove_file(part); return false; }
+	} else {
+		const path_t from = to_path(set_or_zip) + k_sep + to_path("game") + k_sep + rel;
+		uint64_t n = 0;
+		if (!f.open(from) || !f.size(n)) { error = "the set has no game/" + name; return false; }
+		out_file w;
+		if (!w.create(part)) { error = "the file cannot be written: " + target_u8; return false; }
+		std::vector<uint8_t> buf(1 << 16);
+		for (uint64_t at = 0; at < n;) {
+			const size_t k = size_t(std::min<uint64_t>(n - at, buf.size()));
+			if (!f.read_at(at, buf.data(), k) || !w.write(buf.data(), k)) {
+				w.close();
+				remove_file(part);
+				error = "the set's game/" + name + " cannot be copied";
+				return false;
+			}
+			at += k;
+		}
+		w.close();
+	}
+	if (!replace_file(part, target)) { remove_file(part); error = "the file cannot be put in place: " + target_u8; return false; }
+	made = true;
+	return true;
+}
+
 bool unity_player(const std::string &libdir, const std::string &version, const std::string &zip, std::string &player,
 	std::string &note, std::string &error)
 {

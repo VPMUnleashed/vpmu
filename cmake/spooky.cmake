@@ -21,6 +21,7 @@ set(_PINMAME_SPOOKY_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
 
 set(_PINMAME_SPOOKY_SOURCES
    src/spooky/spooky_pinmame.cpp
+   src/spooky/spooky_pinheck.cpp
    src/spooky/spooky_unpack.cpp
    src/spooky/spooky_warden.cpp
 )

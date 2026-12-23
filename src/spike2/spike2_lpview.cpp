@@ -535,6 +535,8 @@ bool take_frames(std::vector<int> &changed)
 				const uint32_t c = q[k], r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
 				o[k] = (((r << 3) | (r >> 2)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((b << 3) | (b >> 2));
 			}
+		} else if (depth == 32) { // b,g,r,a: with a plugin host that shows such frames (--memmap, PINMAME_DISPLAY_BGRA=1)
+			for (size_t k = 0; k < n; k++, p += 4) o[k] = (uint32_t(p[2]) << 16) | (uint32_t(p[1]) << 8) | p[0];
 		} else { // r, g, b
 			for (size_t k = 0; k < n; k++, p += 3) o[k] = (uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | p[2];
 		}
@@ -779,7 +781,7 @@ void display_updated(int index, const void *data, const PinmameDisplayLayout *l)
 	v.updates++;
 	if (!data) return;
 	v.changes++;
-	const size_t bytes = size_t(l->width) * size_t(l->height) * (kind == 2 ? 1 : l->depth == 16 ? 2 : 3);
+	const size_t bytes = size_t(l->width) * size_t(l->height) * (kind == 2 ? 1 : l->depth == 16 ? 2 : l->depth == 32 ? 4 : 3);
 	{
 		std::lock_guard<std::mutex> lock(v.lock);
 		v.incoming.assign(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + bytes);

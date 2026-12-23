@@ -132,7 +132,8 @@ set(_vpmu_sources
    library.cpp library.h looks.h checks.cpp checks.h update.cpp update.h "${_vpmu_embedded}"
    rombuild/builder.h rombuild/internal.h rombuild/engine.cpp rombuild/machines.cpp rombuild/sets.h rombuild/sets.cpp
    rombuild/sets_data.cpp rombuild/source.h rombuild/source.cpp rombuild/inflate64.cpp rombuild/unity.h rombuild/unity.cpp
-   rombuild/aes.h rombuild/aes.cpp rombuild/msi.h rombuild/msi.cpp rombuild/package.h rombuild/package.cpp)
+   rombuild/aes.h rombuild/aes.cpp rombuild/msi.h rombuild/msi.cpp rombuild/package.h rombuild/package.cpp
+   rombuild/pyinstaller.h rombuild/pyinstaller.cpp)
 if(WIN32)
    list(APPEND _vpmu_sources platform_win.cpp app.manifest)
 else()
@@ -155,6 +156,11 @@ endif()
 option(VPMU_APP_SPOOKY_PROC "make Spooky Pinball's sets on Linux too (a test: the library must run them)" OFF)
 if(VPMU_APP_SPOOKY_PROC)
    target_compile_definitions(vpmu_app PRIVATE VPMU_SPOOKY_PROC=1)
+endif()
+# Barrels of Fun's games (FAST): Add a game lists them only with this on, until the builder makes their sets
+option(VPMU_APP_FAST "list Barrels of Fun's games in Add a game (a test: the builder does not make their sets yet)" OFF)
+if(VPMU_APP_FAST)
+   target_compile_definitions(vpmu_app PRIVATE VPMU_FAST=1)
 endif()
 target_compile_features(vpmu_app PRIVATE cxx_std_20)
 target_link_libraries(vpmu_app PRIVATE vpmu_imgui vpmu_zlib vpmu_lzma SDL3::SDL3-static Threads::Threads)
@@ -239,6 +245,9 @@ if(VPMU_ROMBUILD_TESTS)
    target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_VERSION="${VPMU_VERSION}")
    if(VPMU_APP_SPOOKY_PROC)
       target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_SPOOKY_PROC=1)
+   endif()
+   if(VPMU_APP_FAST)
+      target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_FAST=1)
    endif()
    target_compile_features(vpmu_rombuild_tests PRIVATE cxx_std_20)
    target_link_libraries(vpmu_rombuild_tests PRIVATE vpmu_zlib vpmu_lzma Threads::Threads)

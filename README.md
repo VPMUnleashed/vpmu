@@ -1,7 +1,7 @@
 # VPMU
 
-**VPMU runs Stern SPIKE 2, Chicago Gaming's, Pedretti Gaming's, Spooky Pinball's and American Pinball's machines in
-Visual Pinball X, as a plugin of its own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
+**VPMU runs Stern SPIKE 2, Chicago Gaming's, Pedretti Gaming's, Spooky Pinball's, American Pinball's and Dutch Pinball's
+machines in Visual Pinball X, as a plugin of its own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
 emulator framework and libpinmame) with only these machines: no other PinMAME game, CPU or sound chip. VPX's own
 PinMAME keeps running every other machine.
 
@@ -41,7 +41,7 @@ The plugin folder:
 | the emulator (PinMAME's core and the machines below) | `vpmu64.dll` | `libvpmu.so` | `libvpmu.dylib` |
 | the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` | `plugin-vpmu.dylib` |
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` | `plugin.cfg` |
-| what starts Spooky Pinball's and American Pinball's games | `spooky_host.exe`, `proc_host.py`, `ftd2xx.dll` (VPMU's own stand-in for the board's USB library), `pinproc.pyd` and its licences | not yet | not yet |
+| what starts Spooky Pinball's, American Pinball's and Dutch Pinball's games | `spooky_host.exe`, `proc_host.py`, `ftd2xx.dll` (VPMU's own stand-in for the board's USB library), `pinproc.pyd` and its licences | not yet | not yet |
 | ANGLE, which draws the SPIKE 2 games' screens, and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` (OpenGL ES on Direct3D 11) | none: the system's EGL and OpenGL ES | `libEGL.dylib`, `libGLESv2.dylib`, `ANGLE-NOTICES.txt` (OpenGL ES on Metal) |
 
 It needs Visual Pinball X 10.9 or newer. Tested
@@ -83,8 +83,10 @@ title by title: [src/spike2/README.md](src/spike2/README.md).
 | Elvira's House of Horrors (Limited Edition 1.13.0) | `ehoh_113h` |
 | Foo Fighters (Limited Edition 1.04.0) | `ff_104h` |
 | Foo Fighters (Limited Edition 1.05.0) | `ff_105h` |
+| Foo Fighters (Limited Edition 1.06.0) | `ff_106h` |
 | Foo Fighters (Pro 1.04.0) | `ff_104` |
 | Foo Fighters (Pro 1.05.0) | `ff_105` |
+| Foo Fighters (Pro 1.06.0) | `ff_106` |
 | Godzilla (Limited Edition 1.14.0) | `godzilla_114h` |
 | Godzilla (Limited Edition 1.15.0) | `godzilla_115h` |
 | Godzilla (Limited Edition 1.16.0) | `godzilla_116h` |
@@ -109,7 +111,9 @@ title by title: [src/spike2/README.md](src/spike2/README.md).
 | King Kong: Myth of Terror Island (Limited Edition 0.97.0) | `kkong_097h` |
 | King Kong: Myth of Terror Island (Limited Edition 1.00.0) | `kkong_100h` |
 | King Kong: Myth of Terror Island (Limited Edition 1.01.0) | `kkong_101h` |
+| King Kong: Myth of Terror Island (Limited Edition 1.03.0) | `kkong_103h` |
 | King Kong: Myth of Terror Island (Pro 1.01.0) | `kkong_101` |
+| King Kong: Myth of Terror Island (Pro 1.03.0) | `kkong_103` |
 | Led Zeppelin (Limited Edition 1.22.0) | `lz_122h` |
 | Led Zeppelin (Pro 1.22.0) | `lz_122` |
 | Metallica Remastered (Limited Edition 1.04.0) | `mtlr_104h` |
@@ -175,16 +179,19 @@ around it emulated. How it works: [src/cgc/README.md](src/cgc/README.md).
 ### Spooky Pinball
 
 Spooky Pinball's games run on a PC in the cabinet, their screen a Unity program (Rick and Morty's a Python one). VPMU starts the game as Spooky ships it,
-in the background, under a small host program of its own, and emulates the board behind it: the Warden (Evil Dead, Scooby-Doo) or
-Multimorphic's P3-ROC (Alice Cooper's Nightmare Castle, Rick and Morty). Windows only for now. Each game's switches, coils, servos
-and lamps: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c) and [src/wpc/proc.c](src/wpc/proc.c).
+in the background, under a small host program of its own, and emulates the board behind it: the Warden (Evil Dead, Scooby-Doo),
+the PinHeck board (Halloween, Ultraman: Kaiju Rumble!) or Multimorphic's P3-ROC (Alice Cooper's Nightmare Castle, Rick and Morty).
+Windows only for now. Each game's switches, coils, servos and lamps: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c)
+and [src/wpc/proc.c](src/wpc/proc.c).
 
 | Machine | Set |
 |---|---|
 | Alice Cooper's Nightmare Castle (1.1.0.5) | `acnc_1105` |
 | Evil Dead (2026.10.30) | `evildead_261030` |
+| Halloween (v1.19) | `halloween_119` |
 | Rick and Morty (2023.03.22) | `rickmorty_230322` |
 | Scooby-Doo, Where Are You! (2026.09.30) | `scooby_260930` |
+| Ultraman: Kaiju Rumble! (v1.19) | `ultraman_119` |
 
 ### American Pinball
 
@@ -197,6 +204,17 @@ switches, coils, servos and lamps: [src/wpc/proc.c](src/wpc/proc.c).
 | Hot Wheels (21.10.24) | `hotwheels_211024` |
 | Houdini (21.10.25) | `houdini_211025` |
 
+### Dutch Pinball
+
+Dutch Pinball's The Big Lebowski is a Python program too, with Multimorphic's P3-ROC board, which VPMU emulates. It runs the
+game's own modules, as its maker ships them, on Python 2.7. Windows only for now. Its switches, coils, steppers and lamps:
+[src/wpc/proc.c](src/wpc/proc.c). Its set is large (about 7 GB): on a slow disk the first start takes a while, and the
+rug toy may home late then, so the first START is missed; the game homes it again by itself within a minute or two.
+
+| Machine | Set |
+|---|---|
+| The Big Lebowski (1.15) | `tbl_115` |
+
 ## Making a ROM set
 
 You need the game's software for your machine, which you obtain yourself. Open the VPMU app, click **Add a game**
@@ -208,20 +226,23 @@ It also makes Stern SPIKE 1 sets, which PinMAME plays (Visual PinMAME, or VPX's 
 WWE WrestleMania LE's LCD videos need a key too (32 hex digits), which you obtain yourself: Add a game asks for it once the
 set is made, and puts it in `wwe_135h.txt` beside the set.
 
-Spooky Pinball's and American Pinball's games need parts VPMU does not ship. Add a game says what it would fetch, from
+Spooky Pinball's, American Pinball's and Dutch Pinball's games need parts VPMU does not ship. Add a game says what it would fetch, from
 where and how much, and asks first: Unity's player from Unity's own server, and Python's parts from their makers, each
-checked by its SHA-256. They go once in VPMU's plugin folder (`unity` and `python`), and in no set. Four of the updates are encrypted: Add a game asks for the key, which you obtain yourself.
-It is 32 characters, or the same key as 64 hex digits: paste it in the window that opens when Add a game reaches the update.
+checked by its SHA-256. They go once in VPMU's plugin folder (`unity` and `python`), and in no set. Six of the updates are encrypted: Add a game asks for the key, which you obtain yourself.
+It is 32 characters, or the same key as 64 hex digits (for Halloween and Ultraman, a passphrase): paste it in the window that opens when Add a game reaches the update.
 VPMU has none, uses the one you type for that build only and keeps it nowhere.
 
 | Game | The update you give | Key | Fetched once, after you agree |
 |---|---|---|---|
 | Evil Dead | `2026.10.30.ed` | no | Unity 2022.3.6f1's player (18 MB, from Unity) |
 | Scooby-Doo | `v2026.09.30.14.scooby` | no | Unity 2022.3.36f1's player (about 18 MB, from Unity) |
+| Halloween | the v1.19 update (`.pkg`) | yes | Unity 2022.3.36f1's player (Scooby-Doo's: nothing if that set is made already) |
+| Ultraman: Kaiju Rumble! | the v1.19 update (`.pkg`) | yes | Unity 2022.3.36f1's player (the same) |
 | Alice Cooper's Nightmare Castle | `ac-gamecode.pkg` | yes | Unity 2019.3.0b10's player (11 MB), Python 2.7 and its packages (31 MB, from python.org, PyPI and libsdl-org) |
 | Rick and Morty | `rm-gamecode-20230322.pkg` | yes | Python 2.7 and its packages (31 MB, the same as Alice Cooper's: nothing if that set is made already) |
 | Houdini | `houdini-gamecode_21.10.25.pkg` | yes | Python 2.7 and its packages (32 MB) |
 | Hot Wheels | `hotwheels-gamecode_21.10.24.pkg` | yes | Python 2.7 and its packages (32 MB, unless Houdini's set is made already) |
+| The Big Lebowski | `TBL-v1.15.zip` and a zip of the machine's game folder (an update holds only the files that changed) | no | Python 2.7 and its packages, numpy too (43 MB; 12 MB if a set above is made already) |
 
 A code version VPMU has no set for still gives a zip, named after the game's folder, but VPMU will not run it. Never
 share a set: it is the makers' software.
@@ -386,7 +407,7 @@ coils, lamps and mechs, and
   ([src/cgc/TOTAN_LAMPS.md](src/cgc/TOTAN_LAMPS.md)) and its shaker motor is solenoid 51. A new machine opens its service
   menu first: Escape (7) twice goes on to attract, once.
 
-### Spooky Pinball and American Pinball
+### Spooky Pinball, American Pinball and Dutch Pinball
 
 - These tables load no system script of VPMU's, and neither `LoadVPM` nor `LoadVPMALT`: they make the controller
   themselves (below) and read `ChangedLamps`, `ChangedSolenoids` and `GetMech` from a timer. A table that also loads
@@ -461,7 +482,7 @@ cmake --build build --config Release --target vpmu_plugin
 
 The plugin folder's files land in `build\Release`, with one build tool, `proc_msi_files.exe` (the intermediate libraries go to `build\lib`). Configuring downloads
 libpinproc, pypinproc and Python 2.7's installer (for its headers), each checked by its SHA-256, to build
-`pinproc.pyd`; `-DPINMAME_PROC=OFF -DPINMAME_SPOOKY=OFF` builds without Spooky Pinball's and American Pinball's games. At
+`pinproc.pyd`; `-DPINMAME_PROC=OFF -DPINMAME_SPOOKY=OFF` builds without Spooky Pinball's, American Pinball's and Dutch Pinball's games, and `-DPINMAME_FAST=OFF` without the model of FAST Pinball's controller board (`src/fast`, for the machines that will run on it; no game uses it yet). At
 run time the library loads ANGLE (`libEGL.dll`, `libGLESv2.dll`; not part of this repository) from beside itself.
 The VPMU workflow's Windows package builds ANGLE from its sources (vcpkg's `angle` port, ANGLE chromium/7258; https://chromium.googlesource.com/angle/angle) and ships it with its licences in `ANGLE-NOTICES.txt`. `vpmu_view.exe` is built from `src/spike2/spike2_lptest.cpp` and `spike2_lpview.cpp` with `SPIKE2_LPTEST_VIEW`
 defined, linked with gdi32, winmm and user32 (the workflow's "Viewer" step).
@@ -531,7 +552,8 @@ development packages that file lists (the workflow's "App" step installs them).
 
 - The SPIKE 2 sources (`src/spike2`, `src/wpc/spike2.*`, `scripts/spike2`, `cmake/spike2.cmake`) and the Chicago
   Gaming sources, Pedretti Gaming's included (`src/cgc`, `src/wpc/cgc*`, `scripts/cgc`, `cmake/cgc.cmake`), and the
-  Spooky Pinball and P-ROC sources (`src/spooky`, `src/proc`, `src/wpc/spooky.*`, `src/wpc/proc.*`), are BSD-3-Clause, under the BSD licence at the end of [LICENSE](LICENSE).
+  Spooky Pinball and P-ROC sources (`src/spooky`, `src/proc`, `src/wpc/spooky.*`, `src/wpc/proc.*`) and the FAST
+  sources (`src/fast`, `cmake/fast.cmake`), are BSD-3-Clause, under the BSD licence at the end of [LICENSE](LICENSE).
 - PinMAME's core is under [LICENSE](LICENSE): files marked `license:BSD-3-Clause` are BSD; the others stay under the
   older MAME-style terms there (non-commercial, source freely available, and a derivative must use a name of its
   own).
@@ -539,7 +561,8 @@ development packages that file lists (the workflow's "App" step installs them).
 - Third-party components compiled in, and what is used from the system at run time:
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Stern, SPIKE, Chicago Gaming, Pedretti Gaming, PinSound, Spooky Pinball, American Pinball, Multimorphic, P-ROC, Unity
+Stern, SPIKE, Chicago Gaming, Pedretti Gaming, PinSound, Spooky Pinball, American Pinball, Dutch Pinball, Multimorphic,
+P-ROC, FAST Pinball, Unity
 and the game titles are trademarks of their owners, used
 here only to name the machines this software runs. This project is not affiliated with or endorsed by Stern
-Pinball, Inc., Chicago Gaming Company, Pedretti Gaming, Spooky Pinball or American Pinball.
+Pinball, Inc., Chicago Gaming Company, Pedretti Gaming, Spooky Pinball, American Pinball or Dutch Pinball.

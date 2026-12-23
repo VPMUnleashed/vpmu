@@ -26,6 +26,7 @@
 
 #include "spike2_hle.h"
 #include "spike2_s3tc.h"
+#include "../wpc/core_rgb_cxx.h"
 
 #include <algorithm>
 #if defined(_M_X64) || defined(__SSE2__)
@@ -227,6 +228,7 @@ struct gl_state
 	std::vector<uint8_t> rgba;                        // conversion scratch
 	std::vector<uint8_t> frame;                       // read back
 	bool etc1 = false;                                // the host takes ETC1 as it is
+	bool read_bgra = false;                           // the host reads pixels back as b,g,r,a (GL_EXT_read_format_bgra)
 	uint64_t next_swap_ns = 0, swaps = 0;
 	std::map<std::string, bool> noted;                // things logged once
 	std::map<uint32_t, GLuint> program;               // guest context -> its program in use (glUseProgram)
@@ -594,6 +596,13 @@ void read_frame(call &c, uint32_t surface)
 	guest_surface &sf = it->second;
 	const uint32_t w = sf.width, h = sf.height;
 	const size_t row = size_t(w) * 4, bytes = row * h;
+	// b,g,r,x frames (cfg.bgra): read back so, or swapped while the rows are copied (GL's run bottom up, so they are anyway)
+	const GLenum format = cfg.bgra && S->read_bgra ? GL_BGRA_EXT : GL_RGBA;
+	const bool swap = cfg.bgra && !S->read_bgra;
+	const auto copy_row = [&](uint8_t *dst, const uint8_t *src) {
+		if (swap) core_rgba_to_xrgb(reinterpret_cast<UINT32 *>(dst), src, int(w)); // r,g,b,a to 0x00RRGGBB words (SIMD)
+		else std::memcpy(dst, src, row);
+	};
 	GLint fb = 0;
 	a.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
 	if (fb) a.glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -620,7 +629,7 @@ void read_frame(call &c, uint32_t surface)
 		const int n = guest_surface::PBOS, cur = sf.pbo_next;
 		if (sf.fence[cur]) { a.glDeleteSync(sf.fence[cur]); sf.fence[cur] = nullptr; }
 		a.glBindBuffer(GL_PIXEL_PACK_BUFFER, sf.pbo[cur]);
-		a.glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		a.glReadPixels(0, 0, GLsizei(w), GLsizei(h), format, GL_UNSIGNED_BYTE, nullptr);
 		sf.fence[cur] = a.glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
 		// and the GPU starts on it now: the host draws into no window, so nothing else sends the
 		// frame's commands before the next swap looks at its fence - which then found it not done
@@ -636,7 +645,7 @@ void read_frame(call &c, uint32_t surface)
 			a.glBindBuffer(GL_PIXEL_PACK_BUFFER, sf.pbo[i]);
 			if (const uint8_t *p = static_cast<const uint8_t *>(a.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, intptr_t(bytes), GL_MAP_READ_BIT))) {
 				// GL's rows run bottom up
-				for (uint32_t y = 0; y < h; y++) std::memcpy(out + size_t(y) * row, p + size_t(h - 1 - y) * row, row);
+				for (uint32_t y = 0; y < h; y++) copy_row(out + size_t(y) * row, p + size_t(h - 1 - y) * row);
 				a.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
 				got = true;
 			}
@@ -652,9 +661,9 @@ void read_frame(call &c, uint32_t surface)
 		if (!got) return;
 	} else {
 		std::vector<uint8_t> pixels(bytes);
-		a.glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+		a.glReadPixels(0, 0, GLsizei(w), GLsizei(h), format, GL_UNSIGNED_BYTE, pixels.data());
 		if (fb) a.glBindFramebuffer(GL_FRAMEBUFFER, GLuint(fb));
-		for (uint32_t y = 0; y < h; y++) std::memcpy(out + size_t(y) * row, &pixels[size_t(h - 1 - y) * row], row);
+		for (uint32_t y = 0; y < h; y++) copy_row(out + size_t(y) * row, &pixels[size_t(h - 1 - y) * row]);
 	}
 	deliver(out, w, h, S->swaps, c.now_ns());
 }
@@ -713,8 +722,9 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 		if (s && x && a.eglMakeCurrent(S->display, s, s, x)) {
 			const char *ext = reinterpret_cast<const char *>(a.glGetString(GL_EXTENSIONS));
 			S->etc1 = ext && std::strstr(ext, "GL_OES_compressed_ETC1_RGB8_texture");
+			S->read_bgra = ext && std::strstr(ext, "GL_EXT_read_format_bgra");
 			const char *renderer = reinterpret_cast<const char *>(a.glGetString(0x1F01));
-			hle.log(std::string("gl: host renderer ") + (renderer ? renderer : "?") + (S->etc1 ? "" : "; ETC1 goes in as ETC2"));
+			hle.log(std::string("gl: host renderer ") + (renderer ? renderer : "?") + (S->etc1 ? "" : "; ETC1 goes in as ETC2") + (S->read_bgra ? "" : "; frames read back as RGBA"));
 			a.eglMakeCurrent(S->display, nullptr, nullptr, nullptr);
 		}
 	}

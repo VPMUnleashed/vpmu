@@ -162,6 +162,7 @@ static struct {
   UINT8 swHold[TOTAN_NSW];    /* looks left of a short closure (or opening) held on the wire */
   UINT8 sol[CORE_MAXSOL + 1]; /* solenoid n's level, 0-255 */
   unsigned shown;             /* the pictures the program has shown, as of the last one fetched */
+  UINT32 drawn;               /* the picture drawn last (core_video_key) */
 } locals;
 
 static UINT8 totan_nv[TOTAN_NV_MAX];
@@ -375,6 +376,7 @@ static PINMAME_VIDEO_UPDATE(totan_video)
     locals.shown = shown;
     have = 1;
   }
+  if (core_video_key(&locals.drawn, have ? locals.shown : 0) && CORE_VIDEO_KEEP_UNCHANGED) return; /* the same picture: hosts skip it */
   if (!have) {
     struct rectangle r;
     r.min_x = layout->left; r.max_x = layout->left + TOTAN_LCD_W - 1;
@@ -386,12 +388,12 @@ static PINMAME_VIDEO_UPDATE(totan_video)
     const UINT8 *src = lcd + (size_t)y * TOTAN_LCD_W * 4;
     if (bitmap->depth == 32) {
       UINT32 *line = (UINT32 *)bitmap->line[layout->top + y] + layout->left;
-      for (x = 0; x < TOTAN_LCD_W && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = ((UINT32)src[0] << 16) | ((UINT32)src[1] << 8) | src[2];
+      const int available = bitmap->width - layout->left;
+      if (available > 0) memcpy(line, src, (size_t)(available < TOTAN_LCD_W ? available : TOTAN_LCD_W) * 4); /* b,g,r,x: the screen's own words */
     } else {
       UINT16 *line = (UINT16 *)bitmap->line[layout->top + y] + layout->left;
       for (x = 0; x < TOTAN_LCD_W && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = (UINT16)(((src[0] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[2] >> 3));
+        line[x] = (UINT16)(((src[2] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[0] >> 3));
     }
   }
 }
@@ -591,7 +593,7 @@ MACHINE_DRIVER_START(cgctotan)
   MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
   MDRV_SCREEN_SIZE(TOTAN_LCD_W, TOTAN_LCD_H)
   MDRV_VISIBLE_AREA(0, TOTAN_LCD_W - 1, 0, TOTAN_LCD_H - 1)
-  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT)
+  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN) /* 32-bit colour, as the display's */
 MACHINE_DRIVER_END
 
 /*-------------------------------------------------

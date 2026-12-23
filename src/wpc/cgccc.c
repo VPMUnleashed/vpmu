@@ -91,6 +91,7 @@ static struct {
   UINT8 dropUp[4];          /* the drop targets, as the remake last moved them: 1 raised, 0 knocked down */
   unsigned audioRate;
   unsigned shown;           /* the pictures the program has shown, as of the last one fetched */
+  UINT32 drawn;             /* the picture drawn last (core_video_key) */
 } locals;
 
 static UINT8 cc_fram[CC_FRAM_SIZE];
@@ -556,7 +557,7 @@ static PINMAME_VIDEO_UPDATE(cc_video)
 {
   static UINT8 lcd[CC_LCD_W * CC_LCD_H * 4];
   static int have;
-  const UINT8 *rgba = lcd + (size_t)CC_TOP * CC_LCD_W * 4;
+  const UINT8 *bgra = lcd + (size_t)CC_TOP * CC_LCD_W * 4;
   unsigned w = CC_LCD_W, h = CC_LCD_H, shown;
   int x, y;
   (void)cliprect;
@@ -565,6 +566,7 @@ static PINMAME_VIDEO_UPDATE(cc_video)
     locals.shown = shown;
     have = 1;
   }
+  if (core_video_key(&locals.drawn, have ? locals.shown : 0) && CORE_VIDEO_KEEP_UNCHANGED) return; /* the same picture: hosts skip it */
   if (!have) {
     struct rectangle r;
     r.min_x = layout->left; r.max_x = layout->left + CC_W - 1;
@@ -573,15 +575,15 @@ static PINMAME_VIDEO_UPDATE(cc_video)
     return;
   }
   for (y = 0; y < CC_H && layout->top + y < bitmap->height; y++) {
-    const UINT8 *src = rgba + (size_t)y * CC_LCD_W * 4;
+    const UINT8 *src = bgra + (size_t)y * CC_LCD_W * 4;
     if (bitmap->depth == 32) {
       UINT32 *line = (UINT32 *)bitmap->line[layout->top + y] + layout->left;
-      for (x = 0; x < CC_W && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = ((UINT32)src[0] << 16) | ((UINT32)src[1] << 8) | src[2];
+      const int available = bitmap->width - layout->left;
+      if (available > 0) memcpy(line, src, (size_t)(available < CC_W ? available : CC_W) * 4); /* b,g,r,x: the screen's own words */
     } else {
       UINT16 *line = (UINT16 *)bitmap->line[layout->top + y] + layout->left;
       for (x = 0; x < CC_W && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = (UINT16)(((src[0] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[2] >> 3));
+        line[x] = (UINT16)(((src[2] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[0] >> 3));
     }
   }
   return;
@@ -795,7 +797,7 @@ MACHINE_DRIVER_START(cgccc)
   MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
   MDRV_SCREEN_SIZE(CC_W, CC_H)
   MDRV_VISIBLE_AREA(0, CC_W - 1, 0, CC_H - 1)
-  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT)
+  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN) /* 32-bit colour, as the display's */
 MACHINE_DRIVER_END
 
 /*-------------------------------------------------

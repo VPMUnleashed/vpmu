@@ -16,6 +16,7 @@
 
 #include "cgc_devices.h"
 #include "cgc_memory.h"
+#include "../wpc/core_rgb_cxx.h"
 
 #include <algorithm>
 #include <bit>
@@ -428,7 +429,7 @@ void cgc_devices::pf_copy_shown()
 	m_pf_shown_copy.assign(p, p + d->second.size);
 }
 
-bool cgc_devices::pf_drm_frame(std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h)
+bool cgc_devices::pf_drm_frame(std::vector<uint8_t> &bgra, uint32_t &w, uint32_t &h)
 {
 	m_pf_copy_frames = true; // from the next SETCRTC on, pictures are copied as they go up
 	const uint8_t *p = nullptr;
@@ -446,16 +447,15 @@ bool cgc_devices::pf_drm_frame(std::vector<uint8_t> &rgba, uint32_t &w, uint32_t
 	}
 	if (!p) return false;
 	w = b.width; h = b.height;
-	rgba.assign(size_t(w) * h * 4, 255);
-	for (uint32_t y = 0; y < h; y++)
-		for (uint32_t x = 0; x < w; x++) {
-			uint8_t *o = &rgba[(size_t(y) * w + x) * 4];
-			if (b.bpp == 32) { const uint8_t *s = p + size_t(y) * b.pitch + 4 * x; o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; }
-			else if (b.bpp == 16) {
-				uint16_t v; std::memcpy(&v, p + size_t(y) * b.pitch + 2 * x, 2);
-				o[0] = uint8_t((v >> 11) << 3); o[1] = uint8_t(((v >> 5) & 63) << 2); o[2] = uint8_t((v & 31) << 3);
-			}
-		}
+	if (b.bpp != 32 && b.bpp != 16) { bgra.assign(size_t(w) * h * 4, 255); return true; }
+	bgra.resize(size_t(w) * h * 4);
+	for (uint32_t y = 0; y < h; y++) {
+		const uint8_t *s = p + size_t(y) * b.pitch;
+		uint8_t *o = &bgra[size_t(y) * w * 4];
+		if (b.bpp == 32) std::memcpy(o, s, size_t(w) * 4); // XRGB8888: b,g,r,x bytes already
+		else // RGB565, each channel's top bits repeated in its low ones (SIMD)
+			core_rgb565_to_xrgb(reinterpret_cast<UINT32 *>(o), reinterpret_cast<const UINT16 *>(s), int(w), 255);
+	}
 	return true;
 }
 

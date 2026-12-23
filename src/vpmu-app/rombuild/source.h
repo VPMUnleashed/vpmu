@@ -70,6 +70,8 @@ public:
 std::unique_ptr<Stream> open_file_stream(const fs::path& p, int64_t base = 0, int64_t length = -1);
 // zlib's raw Deflate (method 8) or gzip (one member) from the file's position on
 std::unique_ptr<Stream> open_inflate(std::unique_ptr<File> f, bool gzip);
+// the same from a stream (a decrypted one), from its position on
+std::unique_ptr<Stream> open_inflate(std::unique_ptr<Stream> s, bool gzip);
 // Deflate64 (zip method 9), through zlib's contrib/infback9 (inflate64.cpp)
 std::unique_ptr<Stream> open_inflate64(std::unique_ptr<File> f);
 

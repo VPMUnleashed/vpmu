@@ -101,6 +101,16 @@ public:
 	// how much an LED on it lights: -1 before the game has written to the chip
 	int pca9685_on_counts(unsigned device, unsigned channel) const;
 
+	// the aux port: a program of up to 256 commands (the P-ROC's in its driver module, the P3-ROC's in module 5,
+	// where libpinproc always writes it from address 0) that the FPGA runs from address 0 while the entry there is
+	// active, putting a byte on its eight data lines with each output command and waiting its delay (microseconds),
+	// until a jump back to 0 starts the next pass. The rising edges on data line `line` (0-7) since power-up, a
+	// fraction of a pass while one runs: a stepper's step input on that line takes a step on each (Dutch Pinball's)
+	double aux_rises(unsigned line, double now_ms) const;
+	// the times driver n turned on since power-up, each of a patter's cycles counted: a stepper's step input on a
+	// driver takes a step on each
+	double driver_rises(unsigned n, double now_ms) const;
+
 	bool host_events() const { return m_host_events; }
 	bool watchdog_expired() const { return m_wd_expired; }
 	unsigned watchdog_ms() const { return m_wd_word & 0x3fff; }
@@ -118,6 +128,14 @@ private:
 	struct driver_run {
 		bool active = false, used = false;
 		double start = 0, end = -1;   // end < 0: until told otherwise
+		double rises = 0;             // the times it turned on before this run
+	};
+	struct aux_engine {
+		bool running = false;
+		double since = 0, pass_ms = 1;   // when the running loop's first pass began, and how long a pass takes
+		double per_pass[8] = {};         // each data line's rising edges in a pass
+		double base[8] = {};             // and before 'since'
+		uint8_t data = 0;                // the lines at the end of the last pass worked out
 	};
 	struct rule {
 		uint32_t w[3] = { 0, 0, 0 };
@@ -151,6 +169,9 @@ private:
 	void pca9685_write(unsigned device, unsigned reg, uint8_t value);
 	bool pca9685_answers(unsigned chip, unsigned address) const;
 	void watchdog_write(uint32_t word);
+	static double run_rises(const driver_run &r, const driver_config &c, double until);
+	void aux_write(uint32_t address, const uint32_t *words, size_t n);
+	void aux_settle(double now_ms);
 	static void put(uint32_t w, std::vector<uint8_t> &out);
 
 	uint32_t m_chip_id;
@@ -169,6 +190,8 @@ private:
 	pdled_board m_pdled[k_pdb_boards];
 	i2c_device m_i2c[k_i2c_devices];
 	board_counts m_counts;
+	uint32_t m_aux[256] = {};
+	aux_engine m_auxrun;
 
 	// the word stream from the host
 	uint8_t m_partial[4];

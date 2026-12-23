@@ -213,7 +213,7 @@ void PINMAMECALLBACK on_display_updated(int index, void *data, PinmameDisplayLay
 	if (data) {
 		g_display_changes++;
 		const uint8_t *p = static_cast<const uint8_t *>(data);
-		last.assign(p, p + size_t(l->width) * l->height * (l->depth == 16 ? 2 : 3));
+		last.assign(p, p + size_t(l->width) * l->height * (l->depth == 16 ? 2 : l->depth == 32 ? 4 : 3));
 	}
 	if (g_alpha && data && (l->type & PINMAME_DISPLAY_TYPE_VIDEO) != PINMAME_DISPLAY_TYPE_VIDEO) {
 		const std::string text = seg16_text(static_cast<const uint16_t *>(data), l->length, (l->type & 0xff) == PINMAME_DISPLAY_TYPE_SEG16S);
@@ -248,6 +248,14 @@ void PINMAMECALLBACK on_display_updated(int index, void *data, PinmameDisplayLay
 			rgb[3 * i] = uint8_t(((c >> 11) & 0x1f) * 255 / 31);
 			rgb[3 * i + 1] = uint8_t(((c >> 5) & 0x3f) * 255 / 63);
 			rgb[3 * i + 2] = uint8_t((c & 0x1f) * 255 / 31);
+		}
+	}
+	else if (l->depth == 32) { // b,g,r,a: a plugin host is set (--memmap) and shows such frames (PINMAME_DISPLAY_BGRA=1)
+		const uint8_t *p = last.data();
+		for (size_t i = 0; i < size_t(w) * h; i++, p += 4) {
+			rgb[3 * i] = p[2];
+			rgb[3 * i + 1] = p[1];
+			rgb[3 * i + 2] = p[0];
 		}
 	}
 	else std::memcpy(rgb.data(), last.data(), rgb.size());

@@ -6,6 +6,7 @@
 #include "internal.h"
 #include "msi.h"
 #include "package.h"
+#include "pyinstaller.h"
 #include "unity.h"
 #include "../platform.h"
 #include "../sha256.h"
@@ -1212,7 +1213,8 @@ std::string package_path(std::string name)
 } // namespace
 
 // The set (SpookyGame, sets.h): the game's package under game/code/, each file as the cabinet holds it in /game/code,
-// and nothing else. What plays it: on Windows Unity's player for Windows, installed once beside VPMU (install_unity),
+// and nothing else. The package is a gzipped tar, or that tar encrypted with a passphrase (OpenPGP, package.h: the
+// PinHeck games' .pkg), which the user types. What plays it: on Windows Unity's player for Windows, installed once beside VPMU (install_unity),
 // in no set; on Linux the game's own Linux player, in its package; a Mac: not yet. Which set: the
 // one whose ROMs - the files that tell the game's version - the package holds at their sizes, the package's name
 // deciding between sets of the same files; their CRCs are checked in the zip
@@ -1222,7 +1224,7 @@ std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs:
    for (const auto& given : inputs)
    {
       const std::string n = name_of(given);
-      if (spooky_is_package(n))
+      if (spooky_is_package(n) || (spooky_is_pkg(n) && openpgp_is_passphrase_file(given)))
       {
          if (!package.empty())
             throw BuildError("Choose one game's package: " + name_of(package) + " and " + n + " are both packages.");
@@ -1244,10 +1246,68 @@ std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs:
    if (!fs::exists(package, ec))
       throw BuildError(u8(package) + " is not there.");
 
-   // The package: every file, by its path in the package
+   // The package: every file, by its path in the package. An encrypted one with the passphrase typed for this build
    const std::string file = name_of(package);
-   say("Package: " + file + " (" + mb_of(u8(package)) + " MB)");
-   const std::vector<TarEntry> members = list_tar(*this, package, [this] { check(); }, [this](const std::string& s) { stage(s, -1); },
+   std::function<std::unique_ptr<ForwardReader>()> open_package = [package] { return open_gzip(package); };
+   if (spooky_is_pkg(file) && openpgp_is_passphrase_file(package))
+   {
+      // the game, by the package's name; a folder's build keeps a set that is there: no passphrase to ask for, when
+      // Unity's player is there too
+      std::string games;
+      for (size_t i = 0; i < spooky_game_count; i++)
+      {
+         const SpookyGame& g = spooky_games[i];
+         if (!g.package || !begins_with_i(file, g.package))
+            continue;
+         games = std::string(g.name) + "'s";
+         const fs::path dir = keep_existing ? set_folder(out_dir, g.set) : fs::path();
+#ifdef _WIN32
+         const bool player = unity_dir.empty() || Installed(unity_dir / path_u8(g.unity), "vpmu-unity.txt").all_there();
+#else
+         const bool player = true;   // the set holds it
+#endif
+         if (keep_existing && fs::exists(dir / path_u8(std::string(g.set) + ".zip"), ec) && player)
+            throw SetSkipped(std::string(g.set) + ".zip is in " + (dir == out_dir ? std::string("the output folder") : u8(dir)) + " already.");
+      }
+      if (games.empty())
+         for (size_t i = 0; i < spooky_game_count; i++)
+            if (spooky_games[i].package)
+               games += std::string(games.empty() ? "" : " or ") + spooky_games[i].name + "'s";
+      say("Package: " + file + " (" + mb_of(u8(package)) + " MB, encrypted)");
+      if (const std::string why = openpgp_unreadable(package); !why.empty())
+         throw BuildError(why);
+      if (!ask_key)
+         throw BuildError(file + " is encrypted with a passphrase VPMU does not have: build the set in VPMU's window, which asks for it, or "
+            "with VPMU --build, which reads it.");
+      KeyRequest ask;
+      ask.question = file + " is encrypted. Type or paste its passphrase: the one the cabinet's update program uses for " + games
+         + " update. VPMU does not have it: you obtain it yourself. It is used for this build only and kept nowhere.";
+      ask.format = openpgp_passphrase_format;
+      for (bool opened = false; !opened;)
+      {
+         std::string typed = ask_key(ask);
+         check();
+         while (!typed.empty() && (typed.back() == '\r' || typed.back() == '\n'))   // a line's end is not part of it
+            typed.pop_back();
+         if (typed.empty())
+            throw BuildError(ask.wrong.empty() ? std::string("No passphrase was given: the set is not built.") : ask.wrong);
+         try
+         {
+            open_openpgp(package, typed);   // throws WrongKey when the passphrase does not open it
+            open_package = [package, typed] { return std::make_unique<ForwardReader>(open_inflate(open_openpgp(package, typed), true)); };
+            opened = true;
+         }
+         catch (const WrongKey& x)
+         {
+            ask.wrong = x.what();
+            say(ask.wrong);
+         }
+         std::fill(typed.begin(), typed.end(), '\0');
+      }
+   }
+   else
+      say("Package: " + file + " (" + mb_of(u8(package)) + " MB)");
+   const std::vector<TarEntry> members = list_tar_of(open_package, file, [this] { check(); }, [this](const std::string& s) { stage(s, -1); },
       "a Spooky Pinball game's package (a gzipped tar)");
    std::map<std::string, const TarEntry*> code;
    for (const TarEntry& m : members)
@@ -1324,7 +1384,7 @@ std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs:
    // The set's files: the package's
    std::map<std::string, std::shared_ptr<FoundFile>> files_by_name;
    const int package_input = static_cast<int>(m_inputs.size());
-   m_inputs.push_back([package] { return open_gzip(package); });
+   m_inputs.push_back(open_package);
    for (const auto& [path, member] : code)
    {
       auto f = std::make_shared<FoundFile>();
@@ -1371,7 +1431,7 @@ std::string Builder::not_on_this_system(const std::vector<fs::path>& inputs)
    {
       const std::string n = name_of(in);
       for (size_t i = 0; i < spooky_game_count; i++)
-         if (ends_with_i(n, spooky_games[i].extension))
+         if (ends_with_i(n, spooky_games[i].extension) && !iequals(spooky_games[i].extension, ".pkg"))   // a .pkg: below
             return std::string(spooky_games[i].name) + " runs" + only;
       for (size_t i = 0; i < proc_game_count; i++)
       {
@@ -2107,23 +2167,95 @@ void Builder::install_python(const ProcGame& game, const std::vector<fs::path>& 
    install_files(had, record_name, record, files, "VPMU's Python", "VPMU's Python 2.7 for Windows");
 }
 
-// The P-ROC game whose ROMs (sizes and CRCs) an update's directory lists, by their paths below its code folder
+static std::string ascii_lower(std::string s)
+{
+   for (char& c : s)
+      if (c >= 'A' && c <= 'Z')
+         c = static_cast<char>(c - 'A' + 'a');
+   return s;
+}
+
+// A ROM the build makes out of the game's PyInstaller program (a script, a module), not one the update holds
+static bool proc_rom_of_program(const ProcGame& g, const std::string& name)
+{
+   return g.program && (name.size() > 3 && (name.compare(name.size() - 3, 3, ".py") == 0 || name.compare(name.size() - 4, 4, ".pyc") == 0));
+}
+
+// The P-ROC game whose ROMs (sizes and CRCs) an update's directory lists, by their paths below its code folder (below
+// its own folder in the zip, for Dutch Pinball's); those the build makes of the game's program are checked as it writes
 static const ProcGame* proc_game_listed(const std::map<std::string, const ZipMember*>& code)
 {
    for (size_t i = 0; i < proc_game_count; i++)
    {
       const ProcGame& g = proc_games[i];
       const std::string prefix = std::string("game/") + g.folder + "/";
-      if (std::all_of(g.roms.begin(), g.roms.end(), [&code, &prefix](const KnownFile& rom) {
+      const std::string in_zip = g.update_folder ? std::string(g.update_folder) + "/" : std::string();
+      if (std::all_of(g.roms.begin(), g.roms.end(), [&code, &prefix, &in_zip, &g](const KnownFile& rom) {
              const std::string name = rom.name;
              if (name.rfind(prefix, 0) != 0)
                 return false;
-             const auto it = code.find(name.substr(prefix.size()));
+             if (proc_rom_of_program(g, name))
+                return true;
+             const auto it = code.find(in_zip + name.substr(prefix.size()));
              return it != code.end() && it->second->size == rom.size && it->second->crc == rom.crc;
-          }))
+          })
+          && (!g.program || code.count(in_zip + g.program)))
          return &g;
    }
    return nullptr;
+}
+
+// A copy of a cabinet's /game (Dutch Pinball's): the assets the set takes from it besides the update's, in the order
+// they win: the version folder's (a folder holding the program and assets/: what the earlier updates brought, carried
+// forward; the newest, the one whose delta lists the most updates, when there are several), then the shared ones (an
+// assets/ folder beside no program: the cabinet's /game/assets), which the game reads as ../assets. Each as
+// (its path below assets/, the member)
+static std::vector<std::pair<std::string, const ZipMember*>> proc_cabinet_assets(const ProcGame& g, const std::vector<ZipMember>& members,
+   std::function<std::unique_ptr<Stream>()> open, const std::string& file, std::string& version_folder)
+{
+   std::map<std::string, const ZipMember*> by_path;
+   for (const ZipMember& m : members)
+      if (const std::string p = package_path(m.name); !p.empty() && p.back() != '/')
+         by_path.emplace(p, &m);
+   // where a path's first folder named assets begins: its parent is "" or "game/" or "1.12/"
+   const auto assets_at = [](const std::string& p) {
+      for (size_t at = p.find("assets/"); at != std::string::npos; at = p.find("assets/", at + 1))
+         if (at == 0 || p[at - 1] == '/')
+            return at;
+      return std::string::npos;
+   };
+   std::map<std::string, size_t> versions;   // a version folder, its delta's length
+   for (const auto& [p, m] : by_path)
+   {
+      const size_t at = assets_at(p);
+      if (at == std::string::npos)
+         continue;
+      const std::string parent = p.substr(0, at);
+      if (!versions.count(parent) && by_path.count(parent + g.program))
+      {
+         const auto delta = by_path.find(parent + "delta");
+         versions[parent] = delta == by_path.end() ? 0 : read_zip_member(open, *delta->second, file).size();
+      }
+   }
+   if (versions.empty())
+      throw BuildError(file + " holds no folder of the game's (its program " + g.program + " and assets/): it is not a copy of a cabinet's /game.");
+   version_folder = std::max_element(versions.begin(), versions.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->first;
+   std::vector<std::pair<std::string, const ZipMember*>> version, shared;
+   for (const auto& [p, m] : by_path)
+   {
+      const size_t at = assets_at(p);
+      if (at == std::string::npos)
+         continue;
+      const std::string parent = p.substr(0, at);
+      if (parent == version_folder)
+         version.emplace_back(p.substr(at + 7), m);
+      else if (!versions.count(parent))
+         shared.emplace_back(p.substr(at + 7), m);   // an older version folder's are left: the newest has them all
+   }
+   if (shared.empty())
+      throw BuildError(file + " holds no shared assets (the cabinet's /game/assets): the game's set needs them too.");
+   version.insert(version.end(), shared.begin(), shared.end());
+   return version;
 }
 
 // An update's files by their paths below its code folder. A file the zip holds twice, the same both times (size and
@@ -2183,7 +2315,7 @@ const ProcGame* proc_game_of_zip(const fs::path& p)
 // the one whose ROMs the zip's directory lists at their sizes and CRCs
 std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir)
 {
-   fs::path package, installer;
+   fs::path package, installer, cabinet;
    bool encrypted = true;
    std::vector<fs::path> kit;   // files of a game's Python the user chose with the update
    for (const auto& given : inputs)
@@ -2196,7 +2328,7 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
       const bool plain = !of_kit && ends_with_i(n, ".zip") && proc_game_of_zip(given);
       if (of_kit)
          kit.push_back(given);
-      else if (spooky_is_pkg(n) || plain)
+      else if ((spooky_is_pkg(n) && !openpgp_is_passphrase_file(given)) || plain)
       {
          if (!package.empty())
             throw BuildError("Choose one game's update: " + name_of(package) + " and " + n + " are both updates.");
@@ -2209,9 +2341,12 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
             throw BuildError("Choose one Unity installer: " + name_of(installer) + " and " + n + " are both.");
          installer = given;
       }
+      else if (ends_with_i(n, ".zip") && cabinet.empty())
+         cabinet = given;   // a copy of a cabinet's /game, for Dutch Pinball's games: checked when the game is known
       else
-         throw BuildError(n + " is not part of a P-ROC game's set (Spooky Pinball's, American Pinball's): choose the game's update (such as "
-            "ac-gamecode.pkg or houdini-gamecode_21.10.25.pkg), and Unity's installer and the files of the game's Python if you have them.");
+         throw BuildError(n + " is not part of a P-ROC game's set (Spooky Pinball's, American Pinball's, Dutch Pinball's): choose the game's "
+            "update (such as ac-gamecode.pkg, houdini-gamecode_21.10.25.pkg or TBL-v1.15.zip), and Unity's installer, a copy of the cabinet's "
+            "/game (Dutch Pinball's) and the files of the game's Python if you have them.");
    }
    if (package.empty())
       throw BuildError("Choose the game's update too (the maker's .pkg, such as ac-gamecode.pkg or houdini-gamecode_21.10.25.pkg): the set "
@@ -2310,6 +2445,19 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
    const std::string folder = std::string("game/") + game->folder + "/";
    say(std::string(game->maker) + "'s " + game->name + " " + game->code + ": " + std::to_string(code.size()) + " files"
       + (game->unity ? std::string(", its display made with Unity ") + game->unity : std::string(", no Unity display")));
+   if (!cabinet.empty() && !game->cabinet_assets)
+      throw BuildError(name_of(cabinet) + " is not part of " + game->name + "'s set: choose its update, and Unity's installer and the files "
+         "of its Python if you have them.");
+   if (cabinet.empty() && game->cabinet_assets)
+      throw BuildError(std::string(game->name) + "'s updates hold only the files that changed: choose a copy of a cabinet's /game too (a zip "
+         "of it, with its version folder and assets/), which the set takes the rest of the game's assets from.");
+   const std::string in_zip = game->update_folder ? std::string(game->update_folder) + "/" : std::string();
+   const auto set_path = [&in_zip, &file](const ZipMember& m) {
+      std::string p = package_path(m.name);
+      if (p.rfind(in_zip, 0) != 0)
+         throw BuildError(file + " holds " + m.name + ", a file outside its folder " + in_zip + ": it is not an update VPMU takes.");
+      return p.substr(in_zip.size());
+   };
 
 #ifndef _WIN32
    if (!game->unity)
@@ -2349,7 +2497,7 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
    for (const ZipMember& m : members)
    {
       auto f = std::make_shared<FoundFile>();
-      f->name = folder + package_path(m.name);
+      f->name = folder + set_path(m);
       f->size = m.size;
       f->source = at;
       f->input = code_input;
@@ -2362,6 +2510,69 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
    });
    const size_t python_count = python.size();
    add_memory_files(python, "player/linux/python/", files_by_name);   // none on Windows
+
+   // Dutch Pinball's: the program's own Python, as files beside it; then the assets the update does not hold, from the
+   // copy of a cabinet's /game, each where no file of the same name (in any case) is already
+   size_t program_count = 0, version_count = 0, shared_count = 0;
+   std::string version_folder;
+   if (game->program)
+   {
+      stage("Taking the game's Python out of its program", -1);
+      const ZipMember& program = *code.at(in_zip + game->program);
+      const std::set<std::string> tops(game->modules.begin(), game->modules.end());
+      std::vector<PlayerFile> modules;
+      for (PythonFile& p : pyinstaller_python(read_zip_member(open, program, file), tops, file + "'s " + game->program))
+         modules.push_back({ std::move(p.path), std::move(p.data) });
+      program_count = modules.size();
+      add_memory_files(modules, folder, files_by_name);
+   }
+   if (game->cabinet_assets)
+   {
+      const std::string cabinet_file = name_of(cabinet);
+      const auto cabinet_length = static_cast<int64_t>(fs::file_size(cabinet, ec));
+      if (ec)
+         throw BuildError(u8(cabinet) + " can not be read.");
+      say("The cabinet's /game: " + cabinet_file + " (" + mb_of(u8(cabinet)) + " MB)");
+      stage("Reading the cabinet's /game", -1);
+      const std::function<std::unique_ptr<Stream>()> open_cabinet = [cabinet] { return open_file_stream(cabinet); };
+      std::vector<ZipMember> cabinet_members;
+      {
+         std::unique_ptr<Stream> zip = open_cabinet();
+         cabinet_members = list_zip(*zip, cabinet_length, cabinet_file);
+      }
+      std::set<std::string> taken;   // lower case: the set's files are found by name on Windows
+      for (const auto& entry : files_by_name)
+         taken.insert(ascii_lower(entry.first));
+      std::vector<ZipMember> chosen;
+      const auto assets = proc_cabinet_assets(*game, cabinet_members, open_cabinet, cabinet_file, version_folder);
+      for (const auto& [rel, m] : assets)
+      {
+         const std::string name = folder + "assets/" + rel;
+         if (!taken.insert(ascii_lower(name)).second)
+            continue;
+         (package_path(m->name).rfind(version_folder + "assets/", 0) == 0 ? version_count : shared_count)++;
+         chosen.push_back(*m);
+         chosen.back().name = name;   // where it goes; its place in the zip is header_at
+      }
+      std::sort(chosen.begin(), chosen.end(), [](const ZipMember& a, const ZipMember& b) { return a.header_at < b.header_at; });
+      const int cabinet_input = static_cast<int>(m_inputs.size());
+      int64_t from = 0;
+      for (const ZipMember& m : chosen)
+      {
+         auto f = std::make_shared<FoundFile>();
+         f->name = m.name;
+         f->size = m.size;
+         f->source = from;
+         f->input = cabinet_input;
+         files_by_name[f->name] = f;
+         from += m.size;
+      }
+      m_inputs.push_back([this, open_cabinet, chosen, cabinet_file] {
+         return std::make_unique<ForwardReader>(open_zip_members(open_cabinet, chosen, cabinet_file, [this] { check(); }));
+      });
+      say("From it: " + std::to_string(version_count) + " assets of its version folder" + (version_folder.empty() ? "" : " (" + version_folder + ")")
+         + ", " + std::to_string(shared_count) + " shared ones");
+   }
    std::vector<std::shared_ptr<FoundFile>> files;
    for (const auto& entry : files_by_name)   // the paths in ordinal order
       files.push_back(entry.second);
@@ -2382,6 +2593,8 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
    });
    say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files: the update's " + std::to_string(code.size())
       + (python_count ? ", Python's " + std::to_string(python_count) : std::string())
+      + (program_count ? ", its program's Python " + std::to_string(program_count) : std::string())
+      + (game->cabinet_assets ? ", the cabinet's assets " + std::to_string(version_count + shared_count) : std::string())
       + "; the files that tell the version match the set)");
    stage("Done", 1);
    return target;

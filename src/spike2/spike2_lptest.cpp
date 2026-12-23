@@ -198,10 +198,10 @@ void PINMAMECALLBACK on_display_updated(int index, void *data, PinmameDisplayLay
 	if (data) {
 		g_display_changes++;
 		const uint8_t *p = static_cast<const uint8_t *>(data);
-		// only video is saved, and only a video frame has 2 or 3 bytes a pixel: a DMD's (Spike 1) is
+		// only video is saved, and only a video frame has 2, 3 or 4 bytes a pixel: a DMD's (Spike 1) is
 		// one byte a dot, whatever its depth says
 		if ((l->type & PINMAME_DISPLAY_TYPE_VIDEO) == PINMAME_DISPLAY_TYPE_VIDEO)
-			last.assign(p, p + size_t(l->width) * l->height * (l->depth == 16 ? 2 : 3));
+			last.assign(p, p + size_t(l->width) * l->height * (l->depth == 16 ? 2 : l->depth == 32 ? 4 : 3));
 	}
 	if (last.empty() || g_frames.empty() || (l->type & PINMAME_DISPLAY_TYPE_VIDEO) != PINMAME_DISPLAY_TYPE_VIDEO) return;
 	const int second = int(now_s());
@@ -216,6 +216,14 @@ void PINMAMECALLBACK on_display_updated(int index, void *data, PinmameDisplayLay
 			rgb[3 * i] = uint8_t(((c >> 11) & 0x1f) * 255 / 31);
 			rgb[3 * i + 1] = uint8_t(((c >> 5) & 0x3f) * 255 / 63);
 			rgb[3 * i + 2] = uint8_t((c & 0x1f) * 255 / 31);
+		}
+	}
+	else if (l->depth == 32) { // b,g,r,a: a plugin host is set (--memmap) and shows such frames (PINMAME_DISPLAY_BGRA=1)
+		const uint8_t *p = last.data();
+		for (size_t i = 0; i < size_t(w) * h; i++, p += 4) {
+			rgb[3 * i] = p[2];
+			rgb[3 * i + 1] = p[1];
+			rgb[3 * i + 2] = p[0];
 		}
 	}
 	else std::memcpy(rgb.data(), last.data(), rgb.size());
