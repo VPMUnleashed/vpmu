@@ -1,7 +1,8 @@
 # VPMU: builds the VPX plugin folder (the emulator library, the plugin, plugin.cfg) for Windows x64, Linux x64 and
 # Linux ARM64 (aarch64: a Raspberry Pi; cross-compiled on x64), as README.md's "Building" does. Every push to main and
 # every pull request is a build check, and each run keeps the packages for download. A published release gets them
-# attached.
+# attached: Windows and Linux must build; a macOS package whose runner never came (GitHub's Apple silicon runners are
+# sometimes all busy) is added later by re-running the release run's failed jobs, which uploads only what it lacks.
 #
 # macOS (arm64 on an Apple silicon runner, x64 on an Intel one) is a job of its own that runs on
 # VPMUnleashed/vpmu only; its package carries ANGLE too (libEGL.dylib, libGLESv2.dylib: OpenGL ES on Metal; macOS has
@@ -503,10 +504,10 @@ jobs:
 
   release:
     name: Attach to the release
-    # the macOS job runs on VPMUnleashed/vpmu only: elsewhere it is skipped, which does not hold a release back
-    if: >-
-      github.event_name == 'release' && !cancelled() && needs.build.result == 'success'
-      && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
+    # Windows and Linux must build; macOS need not (its job runs on VPMUnleashed/vpmu only, and a job GitHub cancels
+    # for want of a runner is no reason to hold the rest back: always()). The release gets what built, and re-running
+    # this run's failed jobs later builds the rest, after which this job adds only the packages the release lacks.
+    if: always() && github.event_name == 'release' && needs.build.result == 'success'
     needs: [build, build-macos]
     runs-on: ubuntu-24.04
     permissions:
@@ -527,8 +528,20 @@ jobs:
           find dl -type f \( -name 'VPMU-*.zip' -o -name 'VPMU-*.tar.gz' -o -name 'VPMU-*-setup.exe' \) -exec mv {} dist/ \;
           cd dist
           ls -l
-          want=4; [ "$GITHUB_REPOSITORY" = VPMUnleashed/vpmu ] && want=6
-          [ "$(ls | wc -l)" = "$want" ] || {
-            echo "expected $want files: Windows (.zip and setup), Linux x64, Linux ARM64 (and macOS arm64 and x64 on VPMUnleashed/vpmu)"; exit 1; }
+          # what the release has already (a re-run of the failed jobs): those packages stay as they are
+          have=$(gh release view "$TAG" --json assets --jq '.assets[].name' -R "$GITHUB_REPOSITORY")
+          new=""
+          for f in VPMU-*; do grep -qxF "$f" <<< "$have" || new="$new $f"; done
+          # a package on the release that this run did not build comes down, so SHA256SUMS.txt lists every one
+          for f in $have; do case "$f" in VPMU-*) [ -e "$f" ] || gh release download "$TAG" -p "$f" -R "$GITHUB_REPOSITORY";; esac; done
+          for p in windows-x64.zip windows-x64-setup.exe linux-x64.tar.gz linux-aarch64.tar.gz; do
+            ls VPMU-*-$p > /dev/null 2>&1 || { echo "missing: the $p package (Windows and Linux must build)"; exit 1; }
+          done
+          if [ "$GITHUB_REPOSITORY" = VPMUnleashed/vpmu ]; then
+            for p in macos-arm64 macos-x64; do
+              ls VPMU-*-$p.tar.gz > /dev/null 2>&1 || echo "::warning::no $p package yet: re-run this run's failed jobs to add it"
+            done
+          fi
           sha256sum VPMU-* > SHA256SUMS.txt
-          gh release upload "$TAG" VPMU-* SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"
+          [ -z "$new" ] || gh release upload "$TAG" $new -R "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"
