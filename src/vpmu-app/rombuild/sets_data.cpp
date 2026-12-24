@@ -3201,6 +3201,22 @@ static const KnownFile tbl_115_roms[] = {
 };
 static const char* const tbl_modules[] = { "dp", "game", "requests", "urllib3", "chardet", "six", "backports" };
 
+// Bride of Pinbot 2.0 1.21 (BOP2-v1.21.zip, the cabinet's /game/1.21): its program, start.exe, is a PyInstaller one for
+// Windows, run as Lebowski's (its modules dp and game, and requests, which holds its packages). Its earlier assets come
+// from the full version 1.16's update (Bride_of_Pinbot_2.0-v1.16.zip), whose version folder holds every asset: the
+// cabinet carries them forward, and 1.19's are all in 1.21 or the same as 1.16's. The set also holds the maker's
+// PinMAME for the 1991 game, which the game's menu runs (pinmame/pinmamep.exe)
+static const KnownFile bop2_121_roms[] = {
+   { "game/code/config/machine.yaml", 0x00006b50, 0x81119eea },
+   { "game/code/start.exe", 0x004a4879, 0xbee2f2e3 },
+   { "game/code/start.py", 0x000001d9, 0x7fcdec91 },
+   { "game/code/dp/main.pyc", 0x00006c7c, 0x8694b854 },
+   { "game/code/game/main.pyc", 0x0000820a, 0xf7d4a5e1 },
+   { "game/code/game/modes/launcher.pyc", 0x00003140, 0x0f8da6d1 },
+   { "game/code/pinmame/pinmamep.exe", 0x00572800, 0xe53dee82 },
+};
+static const char* const bop2_modules[] = { "dp", "game", "requests" };
+
 static const KitPart dp_python27_more[] = {
    { "numpy-1.16.6-cp27-cp27m-win_amd64.whl", "PyPI",
       "https://files.pythonhosted.org/packages/14/ef/9f2eeb4ff0c733ad9149f17266e388c308e171fdb8c2415dbb472e2bbc0f/numpy-1.16.6-cp27-cp27m-win_amd64.whl",
@@ -3218,6 +3234,8 @@ const ProcGame proc_games[] = {
       hotwheels_211024_roms, VPMU_PYTHON27_KIT, "hw", "American Pinball", ap_python27_more },
    { "The Big Lebowski", "tbl_115", "The Big Lebowski (1.15)", "1.15", "TBL-v1.15.zip", nullptr, nullptr, nullptr,
       tbl_115_roms, VPMU_PYTHON27_KIT, "code", "Dutch Pinball", dp_python27_more, "1.15", "start", tbl_modules, true },
+   { "Bride of Pinbot 2.0", "bop2_121", "Bride of Pinbot 2.0 (1.21)", "1.21", "BOP2-v1.21.zip", nullptr, nullptr, nullptr,
+      bop2_121_roms, VPMU_PYTHON27_KIT, "code", "Dutch Pinball", dp_python27_more, "1.21", "start.exe", bop2_modules, true, false, "1.16", "pinmame/pinmamep.exe" },
 };
 const size_t proc_game_count = sizeof(proc_games) / sizeof(proc_games[0]);
 

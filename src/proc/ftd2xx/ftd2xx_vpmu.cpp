@@ -165,12 +165,77 @@ bool pull(device *d)
 
 device *as_device(FT_HANDLE h) { return static_cast<device *>(h); }
 
+#if defined(_M_IX86)
+// The 32-bit library is loaded by a maker's 32-bit program only (Bride of Pinbot 2.0's PinMAME, pinmamep.exe), on a
+// machine with no PC keyboard. That PinMAME reads the keyboard with DirectInput while its window is in front, and
+// with GetAsyncKeyState otherwise, which sees every key pressed on the computer, those pressed for VPX too: in a
+// Williams game from before Fliptronics its right flipper key works the flipper relay (the core's right flipper
+// solenoid, which its P-ROC code takes for the relay, driver 79), so each release of it turned the flippers off.
+// Its GetAsyncKeyState (its import, in its own module) sees no key down, as on the machine. Done when the library
+// loads, and again at its first call (idempotent), in case the program's imports were bound after this one's start.
+SHORT WINAPI no_key_down(int) { return 0; }
+
+// 0: the program imports no GetAsyncKeyState; 1: its import made to see no key down now; 2: it already was
+int hide_pc_keyboard()
+{
+	int done = 0;
+	BYTE *const base = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
+	const IMAGE_DOS_HEADER *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
+	if (!base || dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+	const IMAGE_NT_HEADERS *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
+	if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+	const IMAGE_DATA_DIRECTORY &dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+	if (!dir.VirtualAddress) return 0;
+	for (const IMAGE_IMPORT_DESCRIPTOR *imp = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(base + dir.VirtualAddress);
+	     imp->Name; imp++) {
+		if (_stricmp(reinterpret_cast<const char *>(base + imp->Name), "user32.dll") != 0 || !imp->OriginalFirstThunk) continue;
+		const IMAGE_THUNK_DATA *name = reinterpret_cast<const IMAGE_THUNK_DATA *>(base + imp->OriginalFirstThunk);
+		IMAGE_THUNK_DATA *slot = reinterpret_cast<IMAGE_THUNK_DATA *>(base + imp->FirstThunk);
+		for (; name->u1.AddressOfData; name++, slot++) {
+			if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal)) continue;
+			const IMAGE_IMPORT_BY_NAME *by = reinterpret_cast<const IMAGE_IMPORT_BY_NAME *>(base + name->u1.AddressOfData);
+			if (strcmp(reinterpret_cast<const char *>(by->Name), "GetAsyncKeyState") != 0) continue;
+			const DWORD stub = DWORD(reinterpret_cast<uintptr_t>(&no_key_down));
+			if (slot->u1.Function == stub) { if (!done) done = 2; continue; }
+			DWORD was;
+			if (VirtualProtect(&slot->u1.Function, sizeof slot->u1.Function, PAGE_READWRITE, &was)) {
+				slot->u1.Function = stub;
+				VirtualProtect(&slot->u1.Function, sizeof slot->u1.Function, was, &was);
+				done = 1;
+			}
+		}
+	}
+	return done;
+}
+
+std::atomic<bool> g_keyboard_hidden {false};
+void hide_pc_keyboard_once()
+{
+	if (g_keyboard_hidden.exchange(true)) return;
+	static const char *const said[] = { "the program imports no GetAsyncKeyState",
+		"the program's GetAsyncKeyState made to see no key down at its first call (no PC keyboard on the machine)",
+		"the program's GetAsyncKeyState sees no key down since this library loaded (no PC keyboard on the machine)" };
+	logf("%s", said[hide_pc_keyboard()]);
+}
+#else
+void hide_pc_keyboard_once() {}
+#endif
+
 } // namespace
+
+#if defined(_M_IX86)
+BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID)
+{
+	if (reason == DLL_PROCESS_ATTACH) hide_pc_keyboard();
+	return TRUE;
+}
+#endif
 
 extern "C" {
 
 FT_STATUS FTD2XX_API_CALL FT_ListDevices(PVOID pArg1, PVOID pArg2, DWORD Flags)
 {
+	hide_pc_keyboard_once();
 	link_address a;
 	const DWORD devices = parse_link(a) ? 1 : 0;
 	logf("FT_ListDevices flags %08lx: %lu", (unsigned long)Flags, (unsigned long)devices);
@@ -197,6 +262,7 @@ FT_STATUS FTD2XX_API_CALL FT_ListDevices(PVOID pArg1, PVOID pArg2, DWORD Flags)
 
 FT_STATUS FTD2XX_API_CALL FT_CreateDeviceInfoList(LPDWORD lpdwNumDevs)
 {
+	hide_pc_keyboard_once();
 	link_address a;
 	if (!lpdwNumDevs) return FT_INVALID_PARAMETER;
 	*lpdwNumDevs = parse_link(a) ? 1 : 0;
@@ -220,6 +286,7 @@ FT_STATUS FTD2XX_API_CALL FT_GetDeviceInfoList(FT_DEVICE_LIST_INFO_NODE *pDest, 
 
 FT_STATUS FTD2XX_API_CALL FT_OpenEx(PVOID pArg1, DWORD Flags, FT_HANDLE *pHandle)
 {
+	hide_pc_keyboard_once();
 	(void)pArg1;
 	(void)Flags;
 	if (!pHandle) return FT_INVALID_PARAMETER;

@@ -82,6 +82,11 @@ public:
    // the player of each Unity version in <version>/ there, where the library looks for it. As python_dir: installed
    // once, in no set; empty: the build says that it installed none
    fs::path unity_dir;
+   // Where the maker's own PinMAME goes, for a game whose menu runs it (ProcGame::maker_pinmame: Bride of Pinbot
+   // 2.0's): VPMU's own folder's pinmame/, each one in <its CRC>/ there with VPMU's 32-bit stand-in for the USB chip's
+   // library (FTD2XX.dll, from VPMU's folder's ftd2xx32.dll), where the library's host looks for it. As python_dir:
+   // installed once, in no set; empty: the build says that it installed none
+   fs::path pinmame_dir;
    // Asked before the build reads a part VPMU does not ship from its maker's server (Unity's player, for a Spooky
    // Pinball game; Python 2.7 and its packages, for a P-ROC game): the question says what, from where and how much.
    // true: go ahead. Not set, or false: the build stops and says how to give that part instead. Called on the
@@ -182,6 +187,7 @@ private:
    std::string build_totan(const fs::path& image, const fs::path& out_dir);
    std::string build_spooky(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::string build_proc_set(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::vector<PlayerFile> unity_player_of(const std::string& game, const std::string& unity, const std::string& changeset,
       const std::vector<std::string>& managed, fs::path installer, const fs::path& package);
    void add_memory_files(std::vector<PlayerFile>& held, const std::string& prefix, std::map<std::string, std::shared_ptr<FoundFile>>& files_by_name);
@@ -190,6 +196,7 @@ private:
    void install_python(const ProcGame& game, const std::vector<fs::path>& given, const fs::path& package);
    void install_unity(const std::string& game, const std::string& unity, const std::string& changeset, const std::vector<std::string>& managed,
       const fs::path& installer, const fs::path& package);
+   void install_maker_pinmame(const ProcGame& game, const Bytes& program);
    // What the builder keeps once beside VPMU (its Python, Unity's player), as its record there has it
    struct Installed
    {
@@ -240,5 +247,8 @@ private:
 // A P-ROC game's update already decrypted (the zip in the maker's .pkg, as a .zip): the game whose ROMs its directory
 // lists, else nullptr (machines.cpp)
 const ProcGame* proc_game_of_zip(const fs::path& p);
+// A P-ROC game's set made already (a build's, shared or downloaded): the game whose ROMs its directory lists at their
+// paths in the set, sizes and CRCs, else nullptr (machines.cpp)
+const ProcGame* proc_game_of_set(const fs::path& p);
 
 } // namespace rombuild

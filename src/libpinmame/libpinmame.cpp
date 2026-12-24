@@ -451,26 +451,18 @@ static bool IsBGRADisplay(const int type)
 	return ((type & CORE_SEGMASK) == CORE_VIDEO) && !IsPacked565Display(type) && (msgLocals.msgApi != nullptr) && msgLocals.hostTakesBGRA;
 }
 
-/* Whether the plugin host shows SBGRA8888 frames. VPX does from 95b44761 (2026-12-22) on; older builds, which load this
-   library too, show them scrambled (flashers, text boxes) or not at all (B2S), and a plugin cannot tell them apart: VPXInfo
-   holds no version. So only when the host says it does, through the message below, which hosts do not answer yet (it is a
-   proposal: once VPX's ControllerPlugin.h has a message for this, use that one), or when PINMAME_DISPLAY_BGRA=1 says so
-   (to try a newer VPX; 0 never). Asked on the host's thread before the machine sets its displays up (PinmameRun) */
-#define LPM_DISPLAY_GET_FORMATS_MSG "GetDisplayFormats:1"
-typedef struct LpmGetDisplayFormatsMsg
-{
-	// Response
-	unsigned int formats; // bit (1u << CTLPI_DISPLAY_FORMAT_xxx) set for each frame format the host shows; 0 if no host answers
-} LpmGetDisplayFormatsMsg;
-
+/* Whether the plugin host shows SBGRA8888 frames, as it answers CTLPI_DISPLAY_GET_FORMATS_MSG. Older VPX builds, which may
+   load this library too (VPMU), do not answer and would show them scrambled (flashers, text boxes) or not at all (B2S).
+   PINMAME_DISPLAY_BGRA=1 or 0 overrides the answer (tests). Asked by PinmameRun, before the game thread sets the displays up,
+   so on the host's message API thread (VPX: its own, where the script calls Controller.Run) */
 static bool HostTakesBGRA()
 {
 	if (msgLocals.msgApi == nullptr)
 		return false;
 	if (const char* const v = getenv("PINMAME_DISPLAY_BGRA"); v && *v)
 		return *v == '1';
-	LpmGetDisplayFormatsMsg msg = {};
-	const unsigned int msgId = msgLocals.msgApi->GetMsgID(CTLPI_NAMESPACE, LPM_DISPLAY_GET_FORMATS_MSG);
+	GetDisplayFormatsMsg msg = {};
+	const unsigned int msgId = msgLocals.msgApi->GetMsgID(CTLPI_NAMESPACE, CTLPI_DISPLAY_GET_FORMATS_MSG);
 	msgLocals.msgApi->BroadcastMsg(msgLocals.endpointId, msgId, &msg);
 	msgLocals.msgApi->ReleaseMsgID(msgId);
 	return (msg.formats & (1u << CTLPI_DISPLAY_FORMAT_SBGRA8888)) != 0;

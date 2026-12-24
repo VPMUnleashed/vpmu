@@ -58,6 +58,7 @@
 #define PROC_CPU_HZ       1000000
 #define PROC_IO_HZ        1000   /* the board's I/O every millisecond */
 #define PROC_SWITCHES     128
+#define PROC_NONE         -2     /* in a title's list of drivers (sols, cust): a solenoid with none; -1 ends it */
 #define PROC_FIRSTDRIVER  32     /* solenoid 1 */
 #define PROC_DRIVERS      48     /* drivers 32-79 */
 #define PROC_GAMEONSOL    33
@@ -72,10 +73,15 @@
 #define PROC_COILSHOW_MS  40.0   /* the least time a pulse shows to a table (proc_sync_coils) */
 #define PROC_WIDTH        1368   /* PinMAME's screen: the game's LCD, scaled to this size */
 #define PROC_HEIGHT       768
+#define PROC_WIDTHH       1366   /* a two-window game's screen (machine driver proc2): Houdini's score display at its window's
+                                    own width, so its rows are copied rather than stretched */
 #define PROC_WIDTH2       640    /* a game's second window (Houdini's marquee), below the first: display 1 */
 #define PROC_HEIGHT2      480
 #define PROC_WIDTHW       1366   /* a wide display's screen (machine driver proc_wide): The Big Lebowski's */
 #define PROC_HEIGHTW      512
+#define PROC_WIDTHD       1932   /* a dot display's window (machine driver proc_wpc): Bride of Pinbot 2.0's at its
+                                    own defaults, 128x32 dots at 14 px + 70 px each side (another is scaled to it) */
+#define PROC_HEIGHTD      588
 
 /* A title's switch numbers PinMAME's keys reach, and its flippers' drivers */
 typedef struct {
@@ -124,6 +130,14 @@ typedef struct {
   const char *unity;     /* the Unity version of the display (proc_public.h); NULL: none */
   const int *sols;       /* the drivers PinMAME's solenoids 1-32 show, -1 ends; NULL: drivers 32-63 */
   const proc_tStepper *steppers; /* its stepper motors, a max of 0 ends; NULL: none */
+  int wpc;               /* 1: a P-ROC in a Williams WPC machine (machine driver proc_wpc): the board is set for WPC,
+                            and PinMAME numbers its switches, lamps and GI as WPC's (proc_wpc_board); sw and nc hold
+                            PinMAME's switch numbers */
+  int helmet;            /* a WPC title's helmet (Bride of Pinbot's): 16 lights on a shift register that the game
+                            clocks through C25 (data, driver 64) and C26 (clock, driver 65), shown as lamps 91-98 and
+                            101-108, a light on where the data coil was off, as PinMAME's own Bride of Pinbot */
+  int fpga;              /* the board's FPGA version, version << 16 | revision, as the cabinet's: its switch events'
+                            layout follows it (proc_public.h); 0: 2.6 */
 } proc_tGameData;
 
 static const proc_tGameData *proc_game(void) { return (const proc_tGameData *)core_gameData; }
@@ -135,13 +149,13 @@ static int proc_driver(int i)
   const int *c = proc_game()->cust, *s = proc_game()->sols;
   int k;
   if (i < 32 && s) {
-    for (k = 0; k < i; k++) if (s[k] < 0) return -1;
-    return s[i];
+    for (k = 0; k < i; k++) if (s[k] == -1) return -1;
+    return s[i] < 0 ? -1 : s[i];
   }
   if (i < 32) return PROC_FIRSTDRIVER + i;
   if (!c) return 64 + i - 32;
-  for (k = 0; k < i - 32; k++) if (c[k] < 0) return -1;
-  return c[i - 32];
+  for (k = 0; k < i - 32; k++) if (c[k] == -1) return -1;
+  return c[i - 32] < 0 ? -1 : c[i - 32];
 }
 
 static struct {
@@ -158,6 +172,7 @@ static struct {
   unsigned frames;
   int lcdShown;                      /* the screen has had a frame of the display's */
   int lcdShown2;                     /* and the second window's part of it */
+  int lcdCalled, lcdCalled2;         /* their renderers have run (core_video_unchanged) */
   unsigned servoMoves;               /* servo moves logged this run */
   double stepRises[PROC_STEPPERS];   /* a stepper's step input's rises when it last moved */
   double stepPos[PROC_STEPPERS];     /* where it is */
@@ -254,6 +269,44 @@ static int proc_lamp2m(int no) { return no + 7; }
 static int proc_m2lamp(int col, int row) { return (col - 1) * 8 + row + 1; }
 
 /*-------------------------------------------------
+/  a WPC title's numbers (machine driver proc_wpc), as WPC's own (wpc.c): switch and lamp <col><row> is matrix entry
+/  col * 8 + row - 1. The board's switch for an entry, as libpinproc numbers a WPC machine's: the dedicated switches
+/  1-8 (column 0, SD1-SD8) are 8-15, the matrix 11-88 is 32 + 16 (col - 1) + row - 1, the flipper column's 111-118
+/  (Fliptronics, SF1-SF8) are 0-7. Its lamp <col><row> is driver 80 + 8 (col - 1) + row - 1, GI string n (1-5)
+/  driver 71 + n. A machine from before Fliptronics (its flipper buttons matrix switches: Bride of Pinbot's 11 and
+/  12) has no SF1-SF8: the board reads them open, whatever a table sets in the flipper column (WPC.VBS's flipper
+/  keys set swLRFlip 112 and swLLFlip 114 there too). A PinMAME on the board takes SF1-SF8 for its flipper buttons
+/  (PinMAME's P-ROC code, set_swState), so with them closed its core made flipper solenoids of them, and the right
+/  one is what its P-ROC code drives a pre-Fliptronics machine's flipper relay with (wpc.c, solNum 44)
+/-------------------------------------------------*/
+static int proc_wpc_sw2m(int no) { return (no / 10) * 8 + (no % 10 - 1); }
+static int proc_wpc_m2sw(int col, int row) { return col * 10 + row + 1; }
+static int proc_wpc_fliptronics(void)
+{
+  const int f = proc_game()->sw.flip[0];
+  return f > 0 && proc_wpc_sw2m(f) / 8 == CORE_FLIPPERSWCOL;
+}
+
+static int proc_wpc_board(int m)
+{
+  const int col = m / 8, row = m % 8;
+  if (m < 0) return -1;
+  if (col == 0) return 8 + row;
+  if (col <= 8) return 32 + 16 * (col - 1) + row;
+  if (col == CORE_FLIPPERSWCOL) return proc_wpc_fliptronics() ? row : -1;
+  return -1;
+}
+
+/* The switches the I/O keeps in step, by an index 0-127: a title's switch i is the board's switch i, PinMAME's
+   switch number i (matrix entry proc_sw2m(i)); a WPC title's index i is matrix entry i, its PinMAME number and
+   board switch as above (-1: none) */
+static int proc_sw_number(int i) { return proc_game()->wpc ? proc_wpc_m2sw(i / 8, i % 8) : i; }
+static int proc_sw_board(int i) { return proc_game()->wpc ? proc_wpc_board(i) : i; }
+static int proc_sw_entry(int i) { return proc_game()->wpc ? i : proc_sw2m(i) & 127; }
+/* the index of one of the title's switch numbers (sw, nc) */
+static int proc_sw_index(int no) { return proc_game()->wpc ? (no > 0 ? proc_wpc_sw2m(no) : -1) : no; }
+
+/*-------------------------------------------------
 /  the cabinet keys
 /-------------------------------------------------*/
 #define PROC_COMPORTS \
@@ -292,10 +345,11 @@ static void proc_swChanged(int m)
   if (m >= 0 && m < 128) proc_swChanges[m]++;
 }
 
-/* a switch to the board as it is wired: an NC switch is open while active */
-static void proc_board_switch(int n, int active, double now)
+/* switch index i (proc_sw_board) to the board as it is wired: an NC switch is open while active */
+static void proc_board_switch(int i, int active, double now)
 {
-  proc_pinmame_set_switch(n, active ^ locals.nc[n], now);
+  const int n = proc_sw_board(i);
+  if (n >= 0) proc_pinmame_set_switch(n, active ^ locals.nc[i], now);
 }
 
 static void proc_sync_switches(double now)
@@ -304,8 +358,8 @@ static void proc_sync_switches(double now)
   for (i = 0; i < PROC_SWITCHES; i++) {
     /* the count, then the level. core_setSw clears the bit, sets the level and only then counts, so
        a level that disagrees with the count's parity is a change half made: it waits for the next look */
-    const UINT32 changes = proc_swChanges[proc_sw2m(i) & 127];
-    const UINT8 active = core_getSw(i) ? 1 : 0;
+    const UINT32 changes = proc_swChanges[proc_sw_entry(i)];
+    const UINT8 active = core_getSw(proc_sw_number(i)) ? 1 : 0;
     const int moved = active != locals.swState[i];
     if (moved != (int)((changes - locals.swSeen[i]) & 1) && !locals.swAgain[i]) {
       locals.swAgain[i] = 1;
@@ -367,7 +421,10 @@ static void proc_sync_coils(double now)
   {
     int gameOn = 0, k;
     for (k = 0; k < 2 && !gameOn; k++)
-      if (sw->flip[k] >= 0 && proc_pinmame_rule_driver(sw->flip[k], !locals.nc[sw->flip[k]]) >= 0) gameOn = 1;
+      if (sw->flip[k] >= 0) {
+        const int i = proc_sw_index(sw->flip[k]), n = i >= 0 ? proc_sw_board(i) : -1;
+        if (n >= 0 && proc_pinmame_rule_driver(n, !locals.nc[i]) >= 0) gameOn = 1;
+      }
     if (gameOn) coreGlobals.solenoids2 |= PROC_GAMEONBIT;
     coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + PROC_GAMEONSOL - 1].value = gameOn ? 1.0f : 0.0f;
   }
@@ -438,6 +495,30 @@ static void proc_sync_lamps(void)
   const double now = proc_now();
   int k, o, j;
   memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
+  /* a WPC title: the lamp matrix's drivers (proc_wpc_board), lamp <col><row> at matrix entry 8 (col - 1) + row - 1,
+     how much of the time each is on; and the GI strings, as WPC's 0-8 */
+  if (proc_game()->wpc) {
+    for (o = 0; o < 64; o++) {
+      const unsigned level = proc_pinmame_driver_level(80 + o, now);
+      coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + o].value = level / 255.0f;
+      if (level) coreGlobals.lampMatrix[o / 8] |= 1 << (o % 8);
+    }
+    if (proc_game()->helmet) {
+      unsigned long long bits = 0;
+      if (proc_pinmame_wpc_helmet(&bits))
+        for (o = 0; o < 16; o++) {
+          const int lit = !((bits >> o) & 1);
+          coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + 64 + o].value = lit ? 1.0f : 0.0f;
+          if (lit) coreGlobals.lampMatrix[8 + o / 8] |= 1 << (o % 8);
+        }
+    }
+    for (k = 0; k < coreGlobals.nGI; k++) {
+      const unsigned level = proc_pinmame_driver_level(72 + k, now);
+      coreGlobals.gi[k] = (int)((level * 8 + 127) / 255);
+      coreGlobals.physicOutputState[CORE_MODOUT_GI0 + k].value = level / 255.0f;
+    }
+    return;
+  }
   for (k = 0; k < PROC_PDLEDS && proc_game()->pdled[k] >= 0; k++)
     for (o = 0; o < PROC_PDLEDOUTS; o++) {
       const int sent = proc_pinmame_pdled(proc_game()->pdled[k], o, now), lamp = PROC_PDLEDOUTS * k + o;
@@ -545,6 +626,8 @@ static PINMAME_VIDEO_UPDATE(proc_video)
     struct rectangle own = { 0, w - 1, 0, h - 1 };   /* not a second window's part below */
     fillbitmap(bitmap, 0, &own);
   }
+  if (locals.lcdCalled && (r == 0 || !locals.lcdShown)) core_video_unchanged(); /* the screen as before (none new, or still black): hosts skip it */
+  locals.lcdCalled = 1;
 }
 
 static core_tLCDLayout proc_lcd[] = {
@@ -555,6 +638,12 @@ static core_tLCDLayout proc_lcd[] = {
 /* a game whose display is wider than it is high (The Big Lebowski's dot display): machine driver proc_wide */
 static core_tLCDLayout proc_lcdw[] = {
   {0, 0, PROC_HEIGHTW, PROC_WIDTHW, CORE_VIDEO, (genf *)proc_video, NULL},
+  {0}
+};
+
+/* a WPC title's dot display window (Bride of Pinbot 2.0's): machine driver proc_wpc */
+static core_tLCDLayout proc_lcdd[] = {
+  {0, 0, PROC_HEIGHTD, PROC_WIDTHD, CORE_VIDEO, (genf *)proc_video, NULL},
   {0}
 };
 
@@ -570,13 +659,15 @@ static PINMAME_VIDEO_UPDATE(proc_video2)
   }
   if (r > 0) locals.lcdShown2 = 1;
   else if (!locals.lcdShown2 && bitmap->height >= PROC_HEIGHT + PROC_HEIGHT2) {
-    struct rectangle below = { 0, PROC_WIDTH - 1, PROC_HEIGHT, PROC_HEIGHT + PROC_HEIGHT2 - 1 };
+    struct rectangle below = { 0, PROC_WIDTHH - 1, PROC_HEIGHT, PROC_HEIGHT + PROC_HEIGHT2 - 1 };
     fillbitmap(bitmap, 0, &below);
   }
+  if (locals.lcdCalled2 && (r == 0 || !locals.lcdShown2)) core_video_unchanged(); /* the screen as before (none new, or still black): hosts skip it */
+  locals.lcdCalled2 = 1;
 }
 
 static core_tLCDLayout proc_lcd2[] = {
-  {0, 0, PROC_HEIGHT, PROC_WIDTH, CORE_VIDEO, (genf *)proc_video, NULL},
+  {0, 0, PROC_HEIGHT, PROC_WIDTHH, CORE_VIDEO, (genf *)proc_video, NULL},
   {PROC_HEIGHT, 0, PROC_HEIGHT2, PROC_WIDTH2, CORE_VIDEO, (genf *)proc_video2, NULL},
   {0}
 };
@@ -620,7 +711,10 @@ static MACHINE_INIT(proc)
     locals.stepLast[i] = -1000.0;
     proc_stepper_switches(i, 1);
   }
-  for (i = 0; i < PROC_NC && g->nc[i] >= 0; i++) if (g->nc[i] < PROC_SWITCHES) locals.nc[g->nc[i]] = 1;
+  for (i = 0; i < PROC_NC && g->nc[i] >= 0; i++) {
+    const int k = proc_sw_index(g->nc[i]);
+    if (k >= 0 && k < PROC_SWITCHES) locals.nc[k] = 1;
+  }
   proc_pinmame_set_log(proc_log);
   if (!proc_find_set(set, sizeof(set), zip, sizeof(zip))) {
     usrintf_showmessage_secs(30, "P-ROC: the set %s is not on the ROM path (a folder or a zip)", Machine->gamedrv->name);
@@ -634,14 +728,15 @@ static MACHINE_INIT(proc)
   /* the core counts lamps in whole columns: the PD-LED boards' outputs */
   coreGlobals.nLamps = 8 * (CORE_CUSTLAMPCOL + core_gameData->hw.lampCol);
   coreGlobals.nSolenoids = PROC_FIRSTCUSTSOL - 1 + PROC_NCUSTSOLS;
-  coreGlobals.nGI = 0;
+  coreGlobals.nGI = g->wpc ? CORE_MAXGI : 0;   /* a WPC title's GI strings 1-5 */
   /* the board only reports levels, which the I/O writes as the outputs' values: no integrator */
   core_set_pwm_output_driver_value(CORE_MODOUT_LAMP0, coreGlobals.nLamps);
   core_set_pwm_output_driver_value(CORE_MODOUT_SOL0, coreGlobals.nSolenoids);
+  if (coreGlobals.nGI) core_set_pwm_output_driver_value(CORE_MODOUT_GI0, coreGlobals.nGI);
   /* what is active at rest - the trough's balls - starts so in PinMAME's matrix too: a table sets it */
   for (i = 0; i < PROC_SWITCHES; i++) {
-    locals.swState[i] = core_getSw(i) ? 1 : 0;
-    locals.swSeen[i] = proc_swChanges[proc_sw2m(i) & 127];
+    locals.swState[i] = core_getSw(proc_sw_number(i)) ? 1 : 0;
+    locals.swSeen[i] = proc_swChanges[proc_sw_entry(i)];
   }
   core_swChangedHook = proc_swChanged;
 
@@ -660,6 +755,9 @@ static MACHINE_INIT(proc)
   info.screens = g->screens;
   info.config = g->config;
   info.unity = g->unity;
+  info.wpc = g->wpc;
+  info.helmet = g->helmet;
+  info.fpga = g->fpga;
   if (!proc_pinmame_start(&info, error, sizeof(error))) {
     usrintf_showmessage_secs(30, "P-ROC: %s", error);
     proc_log(error);
@@ -726,8 +824,8 @@ MACHINE_DRIVER_END
 /* a game that draws two windows: PinMAME's screen holds the second below the first (proc_lcd2) */
 MACHINE_DRIVER_START(proc2)
   MDRV_IMPORT_FROM(proc)
-  MDRV_SCREEN_SIZE(PROC_WIDTH, PROC_HEIGHT + PROC_HEIGHT2)
-  MDRV_VISIBLE_AREA(0, PROC_WIDTH - 1, 0, PROC_HEIGHT + PROC_HEIGHT2 - 1)
+  MDRV_SCREEN_SIZE(PROC_WIDTHH, PROC_HEIGHT + PROC_HEIGHT2)
+  MDRV_VISIBLE_AREA(0, PROC_WIDTHH - 1, 0, PROC_HEIGHT + PROC_HEIGHT2 - 1)
 MACHINE_DRIVER_END
 
 /* a game whose display is wide (proc_lcdw): The Big Lebowski's dots */
@@ -735,6 +833,15 @@ MACHINE_DRIVER_START(proc_wide)
   MDRV_IMPORT_FROM(proc)
   MDRV_SCREEN_SIZE(PROC_WIDTHW, PROC_HEIGHTW)
   MDRV_VISIBLE_AREA(0, PROC_WIDTHW - 1, 0, PROC_HEIGHTW - 1)
+MACHINE_DRIVER_END
+
+/* a P-ROC in a Williams WPC machine (proc_tGameData.wpc): WPC's switch and lamp numbers, and its dot display's window */
+MACHINE_DRIVER_START(proc_wpc)
+  MDRV_IMPORT_FROM(proc)
+  MDRV_SWITCH_CONV(proc_wpc_sw2m, proc_wpc_m2sw)
+  MDRV_LAMP_CONV(proc_wpc_sw2m, proc_wpc_m2sw)
+  MDRV_SCREEN_SIZE(PROC_WIDTHD, PROC_HEIGHTD)
+  MDRV_VISIBLE_AREA(0, PROC_WIDTHD - 1, 0, PROC_HEIGHTD - 1)
 MACHINE_DRIVER_END
 
 /* a game whose display program plays its sound: VPMU's display mixes it into PinMAME's sound (proc_sndInt) */
@@ -773,6 +880,12 @@ MACHINE_DRIVER_END
 #define PROC_INITW(name, boards, flippers, ...) \
   PROC_INPUT_PORTS(name) \
   static proc_tGameData name##GameData = { PROC_CORE(proc_lcdw, boards, flippers), __VA_ARGS__ }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
+/* a P-ROC in a Williams WPC machine (machine driver proc_wpc): WPC's numbers, its lamp matrix's 8 columns and
+   two more, lamps 91-108 (a helmet's: proc_tGameData.helmet) */
+#define PROC_INIT_WPC(name, flippers, ...) \
+  PROC_INPUT_PORTS(name) \
+  static proc_tGameData name##GameData = { PROC_CORE_N(proc_lcdd, PROC_COLS(80), flippers), __VA_ARGS__ }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
 /* a game with two windows of its own: machine driver proc2 */
 #define PROC_INIT2(name, boards, flippers, ...) \
@@ -998,5 +1111,42 @@ ROM_START(tbl_115)
     ROM_LOAD("game/code/start", 0x00030000, 0x003d90e5, CRC(63b22fe9) SHA1(638525ad480e8fcadbbbb9b9da89710808509762))
 ROM_END
 CORE_GAMEDEF(tbl, 115, "The Big Lebowski (1.15)", 2019, "Dutch Pinball", proc_wide, 0)
+
+/*-------------------------------------------------------------------
+/ Bride of Pinbot 2.0 (Dutch Pinball, 2014): a P-ROC in a Williams WPC machine, The Machine: Bride of Pinbot (1991),
+/ its driver boards as they are, the board set for WPC. Its numbers are WPC's own, as the 1991 game's (proc_wpc):
+/ switches 11-88 and the coin door's 1-8, lamps 11-88, solenoids 1-28 its coils C01-C28 (drivers 40-67), 31 the
+/ flipper relay (G08, driver 79: WPC's GameOn), GI strings 1-5 (G01-G05, drivers 72-76); the flippers' coils are
+/ drivers 32-35, its flipper buttons matrix switches 11 and 12 (no Fliptronics: SF1-SF8 read open). The update
+/ (BOP2-v1.21.zip) is a cabinet's version folder, /game/1.21: a PyInstaller program for Windows, start.exe, with its libraries and data, which VPMU's Python 2.7 runs as files, as Lebowski's. An update
+/ holds only what changed: the rest of the assets are a full version's (1.16), which the cabinet carried forward. Its
+/ dot display (128x32 dots) it draws itself with pygame, in a process of its own, off screen here. Its menu also runs
+/ the 1991 game, the maker's PinMAME on this board (pinmame/pinmamep.exe), as the cabinet does. The board is a P-ROC
+/ 1.19 (fpga): that PinMAME's libpinproc reads switch events only in the layout from before 2.0 (with 2.6's, every
+/ event reads as a switch closing: Start held, which quits it, and the coins stuck). The coin door's switch 22 (closed:
+/ the door shut) and 24 (always closed) are closed at rest, as in the machine: the board sees them inverted (nc), as a
+/ table leaves them open; the coin door key (WPC.VBS) opens the door
+/-------------------------------------------------------------------*/
+static const int bop2_sols[] = { 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+  62, 63, 64, 65, 66, 67, PROC_NONE, PROC_NONE, 79, -1 };
+static const int bop2_cust[] = { -1 };
+PROC_INIT_WPC(bop2, FLIP_SW(FLIP_L) | FLIP_SOL(FLIP_L),
+  1, "SDL_VIDEODRIVER=dummy VPMU_PROC_FILES=serial VPMU_PROC_STANDINS=pygame,numpy,sqlite,pywin32,multiprocessing,pinmame "
+  "start:__main__", NULL, 0,
+  PROC_WIDTHD, PROC_HEIGHTD, NULL,
+  { { 12, 11, -1, -1, -1, -1, -1, -1 }, { 34, 35, 32, 33, -1, -1, -1, -1 }, 1, 13, -1, 14, { 5, 6, 7, 8 } },
+  { 22, 24, -1 }, { -1 }, 0, -1,
+  NULL, "1932x588", NULL, bop2_cust, NULL, NULL, bop2_sols, NULL, 1, 1, 0x10013)
+ROM_START(bop2_121)
+  ROM_REGION(0x00a34000, REGION_USER1, 0)
+    ROM_LOAD("game/code/config/machine.yaml", 0x00000000, 0x00006b50, CRC(81119eea) SHA1(1dcdbf4ae16c0878ba6e1a5001479b2b8bdd502a))
+    ROM_LOAD("game/code/start.py", 0x00007000, 0x000001d9, CRC(7fcdec91) SHA1(824dd4f049350e1917dccb27567a08551e61704f))
+    ROM_LOAD("game/code/dp/main.pyc", 0x00008000, 0x00006c7c, CRC(8694b854) SHA1(5028d7813d801bd1d9fafe3e4f5ce0910e268516))
+    ROM_LOAD("game/code/game/main.pyc", 0x0000f000, 0x0000820a, CRC(f7d4a5e1) SHA1(0f76e585964864384f3a695f6718be5d6bda05b2))
+    ROM_LOAD("game/code/game/modes/launcher.pyc", 0x00018000, 0x00003140, CRC(0f8da6d1) SHA1(374a51bffe860be50b76174ceeeb4f842819ef6d))
+    ROM_LOAD("game/code/pinmame/pinmamep.exe", 0x0001c000, 0x00572800, CRC(e53dee82) SHA1(8c31f470615264c2c2ae7974ec14968b0ee4d7f0))
+    ROM_LOAD("game/code/start.exe", 0x0058f000, 0x004a4879, CRC(bee2f2e3) SHA1(1fb1717f8b4195fc34f60c8323551134343cbd37))
+ROM_END
+CORE_GAMEDEF(bop2, 121, "Bride of Pinbot 2.0 (1.21)", 2014, "Dutch Pinball", proc_wpc, 0)
 
 #endif /* HAS_PROC */

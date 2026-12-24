@@ -21,6 +21,7 @@
 #include "spooky_warden.h"
 #include "spooky_frames.h"
 #include "spooky_unpack.h"
+#include "../wpc/core_rgb_cxx.h"
 
 #include <algorithm>
 #include <atomic>
@@ -943,6 +944,120 @@ struct places {
 	pid_t group = 0;     // the game's process group; 0: this program starts it
 } g_places;
 
+// --- The sandbox: the game runs inside bubblewrap (bwrap), not raw.
+// The shim (libspooky_host.so) stops the programs the game starts and maps /game, but it is not a boundary:
+// any other path, the network and direct system calls pass. bwrap gives the game its own mount namespace:
+// the system read-only (/usr, /etc, /sys), a fresh /dev with only the GPU's nodes, an empty /tmp, a $HOME of
+// its own (the state folder's vpmu/home, so Unity's settings persist and the real home stays hidden), and of
+// the user's files only the set (read-only), the state folder (read-write) and the shim. Also its own PID,
+// IPC and UTS namespaces. The network is shared: the board's link is TCP on 127.0.0.1 to this library.
+// No --new-session: the game must stay in the process group this library signals (pause, end). No
+// --die-with-parent: it fires when the thread that forked exits, not the process; the lifeline ends the game.
+// SPOOKY_SANDBOX=0 runs the game raw. Without bwrap the game does not start, and the table's display says to
+// install bubblewrap; when bwrap itself fails (no user namespaces, say), its error line is the reason shown
+// (bwrap's and the game's error output go in the state folder's vpmu/errors.log).
+
+// a program on the PATH, or "" when there is none
+std::string find_on_path(const char *name)
+{
+	const char *path = getenv("PATH");
+	std::string dirs = path && *path ? path : "/usr/local/bin:/usr/bin:/bin";
+	for (size_t at = 0; at <= dirs.size();) {
+		size_t end = dirs.find(':', at);
+		if (end == std::string::npos) end = dirs.size();
+		const std::string f = dirs.substr(at, end - at) + "/" + name;
+		if (end > at && access(f.c_str(), X_OK) == 0) return f;
+		at = end + 1;
+	}
+	return std::string();
+}
+
+bool sandbox_wanted()
+{
+	const char *v = getenv("SPOOKY_SANDBOX");
+	return !(v && v[0] == '0');
+}
+
+// bwrap's arguments up to (not including) the program it runs
+std::vector<std::string> sandbox_args(const std::string &bwrap, const places &at, const std::string &game,
+	const std::string &home, const std::string &preload)
+{
+	std::vector<std::string> a = { bwrap, "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+		"--unshare-cgroup-try", "--hostname", "spooky" };
+	auto add = [&a](std::initializer_list<std::string> l) { a.insert(a.end(), l); };
+	std::error_code ec;
+
+	// the system, read-only; merged-/usr systems' /bin, /lib... are links into /usr
+	add({ "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc", "--ro-bind", "/sys", "/sys" });
+	for (const char *d : { "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32" }) {
+		if (std::filesystem::is_symlink(d, ec)) add({ "--symlink", std::filesystem::read_symlink(d, ec).string(), d });
+		else if (std::filesystem::is_directory(d, ec)) add({ "--ro-bind", d, d });
+	}
+	add({ "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run" });
+
+	// the GPU: Mesa's DRM nodes, NVIDIA's own, and WSL's: under WSL there is no /dev/dri, Mesa's d3d12 driver
+	// reaches the GPU through /dev/dxg, and its libraries (/usr/lib/wsl, mounted there) come in with /usr above
+	if (std::filesystem::exists("/dev/dri", ec)) add({ "--dev-bind", "/dev/dri", "/dev/dri" });
+	if (std::filesystem::exists("/dev/dxg", ec)) add({ "--dev-bind", "/dev/dxg", "/dev/dxg" });
+	for (std::filesystem::directory_iterator i("/dev", ec), end; !ec && i != end; i.increment(ec)) {
+		const std::string n = i->path().filename().string();
+		if (n.rfind("nvidia", 0) == 0) add({ "--dev-bind", i->path().string(), i->path().string() });
+	}
+	// the frame block (spooky_frames.h, shm_open): shared memory is /dev/shm
+	add({ "--bind", "/dev/shm", "/dev/shm" });
+
+	// the window system and the sound server: only their sockets
+	add({ "--ro-bind-try", "/tmp/.X11-unix", "/tmp/.X11-unix" });
+	const char *xauth = getenv("XAUTHORITY");
+	const char *real_home = getenv("HOME");
+	const std::string xa = xauth && *xauth ? xauth : (real_home ? std::string(real_home) + "/.Xauthority" : std::string());
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	if (rt && *rt) {
+		std::string r = rt;
+		while (r.size() > 1 && r.back() == '/') r.pop_back();   // WSLg's ends in one
+		add({ "--dir", r, "--chmod", "0700", r });
+		const char *wl = getenv("WAYLAND_DISPLAY");
+		const std::string w = wl && *wl ? (wl[0] == '/' ? std::string(wl) : r + "/" + wl) : r + "/wayland-0";
+		add({ "--bind-try", w, w, "--bind-try", r + "/pulse/native", r + "/pulse/native",
+			"--bind-try", r + "/pipewire-0", r + "/pipewire-0" });
+	}
+	// a sound server named by PULSE_SERVER, as WSLg names its own (unix:/mnt/wslg/PulseServer): its socket
+	const char *ps = getenv("PULSE_SERVER");
+	if (ps && *ps) {
+		std::string s(ps, strcspn(ps, " "));
+		if (s.rfind("unix:", 0) == 0) s.erase(0, 5);
+		if (!s.empty() && s[0] == '/') add({ "--bind-try", s, s });
+	}
+
+	// a home of its own, then the user's files the game needs (after it: they may lie below the real home)
+	if (real_home && *real_home) add({ "--bind", home, real_home });
+	if (!xa.empty() && is_file(xa)) add({ "--ro-bind", xa, xa });
+	add({ "--ro-bind", at.set, at.set, "--bind", at.root, at.root, "--ro-bind", at.shim, at.shim });
+
+	add({ "--setenv", "LD_PRELOAD", preload, "--chdir", game });
+	return a;
+}
+
+// sandboxed, the file the game's error output goes in, bwrap's first; "" when the game runs raw
+std::string g_errors_log;
+
+// the first line of a file that starts with `start`, without it and its line end; "" when there is none
+std::string line_starting(const std::string &file, const char *start)
+{
+	FILE *f = fopen(file.c_str(), "r");
+	if (!f) return std::string();
+	const size_t n = strlen(start);
+	char b[512];
+	std::string hit;
+	while (hit.empty() && fgets(b, sizeof b, f))
+		if (strncmp(b, start, n) == 0) {
+			hit = b + n;
+			while (!hit.empty() && (hit.back() == '\n' || hit.back() == '\r')) hit.pop_back();
+		}
+	fclose(f);
+	return hit;
+}
+
 // one program started on its own Linux player with the host's library in it; its process, 0 with why in error
 pid_t launch(const program &p, const places &at, std::string &error)
 {
@@ -952,8 +1067,19 @@ pid_t launch(const program &p, const places &at, std::string &error)
 	if (access(exe.c_str(), X_OK) != 0) { error = "the game's player is not executable: " + exe; return 0; }
 	if (!make_dirs(tag + "temp")) { error = "the game's state folder cannot be made: " + tag + "temp"; return 0; }
 	const char *pre = getenv("LD_PRELOAD");
+	const std::string preload = at.shim + (pre && *pre ? std::string(":") + pre : std::string());
+	// sandboxed: the shim must not load into bwrap itself (its exec hook would stop bwrap starting the game), so
+	// bwrap's environment has no LD_PRELOAD and bwrap sets it for the game (--setenv)
+	const bool sandboxed = sandbox_wanted();
+	std::string bwrap;
+	if (sandboxed) {
+		bwrap = find_on_path("bwrap");
+		// on the table's display for half a minute ("Spooky: " and this): what to do first
+		if (bwrap.empty()) { error = "install bubblewrap: the game runs only inside it, and its program (bwrap) is not on the PATH"; return 0; }
+		if (!make_dirs(at.work + "/home")) { error = "the game's home cannot be made: " + at.work + "/home"; return 0; }
+	}
 	const std::vector<std::string> env = environment({
-		{ "LD_PRELOAD", at.shim + (pre && *pre ? std::string(":") + pre : std::string()) },
+		{ "LD_PRELOAD", sandboxed ? std::string() : preload },
 		{ "SPOOKY_HOST_GAME", game },
 		{ "SPOOKY_HOST_CODE", at.apart ? at.set + "/game/code" : std::string() },
 		{ "SPOOKY_HOST_CODE_WRITES", at.code_writes },
@@ -970,6 +1096,13 @@ pid_t launch(const program &p, const places &at, std::string &error)
 	std::vector<std::string> args = { exe, "-force-glcore", "-screen-fullscreen", p.fullscreen ? "1" : "0",
 		"-screen-width", std::to_string(p.width), "-screen-height", std::to_string(p.height), "-logFile", tag + "player.log" };
 	for (const std::string &a : split_args(p.args)) args.push_back(a);
+	if (sandboxed) {
+		std::vector<std::string> wrapped = sandbox_args(bwrap, at, game, at.work + "/home", preload);
+		wrapped.insert(wrapped.end(), args.begin(), args.end());
+		args.swap(wrapped);
+	}
+	else
+		logf("SPOOKY_SANDBOX=0: the game runs raw, outside bubblewrap");
 	std::vector<char *> argv, envp;
 	for (const std::string &a : args) argv.push_back(const_cast<char *>(a.c_str()));
 	argv.push_back(nullptr);
@@ -977,17 +1110,27 @@ pid_t launch(const program &p, const places &at, std::string &error)
 	envp.push_back(nullptr);
 	std::string cmd;
 	for (const std::string &a : args) cmd += (cmd.empty() ? "" : " ") + a;
+	// sandboxed, the error output goes in <tag>errors.log: a bwrap that cannot start the game says why there
+	const std::string errors_log = sandboxed ? tag + "errors.log" : std::string();
+	const int errors = sandboxed ? open(errors_log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
+	if (!p.screen) g_errors_log = errors >= 0 ? errors_log : std::string();
 
 	// the child does only system calls between fork and exec: everything it needs is made above
 	const pid_t pid = fork();
-	if (pid < 0) { error = std::string("the game does not start (") + strerror(errno) + ")"; return 0; }
+	if (pid < 0) {
+		if (errors >= 0) close(errors);
+		error = std::string("the game does not start (") + strerror(errno) + ")";
+		return 0;
+	}
 	if (pid == 0) {
 		setpgid(0, at.group);
 		fcntl(at.life, F_SETFD, 0);
+		if (errors >= 0) dup2(errors, 2);
 		if (chdir(game.c_str()) != 0) _exit(126);
-		execve(exe.c_str(), argv.data(), envp.data());
+		execve(sandboxed ? bwrap.c_str() : exe.c_str(), argv.data(), envp.data());
 		_exit(127);
 	}
+	if (errors >= 0) close(errors);
 	setpgid(pid, at.group ? at.group : pid);   // also here, so it holds before the parent signals the group
 	logf("%s runs: process %ld, %s", p.screen ? "the game's second program" : "the game", long(pid), cmd.c_str());
 	return pid;
@@ -1135,6 +1278,13 @@ int process_alive(std::string &reason)
 	if (WIFSIGNALED(g_proc.status)) snprintf(r, sizeof r, "the game's process ended (signal %d)", WTERMSIG(g_proc.status));
 	else snprintf(r, sizeof r, "the game's process ended (exit code %d)", WEXITSTATUS(g_proc.status));
 	reason = r;
+#ifndef __APPLE__
+	// sandboxed, an error end with bwrap's own line ("bwrap: ...") is bwrap's: that line, short enough for the display
+	if (!WIFSIGNALED(g_proc.status) && WEXITSTATUS(g_proc.status) != 0 && !g_errors_log.empty()) {
+		const std::string line = line_starting(g_errors_log, "bwrap: ");
+		if (!line.empty()) reason = "bubblewrap did not start the game: " + line.substr(0, 80);
+	}
+#endif
 	return 0;
 }
 
@@ -1320,6 +1470,38 @@ int spooky_pinmame_flippers_enabled(void) { return g_board->flippers_enabled() ?
 int spooky_pinmame_autocoils_on(void) { return g_board->autoactions_on() ? 1 : 0; }
 int spooky_pinmame_flipper_rule(int k, int *button, int *high, int *low, int *eos) { return g_board->flipper_rule(k, button, high, low, eos); }
 
+/* The second screen's picture, lying as its window has it (width rows of height pixels), a quarter turn counter-clockwise
+   into dst: dst row y, column x is lying[x][height - 1 - y]. In 4x4 blocks, each transposed in registers (SSE2, NEON through
+   sse2neon), so both sides are read and written a row of 4 at a time rather than a pixel at a time across the rows */
+static void rotate_ccw(uint32_t *dst, int dst_pitch, const uint32_t *lying, int width, int height)
+{
+	int y0 = 0;
+#ifdef CORE_RGB_SIMD
+	for (; y0 + 4 <= height; y0 += 4) {
+		const int c = height - 4 - y0; // the lying columns c..c+3 are dst rows y0+3..y0
+		int x0 = 0;
+		for (; x0 + 4 <= width; x0 += 4) {
+			const uint32_t *const s = lying + size_t(x0) * height + c;
+			const __m128i r0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(s));
+			const __m128i r1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(s + height));
+			const __m128i r2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(s + 2 * size_t(height)));
+			const __m128i r3 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(s + 3 * size_t(height)));
+			const __m128i t0 = _mm_unpacklo_epi32(r0, r1), t1 = _mm_unpacklo_epi32(r2, r3);
+			const __m128i t2 = _mm_unpackhi_epi32(r0, r1), t3 = _mm_unpackhi_epi32(r2, r3);
+			uint32_t *const d = dst + size_t(y0) * dst_pitch + x0;
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(d + 3 * size_t(dst_pitch)), _mm_unpacklo_epi64(t0, t1)); // lying column c
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(d + 2 * size_t(dst_pitch)), _mm_unpackhi_epi64(t0, t1)); // c + 1
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(d + dst_pitch), _mm_unpacklo_epi64(t2, t3));            // c + 2
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(d), _mm_unpackhi_epi64(t2, t3));                         // c + 3
+		}
+		for (; x0 < width; x0++)
+			for (int y = y0; y < y0 + 4; y++) dst[size_t(y) * dst_pitch + x0] = lying[size_t(x0) * height + (height - 1 - y)];
+	}
+#endif
+	for (; y0 < height; y0++)
+		for (int x = 0; x < width; x++) dst[size_t(y0) * dst_pitch + x] = lying[size_t(x) * height + (height - 1 - y0)];
+}
+
 int spooky_pinmame_screen(int screen, unsigned int *dst, int dst_pitch, int width, int height)
 {
 	if (screen < 0 || screen > 1) return -1;
@@ -1331,9 +1513,7 @@ int spooky_pinmame_screen(int screen, unsigned int *dst, int dst_pitch, int widt
 		static std::vector<uint32_t> lying;
 		lying.resize(size_t(width) * size_t(height));
 		r = spooky_frames::read_newest(s.block.header(), s.seen, lying.data(), height, height, width);
-		if (r > 0)
-			for (int y = 0; y < height; y++)
-				for (int x = 0; x < width; x++) dst[size_t(y) * size_t(dst_pitch) + size_t(x)] = lying[size_t(x) * size_t(height) + size_t(height - 1 - y)];
+		if (r > 0) rotate_ccw(reinterpret_cast<uint32_t *>(dst), dst_pitch, lying.data(), width, height);
 	}
 	if (r > 0) s.taken++;
 	return r;

@@ -56,6 +56,10 @@ typedef struct {
 	                         <key.path>=<YAML value>;...", an empty value leaving the key out. NULL: none */
 	const char *unity;    /* the display's Unity version ("2019.3.0b10"): on Windows such a set runs from its zip as it is,
 	                         Unity's player once beside VPMU in unity/<version>/. NULL: its zip is unpacked */
+	int wpc;              /* 1: the board is a Williams WPC machine's (its setting libpinproc reads); 0: Stern's or PDB */
+	int helmet;           /* 1 (a WPC machine): Bride of Pinbot's helmet, a shift register on C25 (data) and C26 (clock) */
+	int fpga;             /* the board's FPGA version, version << 16 | revision, as the cabinet's (its switch events'
+	                         layout follows it); 0: 2.6 */
 } proc_start_info;
 
 void proc_pinmame_set_log(proc_log_fn log);
@@ -98,6 +102,9 @@ int proc_pinmame_driver_used(int number);
    data line 0-7 (the program the game runs there), a fraction of a pass while one runs */
 double proc_pinmame_driver_rises(int number, double now_ms);
 double proc_pinmame_aux_rises(int line, double now_ms);
+/* a WPC title's helmet (Bride of Pinbot's, proc_start_info.helmet): its shift register, a bit each time C26 turned
+   on, 1 if C25 was on then, the newest bit 0; 0 while nothing was clocked in */
+int proc_pinmame_wpc_helmet(unsigned long long *bits);
 /* a PD-LED output (board address 0-63, output 0-255): its brightness now, 0-255; -1 when the game has never
    written to that board */
 int proc_pinmame_pdled(int board, int output, double now_ms);

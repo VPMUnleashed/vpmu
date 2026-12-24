@@ -258,8 +258,9 @@ jobs:
           pkg="_pkg/$NAME"
           mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/source"
           if [ "$RUNNER_OS" = Windows ]; then files="plugin.cfg plugin-vpmu64.dll vpmu64.dll"; else files="plugin.cfg plugin-vpmu.so libvpmu.so"; fi
-          # what starts Spooky Pinball's and American Pinball's games (Windows only for now)
-          if [ "$RUNNER_OS" = Windows ]; then files="$files spooky_host.exe proc_host.py ftd2xx.dll pinproc.pyd pinproc.pyd.LICENSE.txt"; fi
+          # what starts Spooky Pinball's, American Pinball's and Dutch Pinball's games (Windows only for now); ftd2xx32.dll:
+          # the 32-bit ftd2xx.dll that Add a game puts beside a maker's 32-bit PinMAME (Bride of Pinbot 2.0's 1991 game)
+          if [ "$RUNNER_OS" = Windows ]; then files="$files spooky_host.exe proc_host.py ftd2xx.dll ftd2xx32.dll pinproc.pyd pinproc.pyd.LICENSE.txt"; fi
           for f in $files; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
           if [ "$RUNNER_OS" = Windows ]; then
             cp _deps/angle/libEGL.dll _deps/angle/libGLESv2.dll _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"

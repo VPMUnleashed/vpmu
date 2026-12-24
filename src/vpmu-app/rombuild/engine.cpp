@@ -1771,6 +1771,7 @@ std::string Builder::build_folder(const fs::path& folder_in, const fs::path& out
          one.place = place;
          one.python_dir = python_dir;
          one.unity_dir = unity_dir;
+         one.pinmame_dir = pinmame_dir;
          one.may_download = may_download;
          one.ask_key = ask_key;
          one.user_agent = user_agent;
@@ -1875,6 +1876,9 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
          throw SetSkipped(why);
       throw BuildError(why);
    }
+   // A P-ROC game's set made already (shared, downloaded): where a build puts it, with what it runs on
+   if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) { return ends_with_i(name_of(in), ".zip") && proc_game_of_set(in); }))
+      return build_proc_set(inputs, out_dir);
    // A P-ROC game (Spooky Pinball's, American Pinball's): its encrypted update (or that update already decrypted, as a
    // .zip), and Unity's installer if the user has it
    if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) {

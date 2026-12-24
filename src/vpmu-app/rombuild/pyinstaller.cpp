@@ -47,8 +47,9 @@ std::vector<uint8_t> inflate_all(const uint8_t* data, size_t n, size_t hint, con
    return out;
 }
 
-// The little of Python 2.7's marshal format a PYZ archive's table is written in: None, True, False, ints, strings
-// (interned ones, and references to them), tuples, lists and dicts
+// The little of Python 2.7's marshal format a PYZ archive's table is written in: None, True, False, ints, longs (a
+// program built on Windows: Python 2's file positions are longs there), strings (interned ones, and references to
+// them), tuples, lists and dicts
 struct Value
 {
    enum Kind { none, boolean, integer, string, tuple, dict } kind = none;
@@ -79,6 +80,26 @@ public:
          v.kind = Value::integer;
          const uint64_t lo = u32(), hi = u32();
          v.i = static_cast<int64_t>(lo | (hi << 32));
+         return v;
+      }
+      case 'l':   // a long: its count of 15-bit digits (negative for a negative number), then each, low first, in 16 bits
+      {
+         v.kind = Value::integer;
+         const int32_t n = static_cast<int32_t>(u32());
+         const uint32_t digits = n < 0 ? 0u - static_cast<uint32_t>(n) : static_cast<uint32_t>(n);
+         if (digits > 4)
+            bad();   // past 60 bits: no place or length in an archive
+         uint64_t x = 0;
+         for (uint32_t d = 0; d < digits; d++)
+         {
+            need(2);
+            const uint32_t digit = uint32_t(m_p[m_at]) | (uint32_t(m_p[m_at + 1]) << 8);
+            m_at += 2;
+            if (digit >= 0x8000)
+               bad();
+            x |= uint64_t(digit) << (15 * d);
+         }
+         v.i = n < 0 ? -static_cast<int64_t>(x) : static_cast<int64_t>(x);
          return v;
       }
       case 's': case 't': case 'u':
@@ -210,8 +231,12 @@ std::vector<PythonFile> pyinstaller_python(const std::vector<uint8_t>& program, 
       {
          if (name.rfind("pyi", 0) == 0)
             continue;   // PyInstaller's own scripts (pyiboot01_bootstrap, pyi_rth_*): they start a frozen program only
-         while (!data.empty() && data.back() == 0)
-            data.pop_back();   // PyInstaller 2 ends a script's source with a NUL, which Python does not compile
+         // PyInstaller 2 keeps a script as its source, which it ends with a NUL that Python does not compile; 3 on
+         // as a marshalled code object (VPMU's host runs either), which may end with a 0 that belongs to it. Source
+         // holds no NUL; a code object starts with 'c' and a NUL in its first fields
+         const bool compiled = data.size() >= 17 && data[0] == 'c' && std::memchr(data.data(), 0, 17) != nullptr;
+         while (!compiled && !data.empty() && data.back() == 0)
+            data.pop_back();
          add(name + ".py", std::move(data));
          continue;
       }

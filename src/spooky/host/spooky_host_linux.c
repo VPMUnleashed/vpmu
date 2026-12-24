@@ -32,7 +32,8 @@
 //   SPOOKY_HOST_LOADED  a text of the line the game logs once it has loaded (the library's, from spooky.c); none: off
 //   SPOOKY_HOST_LOAD_FPS  the loading rate: 240 frames a second when not given, -1 as many as it can, 0 off
 //
-// Not here yet: the LCD's frames (SPOOKY_HOST_FRAMES; on Windows the host reads them at the buffer swap).
+//   6. The LCD's frames (SPOOKY_HOST_FRAMES), read at the game's buffer swap as the Windows host does, and the game's
+//      window parked off every monitor (SPOOKY_HOST_WINDOW=show keeps it): section 6.
 
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -50,6 +51,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -650,6 +652,430 @@ static void h_add_icall(const char *name, const void *fn)
 	real_add_icall(name, fn);
 }
 
+// --- 6. the LCD's frames (the Windows host's grab, spooky_host.cpp, for Linux)
+// At each buffer swap of the game's window (glXSwapBuffers, or eglSwapBuffers) the back buffer is read into one of
+// two pixel buffers, and the one read at the swap before is copied into the block the library made
+// (SPOOKY_HOST_FRAMES, ../spooky_frames.h: this is its writer, in C), so the game never waits for its own read.
+// The game's GL state is left as it was. Unity finds GL and X11 with dlsym, which is ours (unity_dlsym): the swap
+// functions it gets are these. The game's window is then parked: made override-redirect before it is first
+// mapped and kept far off every monitor, so no window manager shows or focuses it; Unity still draws it.
+// SPOOKY_HOST_WINDOW=show leaves the window as Unity makes it. So does Weston's window manager (WSLg's is
+// Weston): Weston aborts, and takes every X client with it, on a window made override-redirect after it was made.
+
+// the block: spooky_frames.h's Header and Slot, as they lie in memory
+struct sf_slot { uint32_t seq, width, height, stride, flags, pad[3]; };
+struct sf_header {
+	uint32_t magic, version, slot_bytes, pad0;
+	uint32_t newest, frames, pad1[2];
+	struct sf_slot slot[2];
+};
+_Static_assert(sizeof(struct sf_slot) == 32 && sizeof(struct sf_header) == 96, "spooky_frames.h's layout");
+#define SF_MAGIC 0x52465053u
+#define SF_VERSION 1u
+#define SF_BOTTOM_UP 1u
+#define SF_DATA_OFFSET ((sizeof(struct sf_header) + 63) & ~(size_t)63)
+
+static struct sf_header *g_block;
+static int g_park;                 // park the game's window
+static unsigned long g_parked;     // the parked window (an X11 Window); 0: none yet
+static uint64_t g_swaps;
+
+static void open_block(const char *name)
+{
+	if (!name || !*name) return;
+	char path[128];
+	snprintf(path, sizeof path, "/%s", name);
+	const int fd = shm_open(path, O_RDWR, 0600);
+	if (fd < 0) { logf_("[lcd] no frame block %s (%d): no frames", path, errno); return; }
+	const off_t end = lseek(fd, 0, SEEK_END);
+	void *p = end > 0 ? mmap(NULL, (size_t)end, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+	close(fd);
+	if (p == MAP_FAILED) { logf_("[lcd] the frame block does not map (%d): no frames", errno); return; }
+	struct sf_header *h = (struct sf_header *)p;
+	if ((size_t)end < SF_DATA_OFFSET || __atomic_load_n(&h->magic, __ATOMIC_ACQUIRE) != SF_MAGIC || h->version != SF_VERSION
+		|| (size_t)end < SF_DATA_OFFSET + 2 * (size_t)h->slot_bytes) {
+		munmap(p, (size_t)end);
+		logf_("[lcd] the frame block is not one of ours: no frames");
+		return;
+	}
+	g_block = h;
+}
+
+// the writer (spooky_frames::Writer): room for a frame in the slot that is not the newest, then commit
+static uint8_t *block_begin(uint32_t w, uint32_t h, uint32_t stride, int *slot)
+{
+	if (!g_block || (uint64_t)stride * h > g_block->slot_bytes || stride < w * 4) return NULL;
+	*slot = 1 - (int)(__atomic_load_n(&g_block->newest, __ATOMIC_ACQUIRE) & 1);
+	struct sf_slot *s = &g_block->slot[*slot];
+	__atomic_fetch_add(&s->seq, 1, __ATOMIC_ACQ_REL);   // odd: being written
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	s->width = w;
+	s->height = h;
+	s->stride = stride;
+	s->flags = SF_BOTTOM_UP;
+	return (uint8_t *)g_block + SF_DATA_OFFSET + (size_t)*slot * g_block->slot_bytes;
+}
+
+static void block_commit(int slot)
+{
+	struct sf_slot *s = &g_block->slot[slot];
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	__atomic_fetch_add(&s->seq, 1, __ATOMIC_ACQ_REL);   // even: whole
+	__atomic_store_n(&g_block->newest, (uint32_t)slot, __ATOMIC_RELEASE);
+	__atomic_fetch_add(&g_block->frames, 1, __ATOMIC_ACQ_REL);
+}
+
+// the grabber (spooky_grab_gl.h): plain OpenGL 3.2 core
+typedef unsigned int GLenum_;
+typedef unsigned int GLuint_;
+typedef int GLint_;
+typedef struct GLsync_ *GLsync_;
+#define G_BACK 0x0405
+#define G_READ_BUFFER 0x0C02
+#define G_PACK_ROW_LENGTH 0x0D02
+#define G_PACK_SKIP_ROWS 0x0D03
+#define G_PACK_SKIP_PIXELS 0x0D04
+#define G_PACK_ALIGNMENT 0x0D05
+#define G_BGRA 0x80E1
+#define G_UNSIGNED_INT_8_8_8_8_REV 0x8367
+#define G_STREAM_READ 0x88E1
+#define G_PIXEL_PACK_BUFFER 0x88EB
+#define G_PIXEL_PACK_BUFFER_BINDING 0x88ED
+#define G_READ_FRAMEBUFFER 0x8CA8
+#define G_READ_FRAMEBUFFER_BINDING 0x8CAA
+#define G_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#define G_ALREADY_SIGNALED 0x911A
+#define G_CONDITION_SATISFIED 0x911C
+#define G_MAP_READ_BIT 0x0001
+#define G_SYNC_FLUSH_COMMANDS_BIT 0x0001
+
+static struct {
+	void (*GetIntegerv)(GLenum_, GLint_ *);
+	void (*ReadBuffer)(GLenum_);
+	void (*ReadPixels)(GLint_, GLint_, int, int, GLenum_, GLenum_, void *);
+	void (*PixelStorei)(GLenum_, GLint_);
+	GLenum_ (*GetError)(void);
+	void (*BindFramebuffer)(GLenum_, GLuint_);
+	void (*GenBuffers)(int, GLuint_ *);
+	void (*DeleteBuffers)(int, const GLuint_ *);
+	void (*BindBuffer)(GLenum_, GLuint_);
+	void (*BufferData)(GLenum_, ptrdiff_t, const void *, GLenum_);
+	void *(*MapBufferRange)(GLenum_, ptrdiff_t, ptrdiff_t, unsigned int);
+	unsigned char (*UnmapBuffer)(GLenum_);
+	GLsync_ (*FenceSync)(GLenum_, unsigned int);
+	GLenum_ (*ClientWaitSync)(GLsync_, unsigned int, uint64_t);
+	void (*DeleteSync)(GLsync_);
+} gl;
+static GLuint_ g_pbo[2];
+static GLsync_ g_fence[2];
+static int g_gw, g_gh, g_next, g_checks, g_grab_state;   // g_grab_state: 0 not tried, 1 grabbing, -1 cannot
+static uint32_t g_gl_errors;
+
+typedef void *(*gl_loader)(const char *);
+
+static int grab_init(gl_loader load)
+{
+	const char *missing = NULL;
+#define GET(f) do { *(void **)&gl.f = load("gl" #f); if (!gl.f && !missing) missing = "gl" #f; } while (0)
+	GET(GetIntegerv); GET(ReadBuffer); GET(ReadPixels); GET(PixelStorei); GET(GetError); GET(BindFramebuffer);
+	GET(GenBuffers); GET(DeleteBuffers); GET(BindBuffer); GET(BufferData); GET(MapBufferRange); GET(UnmapBuffer);
+	GET(FenceSync); GET(ClientWaitSync); GET(DeleteSync);
+#undef GET
+	if (missing) logf_("[lcd] no frames: OpenGL has no %s", missing);
+	return missing ? -1 : 1;
+}
+
+static void grab_resize(int w, int h)
+{
+	for (int i = 0; i < 2; i++) {
+		if (g_fence[i]) gl.DeleteSync(g_fence[i]);
+		g_fence[i] = NULL;
+	}
+	if (g_pbo[0]) gl.DeleteBuffers(2, g_pbo);
+	gl.GenBuffers(2, g_pbo);
+	for (int i = 0; i < 2; i++) {
+		gl.BindBuffer(G_PIXEL_PACK_BUFFER, g_pbo[i]);
+		gl.BufferData(G_PIXEL_PACK_BUFFER, (ptrdiff_t)((size_t)w * (size_t)h * 4), NULL, G_STREAM_READ);
+	}
+	g_gw = w;
+	g_gh = h;
+	g_next = 0;
+}
+
+// the back buffer of the current context's window, w x h, into the block; the game's GL state is kept
+static void grab(int w, int h)
+{
+	if (w <= 0 || h <= 0) return;
+	const int first = g_gw == 0;
+	GLint_ read_fbo = 0, pack_buf = 0, read_buf = 0, align = 4, row = 0, skip_rows = 0, skip_px = 0;
+	gl.GetIntegerv(G_READ_FRAMEBUFFER_BINDING, &read_fbo);
+	gl.GetIntegerv(G_PIXEL_PACK_BUFFER_BINDING, &pack_buf);
+	gl.GetIntegerv(G_PACK_ALIGNMENT, &align);
+	gl.GetIntegerv(G_PACK_ROW_LENGTH, &row);
+	gl.GetIntegerv(G_PACK_SKIP_ROWS, &skip_rows);
+	gl.GetIntegerv(G_PACK_SKIP_PIXELS, &skip_px);
+	gl.BindFramebuffer(G_READ_FRAMEBUFFER, 0);
+	gl.GetIntegerv(G_READ_BUFFER, &read_buf);
+	gl.ReadBuffer(G_BACK);
+	gl.PixelStorei(G_PACK_ALIGNMENT, 4);
+	gl.PixelStorei(G_PACK_ROW_LENGTH, 0);
+	gl.PixelStorei(G_PACK_SKIP_ROWS, 0);
+	gl.PixelStorei(G_PACK_SKIP_PIXELS, 0);
+
+	if (w != g_gw || h != g_gh) grab_resize(w, h);
+	// this swap's frame into one buffer...
+	const int k = g_next, o = 1 - g_next;
+	gl.BindBuffer(G_PIXEL_PACK_BUFFER, g_pbo[k]);
+	gl.ReadPixels(0, 0, w, h, G_BGRA, G_UNSIGNED_INT_8_8_8_8_REV, NULL);
+	if (g_fence[k]) gl.DeleteSync(g_fence[k]);
+	g_fence[k] = gl.FenceSync(G_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	// ...and the last swap's out of the other, read by now (a frame's time ago)
+	if (g_fence[o]) {
+		const GLenum_ r = gl.ClientWaitSync(g_fence[o], G_SYNC_FLUSH_COMMANDS_BIT, 4000000);   // 4 ms at most
+		gl.DeleteSync(g_fence[o]);
+		g_fence[o] = NULL;
+		if (r == G_ALREADY_SIGNALED || r == G_CONDITION_SATISFIED) {
+			gl.BindBuffer(G_PIXEL_PACK_BUFFER, g_pbo[o]);
+			const size_t bytes = (size_t)w * (size_t)h * 4;
+			const void *p = gl.MapBufferRange(G_PIXEL_PACK_BUFFER, 0, (ptrdiff_t)bytes, G_MAP_READ_BIT);
+			if (p) {
+				int slot = 0;
+				uint8_t *dst = block_begin((uint32_t)w, (uint32_t)h, (uint32_t)w * 4, &slot);
+				if (dst) {
+					memcpy(dst, p, bytes);
+					block_commit(slot);
+				}
+				gl.UnmapBuffer(G_PIXEL_PACK_BUFFER);
+			}
+		}
+	}
+	g_next = o;
+
+	gl.BindBuffer(G_PIXEL_PACK_BUFFER, (GLuint_)pack_buf);
+	gl.ReadBuffer((GLenum_)read_buf);
+	gl.BindFramebuffer(G_READ_FRAMEBUFFER, (GLuint_)read_fbo);
+	gl.PixelStorei(G_PACK_ALIGNMENT, align);
+	gl.PixelStorei(G_PACK_ROW_LENGTH, row);
+	gl.PixelStorei(G_PACK_SKIP_ROWS, skip_rows);
+	gl.PixelStorei(G_PACK_SKIP_PIXELS, skip_px);
+	// errors only in the first frames, so the game's own are not taken from it later
+	if (first || g_checks < 3) {
+		g_checks++;
+		while (gl.GetError() != 0) g_gl_errors++;
+	}
+}
+
+static void grab_swap(gl_loader load, int w, int h, const char *api)
+{
+	if (!g_block || g_grab_state < 0) return;
+	if (g_grab_state == 0) g_grab_state = grab_init(load);
+	if (g_grab_state < 0) return;
+	grab(w, h);
+	if (++g_swaps == 1 || g_swaps == 300)
+		logf_("[lcd] frame %llu (%s): %dx%d, %u in the block, %u GL errors at the start", (unsigned long long)g_swaps, api, w, h,
+			__atomic_load_n(&g_block->frames, __ATOMIC_ACQUIRE), g_gl_errors);
+}
+
+// GLX
+typedef void *(*glx_gpa_fn)(const unsigned char *);
+static glx_gpa_fn real_glx_gpa;
+static void (*real_glx_swap)(void *, unsigned long);
+static void (*real_glx_query_drawable)(void *, unsigned long, int, unsigned int *);
+#define GLX_WIDTH_ 0x801D
+#define GLX_HEIGHT_ 0x801E
+
+static void *glx_load(const char *name) { return real_glx_gpa ? real_glx_gpa((const unsigned char *)name) : NULL; }
+
+static void h_glx_swap(void *dpy, unsigned long drawable)
+{
+	if (g_block && g_grab_state >= 0 && real_glx_query_drawable) {
+		unsigned int w = 0, h = 0;
+		real_glx_query_drawable(dpy, drawable, GLX_WIDTH_, &w);
+		real_glx_query_drawable(dpy, drawable, GLX_HEIGHT_, &h);
+		grab_swap(glx_load, (int)w, (int)h, "GLX");
+	}
+	real_glx_swap(dpy, drawable);
+}
+
+// EGL
+typedef void *(*egl_gpa_fn)(const char *);
+static egl_gpa_fn real_egl_gpa;
+static unsigned int (*real_egl_swap)(void *, void *);
+static unsigned int (*real_egl_query_surface)(void *, void *, int, int *);
+#define EGL_WIDTH_ 0x3057
+#define EGL_HEIGHT_ 0x3056
+
+static void *egl_load(const char *name) { return real_egl_gpa ? real_egl_gpa(name) : NULL; }
+
+static unsigned int h_egl_swap(void *dpy, void *surface)
+{
+	if (g_block && g_grab_state >= 0 && real_egl_query_surface) {
+		int w = 0, h = 0;
+		real_egl_query_surface(dpy, surface, EGL_WIDTH_, &w);
+		real_egl_query_surface(dpy, surface, EGL_HEIGHT_, &h);
+		grab_swap(egl_load, w, h, "EGL");
+	}
+	return real_egl_swap(dpy, surface);
+}
+
+// the swap functions Unity asks for, by either way of finding them
+static void *frame_fn(const char *name, void *real, void *handle)
+{
+	if (!real || !name || !g_block) return real;
+	if (strcmp(name, "glXSwapBuffers") == 0) {
+		real_glx_swap = (void (*)(void *, unsigned long))real;
+		if (!real_glx_query_drawable) *(void **)&real_glx_query_drawable = handle ? dlsym(handle, "glXQueryDrawable") : NULL;
+		return (void *)h_glx_swap;
+	}
+	if (strcmp(name, "eglSwapBuffers") == 0) {
+		real_egl_swap = (unsigned int (*)(void *, void *))real;
+		if (!real_egl_query_surface) *(void **)&real_egl_query_surface = handle ? dlsym(handle, "eglQuerySurface") : NULL;
+		return (void *)h_egl_swap;
+	}
+	return real;
+}
+
+static void *h_glx_gpa(const unsigned char *name)
+{
+	void *f = real_glx_gpa(name);
+	if (name && strcmp((const char *)name, "glXQueryDrawable") == 0 && f && !real_glx_query_drawable) *(void **)&real_glx_query_drawable = f;
+	return frame_fn((const char *)name, f, NULL);
+}
+
+static void *h_egl_gpa(const char *name)
+{
+	void *f = real_egl_gpa(name);
+	if (name && strcmp(name, "eglQuerySurface") == 0 && f && !real_egl_query_surface) *(void **)&real_egl_query_surface = f;
+	return frame_fn(name, f, NULL);
+}
+
+// the game's window, parked: X11's types as they lie in memory (Xlib.h's XSetWindowAttributes)
+typedef struct {
+	unsigned long background_pixmap, background_pixel, border_pixmap, border_pixel;
+	int bit_gravity, win_gravity, backing_store;
+	unsigned long backing_planes, backing_pixel;
+	int save_under;
+	long event_mask, do_not_propagate_mask;
+	int override_redirect;
+	unsigned long colormap, cursor;
+} x_set_window_attributes;
+#define X_CW_OVERRIDE_REDIRECT (1L << 9)
+#define PARK_X (-20000)
+#define PARK_Y (-20000)
+static int (*real_x_map_raised)(void *, unsigned long);
+static int (*real_x_map_window)(void *, unsigned long);
+static int (*real_x_move_window)(void *, unsigned long, int, int);
+static int (*real_x_change_attrs)(void *, unsigned long, unsigned long, x_set_window_attributes *);
+static unsigned long (*real_x_intern_atom)(void *, const char *, int);
+static int (*real_x_change_property)(void *, unsigned long, unsigned long, unsigned long, int, int, const unsigned char *, int);
+static int (*real_x_set_input_focus)(void *, unsigned long, int, unsigned long);
+static int (*real_x_get_window_property)(void *, unsigned long, unsigned long, long, long, int, unsigned long,
+	unsigned long *, int *, unsigned long *, unsigned long *, unsigned char **);
+static int (*real_x_free)(void *);
+static unsigned long (*real_x_default_root_window)(void *);
+#define X_XA_ATOM 4UL
+#define X_XA_WINDOW 33UL
+#define X_XA_WM_HINTS 35UL
+#define X_ANY_PROPERTY_TYPE 0UL
+#define X_PROP_MODE_REPLACE 0
+
+// one of a window's properties (XGetWindowProperty: Xlib ends the data with a 0 byte); NULL when it has none
+static unsigned char *x_property(void *dpy, unsigned long w, unsigned long name, unsigned long type, int *format, unsigned long *n)
+{
+	unsigned long got_type = 0, after = 0;
+	unsigned char *data = NULL;
+	*format = 0;
+	*n = 0;
+	if (real_x_get_window_property(dpy, w, name, 0, 64, 0, type, &got_type, format, n, &after, &data) != 0 || !data) return NULL;
+	if (*n == 0) { real_x_free(data); return NULL; }
+	return data;
+}
+
+// the window manager is Weston's (EWMH: the root's _NET_SUPPORTING_WM_CHECK window is named "Weston WM")
+static int wm_is_weston(void *dpy)
+{
+	if (!real_x_get_window_property || !real_x_free || !real_x_default_root_window || !real_x_intern_atom) return 0;
+	const unsigned long check = real_x_intern_atom(dpy, "_NET_SUPPORTING_WM_CHECK", 1);
+	const unsigned long name = real_x_intern_atom(dpy, "_NET_WM_NAME", 1);
+	if (!check || !name) return 0;
+	int format;
+	unsigned long n, wm = 0;
+	unsigned char *d = x_property(dpy, real_x_default_root_window(dpy), check, X_XA_WINDOW, &format, &n);
+	if (d && format == 32) wm = *(unsigned long *)d;   // Xlib gives 32-bit items as longs
+	if (d) real_x_free(d);
+	if (!wm) return 0;
+	d = x_property(dpy, wm, name, X_ANY_PROPERTY_TYPE, &format, &n);
+	const int weston = d && format == 8 && strstr((const char *)d, "Weston") != NULL;
+	if (d) real_x_free(d);
+	return weston;
+}
+
+// before the window is first mapped: override-redirect (no window manager takes it), far off every monitor
+static void park(void *dpy, unsigned long w)
+{
+	if (!g_park || g_parked || !real_x_change_attrs || !real_x_move_window) return;
+	if (wm_is_weston(dpy)) {
+		g_park = 0;
+		logf_("[lcd] the window manager is Weston's (WSLg's is): the game's window is shown, not parked (Weston "
+			"aborts on a window made override-redirect after it was made)");
+		return;
+	}
+	x_set_window_attributes a;
+	memset(&a, 0, sizeof a);
+	a.override_redirect = 1;
+	real_x_change_attrs(dpy, w, X_CW_OVERRIDE_REDIRECT, &a);
+	real_x_move_window(dpy, w, PARK_X, PARK_Y);
+	// and never focused: a compositor gives an override-redirect window the keyboard unless it is a kind that takes
+	// none (Hyprland: wantsFocus) - a notification, and ICCCM's WM_HINTS with input False
+	int unfocused = 0;
+	if (real_x_intern_atom && real_x_change_property) {
+		const unsigned long type = real_x_intern_atom(dpy, "_NET_WM_WINDOW_TYPE", 0);
+		const unsigned long note = real_x_intern_atom(dpy, "_NET_WM_WINDOW_TYPE_NOTIFICATION", 0);
+		if (type && note) {
+			real_x_change_property(dpy, w, type, X_XA_ATOM, 32, X_PROP_MODE_REPLACE, (const unsigned char *)&note, 1);
+			unfocused = 1;
+		}
+		// XWMHints as it goes on the wire: flags (InputHint), input False, then seven fields unused
+		long hints[9] = { 1L, 0 };
+		real_x_change_property(dpy, w, X_XA_WM_HINTS, X_XA_WM_HINTS, 32, X_PROP_MODE_REPLACE, (const unsigned char *)hints, 9);
+	}
+	g_parked = w;
+	logf_("[lcd] the game's window (0x%lx) parked at %d,%d, override-redirect%s", w, PARK_X, PARK_Y,
+		unfocused ? ", a notification that takes no input" : " (no atoms: it may take the keyboard)");
+}
+
+// the game asking for the keyboard for its parked window: not given
+static int h_x_set_input_focus(void *dpy, unsigned long w, int revert, unsigned long t)
+{
+	if (g_parked && w == g_parked) return 1;
+	return real_x_set_input_focus(dpy, w, revert, t);
+}
+
+static int h_x_map_raised(void *dpy, unsigned long w) { park(dpy, w); return real_x_map_raised(dpy, w); }
+static int h_x_map_window(void *dpy, unsigned long w) { park(dpy, w); return real_x_map_window(dpy, w); }
+static int h_x_move_window(void *dpy, unsigned long w, int x, int y)
+{
+	if (g_parked && w == g_parked) { x = PARK_X; y = PARK_Y; }
+	return real_x_move_window(dpy, w, x, y);
+}
+
+static void *window_fn(const char *name, void *real, void *handle)
+{
+	if (!real || !name || !g_park) return real;
+	if (!real_x_change_attrs && handle) *(void **)&real_x_change_attrs = dlsym(handle, "XChangeWindowAttributes");
+	if (!real_x_move_window && handle) *(void **)&real_x_move_window = dlsym(handle, "XMoveWindow");
+	if (!real_x_intern_atom && handle) *(void **)&real_x_intern_atom = dlsym(handle, "XInternAtom");
+	if (!real_x_change_property && handle) *(void **)&real_x_change_property = dlsym(handle, "XChangeProperty");
+	if (!real_x_get_window_property && handle) *(void **)&real_x_get_window_property = dlsym(handle, "XGetWindowProperty");
+	if (!real_x_free && handle) *(void **)&real_x_free = dlsym(handle, "XFree");
+	if (!real_x_default_root_window && handle) *(void **)&real_x_default_root_window = dlsym(handle, "XDefaultRootWindow");
+	if (strcmp(name, "XSetInputFocus") == 0) { real_x_set_input_focus = (int (*)(void *, unsigned long, int, unsigned long))real; return (void *)h_x_set_input_focus; }
+	if (strcmp(name, "XMapRaised") == 0) { real_x_map_raised = (int (*)(void *, unsigned long))real; return (void *)h_x_map_raised; }
+	if (strcmp(name, "XMapWindow") == 0) { real_x_map_window = (int (*)(void *, unsigned long))real; return (void *)h_x_map_window; }
+	if (strcmp(name, "XMoveWindow") == 0) { real_x_move_window = (int (*)(void *, unsigned long, int, int))real; return (void *)h_x_move_window; }
+	return real;
+}
+
 // UnityPlayer.so's dlsym. Unity asks with Mono's handle (an RTLD_NEXT from it would be answered as from this library)
 static void *unity_dlsym(void *handle, const char *name)
 {
@@ -658,6 +1084,25 @@ static void *unity_dlsym(void *handle, const char *name)
 		real_add_icall = (add_icall_fn)f;
 		g_mono = handle;
 		return (void *)h_add_icall;
+	}
+	if (f && name && g_block) {
+		if (strcmp(name, "glXGetProcAddressARB") == 0 || strcmp(name, "glXGetProcAddress") == 0) {
+			real_glx_gpa = (glx_gpa_fn)f;
+			return (void *)h_glx_gpa;
+		}
+		if (strcmp(name, "eglGetProcAddress") == 0) {
+			real_egl_gpa = (egl_gpa_fn)f;
+			return (void *)h_egl_gpa;
+		}
+		if (name[0] == 'g' || name[0] == 'e') {
+			if (strcmp(name, "glXQueryDrawable") == 0 && !real_glx_query_drawable) *(void **)&real_glx_query_drawable = f;
+			if (strcmp(name, "eglQuerySurface") == 0 && !real_egl_query_surface) *(void **)&real_egl_query_surface = f;
+			// a swap found here before the loader: the loader too, from the same library
+			if (strcmp(name, "glXSwapBuffers") == 0 && !real_glx_gpa) real_glx_gpa = (glx_gpa_fn)dlsym(handle, "glXGetProcAddressARB");
+			if (strcmp(name, "eglSwapBuffers") == 0 && !real_egl_gpa) real_egl_gpa = (egl_gpa_fn)dlsym(handle, "eglGetProcAddress");
+			return frame_fn(name, f, handle);
+		}
+		if (name[0] == 'X') return window_fn(name, f, handle);
 	}
 	return f;
 }
@@ -743,16 +1188,23 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	const char *log = getenv("SPOOKY_HOST_LOG");
 	if (log && *log) g_log = REAL(open)(log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
 	parse_links(getenv("SPOOKY_HOST_LINKS"));
+	open_block(getenv("SPOOKY_HOST_FRAMES"));
+	const char *show = getenv("SPOOKY_HOST_WINDOW");
+	g_park = g_block && !(show && strcmp(show, "show") == 0);
 	const char *loaded = getenv("SPOOKY_HOST_LOADED"), *rate = getenv("SPOOKY_HOST_LOAD_FPS");
 	if (rate && *rate) g_load_fps = atoi(rate);
-	if (loaded && *loaded && g_load_fps != 0) {
+	const int load_rate = loaded && *loaded && g_load_fps != 0;
+	int places = 0;
+	if (load_rate || g_block) dl_iterate_phdr(point_unity_dlsym, &places);
+	if (load_rate) {
 		snprintf(g_load_end, sizeof g_load_end, "%s", loaded);
-		int places = 0;
-		dl_iterate_phdr(point_unity_dlsym, &places);
 		__atomic_store_n(&g_loading, places > 0, __ATOMIC_RELEASE);
 		logf_(places ? "[fps] Unity's player finds Mono through the host (%d place(s)): the loading rate until the game's line"
 			: "[fps] no UnityPlayer.so with a dlsym (%d): the game's own rate", places);
 	}
+	if (g_block)
+		logf_(places ? "[lcd] frames into the block (%u bytes a slot), the window %s; Unity's dlsym is the host's"
+			: "[lcd] no UnityPlayer.so with a dlsym: no frames (%u bytes a slot, window %s)", g_block->slot_bytes, g_park ? "parked" : "shown");
 	logf_("libspooky_host: /game = %s%s%s; %d link(s)", g_root[0] ? g_root : "(not mapped)", g_code[0] ? ", /game/code = " : "", g_code, g_link_count);
 	const char *life = getenv("SPOOKY_HOST_LIFELINE");
 	if (life && *life) {

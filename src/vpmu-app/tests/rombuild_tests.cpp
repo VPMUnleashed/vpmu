@@ -19,6 +19,7 @@
 #include "rombuild/aes.h"
 #include "rombuild/builder.h"
 #include "rombuild/package.h"
+#include "rombuild/pyinstaller.h"
 #include "rombuild/sets.h"
 #include "rombuild/source.h"
 #include "rombuild_fixtures.h"
@@ -220,6 +221,57 @@ Bytes stored_zip(const std::string& name, const Bytes& data)
    const uint32_t cd_size = static_cast<uint32_t>(z.size()) - cd;
    put32(z, 0x06054b50); put16(z, 0); put16(z, 0); put16(z, 1); put16(z, 1); put32(z, cd_size); put32(z, cd); put16(z, 0);
    return z;
+}
+
+// A zip of several entries, each stored, in the order given
+Bytes stored_zip_of(const std::vector<std::pair<std::string, Bytes>>& entries)
+{
+   Bytes z, cd;
+   for (const auto& [name, data] : entries)
+   {
+      const uint32_t crc = crc_of(data), size = static_cast<uint32_t>(data.size()), at = static_cast<uint32_t>(z.size());
+      put32(z, 0x04034b50); put16(z, 10); put16(z, 0); put16(z, 0); put16(z, 0); put16(z, 0x21);
+      put32(z, crc); put32(z, size); put32(z, size); put16(z, static_cast<uint32_t>(name.size())); put16(z, 0);
+      put(z, name);
+      put(z, data);
+      put32(cd, 0x02014b50); put16(cd, 20); put16(cd, 10); put16(cd, 0); put16(cd, 0); put16(cd, 0); put16(cd, 0x21);
+      put32(cd, crc); put32(cd, size); put32(cd, size); put16(cd, static_cast<uint32_t>(name.size()));
+      put16(cd, 0); put16(cd, 0); put16(cd, 0); put16(cd, 0); put32(cd, 0); put32(cd, at);
+      put(cd, name);
+   }
+   const uint32_t cd_at = static_cast<uint32_t>(z.size()), cd_size = static_cast<uint32_t>(cd.size()), n = static_cast<uint32_t>(entries.size());
+   put(z, cd);
+   put32(z, 0x06054b50); put16(z, 0); put16(z, 0); put16(z, n); put16(z, n); put32(z, cd_size); put32(z, cd_at); put16(z, 0);
+   return z;
+}
+
+// `size` bytes of noise whose CRC-32 is `crc`: the last 4 chosen for it. CRC-32 is linear: 4 bytes XORed into the
+// register after the rest act as the register XORed with them, so going back from the register wanted, 4 zero bytes'
+// steps, gives them
+Bytes with_crc(size_t size, uint32_t crc, uint32_t seed)
+{
+   uint32_t table[256];
+   for (uint32_t i = 0; i < 256; i++)
+   {
+      uint32_t c = i;
+      for (int k = 0; k < 8; k++)
+         c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+      table[i] = c;
+   }
+   Bytes b = noise(size, seed);
+   const uint32_t before = ~rombuild::crc32_update(0, b.data(), size - 4);
+   uint32_t r = ~crc;
+   for (int step = 0; step < 4; step++)
+   {
+      uint32_t x = 0;
+      while ((table[x] >> 24) != (r >> 24))
+         x++;
+      r = ((r ^ table[x]) << 8) | x;
+   }
+   const uint32_t v = r ^ before;
+   for (int i = 0; i < 4; i++)
+      b[size - 4 + static_cast<size_t>(i)] = static_cast<uint8_t>(v >> (8 * i));
+   return b;
 }
 
 // A zip's entries, from its central directory (ZIP64's end record and fields when it has them)
@@ -1156,6 +1208,386 @@ void test_openpgp(const fs::path& dir)
 #endif
 }
 
+// A P-ROC game's set made already (The Big Lebowski's tbl_115.zip, as shared or downloaded): its ROMs at their paths,
+// sizes and CRCs (made up to them), and assets. Add a game copies it where a build puts the set, under the set's name,
+// each file checked, the file chosen not changed; checks one that is there already where it is; refuses a damaged one
+// and leaves no copy; and installs what the game runs on (here no VPMU folder is given: none, and it says so)
+void test_ready_set(const fs::path& dir)
+{
+   const rombuild::ProcGame* tbl = nullptr;
+   for (size_t i = 0; i < rombuild::proc_game_count; i++)
+      if (std::string(rombuild::proc_games[i].set) == "tbl_115")
+         tbl = &rombuild::proc_games[i];
+   check(tbl != nullptr, "The Big Lebowski's set is known");
+   if (!tbl)
+      return;
+   std::vector<std::pair<std::string, Bytes>> entries;
+   uint32_t seed = 700;
+   for (const auto& rom : tbl->roms)
+   {
+      entries.emplace_back(rom.name, with_crc(static_cast<size_t>(rom.size), rom.crc, seed++));
+      if (crc_of(entries.back().second) != rom.crc)
+         check(false, std::string("a file made up to ") + rom.name + "'s CRC");
+   }
+   entries.emplace_back("game/code/assets/sound/dude.wav", noise(3000, 1));
+   entries.emplace_back("game/code/assets/sequences/rug/rug.cdmd", noise(5000, 2));
+   std::sort(entries.begin(), entries.end());
+   const Bytes set = stored_zip_of(entries);
+   const fs::path in = dir / "ready", out = dir / "ready-out";
+   fs::create_directories(in);
+   const fs::path given = in / "tbl_115 (1).zip";   // a download, renamed by the browser
+   save(given, set);
+   check(rombuild::proc_game_of_set(given) == tbl && !rombuild::proc_game_of_zip(given), "a set made already, by its files: not an update");
+
+   const auto build = [](const std::vector<fs::path>& what, const fs::path& to, Log& log) {
+      rombuild::Builder b;
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      try
+      {
+         return std::string("built ") + b.build(what, to);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+   };
+   const fs::path target = out / "tbl_115.zip";
+   std::error_code ec;
+#if VPMU_SPOOKY_PROC && defined(_WIN32)
+   {
+      Log log;
+      const std::string r = build({ given }, out, log);
+      check(r.rfind("built ", 0) == 0 && fs::exists(target, ec), "a set made already goes where the set goes, under its name: " + r);
+      std::vector<Entry> got;
+      bool z64 = false;
+      const Bytes copy = load(target);
+      bool same = list_zip(copy, got, z64) && got.size() == entries.size();
+      for (size_t i = 0; same && i < got.size(); i++)
+         same = got[i].name == entries[i].first && got[i].crc == crc_of(entries[i].second) && entry_data(copy, got[i]) == entries[i].second;
+      check(same, "the copy holds the set's files, each as it was");
+      check(load(given) == set, "the set chosen is not changed");
+      check(log.has("the set made already") && log.has("installed none"), "what it runs on: no VPMU folder given, none installed, and it says so");
+      if (failures)
+         log.show();
+
+      Log again;
+      const auto when = fs::last_write_time(target, ec);
+      const std::string r2 = build({ target }, out, again);
+      check(r2.rfind("built ", 0) == 0 && again.has("where the set goes already") && fs::last_write_time(target, ec) == when,
+         "a set where it goes already: checked there, not written again");
+   }
+   {
+      // a byte of an asset changed: its directory's CRC no longer matches
+      Bytes damaged = set;
+      std::vector<Entry> list;
+      bool z64 = false;
+      list_zip(damaged, list, z64);
+      for (const Entry& en : list)
+         if (en.name == "game/code/assets/sound/dude.wav")
+            damaged[static_cast<size_t>(en.offset) + 30 + en.name.size() + 100] ^= 0x55;
+      const fs::path bad = in / "tbl_115.zip", bad_out = dir / "ready-bad";
+      save(bad, damaged);
+      Log log;
+      const std::string r = build({ bad }, bad_out, log);
+      check(r.find("dude.wav") != std::string::npos && r.find("Get tbl_115.zip again") != std::string::npos, "a damaged set refused: " + r);
+      check(!fs::exists(bad_out / "tbl_115.zip", ec) && !fs::exists(bad_out / "tbl_115.zip.partial", ec), "a damaged set: no copy left");
+   }
+   {
+      save(in / "notes.txt", Bytes(10, 'x'));
+      Log log;
+      check(build({ given, in / "notes.txt" }, dir / "ready-other", log).find("is not part of a P-ROC game's set made already") != std::string::npos,
+         "a set made already, with a file that is no part of it: refused");
+   }
+#else
+   {
+      Log log;
+      check(build({ given }, out, log).find("Windows only for now") != std::string::npos && !fs::exists(target, ec),
+         "The Big Lebowski's set made already: Windows only for now, nothing written");
+   }
+#endif
+}
+
+// Bride of Pinbot 2.0's set made already (bop2_121.zip), as The Big Lebowski's (test_ready_set), and what it runs on
+// besides VPMU's Python: the maker's own PinMAME for the 1991 game, out of the set into VPMU's folder's pinmame/<its
+// CRC>/ with VPMU's 32-bit stand-in for the USB chip's library beside it as FTD2XX.dll (from VPMU's folder's
+// ftd2xx32.dll) and its record. A second build leaves them as they are; with no stand-in it installs none and says
+// so; a damaged program is refused, nothing of it installed and no copy of the set left
+void test_ready_set_bop2(const fs::path& dir)
+{
+   const rombuild::ProcGame* bop2 = nullptr;
+   for (size_t i = 0; i < rombuild::proc_game_count; i++)
+      if (std::string(rombuild::proc_games[i].set) == "bop2_121")
+         bop2 = &rombuild::proc_games[i];
+   check(bop2 != nullptr && bop2->maker_pinmame, "Bride of Pinbot 2.0's set is known, with its maker's PinMAME");
+   if (!bop2 || !bop2->maker_pinmame)
+      return;
+   const std::string program_path = std::string("game/") + bop2->folder + "/" + bop2->maker_pinmame;
+   std::vector<std::pair<std::string, Bytes>> entries;
+   uint32_t seed = 900, program_crc = 0;
+   for (const auto& rom : bop2->roms)
+   {
+      entries.emplace_back(rom.name, with_crc(static_cast<size_t>(rom.size), rom.crc, seed++));
+      if (crc_of(entries.back().second) != rom.crc)
+         check(false, std::string("a file made up to ") + rom.name + "'s CRC");
+      if (rom.name == program_path)
+         program_crc = rom.crc;
+   }
+   check(program_crc != 0, "the maker's PinMAME is one of the set's ROMs");
+   entries.emplace_back("game/code/config/pinmame.yaml", noise(2000, 3));
+   entries.emplace_back("game/code/assets/sound/helmet.wav", noise(3000, 4));
+   std::sort(entries.begin(), entries.end());
+   Bytes program;
+   for (const auto& e : entries)
+      if (e.first == program_path)
+         program = e.second;
+   const Bytes set = stored_zip_of(entries);
+   const fs::path in = dir / "ready-bop2", out = dir / "ready-bop2-out", vpmu = dir / "ready-bop2-vpmu";
+   fs::create_directories(in);
+   fs::create_directories(vpmu);
+   const fs::path given = in / "bop2_121 (1).zip";
+   save(given, set);
+   check(rombuild::proc_game_of_set(given) == bop2 && !rombuild::proc_game_of_zip(given), "Bride of Pinbot 2.0's set made already, by its files: not an update");
+   const Bytes stand_in = noise(1500, 5);
+   save(vpmu / "ftd2xx32.dll", stand_in);
+   char crc_hex[16];
+   std::snprintf(crc_hex, sizeof crc_hex, "%08x", program_crc);
+
+   const auto build = [](const std::vector<fs::path>& what, const fs::path& to, const fs::path& pinmame, Log& log) {
+      rombuild::Builder b;
+      b.pinmame_dir = pinmame;
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      try
+      {
+         return std::string("built ") + b.build(what, to);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+   };
+   const fs::path target = out / "bop2_121.zip", pm = vpmu / "pinmame" / crc_hex;
+   std::error_code ec;
+#if VPMU_SPOOKY_PROC && defined(_WIN32)
+   {
+      Log log;
+      const std::string r = build({ given }, out, vpmu / "pinmame", log);
+      check(r.rfind("built ", 0) == 0 && fs::exists(target, ec), "Bride of Pinbot 2.0's set made already goes where the set goes: " + r);
+      std::vector<Entry> got;
+      bool z64 = false;
+      const Bytes copy = load(target);
+      bool same = list_zip(copy, got, z64) && got.size() == entries.size();
+      for (size_t i = 0; same && i < got.size(); i++)
+         same = got[i].name == entries[i].first && got[i].crc == crc_of(entries[i].second) && entry_data(copy, got[i]) == entries[i].second;
+      check(same && load(given) == set, "the copy holds the set's files, each as it was; the set chosen is not changed");
+      check(load(pm / "pinmamep.exe") == program && load(pm / "FTD2XX.dll") == stand_in && fs::exists(pm / "vpmu-pinmame.txt", ec),
+         "the maker's PinMAME out of the set, in VPMU's pinmame/" + std::string(crc_hex) + "/ with the stand-in as FTD2XX.dll and its record");
+      check(log.has("installed none"), "VPMU's Python: no folder given, none installed, and it says so");
+      if (failures)
+         log.show();
+
+      Log again;
+      const auto when = fs::last_write_time(target, ec), program_when = fs::last_write_time(pm / "pinmamep.exe", ec);
+      const std::string r2 = build({ target }, out, vpmu / "pinmame", again);
+      check(r2.rfind("built ", 0) == 0 && again.has("where the set goes already") && fs::last_write_time(target, ec) == when
+            && fs::last_write_time(pm / "pinmamep.exe", ec) == program_when,
+         "Bride of Pinbot 2.0's set where it goes already: checked there; its PinMAME left as it is: " + r2);
+   }
+   {
+      const fs::path bare = dir / "ready-bop2-vpmu-bare";
+      fs::create_directories(bare);
+      Log log;
+      const std::string r = build({ given }, dir / "ready-bop2-out2", bare / "pinmame", log);
+      check(r.rfind("built ", 0) == 0 && log.has("is not there") && !fs::exists(bare / "pinmame", ec),
+         "no 32-bit stand-in in VPMU's folder: the set goes in, no PinMAME, and it says so: " + r);
+   }
+   {
+      // one byte of the program changed: its directory's CRC no longer matches
+      std::vector<Entry> list;
+      bool z64 = false;
+      list_zip(set, list, z64);
+      for (const std::string& name : { program_path, std::string("game/code/assets/sound/helmet.wav") })
+      {
+         Bytes damaged = set;
+         for (const Entry& en : list)
+            if (en.name == name)
+               damaged[static_cast<size_t>(en.offset) + 30 + en.name.size() + 100] ^= 0x55;
+         const fs::path bad = in / "bop2_121.zip", bad_out = dir / "ready-bop2-bad", bad_vpmu = dir / "ready-bop2-vpmu-bad";
+         fs::remove_all(bad_out, ec);
+         fs::remove_all(bad_vpmu, ec);
+         fs::create_directories(bad_vpmu);
+         save(bad_vpmu / "ftd2xx32.dll", stand_in);
+         save(bad, damaged);
+         Log log;
+         const std::string r = build({ bad }, bad_out, bad_vpmu / "pinmame", log);
+         const std::string file = name.substr(name.rfind('/') + 1);
+         check(r.find(file) != std::string::npos && r.find("Get bop2_121.zip again") != std::string::npos, "a damaged set (" + file + ") refused: " + r);
+         check(!fs::exists(bad_out / "bop2_121.zip", ec) && !fs::exists(bad_out / "bop2_121.zip.partial", ec), "a damaged set (" + file + "): no copy left");
+         if (name == program_path)
+            check(!fs::exists(bad_vpmu / "pinmame" / crc_hex / "pinmamep.exe", ec), "a damaged program: no PinMAME installed");
+      }
+   }
+   {
+      save(in / "readme.txt", Bytes(10, 'x'));
+      Log log;
+      check(build({ given, in / "readme.txt" }, dir / "ready-bop2-other", vpmu / "pinmame", log).find("is not part of a P-ROC game's set made already")
+            != std::string::npos,
+         "Bride of Pinbot 2.0's set, with a file that is no part of it: refused");
+   }
+#else
+   {
+      Log log;
+      check(build({ given }, out, vpmu / "pinmame", log).find("Windows only for now") != std::string::npos && !fs::exists(target, ec),
+         "Bride of Pinbot 2.0's set made already: Windows only for now, nothing written");
+   }
+#endif
+}
+
+// A PyInstaller program's Python (rombuild/pyinstaller.h), made up here as PyInstaller writes one: a script as its
+// source (PyInstaller 2: a NUL at its end, cut) and one compiled (3 on: a code object, kept as it is, its last 0
+// too), and its PYZ archive's module table as a program built on Windows writes it, the places and lengths as Python 2
+// longs (one of two 15-bit digits); a module outside the tops asked for is left out
+void test_pyinstaller()
+{
+   const auto be = [](Bytes& b, uint32_t v) { for (int i = 3; i >= 0; i--) b.push_back(static_cast<uint8_t>(v >> (8 * i))); };
+   const auto str = [](Bytes& b, char type, const std::string& s) {
+      b.push_back(static_cast<uint8_t>(type));
+      put32(b, static_cast<uint32_t>(s.size()));
+      b.insert(b.end(), s.begin(), s.end());
+   };
+   const auto py_long = [](Bytes& b, uint32_t v) {
+      std::vector<uint16_t> digits;
+      for (; v; v >>= 15)
+         digits.push_back(static_cast<uint16_t>(v & 0x7fff));
+      b.push_back('l');
+      put32(b, static_cast<uint32_t>(digits.size()));
+      for (const uint16_t d : digits)
+         put16(b, d);
+   };
+   // a zlib stream of stored blocks (what PyInstaller packs, inflated as any other)
+   const auto packed = [](const std::string& s) {
+      Bytes out = { 0x78, 0x01 };
+      uint32_t a = 1, b = 0;
+      for (const char c : s)
+      {
+         a = (a + static_cast<uint8_t>(c)) % 65521;
+         b = (b + a) % 65521;
+      }
+      for (size_t at = 0;;)
+      {
+         const size_t n = std::min<size_t>(s.size() - at, 65535);
+         out.push_back(at + n == s.size() ? 1 : 0);
+         put16(out, static_cast<uint32_t>(n));
+         put16(out, static_cast<uint32_t>(~n & 0xffff));
+         out.insert(out.end(), s.begin() + static_cast<std::ptrdiff_t>(at), s.begin() + static_cast<std::ptrdiff_t>(at + n));
+         at += n;
+         if (at == s.size())
+            break;
+      }
+      const uint32_t adler = (b << 16) | a;
+      for (int i = 3; i >= 0; i--)
+         out.push_back(static_cast<uint8_t>(adler >> (8 * i)));
+      return out;
+   };
+   const std::string script = "print 'started'\n", code_game = "made-up code of game", code_other = "made-up code of other";
+   // the PYZ: its header, 40000 bytes of nothing (so that a place needs two digits), the modules, the table
+   Bytes pyz = { 'P', 'Y', 'Z', 0, 0x03, 0xf3, 0x0d, 0x0a, 0, 0, 0, 0 };
+   pyz.resize(pyz.size() + 40000, 0);
+   const Bytes g = packed(code_game), o = packed(code_other);
+   const uint32_t at_game = static_cast<uint32_t>(pyz.size());
+   pyz.insert(pyz.end(), g.begin(), g.end());
+   const uint32_t at_other = static_cast<uint32_t>(pyz.size());
+   pyz.insert(pyz.end(), o.begin(), o.end());
+   const uint32_t table = static_cast<uint32_t>(pyz.size());
+   for (int i = 0; i < 4; i++)
+      pyz[8 + i] = static_cast<uint8_t>(table >> (8 * (3 - i)));
+   pyz.push_back('[');
+   put32(pyz, 2);
+   pyz.push_back('(');
+   put32(pyz, 2);
+   str(pyz, 't', "game");
+   pyz.push_back('(');
+   put32(pyz, 3);
+   pyz.push_back('i');
+   put32(pyz, 1);   // a package
+   py_long(pyz, at_game);
+   py_long(pyz, static_cast<uint32_t>(g.size()));
+   pyz.push_back('(');
+   put32(pyz, 2);
+   str(pyz, 't', "other");
+   pyz.push_back('(');
+   put32(pyz, 3);
+   pyz.push_back('i');
+   put32(pyz, 0);
+   py_long(pyz, at_other);
+   pyz.push_back('i');
+   put32(pyz, static_cast<uint32_t>(o.size()));
+   // the program: a stub, then the archive (the script packed, the PYZ stored), its table and its cookie
+   Bytes program(1000, 0x90);
+   const size_t start = program.size();
+   const Bytes s = packed(script + std::string(1, '\0'));
+   const uint32_t at_script = static_cast<uint32_t>(program.size() - start);
+   program.insert(program.end(), s.begin(), s.end());
+   const Bytes compiled = { 'c', 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0x40, 0, 0, 0, 's', 1, 0, 0, 0, 'S', 'N', 0 };
+   const uint32_t at_compiled = static_cast<uint32_t>(program.size() - start);
+   program.insert(program.end(), compiled.begin(), compiled.end());
+   const uint32_t at_pyz = static_cast<uint32_t>(program.size() - start);
+   program.insert(program.end(), pyz.begin(), pyz.end());
+   const uint32_t toc = static_cast<uint32_t>(program.size() - start);
+   const auto entry = [&program, &be](uint32_t pos, uint32_t length, uint32_t size, bool zipped, char type, const std::string& name) {
+      const uint32_t n = static_cast<uint32_t>(18 + name.size() + 1 + 7) / 8 * 8;
+      be(program, n);
+      be(program, pos);
+      be(program, length);
+      be(program, size);
+      program.push_back(zipped ? 1 : 0);
+      program.push_back(static_cast<uint8_t>(type));
+      program.insert(program.end(), name.begin(), name.end());
+      program.resize(program.size() + (n - 18 - name.size()), 0);
+   };
+   entry(at_script, static_cast<uint32_t>(s.size()), static_cast<uint32_t>(script.size() + 1), true, 's', "start");
+   entry(at_compiled, static_cast<uint32_t>(compiled.size()), static_cast<uint32_t>(compiled.size()), false, 's', "run");
+   entry(at_pyz, static_cast<uint32_t>(pyz.size()), static_cast<uint32_t>(pyz.size()), false, 'z', "PYZ-00.pyz");
+   const uint32_t toc_length = static_cast<uint32_t>(program.size() - start) - toc;
+   const uint8_t magic[8] = { 'M', 'E', 'I', 014, 013, 012, 013, 016 };
+   program.insert(program.end(), magic, magic + 8);
+   be(program, static_cast<uint32_t>(program.size() - start) + 80);   // the archive's length, its cookie's 88 bytes in
+   be(program, toc);
+   be(program, toc_length);
+   be(program, 27);
+   const std::string lib = "python27.dll";
+   program.insert(program.end(), lib.begin(), lib.end());
+   program.resize(program.size() + 64 - lib.size(), 0);
+   bool read = false;
+   std::vector<rombuild::PythonFile> files;
+   try
+   {
+      files = rombuild::pyinstaller_python(program, { "game" }, "start.exe");
+      read = true;
+   }
+   catch (const rombuild::BuildError& e)
+   {
+      std::printf("     %s\n", e.what());
+   }
+   check(read, "a PyInstaller program built on Windows: its module table's longs read");
+   const auto file = [&files](const std::string& path) -> const Bytes* {
+      for (const auto& f : files)
+         if (f.path == path)
+            return &f.data;
+      return nullptr;
+   };
+   const Bytes* st = file("start.py");
+   const Bytes* run = file("run.py");
+   const Bytes* gm = file("game/__init__.pyc");
+   const Bytes pyc_game = [&code_game] {
+      Bytes b = { 0x03, 0xf3, 0x0d, 0x0a, 0, 0, 0, 0 };
+      b.insert(b.end(), code_game.begin(), code_game.end());
+      return b;
+   }();
+   check(files.size() == 3 && st && *st == Bytes(script.begin(), script.end()) && gm && *gm == pyc_game,
+      "a PyInstaller program built on Windows: its script's source and the package asked for, the other module left out");
+   check(run && *run == compiled, "a PyInstaller program: a script kept compiled comes as it is, its last 0 too");
+}
+
 } // namespace
 
 int main()
@@ -1177,6 +1609,9 @@ int main()
    test_keys();
    test_pkg(dir);
    test_openpgp(dir);
+   test_ready_set(dir);
+   test_ready_set_bop2(dir);
+   test_pyinstaller();
    std::printf("%d passed, %d failed\n", passes, failures);
    return failures ? 1 : 0;
 }

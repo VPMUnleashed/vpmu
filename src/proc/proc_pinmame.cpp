@@ -15,6 +15,16 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace {
 
 proc_log_fn g_log = nullptr;
@@ -48,6 +58,25 @@ void send_out()
 	g_out.clear();
 }
 
+// A game on a WPC machine's board runs the maker's PinMAME from its menu (Bride of Pinbot 2.0's 1991 game), which
+// brings its window to the front: while such a game runs, no other program takes the front from the table (VPX's
+// process, the front one, locks it; the system lets it go again at the player's Alt or click)
+bool g_front_locked = false;
+
+void lock_front(bool lock)
+{
+#ifdef _WIN32
+	if (lock == g_front_locked) return;
+	if (LockSetForegroundWindow(lock ? LSFW_LOCK : LSFW_UNLOCK)) {
+		g_front_locked = lock;
+		logf(lock ? "the front window is locked: no program the game runs takes it" : "the front window is free again");
+	} else if (lock)
+		logf("the front window could not be locked (VPX is not the front program): the maker's PinMAME may take it");
+#else
+	(void)lock;
+#endif
+}
+
 void copy(const std::string &s, char *buffer, int size)
 {
 	if (!buffer || size <= 0) return;
@@ -64,7 +93,11 @@ int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
 {
 	proc_pinmame_stop();
 	const bool p_roc = info && info->p_roc;
-	g_board.reset(new vpmu_proc::board(p_roc ? vpmu_proc::k_p_roc_chip_id : vpmu_proc::k_p3_roc_chip_id));
+	const int fpga = info && info->fpga ? info->fpga : 0x20006;
+	g_board.reset(new vpmu_proc::board(p_roc ? vpmu_proc::k_p_roc_chip_id : vpmu_proc::k_p3_roc_chip_id, uint16_t(fpga >> 16),
+		uint16_t(fpga & 0xffff)));
+	g_board->set_wpc(info && info->wpc);
+	g_board->set_wpc_helmet(info && info->wpc && info->helmet);
 	g_log_drivers = info ? info->log_drivers : 0;
 	g_logged_drivers = g_logged_rules = g_logged_watchdog = g_logged_i2c = 0;
 	g_board->on_driver = [](unsigned d, const vpmu_proc::driver_config &c, bool from_rule) {
@@ -92,7 +125,8 @@ int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
 		g_board.reset();
 		return 0;
 	}
-	logf("the %s's link listens on 127.0.0.1 (%s)", p_roc ? "P-ROC" : "P3-ROC", g_link.address().substr(0, g_link.address().find('#')).c_str());
+	logf("the %s's link listens on 127.0.0.1 (%s)%s", p_roc ? "P-ROC" : "P3-ROC", g_link.address().substr(0, g_link.address().find('#')).c_str(),
+		g_board->wpc() ? "; the board is set for a WPC machine" : "");
 	if (info && info->set && *info->set) {
 		vpmu_proc::game_setup s;
 		s.set = info->set;
@@ -116,6 +150,7 @@ int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
 			return 0;
 		}
 	}
+	if (info && info->wpc) lock_front(true);
 	return 1;
 }
 
@@ -127,6 +162,7 @@ void proc_pinmame_stop(void)
 	g_out.clear();
 	if (g_i2c_trace) fclose(g_i2c_trace);
 	g_i2c_trace = nullptr;
+	lock_front(false);
 }
 
 int proc_pinmame_running(char *reason, int reason_size)
@@ -219,6 +255,14 @@ double proc_pinmame_driver_rises(int number, double now_ms)
 double proc_pinmame_aux_rises(int line, double now_ms)
 {
 	return g_board && line >= 0 ? g_board->aux_rises(unsigned(line), now_ms) : 0;
+}
+
+int proc_pinmame_wpc_helmet(unsigned long long *bits)
+{
+	uint64_t b = 0;
+	const bool any = g_board && g_board->wpc_helmet(b);
+	if (bits) *bits = (unsigned long long)b;
+	return any ? 1 : 0;
 }
 
 int proc_pinmame_pdled(int board, int output, double now_ms)

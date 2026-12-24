@@ -38,13 +38,21 @@
 #     it, into the library's block for that window (spooky_frames.h), for PinMAME's screen (VPMU_PROC_FRAMES).
 #   - A game that draws its window with pygame (SDL 1.2): off screen, with SDL's dummy video driver (which its start
 #     sets), at 32 bits; each frame goes to the library's block as the game shows it. Where it would place its window
-#     (user32 on Windows) it places none (VPMU_PROC_STANDINS pygame).
+#     (user32 on Windows) it places none. A surface made with no depth while no window is open has the desktop's 32
+#     bits, as on the cabinet (Bride of Pinbot 2.0's main process draws so; its display process has the window), not
+#     the dummy driver's 8 (VPMU_PROC_STANDINS pygame).
 #   - pygame's image and font loaders, numpy.fromfile and sqlite3.connect on the paths as open() has them: a file of
 #     the set from its zip, the database where the game's writes go (VPMU_PROC_STANDINS pygame, numpy, sqlite).
 #   - A start that is the module's __main__ (module:__main__:word:word...), as a PyInstaller program's script runs on
 #     its cabinet: run with its command line, the words after __main__.
 #   - The cabinet's pywin32, which a game that knows it runs on Windows calls (its priority, the disk's free space,
 #     the drives a USB stick may be on): it changes nothing and finds no USB stick (VPMU_PROC_STANDINS pywin32).
+#   - A game's parts that are processes of their own (multiprocessing.Process, talking through a Pipe): threads of the
+#     game's own process here (VPMU_PROC_STANDINS multiprocessing).
+#   - The maker's PinMAME, which the game's menu runs for the original game (Bride of Pinbot 2.0's 1991 game): its
+#     os.system runs it with the game's own command line from the player beside VPMU, its window out of sight, and
+#     the game takes that window's picture as on the cabinet; the maker's window script is not run (VPMU_PROC_STANDINS
+#     pinmame).
 #   - Files the cabinet has below /game that the game reads and its update does not bring, made empty once
 #     (VPMU_PROC_FILES).
 #   - A game that plays videos with ffpyplayer in processes of its own (Rick and Morty): VPMU's decoder stands in for
@@ -67,14 +75,16 @@
 #   VPMU_PROC_CONFIG  <file below /game>=<file below the code folder, or none>;<key.path>=<YAML value>;... (an
 #                     empty value: the key left out)
 #   VPMU_PROC_FILES   <file below /game>,... made empty when it is not there (Lebowski's serial)
-#   VPMU_PROC_STANDINS which of the stand-ins above marked so the game gets (aux, pygame, numpy, sqlite, pywin32, by
-#                     commas; set by the game's own VPMU_PROC_START): a game that names none runs as it did before them,
-#                     and numpy, which VPMU's Python carries for such a game, is hidden from it (pygame imports
-#                     numpy when it is there)
+#   VPMU_PROC_STANDINS which of the stand-ins above marked so the game gets (aux, pygame, numpy, sqlite, pywin32,
+#                     multiprocessing, by commas; set by the game's own VPMU_PROC_START): a game that names none runs as
+#                     it did before them, and numpy, which VPMU's Python carries for such a game, is hidden from it
+#                     (pygame imports numpy when it is there)
 #   VPMU_PROC_FRAMES  <block>=<width>x<height> ..., the game's windows by their size
 #   VPMU_PROC_DISPLAY the display link's port: the master volume the game sets with amixer goes there; <port>=<other>: the
 #                     link is on another port, where the game's connections to <port> go
 #   VPMU_PROC_PLAYER  ffpyplayer: the game's videos as above (set by the game's own VPMU_PROC_START)
+#   VPMU_PROC_MUTE    1: the maker's PinMAME runs silent (a headless run)
+#   VPMU_PROC_PINMAME_AT x,y: where the maker's PinMAME's window goes (to look at it); else behind VPX's window
 #
 # Python 2.7 and 3.
 
@@ -103,6 +113,7 @@ MEMINFO = os.path.join(ROOT, 'proc', 'meminfo')     # the cabinet's /proc/meminf
 WINDOWS = os.name == 'nt'
 PY2 = sys.version_info[0] == 2
 TRACE = os.environ.get('VPMU_PROC_TRACE') == '1'
+STANDINS = set()   # VPMU_PROC_STANDINS, filled by main() once the start's words have set the environment
 
 # the functions as Python has them, before they are wrapped
 _open, _io_open, _os_open = builtins.open, io.open, os.open
@@ -971,6 +982,17 @@ def pygame_windows():
         f.__name__ = real.__name__
         return f
 
+    # a surface made with no depth takes the window's, or with none open the desktop's: 32 bits on the cabinet, 8
+    # with the dummy driver
+    base = pygame.Surface
+    class Surface(base):
+        def __init__(self, size, flags=0, *a, **k):
+            if not a and 'depth' not in k and 'masks' not in k and display.get_surface() is None:
+                a = (32,)
+            base.__init__(self, size, flags, *a, **k)
+    Surface.__name__, Surface.__module__ = base.__name__, base.__module__
+    pygame.Surface = pygame.surface.Surface = Surface
+
     display.get_wm_info = wm_info
     if not blocks:
         return note("the game's pygame window is not taken: no blocks (VPMU_PROC_FRAMES)")
@@ -1054,8 +1076,12 @@ def sqlite_paths():
 
 
 # --- the cabinet's pywin32 (Windows): a game that knows it runs on Windows calls it for its process's priority, the
-#     disk's free space and the drives a USB stick may be on. It changes nothing here and finds no USB stick
-def win32_standins():
+#     disk's free space and the drives a USB stick may be on. It changes nothing here and finds no USB stick. With the
+#     maker's PinMAME (windows true): what the game takes its window's picture with each frame (Bride of Pinbot 2.0's
+#     AlphaNumeric mode): FindWindow(None, 'PINMAME') finds that PinMAME's window (on the cabinet the maker's script
+#     names it so), and the device context and bitmap calls are GDI's, as pywin32's are; GetBitmapBits(False) gives the
+#     bytes as pywin32 does, each a C char (signed)
+def win32_standins(windows=False):
     import ctypes
     have = []
     def module(name, **what):
@@ -1074,12 +1100,495 @@ def win32_standins():
         ctypes.windll.kernel32.GetDiskFreeSpaceW(ctypes.c_wchar_p(os.path.splitdrive(STATE)[0] + '\\'), ctypes.byref(sectors),
                                                  ctypes.byref(size), ctypes.byref(free), ctypes.byref(total))
         return sectors.value, size.value, free.value, total.value
-    module('win32con', PROCESS_ALL_ACCESS=0x1f0fff, HIGH_PRIORITY_CLASS=0x80, NORMAL_PRIORITY_CLASS=0x20)
+    module('win32con', PROCESS_ALL_ACCESS=0x1f0fff, HIGH_PRIORITY_CLASS=0x80, NORMAL_PRIORITY_CLASS=0x20, SRCCOPY=0x00cc0020)
     module('win32api', GetCurrentProcessId=os.getpid, OpenProcess=lambda *a: 0, CloseHandle=lambda *a: None,
            GetLogicalDriveStrings=lambda: '', EnumDisplayMonitors=lambda *a: [])
+    if windows:
+        gui, ui = window_picture_standins()
+        module('win32gui', **gui)
+        module('win32ui', **ui)
     module('win32process', SetPriorityClass=lambda *a: None, HIGH_PRIORITY_CLASS=0x80, NORMAL_PRIORITY_CLASS=0x20)
     module('win32file', GetDiskFreeSpace=free_space, GetDriveType=lambda *a: 3, DRIVE_REMOVABLE=2, DRIVE_FIXED=3)
     if have: note('pywin32 stands in: ' + ', '.join(have))
+
+
+
+# --- the window picture calls (win32gui, win32ui) by ctypes, on private copies of user32 and gdi32 (the game's own
+#     ctypes calls keep theirs as they are)
+def _handle(x):
+    import ctypes
+    return ctypes.c_void_p(int(x) & 0xffffffffffffffff) if x else None
+
+def window_picture_standins():
+    import ctypes
+    from ctypes import wintypes as W
+    U, G = ctypes.WinDLL('user32'), ctypes.WinDLL('gdi32')
+    H, I = ctypes.c_void_p, ctypes.c_int
+    for f, args, res in ((U.FindWindowW, [ctypes.c_wchar_p, ctypes.c_wchar_p], H), (U.ReleaseDC, [H, H], I),
+                         (G.CreateCompatibleDC, [H], H), (G.CreateCompatibleBitmap, [H, I, I], H), (G.SelectObject, [H, H], H),
+                         (G.BitBlt, [H, I, I, I, I, H, I, I, W.DWORD], W.BOOL), (G.DeleteObject, [H], W.BOOL),
+                         (G.DeleteDC, [H], W.BOOL), (G.GetObjectW, [H, I, ctypes.c_void_p], I),
+                         (G.GetBitmapBits, [H, W.LONG, ctypes.c_void_p], W.LONG)):
+        f.argtypes, f.restype = args, res
+
+    class error(Exception):
+        pass
+
+    class BITMAP(ctypes.Structure):
+        _fields_ = [('bmType', W.LONG), ('bmWidth', W.LONG), ('bmHeight', W.LONG), ('bmWidthBytes', W.LONG),
+                    ('bmPlanes', W.WORD), ('bmBitsPixel', W.WORD), ('bmBits', ctypes.c_void_p)]
+
+    G.SetWindowOrgEx.argtypes = [H, I, I, ctypes.c_void_p]
+    U.WindowFromDC.argtypes, U.WindowFromDC.restype = [H], H
+    U.GetWindowThreadProcessId.argtypes = [H, ctypes.POINTER(W.DWORD)]
+    U.IsWindow.argtypes = [H]
+
+    class DC(object):
+        """win32ui's PyCDC: a device context, the game's own (from a handle) or one made here. The window DC of the
+        maker's PinMAME's window (from the game's own GetWindowDC) starts at the window's client, as the cabinet's
+        window, which has no caption or frame, does; DeleteDC puts it back"""
+        def __init__(self, hdc, made):
+            self.hdc, self.made, self.moved, self.pinmame = hdc, made, False, None
+            if not made and hdc and _PINMAME['pid']:
+                hwnd = U.WindowFromDC(_handle(hdc))
+                owner = W.DWORD()
+                if hwnd: U.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+                if hwnd and owner.value == _PINMAME['pid']:
+                    self.pinmame = hwnd
+                    dx, dy = pinmame_client_at(hwnd)
+                    self.moved = bool(G.SetWindowOrgEx(_handle(hdc), -dx, -dy, None))
+        def GetSafeHdc(self): return self.hdc or 0
+        def CreateCompatibleDC(self, dc=None):
+            h = G.CreateCompatibleDC(_handle(self.hdc))
+            if not h: raise error('CreateCompatibleDC failed')
+            return DC(h, True)
+        def SelectObject(self, obj):
+            return G.SelectObject(_handle(self.hdc), _handle(obj.GetHandle()))
+        def BitBlt(self, dest, size, src, origin, rop):
+            if not G.BitBlt(_handle(self.hdc), dest[0], dest[1], size[0], size[1], _handle(src.hdc), origin[0], origin[1], rop):
+                # PinMAME's window gone since the game's FindWindow (PinMAME has just ended): nothing copied, as from a
+                # window that shows nothing, not an error that stops the game before it sees PinMAME end
+                if getattr(src, 'pinmame', None) and not U.IsWindow(_handle(src.pinmame)): return
+                raise error('BitBlt failed')
+        def DeleteDC(self):
+            # one made here goes; the game's own (a window's, from GetWindowDC) is the window's, which ReleaseDC gives
+            # back after this
+            if self.made and self.hdc: G.DeleteDC(_handle(self.hdc))
+            elif self.moved: G.SetWindowOrgEx(_handle(self.hdc), 0, 0, None)
+            self.hdc, self.moved, self.pinmame = None, False, None
+
+    class Bitmap(object):
+        """win32ui's PyCBitmap"""
+        def __init__(self):
+            self.h = None
+        def CreateCompatibleBitmap(self, dc, width, height):
+            self.h = G.CreateCompatibleBitmap(_handle(dc.hdc), width, height)
+            if not self.h: raise error('CreateCompatibleBitmap failed')
+        def GetHandle(self): return self.h or 0
+        def GetBitmapBits(self, as_string=False):
+            bm = BITMAP()
+            if not self.h or not G.GetObjectW(_handle(self.h), ctypes.sizeof(bm), ctypes.byref(bm)):
+                raise error('GetObject failed on bitmap')
+            n = bm.bmHeight * bm.bmWidthBytes * bm.bmPlanes
+            buf = ctypes.create_string_buffer(n)
+            G.GetBitmapBits(_handle(self.h), n, buf)
+            return buf.raw if as_string else struct.unpack('%db' % n, buf.raw)
+
+    def find_window(cls, title):
+        h = U.FindWindowW(cls, title)
+        if not h and title == 'PINMAME': h = pinmame_window()
+        return h or 0
+
+    gui = dict(FindWindow=find_window, DeleteObject=lambda h: bool(G.DeleteObject(_handle(h))),
+               ReleaseDC=lambda hwnd, hdc: U.ReleaseDC(_handle(hwnd), _handle(hdc)), error=error)
+    ui = dict(CreateDCFromHandle=lambda hdc: DC(hdc, False), CreateBitmap=Bitmap, error=error)
+    return gui, ui
+
+
+# --- the maker's PinMAME, which the game's menu runs to play the original game (Bride of Pinbot 2.0's: The Machine:
+#     Bride of Pinbot, 1991) on this board, as the cabinet does (VPMU_PROC_STANDINS pinmame). The game's two os.system
+#     calls: `START pinmame.ahk`, the maker's script that, for its first seconds, names PinMAME's window PINMAME (the
+#     title the game finds it by) and moves it to 0,0 at 256x38, is not run: VPMU does the same to the window, as long
+#     as PinMAME runs, but out of sight; `pinmamep.exe ...` runs with the game's own command line, from the player Add a game installed beside
+#     VPMU (pinmame\<its CRC>\pinmamep.exe, with VPMU's 32-bit stand-in for the USB chip's library, FTD2XX.dll, which
+#     reaches the board by VPMU_PROC_LINK, as the game's pinproc does), in the game's working folder (the state folder's
+#     copy of it, with the set's files of that folder and those the command line names), until it ends. Its window is
+#     kept out of sight, below the others, shown without being activated, with no taskbar button. The cabinet's
+#     settings file for it, mame.ini, is made once there: in a window (not the whole screen), not maximized.
+#     VPMU_PROC_MUTE=1 (a headless run): silent
+_PINMAME = {'pid': None}
+_PINMAME_INI = '# made by VPMU as the cabinet has it: the maker\'s PinMAME in a window, which VPMU places\nwindow 1\nmaximize 0\n'
+
+def _window_api():
+    import ctypes
+    from ctypes import wintypes as W
+    U = ctypes.WinDLL('user32')
+    H = W.HANDLE
+    U.EnumWindows.argtypes = [ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM), W.LPARAM]
+    U.GetWindowThreadProcessId.argtypes, U.GetWindowThreadProcessId.restype = [W.HWND, ctypes.POINTER(W.DWORD)], W.DWORD
+    U.IsWindowVisible.argtypes = [W.HWND]
+    U.IsIconic.argtypes = [W.HWND]
+    U.GetWindow.argtypes, U.GetWindow.restype = [W.HWND, ctypes.c_uint], W.HWND
+    U.GetParent.argtypes, U.GetParent.restype = [W.HWND], W.HWND
+    U.SetWindowPos.argtypes = [W.HWND, W.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    U.GetWindowRect.argtypes = [W.HWND, ctypes.POINTER(W.RECT)]
+    U.GetClientRect.argtypes = [W.HWND, ctypes.POINTER(W.RECT)]
+    U.ClientToScreen.argtypes = [W.HWND, ctypes.POINTER(W.POINT)]
+    U.GetWindowTextW.argtypes = [W.HWND, ctypes.c_wchar_p, ctypes.c_int]
+    U.SetWindowTextW.argtypes = [W.HWND, ctypes.c_wchar_p]
+    U.GetClassNameW.argtypes = [W.HWND, ctypes.c_wchar_p, ctypes.c_int]
+    U.GetWindowLongW.argtypes, U.GetWindowLongW.restype = [W.HWND, ctypes.c_int], ctypes.c_long
+    U.SetWindowLongW.argtypes, U.SetWindowLongW.restype = [W.HWND, ctypes.c_int, ctypes.c_long], ctypes.c_long
+    U.ShowWindow.argtypes = [W.HWND, ctypes.c_int]
+    U.AdjustWindowRectEx.argtypes = [ctypes.POINTER(W.RECT), W.DWORD, W.BOOL, W.DWORD]
+    U.GetWindowPlacement.argtypes = U.SetWindowPlacement.argtypes = [W.HWND, ctypes.c_void_p]
+    U.GetSystemMetrics.argtypes = [ctypes.c_int]
+    U.GetForegroundWindow.restype = W.HWND
+    U.SetForegroundWindow.argtypes = [W.HWND]
+    U.WindowFromDC.argtypes, U.WindowFromDC.restype = [H], W.HWND
+    U.SetWinEventHook.argtypes = [W.DWORD, W.DWORD, W.HMODULE, ctypes.c_void_p, W.DWORD, W.DWORD, W.DWORD]
+    U.SetWinEventHook.restype = H
+    U.UnhookWinEvent.argtypes = [H]
+    U.MsgWaitForMultipleObjects.argtypes = [W.DWORD, ctypes.c_void_p, W.BOOL, W.DWORD, W.DWORD]
+    U.PeekMessageW.argtypes = [ctypes.c_void_p, W.HWND, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint]
+    U.TranslateMessage.argtypes = U.DispatchMessageW.argtypes = [ctypes.c_void_p]
+    U.IsWindow.argtypes = [W.HWND]
+    U.MonitorFromWindow.argtypes, U.MonitorFromWindow.restype = [W.HWND, W.DWORD], H
+    U.GetMonitorInfoW.argtypes = [H, ctypes.c_void_p]
+    return U, W
+
+def pinmame_windows(pid):
+    """the top-level windows of the program pid, shown ones"""
+    import ctypes
+    U, W = _window_api()
+    found = []
+    def each(hwnd, _):
+        owner = W.DWORD()
+        U.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and U.IsWindowVisible(hwnd) and not U.GetWindow(hwnd, 4): found.append(hwnd)   # 4: GW_OWNER
+        return True
+    U.EnumWindows(ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)(each), 0)
+    return found
+
+def pinmame_window():
+    pid = _PINMAME['pid']
+    if not pid: return 0
+    w = pinmame_windows(pid)
+    return w[0] if w else 0
+
+# the maker's script's window: 256x38. The cabinet's PinMAME runs full screen, its window without a caption or a frame,
+# so there that is its picture's size too, which PinMAME draws at its own size at the top left: 191x38, what the game
+# takes. VPMU's runs in a window, with a caption: its client is made 256x38 (past PinMAME's least window size, 200), and
+# the picture calls see the client at the window's 0,0 (window_picture_standins)
+_PINMAME_CLIENT = (256, 38)
+
+def pinmame_client_at(hwnd):
+    """where the client of a window is in it (the frame's left and top)"""
+    import ctypes
+    U, W = _window_api()
+    r, o = W.RECT(), W.POINT(0, 0)
+    U.GetWindowRect(hwnd, ctypes.byref(r))
+    U.ClientToScreen(hwnd, ctypes.byref(o))
+    return o.x - r.left, o.y - r.top
+
+def _place_pinmame(proc, front):
+    """what the maker's script does to its window (the title PINMAME; its picture 256x38), as long as it runs, where no
+    one sees it: on a screen, at the top left of `front` (VPX's window, the front one when PinMAME started) and just
+    behind it (VPMU_PROC_PINMAME_AT=x,y: there instead, the order kept), not activated, at once whenever PinMAME shows
+    or moves it (it does, starting), by the window events of its process; and the front window given back to `front`
+    should PinMAME take it (in VPX the library keeps it from that). A tool window: no taskbar button.
+    On a screen, not off them: PinMAME draws with DirectDraw, which draws only where a screen is, behind other
+    windows too. Off the screens (measured 12-23) its window held black or a frame of long before, and the game's
+    reads with it; asking Windows for its picture at each read (PrintWindow) followed it only now and then, and
+    stalled PinMAME (its board's watchdog ran out for seconds; once it hung). Behind a window on a screen the reads
+    follow the 1991 game, with no stalls"""
+    import ctypes
+    U, W = _window_api()
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [('cbSize', W.DWORD), ('rcMonitor', W.RECT), ('rcWork', W.RECT), ('dwFlags', W.DWORD)]
+
+    at = os.environ.get('VPMU_PROC_PINMAME_AT', '')
+    try:
+        x, y = [int(v) for v in at.split(',')]
+        behind = None
+    except ValueError:
+        behind = front if front and U.IsWindow(front) else None
+        # VPX's window's top left, on its screen (the screen's, should the window start off it); with no front
+        # window the main screen's, at the bottom of the order
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(mi)
+        U.GetMonitorInfoW(U.MonitorFromWindow(behind, 1), ctypes.byref(mi))          # MONITOR_DEFAULTTOPRIMARY
+        fr = W.RECT()
+        if not behind or not U.GetWindowRect(behind, ctypes.byref(fr)): fr = mi.rcMonitor
+        m = mi.rcMonitor
+        x, y = min(max(fr.left, m.left), m.right - 1), min(max(fr.top, m.top), m.bottom - 1)
+        if not behind: behind = W.HWND(1)                                    # HWND_BOTTOM
+    seen = set()
+    title, cls = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(64)
+
+    class PLACEMENT(ctypes.Structure):
+        _fields_ = [('length', ctypes.c_uint), ('flags', ctypes.c_uint), ('showCmd', ctypes.c_uint), ('ptMin', W.POINT),
+                    ('ptMax', W.POINT), ('rcNormal', W.RECT)]
+
+    def ours(hwnd):
+        owner = W.DWORD()
+        U.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value != proc.pid or U.GetParent(hwnd) or U.GetWindow(hwnd, 4): return False   # 4: GW_OWNER
+        U.GetClassNameW(hwnd, cls, 64)
+        return cls.value == u'MAME'
+
+    def place(hwnd):
+        if not ours(hwnd) or not U.IsWindowVisible(hwnd): return
+        U.GetWindowTextW(hwnd, title, 64)
+        if title.value != u'PINMAME': U.SetWindowTextW(hwnd, u'PINMAME')
+        ex = U.GetWindowLongW(hwnd, -20) & 0xffffffff
+        if not ex & 0x80 or ex & 0x40000:
+            # no taskbar button or Alt+Tab entry (one that shows nothing, and takes the front from VPX when clicked):
+            # a tool window, not an app window; Windows takes a window off the taskbar only while it is hidden
+            U.ShowWindow(hwnd, 0)                                          # SW_HIDE
+            U.SetWindowLongW(hwnd, -20, (ex | 0x80) & ~0x40000 & 0xffffffff)   # WS_EX_TOOLWINDOW, not WS_EX_APPWINDOW
+            U.ShowWindow(hwnd, 4)                                          # SW_SHOWNOACTIVATE
+        r = W.RECT(0, 0, _PINMAME_CLIENT[0], _PINMAME_CLIENT[1])
+        U.AdjustWindowRectEx(ctypes.byref(r), U.GetWindowLongW(hwnd, -16) & 0xffffffff, False, U.GetWindowLongW(hwnd, -20) & 0xffffffff)
+        w, h = r.right - r.left, r.bottom - r.top
+        if U.IsIconic(hwnd):
+            pl = PLACEMENT()
+            pl.length = ctypes.sizeof(pl)
+            U.GetWindowPlacement(hwnd, ctypes.byref(pl))
+            pl.flags, pl.showCmd = 0, 4                                    # SW_SHOWNOACTIVATE
+            pl.rcNormal = W.RECT(x, y, x + w, y + h)
+            U.SetWindowPlacement(hwnd, ctypes.byref(pl))
+        now = W.RECT()
+        U.GetWindowRect(hwnd, ctypes.byref(now))
+        moved = (now.left, now.top, now.right - now.left, now.bottom - now.top) != (x, y, w, h)
+        # behind VPX's window: next to it in the order (VPX's window first); else the last
+        if behind is None: reorder = False
+        elif behind == front: reorder = U.GetWindow(front, 2) != hwnd                # GW_HWNDNEXT
+        else: reorder = U.GetWindow(hwnd, 1) != hwnd                                 # GW_HWNDLAST
+        if moved or reorder:
+            # SWP_NOACTIVATE, SWP_NOOWNERZORDER; SWP_NOSENDCHANGING: past PinMAME's least size; SWP_NOZORDER without behind
+            U.SetWindowPos(hwnd, behind, x, y, w, h, 0x0010 | 0x0200 | 0x0400 | (0 if behind is not None else 0x0004))
+        if hwnd not in seen:
+            seen.add(hwnd)
+            note("the maker's PinMAME: its window is PINMAME, at %d,%d, %s, its picture %dx%d, not activated"
+                 % (x, y, 'where it was asked' if behind is None else 'behind VPX\'s window' if behind == front
+                    else 'at the bottom', _PINMAME_CLIENT[0], _PINMAME_CLIENT[1]))
+
+    K = ctypes.WinDLL('kernel32')
+    U.AttachThreadInput.argtypes = [W.DWORD, W.DWORD, W.BOOL]
+
+    def give_back(hwnd):
+        """the front window back to `front`. Windows lets only the front window's process hand it on, so with
+        PinMAME's in front (not ours) this thread shares its thread's input for that moment"""
+        if U.SetForegroundWindow(front): return True
+        theirs, mine = U.GetWindowThreadProcessId(hwnd, None), K.GetCurrentThreadId()
+        joined = bool(theirs and theirs != mine and U.AttachThreadInput(mine, theirs, True))
+        try:
+            return bool(U.SetForegroundWindow(front))
+        finally:
+            if joined: U.AttachThreadInput(mine, theirs, False)
+
+    took, failed, again = [0], [0], [0]
+    def on_event(hook, event, hwnd, obj, child, thread, when):
+        try:
+            if event == 3:                                                 # EVENT_SYSTEM_FOREGROUND
+                if hwnd and front and ours(hwnd):
+                    back = give_back(hwnd)
+                    if took[0] < 3: note("the maker's PinMAME took the front window: given back to VPX's (%s)" % bool(back))
+                    took[0] += 1
+            elif obj == 0 and child == 0 and hwnd:                         # OBJID_WINDOW, CHILDID_SELF
+                place(hwnd)
+        except Exception as e:
+            if failed[0] < 3: note("the maker's PinMAME's window: a window event (%s) failed: %s" % (event, e))
+            failed[0] += 1
+    proc_type = ctypes.WINFUNCTYPE(None, W.HANDLE, W.DWORD, W.HWND, ctypes.c_long, ctypes.c_long, W.DWORD, W.DWORD)
+    callback = proc_type(on_event)
+    # EVENT_OBJECT_SHOW .. EVENT_OBJECT_LOCATIONCHANGE of its process; EVENT_SYSTEM_FOREGROUND of any; out of context
+    hooks = [U.SetWinEventHook(0x8002, 0x800B, None, callback, proc.pid, 0, 0), U.SetWinEventHook(3, 3, None, callback, 0, 0, 0)]
+    msg = ctypes.create_string_buffer(64)
+    try:
+        while proc.poll() is None:
+            for hwnd in pinmame_windows(proc.pid): place(hwnd)
+            # PinMAME's window still in front (Windows refuses the hand back now and then, as while one types in
+            # another window): again each half second, for a minute; another program's window in front is left be
+            fg = U.GetForegroundWindow()
+            if front and fg and fg != front and ours(fg) and again[0] < 120:
+                again[0] += 1
+                if give_back(fg):
+                    note("the maker's PinMAME's front window given back to VPX's, at the %d. try again" % again[0])
+                    again[0] = 0
+                elif again[0] == 120: note("the maker's PinMAME keeps the front window: not given back in a minute")
+            U.MsgWaitForMultipleObjects(0, None, False, 500, 0x04ff)       # QS_ALLINPUT: the hooks' events come as messages
+            while U.PeekMessageW(msg, None, 0, 0, 1):                       # PM_REMOVE
+                U.TranslateMessage(msg)
+                U.DispatchMessageW(msg)
+    finally:
+        for h in hooks:
+            if h: U.UnhookWinEvent(h)
+
+def _copy_from_set(a, o):
+    """a file of the set (a) to the state folder's copy of its folder (o), when the game has none there"""
+    i = SET.entry(a) if SET is not None else None
+    if i is None or _lexists(o): return False
+    _makedirs_for(o)
+    f = _open(o, 'wb')
+    try:
+        f.write(SET.read(i))
+    finally:
+        f.close()
+    return True
+
+def maker_pinmame(cmd):
+    """the game's os.system: its PinMAME, or the maker's window script; None: neither (refused)"""
+    import shlex, threading
+    words = [w.strip('"') for w in shlex.split(cmd, posix=False)]
+    if len(words) == 2 and words[0].upper() == 'START' and words[1].lower().endswith('.ahk'):
+        note("the game's os.system %r: the maker's script that names and places PinMAME's window; VPMU places it (not run)" % cmd)
+        return 0
+    if not words or os.path.basename(words[0].replace('\\', '/')).lower() != 'pinmamep.exe': return None
+    # cmd.exe's redirections (>nul 2>&1): PinMAME's output goes to a log of its own
+    args = [w for w in words[1:] if not (w[:1] == '>' or w[1:2] == '>')]
+    program, _ = where(words[0])
+    entry = SET.entry(program) if SET is not None else None
+    if entry is None:
+        note("the game's PinMAME: %s is not in the set; not run" % words[0])
+        return 1
+    folder = os.path.join(os.path.dirname(_abspath(__file__)), 'pinmame', '%08x' % (entry.CRC & 0xffffffff))
+    exe = os.path.join(folder, 'pinmamep.exe')
+    if not _isfile(exe) or not _isfile(os.path.join(folder, 'FTD2XX.dll')):
+        note("the game's PinMAME (%s, CRC %08x) is not installed beside VPMU (%s, with FTD2XX.dll): Add a game installs it "
+             "with the set; not run" % (words[0], entry.CRC & 0xffffffff, folder))
+        return 1
+    here, cwd = where(CWD[0])
+    cwd = cwd or here
+    copied = 0
+    if SET is not None and SET.isdir(here):
+        for name in SET.names(here):
+            a = os.path.join(here, name)
+            if SET.entry(a) is not None and not name.lower().endswith(('.exe', '.ahk')):
+                copied += _copy_from_set(a, os.path.join(cwd, name))
+            elif SET.isdir(a):
+                for sub in SET.names(a):
+                    copied += _copy_from_set(os.path.join(a, sub), os.path.join(cwd, name, sub))
+    for w in args:
+        if w[:1] != '-' and ('\\' in w or '/' in w or '.' in w):
+            a, o = where(w)
+            if o is not None: copied += _copy_from_set(a, o)
+    if not _isdir(cwd): _makedirs(cwd)
+    ini = os.path.join(cwd, 'mame.ini')
+    if not _lexists(ini):
+        f = _open(ini, 'w')
+        f.write(_PINMAME_INI)
+        f.close()
+        note("made the cabinet's mame.ini for its PinMAME: in a window, not maximized")
+    # silent, but its sound board still runs: without one (-nosound) the 1991 game waits for it at its start
+    if os.environ.get('VPMU_PROC_MUTE') == '1': args += ['-volume', '-32']
+    log_path = os.path.join(STATE, 'vpmu', 'pinmame.log')
+    _makedirs_for(log_path)
+    log = _open(log_path, 'a')
+    note("the game runs its PinMAME (the original game): %s %s, in %s (%d of the set's files put there)"
+         % (exe, ' '.join(args), cwd, copied))
+    started = time.time()
+    front = _window_api()[0].GetForegroundWindow()
+    shown = subprocess.STARTUPINFO()
+    shown.dwFlags |= 1          # STARTF_USESHOWWINDOW: its window's first show,
+    shown.wShowWindow = 4       # SW_SHOWNOACTIVATE: shown but not activated
+    try:
+        proc = _Popen([exe] + args, cwd=cwd, stdin=_open(os.devnull, 'rb'), stdout=log, stderr=subprocess.STDOUT,
+                      startupinfo=shown, creationflags=0x08000000)    # CREATE_NO_WINDOW: its console's
+    except OSError as e:
+        log.close()
+        note("the game's PinMAME did not start: %s" % e)
+        return 1
+    _PINMAME['pid'] = proc.pid
+    t = threading.Thread(target=_place_pinmame, args=(proc, front), name='VPMU PinMAME window')
+    t.daemon = True
+    t.start()
+    code = proc.wait()
+    _PINMAME['pid'] = None
+    log.close()
+    note("the game's PinMAME ended (exit code %s) after %.0f s" % (code, time.time() - started))
+    return code
+
+# --- a game that runs parts of itself in processes of their own (Bride of Pinbot 2.0's dot display and its online
+#     scores: multiprocessing.Process, each talking to the game through a multiprocessing.Pipe). Each runs as a thread of
+#     the game's own process, as the cabinet's would run beside it: the display draws its window in the same host, which
+#     takes its frames. A pipe's end hands over a copy of what is sent, as a real pipe does (pickled). Such a part looks
+#     for work by polling its end in a loop of its own, at once again when there is none: a process of its own spins a
+#     core, a thread would hold the game's interpreter, so its end waits a little for something to come instead
+#     (VPMU_PROC_STANDINS multiprocessing)
+_WORKER_WAIT = 0.01
+
+def multiprocessing_standins():
+    import threading, multiprocessing, pickle
+    from collections import deque
+
+    class Box(object):
+        """what one end sends and the other receives, in order"""
+        def __init__(self):
+            self.items, self.changed = deque(), threading.Condition()
+        def put(self, data):
+            with self.changed:
+                self.items.append(data)
+                self.changed.notify_all()
+        def ready(self, wait):
+            if self.items or not wait: return bool(self.items)
+            with self.changed:
+                if not self.items: self.changed.wait(wait)
+                return bool(self.items)
+        def take(self):
+            with self.changed:
+                while not self.items: self.changed.wait()
+                return self.items.popleft()
+
+    class Connection(object):
+        """an end of multiprocessing.Pipe"""
+        def __init__(self, inbox, outbox):
+            self._in, self._out, self.closed, self.worker = inbox, outbox, False, False
+        def send(self, obj): self._out.put(pickle.dumps(obj, pickle.HIGHEST_PROTOCOL))
+        def recv(self): return pickle.loads(self._in.take())
+        def send_bytes(self, buf, offset=0, size=None):
+            self._out.put(('b', bytes(buf[offset:None if size is None else offset + size])))
+        def recv_bytes(self, maxlength=None):
+            data = self._in.take()
+            return data[1] if isinstance(data, tuple) else data
+        def poll(self, timeout=0.0):
+            wait = _WORKER_WAIT if self.worker and not timeout else (timeout or 0.0)
+            return self._in.ready(None if timeout is None else wait)
+        def close(self): self.closed = True
+        def fileno(self): raise IOError(errno.EBADF, 'a pipe between threads here')
+
+    def Pipe(duplex=True):
+        a, b = Box(), Box()
+        return Connection(a, b), Connection(b, a)   # one-way (duplex False): the first receives, the second sends
+
+    class Process(threading.Thread):
+        """multiprocessing.Process: a thread of the game's own process"""
+        _count = [0]
+        def __init__(self, group=None, target=None, name=None, args=(), kwargs=None):
+            Process._count[0] += 1
+            threading.Thread.__init__(self, None, None, name or 'Process-%d' % Process._count[0])
+            self._target_, self._args_, self._kwargs_ = target, tuple(args), dict(kwargs or {})
+            self.exitcode, self.pid, self.authkey = None, os.getpid(), b''
+            for a in self._args_:
+                if isinstance(a, Connection): a.worker = True
+        def run(self):
+            note('a part of the game that is a process of its own on the cabinet runs as a thread here: %s (%s)'
+                 % (self.name, getattr(self._target_, '__module__', '?') + '.' + getattr(self._target_, '__name__', '?')))
+            try:
+                if self._target_: self._target_(*self._args_, **self._kwargs_)
+                self.exitcode = 0
+            except SystemExit as e:
+                self.exitcode = e.code if isinstance(e.code, int) else 1
+            except BaseException:
+                self.exitcode = 1
+                note('%s stopped with an error:\n%s' % (self.name, traceback.format_exc()))
+        def terminate(self):
+            note('%s: terminate, which a thread cannot be (it ends with the game)' % self.name)
+
+    multiprocessing.Process, multiprocessing.Pipe = Process, Pipe
+    note('multiprocessing stands in: Process (a thread), Pipe')
 
 
 # --- files the cabinet has below /game that the game reads and its update does not bring (VPMU_PROC_FILES)
@@ -1097,6 +1606,9 @@ def refused(what, args):
     note('refused %s %r' % (what, args[0] if args else ''))
 
 def no_system(*a, **k):
+    if 'pinmame' in STANDINS and a and isinstance(a[0], _text):
+        r = maker_pinmame(a[0])
+        if r is not None: return r
     refused('os.system', a); return 1
 def no_popen(*a, **k):
     refused('os.popen', a); return io.BytesIO(b'')
@@ -1162,6 +1674,7 @@ for name in ('popen', 'popen2', 'popen3', 'popen4'):
     if hasattr(os, name): setattr(os, name, _func(no_popen))
 for name in [n for n in dir(os) if n.startswith('spawn') or n.startswith('exec')] + ['startfile', 'kill', 'killpg']:
     if hasattr(os, name): setattr(os, name, no_process('os.' + name))
+_Popen = subprocess.Popen     # the maker's PinMAME's (VPMU_PROC_STANDINS pinmame): no other program runs
 subprocess.Popen = no_popen_class
 subprocess.call = _func(no_call)
 subprocess.check_call = no_check('subprocess.check_call')
@@ -1728,6 +2241,7 @@ def main():
     for w in words[:-1]:     # the start-up's environment first, as it sets it before the game is imported
         k, _, v = w.partition('=')
         if k: os.environ[k] = v
+    STANDINS.update(x.strip() for x in os.environ.get('VPMU_PROC_STANDINS', '').split(',') if x.strip())
     fields = words[-1].split(':') if words else ['']
     module, function, argument = (fields + ['', ''])[:3]
     as_main = function == '__main__'    # the game's start is the module's __main__, its other fields its words
@@ -1746,13 +2260,14 @@ def main():
     else:
         _chdir(CODE)
     if SET is not None or TRACE: sdl_loaders()
-    standins = set(x.strip() for x in os.environ.get('VPMU_PROC_STANDINS', '').split(',') if x.strip())
-    for x in sorted(standins - set(['aux', 'pygame', 'numpy', 'sqlite', 'pywin32'])):
+    standins = STANDINS
+    for x in sorted(standins - set(['aux', 'pygame', 'numpy', 'sqlite', 'pywin32', 'multiprocessing', 'pinmame'])):
         note('VPMU_PROC_STANDINS: no stand-in %r' % x)
     sys.meta_path[0:0] = [AfterImport('pygame', pygame_sounds, *([pygame_files, pygame_windows] if 'pygame' in standins else []))]
     sys.meta_path.insert(0, AfterImport('numpy', numpy_files) if 'numpy' in standins else Hidden('numpy'))
     if 'sqlite' in standins: sys.meta_path.insert(0, AfterImport('sqlite3', sqlite_paths))
-    if WINDOWS and 'pywin32' in standins: win32_standins()
+    if WINDOWS and 'pywin32' in standins: win32_standins('pinmame' in standins)
+    if 'multiprocessing' in standins: multiprocessing_standins()
     for var, setup in (('VPMU_PROC_CONFIG', cabinet_config), ('VPMU_PROC_FILES', made_files), ('VPMU_PROC_FRAMES', screens),
                        ('VPMU_PROC_DISPLAY', display_port), ('VPMU_PROC_PLAYER', video_player)):
         if os.environ.get(var):
@@ -1775,7 +2290,11 @@ def main():
             game = types.ModuleType('__main__')
             game.__file__, game.__builtins__ = path, builtins
             sys.modules['__main__'] = game
-            exec(compile(source, path, 'exec'), game.__dict__)
+            # PyInstaller 3 on keeps a script compiled (a marshalled code object, as the set holds it), 2 as its
+            # source; source holds no NUL, a code object starts with one in its first fields
+            code = (marshal.loads(source) if source[:1] == b'c' and b'\0' in source[:17]
+                    else compile(source, path, 'exec'))
+            exec(code, game.__dict__)
         else:
             # as a module, so its __main__ block (the cabinet's start-up) does not run
             game = __import__(module, fromlist=['_'] if '.' in module else [])

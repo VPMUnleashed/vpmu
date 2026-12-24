@@ -1,0 +1,23 @@
+; VPMU's ftd2xx.dll for 32-bit programs: each call at the ordinal FTDI's own library gives it, for a program
+; that imports them by ordinal alone (a P-ROC game's own 32-bit PinMAME does)
+LIBRARY ftd2xx32
+EXPORTS
+	FT_Open @1
+	FT_Close @2
+	FT_Read @3
+	FT_Write @4
+	FT_ResetDevice @6
+	FT_SetBaudRate @7
+	FT_SetFlowControl @9
+	FT_Purge @16
+	FT_SetTimeouts @17
+	FT_GetQueueStatus @18
+	FT_GetStatus @21
+	FT_OpenEx @27
+	FT_ListDevices @28
+	FT_SetLatencyTimer @29
+	FT_GetLatencyTimer @30
+	FT_SetBitMode @31
+	FT_SetUSBParameters @33
+	FT_CreateDeviceInfoList @70
+	FT_GetDeviceInfoList @71

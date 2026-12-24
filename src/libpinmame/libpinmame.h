@@ -592,7 +592,9 @@ PINMAMEAPI const uint8_t* PinmameGetRawMemoryRegion(const int region);
 PINMAMEAPI size_t PinmameGetRawMemoryRegionLength(const int region);
 PINMAMEAPI void PinmameSetUserData(void* const p_userData);
 
-// If defined, libPinMame will implement the core controller messages for display, input & output state queries
+// If defined, libPinMame will implement the core controller messages for display, input & output state queries.
+// PinmameRun then asks the host which display frame formats it shows (CTLPI_DISPLAY_GET_FORMATS_MSG), so call it on the
+// thread the host's message API runs on
 PINMAMEAPI void PinmameSetMsgAPI(MsgPluginAPI* msgPluginAPI, unsigned int endpointId);
 
 // Provide a 'Pinball Memory Maps' (see https://github.com/tomlogic/pinmame-nvram-maps) to expose additional internal game states

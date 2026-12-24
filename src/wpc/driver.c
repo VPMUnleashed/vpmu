@@ -3739,6 +3739,7 @@ DRIVER(houdini,211025)  //P-ROC:    2017    Houdini (21.10.25)
 DRIVER(hotwheels,211024) //P-ROC:   2021    Hot Wheels (21.10.24)
 DRIVER(rickmorty,230322) //P-ROC:   2020    Rick and Morty (2023.03.22)
 DRIVER(tbl,115)         //P-ROC:    2019    The Big Lebowski (1.15)
+DRIVER(bop2,121)        //P-ROC:    2014    Bride of Pinbot 2.0 (1.21)
 #endif
 
 #ifdef PIN2K_SOUND_TEST

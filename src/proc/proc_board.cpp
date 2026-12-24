@@ -16,6 +16,9 @@ constexpr unsigned k_manager = 0, k_switch = 2, k_driver = 3, k_state_change = 4
 
 // manager registers
 constexpr uint32_t k_reg_chip_id = 0, k_reg_version = 1, k_reg_watchdog = 2;
+// the board's own setting switches (manager register 3), which libpinproc reads with the chip's ID: bit 0 set is a
+// WPC machine's board, clear a Stern one's
+constexpr uint32_t k_reg_settings = 3, k_settings_wpc = 1;
 // the watchdog register: its time in ms (bits 0-13), on (bit 14), run out (bit 30)
 constexpr unsigned k_wd_enable = 14, k_wd_expired = 30;
 constexpr uint32_t k_wd_time_mask = 0x3fff;
@@ -29,8 +32,12 @@ constexpr unsigned k_rule_notify = 23, k_rule_reload = 31, k_rule_link_active = 
 // a rule with its reload bit changes its driver at most once in this time
 constexpr double k_reload_ms = 256;
 
-// switch event (V2 format, the P3-ROC's and the P-ROC's from version 2)
+// switch event, its layout by the FPGA's version: from 2 (the P3-ROC's, the P-ROC's from 2.0) the switch in bits 0-10,
+// open 12, debounced 13, a 16-bit time from 16 (the type, 0: a switch, in 14-15); before 2 (a P-ROC 1.x) the switch in
+// 0-7, open 8, debounced 9, the type in 10-11, a 20-bit time from 12. libpinproc reads it by the version it reads;
+// one from before the second layout (Bride of Pinbot 2.0's PinMAME's) reads every event in the first
 constexpr unsigned k_event_state = 12, k_event_debounced = 13, k_event_time = 16;
+constexpr unsigned k_event_v1_state = 8, k_event_v1_debounced = 9, k_event_v1_time = 12;
 
 // a schedule's 32 bits are the 32 slots of each second, counted by the board's clock
 constexpr double k_slot_ms = 1000.0 / 32;
@@ -235,7 +242,11 @@ void board::aux_write(uint32_t address, const uint32_t *words, size_t n)
 
 	// the program from address 0: one pass, from the lines' state 'data', to a jump back to 0 (a loop) or an entry
 	// that is off (the engine stops there)
-	struct pass { double us = 0; unsigned rises[8] = {}; uint8_t data = 0; bool loops = false; };
+	// the helmet's lines (Bride of Pinbot, WPC): the bits a pass clocks in
+	const bool helmet = m_wpc && m_helmet;
+	const unsigned hd = k_helmet_data - k_wpc_aux_drivers, hc = k_helmet_clock - k_wpc_aux_drivers;
+	const unsigned hdp = m_drivers[k_helmet_data].polarity(), hcp = m_drivers[k_helmet_clock].polarity();
+	struct pass { double us = 0; unsigned rises[8] = {}; uint8_t data = 0; bool loops = false, out = false; std::vector<uint8_t> clocked; };
 	auto run = [&](uint8_t data) {
 		pass p;
 		p.data = data;
@@ -253,7 +264,10 @@ void board::aux_write(uint32_t address, const uint32_t *words, size_t n)
 				const uint8_t to = uint8_t(w);
 				for (unsigned b = 0; b < 8; b++)
 					if (((to & ~p.data) >> b) & 1) p.rises[b]++;
+				if (helmet && ((unsigned(to) >> hc) & 1u) == hcp && ((unsigned(p.data) >> hc) & 1u) != hcp && p.clocked.size() < 4096)
+					p.clocked.push_back(((unsigned(to) >> hd) & 1u) == hdp ? 1 : 0);
 				p.data = to;
+				p.out = true;
 				p.us += (w >> k_aux_output_delay) & k_aux_output_delay_mask;
 			}
 			else if (cmd == k_aux_cmd_delay)
@@ -269,9 +283,15 @@ void board::aux_write(uint32_t address, const uint32_t *words, size_t n)
 		// the engine finishes the pass it is in before it looks at address 0 again
 		for (unsigned b = 0; b < 8; b++) e.base[b] += e.per_pass[b];
 		e.running = false;
+		if (e.wrote) e.out_at = m_now;   // a loop wrote the latch on each pass, up to now
 	}
 	if (!on) return;
 	const pass first = run(e.data);
+	if (first.out) {
+		e.wrote = true;
+		e.out_at = m_now;
+	}
+	for (const uint8_t b : first.clocked) helmet_in(b != 0);
 	if (!first.loops || first.us <= 0) {   // runs once (or does nothing)
 		for (unsigned b = 0; b < 8; b++) e.base[b] += first.rises[b];
 		e.data = first.data;
@@ -284,6 +304,16 @@ void board::aux_write(uint32_t address, const uint32_t *words, size_t n)
 	e.pass_ms = std::max(steady.us, 1.0) / 1000.0;
 	e.data = steady.data;
 	for (unsigned b = 0; b < 8; b++) e.per_pass[b] = steady.rises[b];
+	// the helmet once the loop has run a while: its passes until 64 bits went in
+	for (unsigned k = 0; !steady.clocked.empty() && k < 64 && k * steady.clocked.size() < 64; k++)
+		for (const uint8_t b : steady.clocked) helmet_in(b != 0);
+}
+
+bool board::wpc_latched(unsigned n) const
+{
+	const aux_engine &e = m_auxrun;
+	return m_wpc && n >= k_wpc_aux_drivers && n < k_wpc_aux_drivers + 8 && e.wrote &&
+		(e.running || e.out_at >= m_run[n].written);
 }
 
 double board::aux_rises(unsigned line, double now_ms) const
@@ -320,6 +350,7 @@ uint32_t board::read_word(unsigned module, uint32_t address)
 		if (address == k_reg_chip_id) return m_chip_id;
 		if (address == k_reg_version) return m_version;
 		if (address == k_reg_watchdog) return (m_wd_word & ~(1u << k_wd_expired)) | (uint32_t(m_wd_expired) << k_wd_expired);
+		if (address == k_reg_settings) return m_wpc ? k_settings_wpc : 0;
 	}
 	if (module == k_switch) {
 		// the switch states, a set bit open, then whether each has settled (all have, here)
@@ -454,6 +485,7 @@ void board::set_driver(unsigned d, uint32_t w0, uint32_t w1, bool from_rule)
 	c.w0 = w0;
 	c.w1 = w1;
 	r.used = true;
+	r.written = m_now;
 	r.active = c.on() || c.patter();
 	r.start = m_now;
 	r.end = -1;
@@ -477,6 +509,8 @@ void board::set_driver(unsigned d, uint32_t w0, uint32_t w1, bool from_rule)
 			r.end = m_now + c.drive_ms();
 	}
 	if (was_on && driver_on(d, m_now)) r.rises -= 1;
+	// the helmet's clock from the driver table (the 1991 game, PinMAME's own on the board, pulses it)
+	if (m_wpc && m_helmet && d == k_helmet_clock && !was_on && driver_on(d, m_now)) helmet_in(driver_on(k_helmet_data, m_now));
 	if (on_driver) on_driver(d, c, from_rule);
 }
 
@@ -485,6 +519,8 @@ bool board::driver_on(unsigned n, double now_ms) const
 	n %= k_drivers;
 	const driver_run &r = m_run[n];
 	const driver_config &c = m_drivers[n];
+	if (wpc_latched(n))   // a WPC machine's latch, from the aux port
+		return ((m_auxrun.data >> (n - k_wpc_aux_drivers)) & 1) == unsigned(c.polarity());
 	if (!r.active || now_ms < r.start || (r.end >= 0 && now_ms >= r.end)) return false;
 	if (c.patter()) {
 		double t = now_ms - r.start;
@@ -561,11 +597,14 @@ void board::set_switch(unsigned number, bool closed, double now_ms, std::vector<
 	const uint32_t bit = 1u << (number & 31);
 	w = closed ? (w & ~bit) : (w | bit);
 	const uint32_t open = closed ? 0 : 1;
-	const uint32_t time = (uint32_t(int64_t(now_ms)) & 0xffff) << k_event_time;
+	const bool v2 = (m_version >> 16) >= 2;
+	const uint32_t ms = uint32_t(int64_t(now_ms));
+	const uint32_t time = v2 ? (ms & 0xffff) << k_event_time : (ms & 0xfffff) << k_event_v1_time;
 	// switches from 192 up are never debounced; their debounced rules hold the links of other rules
 	const uint32_t kinds = number < 192 ? 2 : 1;
 	for (uint32_t debounced = 0; debounced < kinds; debounced++) {
-		const uint32_t word = time | (debounced << k_event_debounced) | (open << k_event_state) | number;
+		const uint32_t word = v2 ? time | (debounced << k_event_debounced) | (open << k_event_state) | number
+		                         : time | (debounced << k_event_v1_debounced) | (open << k_event_v1_state) | (number & 0xff);
 		apply_rule((debounced << 9) | (open << 8) | number, word, reply, 0);
 	}
 }

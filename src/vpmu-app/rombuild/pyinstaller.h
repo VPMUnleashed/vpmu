@@ -1,9 +1,10 @@
 // license:BSD-3-Clause
 
-// The Python of a program made with PyInstaller (Dutch Pinball's games ship one for Linux): its archive, at the end of
-// the program, holds the scripts it starts with, as their source, and the modules they import, compiled, in a PYZ
-// archive. A set of such a game holds those as files, so that VPMU's own Python runs them: each script as <name>.py,
-// each module as a Python 2.7 .pyc (its magic number, a time of 0, the code as the archive holds it).
+// The Python of a program made with PyInstaller (Dutch Pinball's games ship one, for Linux or Windows): its archive,
+// at the end of the program, holds the scripts it starts with, as their source, and the modules they import,
+// compiled, in a PYZ archive. A set of such a game holds those as files, so that VPMU's own Python runs them: each
+// script as <name>.py (its source, or from PyInstaller 3 on the marshalled code object it keeps), each module as a
+// Python 2.7 .pyc (its magic number, a time of 0, the code as the archive holds it).
 #pragma once
 
 #include "source.h"

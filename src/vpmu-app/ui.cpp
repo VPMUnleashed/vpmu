@@ -961,15 +961,17 @@ const Choice choices[] = {
      on_windows },
    { "American Pinball", "the game's update package (.pkg)", "Houdini, Hot Wheels", on_windows },
 #if defined(_WIN32)
-   { "Dutch Pinball", "the newest update (.zip) and a zip of the machine's game folder: the updates hold only what changed",
-     "The Big Lebowski", true },
+   { "Dutch Pinball", "the game's set (tbl_115.zip, bop2_121.zip) if you have it; else the newest update (.zip) and a zip of the machine's "
+     "game folder (Bride of Pinbot 2.0: or the full version 1.16's update)", "The Big Lebowski, Bride of Pinbot 2.0", true },
 #else
-   { "Dutch Pinball", "the newest update and a zip of the machine's game folder, in VPMU for Windows", "The Big Lebowski", true },
+   { "Dutch Pinball", "the game's set, or the newest update and a zip of the machine's game folder, in VPMU for Windows",
+     "The Big Lebowski, Bride of Pinbot 2.0", true },
 #endif
 #else
    { "Spooky Pinball", "the game's update package, in VPMU for Windows", "Evil Dead, Scooby-Doo, Halloween, Ultraman, Alice Cooper's Nightmare Castle, Rick and Morty", true },
    { "American Pinball", "the game's update package, in VPMU for Windows", "Houdini, Hot Wheels", true },
-   { "Dutch Pinball", "the newest update and a zip of the machine's game folder, in VPMU for Windows", "The Big Lebowski", true },
+   { "Dutch Pinball", "the game's set, or the newest update and a zip of the machine's game folder, in VPMU for Windows",
+     "The Big Lebowski, Bride of Pinbot 2.0", true },
 #endif
 #if VPMU_FAST && defined(_WIN32)
    { "Barrels of Fun", "the game's update (.fun)", "Labyrinth", true },
@@ -1309,6 +1311,7 @@ void App::start_build(bool go_on)
    {
       run->builder.python_dir = m_vpx.plugin() / "python";
       run->builder.unity_dir = m_vpx.plugin() / "unity";
+      run->builder.pinmame_dir = m_vpx.plugin() / "pinmame";
    }
    // each set with its table: placed once the build knows which set it is (the games and tables as they are now)
    if (target.by_game)

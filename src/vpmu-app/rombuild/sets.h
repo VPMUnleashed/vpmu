@@ -236,6 +236,15 @@ struct ProcGame
    const char* program = nullptr;
    std::span<const char* const> modules = {};
    bool cabinet_assets = false;
+   // the cabinet's /game holds shared assets besides the version folder's (/game/assets, which the game reads as
+   // ../assets: Lebowski's); false: the version folder has them all (Bride of Pinbot 2.0's)
+   bool shared_assets = true;
+   // a full version (its update, which holds every asset in its version folder) serves as the cabinet's /game:
+   // its version ("1.16"); nullptr: none
+   const char* full_version = nullptr;
+   // the maker's own PinMAME, which the game's menu runs for the original game (Bride of Pinbot 2.0's 1991 one): its
+   // path in the version folder, one of `roms` ("pinmame/pinmamep.exe"). Installed beside VPMU (Builder::pinmame_dir)
+   const char* maker_pinmame = nullptr;
 };
 extern const ProcGame proc_games[];
 extern const size_t proc_game_count;

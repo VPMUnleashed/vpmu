@@ -213,6 +213,7 @@ rug toy may home late then, so the first START is missed; the game homes it agai
 
 | Machine | Set |
 |---|---|
+| Bride of Pinbot 2.0 (1.21) | `bop2_121` |
 | The Big Lebowski (1.15) | `tbl_115` |
 
 ## Making a ROM set

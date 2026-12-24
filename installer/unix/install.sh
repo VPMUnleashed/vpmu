@@ -632,4 +632,9 @@ if [ -n "$APP_SRC" ]; then
 	elif [ -n "$DESKTOP" ]; then say "The VPMU app (VPMU in your applications menu, or $APP_TARGET) shows your games' sets and checks VPMU."
 	else say "The VPMU app ($APP_TARGET) shows your games' sets and checks VPMU."; fi
 fi
+# Spooky Pinball's games (in a package that has them: its libspooky_host.so) start only inside bubblewrap
+if [ "$OS" = linux ] && [ -f "$SRC/libspooky_host.so" ] && ! command -v bwrap >/dev/null 2>&1; then
+	say "Spooky Pinball's games run only inside bubblewrap, which is not installed here: install the bubblewrap"
+	say "package (for example: sudo apt install bubblewrap) before you play them."
+fi
 say "To remove it later: sh \"$STATE_DIR/install.sh\" --uninstall"

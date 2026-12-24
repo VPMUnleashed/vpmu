@@ -87,6 +87,24 @@ function(_pinmame_proc_add_libraries reference_target)
       if(CMAKE_SIZEOF_VOID_P EQUAL 8)
          _pinmame_proc_add_pinproc()
       endif()
+      # and a 32-bit one, for a maker's 32-bit program the game runs (Bride of Pinbot 2.0's PinMAME): ftd2xx32.dll
+      # beside the library, which Add a game puts beside that program as FTD2XX.dll. Visual Studio builds it for
+      # Win32 as a project of its own; another generator (one compiler, one architecture) leaves it out
+      if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_GENERATOR MATCHES "^Visual Studio" AND NOT TARGET proc_ftd2xx_x86)
+         include(ExternalProject)
+         ExternalProject_Add(proc_ftd2xx_x86
+            SOURCE_DIR ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftd2xx/x86
+            BINARY_DIR ${CMAKE_BINARY_DIR}/proc_ftd2xx_x86
+            CMAKE_GENERATOR ${CMAKE_GENERATOR}
+            CMAKE_GENERATOR_PLATFORM Win32
+            CMAKE_ARGS -DVPMU_FTD2XX_X86_BUILD=${CMAKE_BINARY_DIR}
+            BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG>
+            INSTALL_COMMAND ""
+            BUILD_ALWAYS ON
+            BUILD_BYPRODUCTS ${CMAKE_BINARY_DIR}/$<CONFIG>/ftd2xx32.dll)
+      elseif(NOT TARGET proc_ftd2xx_x86)
+         message(STATUS "P-ROC: no 32-bit ftd2xx.dll (it needs Visual Studio's generator): a maker's 32-bit program finds no board")
+      endif()
    elseif(UNIX AND NOT APPLE)
       # the USB chip's library, as libpinproc on Linux calls it (libftdi1): our own, built into pinproc.so
       add_library(proc_ftdi STATIC ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftdi/ftdi_vpmu.cpp)
@@ -261,6 +279,9 @@ function(pinmame_enable_proc target)
    if(WIN32)
       set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ws2_32 iphlpapi)
       add_dependencies(${target} proc_ftd2xx)
+      if(TARGET proc_ftd2xx_x86)
+         add_dependencies(${target} proc_ftd2xx_x86)
+      endif()
       if(TARGET proc_pinproc)
          add_dependencies(${target} proc_pinproc)
       endif()

@@ -245,6 +245,11 @@ int build_command(const Options& o)
       builder.unity_dir = path_u8(o.unity);
    else if (o.out.empty() && !x.plugin().empty())
       builder.unity_dir = x.plugin() / "unity";
+   // a maker's PinMAME (Bride of Pinbot 2.0's): beside VPX's VPMU as Unity's player is, or in --python's VPMU folder
+   if (o.out.empty() && !x.plugin().empty())
+      builder.pinmame_dir = x.plugin() / "pinmame";
+   else if (!o.python.empty())
+      builder.pinmame_dir = path_u8(o.python).parent_path() / "pinmame";
    builder.user_agent = std::string("VPMU/") + VPMU_VERSION;
    builder.may_download = [&o](const std::string& question) {
       print(question + (o.download ? " Yes (--download).\n" : " No: run the build again with --download to agree.\n"));

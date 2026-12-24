@@ -119,6 +119,7 @@ static struct {
   unsigned frames;
   int slingsOn;                        /* solenoid 67 */
   int lcdShown, lcdShown2;             /* the screens have had a frame of the game's */
+  int lcdCalled, lcdCalled2;           /* their renderers have run (core_video_unchanged) */
 } locals;
 
 #ifdef LIBPINMAME
@@ -428,6 +429,8 @@ static PINMAME_VIDEO_UPDATE(spooky_video)
     struct rectangle own = { 0, SPOOKY_WIDTH - 1, 0, SPOOKY_HEIGHT - 1 };   /* not a second screen's part below */
     fillbitmap(bitmap, 0, &own);
   }
+  if (locals.lcdCalled && (r == 0 || !locals.lcdShown)) core_video_unchanged(); /* the screen as before (none new, or still black): hosts skip it */
+  locals.lcdCalled = 1;
 }
 
 static core_tLCDLayout spooky_lcd[] = {
@@ -449,6 +452,8 @@ static PINMAME_VIDEO_UPDATE(spooky_video2)
     struct rectangle below = { 0, SPOOKY_WIDTH - 1, SPOOKY_HEIGHT, SPOOKY_HEIGHT + SPOOKY_HEIGHT2 - 1 };
     fillbitmap(bitmap, 0, &below);
   }
+  if (locals.lcdCalled2 && (r == 0 || !locals.lcdShown2)) core_video_unchanged(); /* the screen as before (none new, or still black): hosts skip it */
+  locals.lcdCalled2 = 1;
 }
 
 static core_tLCDLayout spooky_lcd2[] = {

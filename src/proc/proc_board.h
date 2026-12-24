@@ -107,6 +107,17 @@ public:
 	// until a jump back to 0 starts the next pass. The rising edges on data line `line` (0-7) since power-up, a
 	// fraction of a pass while one runs: a stepper's step input on that line takes a step on each (Dutch Pinball's)
 	double aux_rises(unsigned line, double now_ms) const;
+	// a WPC machine's drivers 64-71 (solenoids 25-28 and the four after them) share a latch with the aux port's
+	// data lines, which holds what was written to it last: the driver table's entry, or the byte the aux port put
+	// out (always that while a loop runs there, which writes it on each pass). From the aux port, a driver of the
+	// eight is on while its line is at the driver's polarity (low for a WPC machine's). Bride of Pinbot 2.0 drives
+	// the helmet's lights (data, clock) and the head's motor and relay that way, never by the driver table
+	static constexpr unsigned k_wpc_aux_drivers = 64;
+	// Bride of Pinbot's helmet: 16 lights on a shift register that takes a bit each time C26 (driver 65, the clock)
+	// turns on, 1 if C25 (64, the data) is on then, from the driver table or the aux port; the newest is bit 0 (a
+	// loop on the aux port: what it holds once the loop has run a while). False while nothing was clocked in
+	void set_wpc_helmet(bool helmet) { m_helmet = helmet; }
+	bool wpc_helmet(uint64_t &bits) const { bits = m_helmet_bits; return m_helmet_count > 0; }
 	// the times driver n turned on since power-up, each of a patter's cycles counted: a stepper's step input on a
 	// driver takes a step on each
 	double driver_rises(unsigned n, double now_ms) const;
@@ -116,6 +127,10 @@ public:
 	unsigned watchdog_ms() const { return m_wd_word & 0x3fff; }
 	const board_counts &counts() const { return m_counts; }
 	uint32_t chip_id() const { return m_chip_id; }
+	// the board's setting for the machine it is in: a WPC machine's (a Williams cabinet's driver boards) or not
+	// (Stern, PDB). libpinproc reads it when it opens the board, and refuses a WPC game on a board set otherwise
+	void set_wpc(bool wpc) { m_wpc = wpc; }
+	bool wpc() const { return m_wpc; }
 
 	// told as they happen: a driver the game or a switch rule changed (from_rule), a PDB bus word, a write to
 	// the I2C bus (P3-ROC), the watchdog running out or being tickled again after it did
@@ -129,6 +144,7 @@ private:
 		bool active = false, used = false;
 		double start = 0, end = -1;   // end < 0: until told otherwise
 		double rises = 0;             // the times it turned on before this run
+		double written = -1;          // when the game last wrote its entry
 	};
 	struct aux_engine {
 		bool running = false;
@@ -136,6 +152,8 @@ private:
 		double per_pass[8] = {};         // each data line's rising edges in a pass
 		double base[8] = {};             // and before 'since'
 		uint8_t data = 0;                // the lines at the end of the last pass worked out
+		bool wrote = false;              // a byte has been put out since power-up (a WPC machine's latch holds it)
+		double out_at = -1;              // when the last program that put one out was written
 	};
 	struct rule {
 		uint32_t w[3] = { 0, 0, 0 };
@@ -183,6 +201,7 @@ private:
 	std::unordered_map<unsigned, rule> m_rules;   // by rule index: debounce << 9 | open << 8 | switch, or a link
 	std::unordered_map<uint32_t, uint32_t> m_regs;   // module << 16 | address -> the last word written there
 	bool m_host_events = false;
+	bool m_wpc = false;
 	// the watchdog (manager register 2): enabled, its time, when it runs out, and whether it has
 	bool m_wd_enabled = false, m_wd_expired = false;
 	uint32_t m_wd_word = 0;
@@ -192,6 +211,11 @@ private:
 	board_counts m_counts;
 	uint32_t m_aux[256] = {};
 	aux_engine m_auxrun;
+	static constexpr unsigned k_helmet_data = 64, k_helmet_clock = 65;
+	bool m_helmet = false;
+	uint64_t m_helmet_bits = 0, m_helmet_count = 0;
+	void helmet_in(bool bit) { m_helmet_bits = (m_helmet_bits << 1) | (bit ? 1u : 0u); m_helmet_count++; }
+	bool wpc_latched(unsigned n) const;   // driver n (64-71) is the aux port's on a WPC machine now
 
 	// the word stream from the host
 	uint8_t m_partial[4];
