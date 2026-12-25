@@ -2495,9 +2495,10 @@ CORE_GAMEDEFNV(kkong_101, "King Kong: Myth of Terror Island (Pro 1.01.0)", 2025,
 /*-------------------------------------------------------------------
 / King Kong 1.03.0 - Pro: 1.01's switches, coils and LEDs (the game's device tables, line for line;
 / boards 1, 4, 8, 9: no Kong figure), the LE 1.03.0's root files, kernel and node firmware 1.44;
-/ its own program and conagent. 3.9 GB in 1410 files, 44 of them ROMs: kkong_103/ or a zip
+/ its own program and conagent. 3.9 GB in 1410 files, 44 of them ROMs: kkong_103/ or a zip. 1.01's
+/ cabinet lights 600-887 and speaker lights too (nodes 2 and 7)
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(kkong_103, "king_kong_pro", 288, FLIP_L | FLIP_UL | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 23, 24, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(7))
+SPIKE2_INIT(kkong_103, "king_kong_pro", 887, FLIP_L | FLIP_UL | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 23, 24, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(2) | SPIKE2_BOARD(7))
 ROM_START(kkong_103)
   ROM_REGION(0x010b0000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_44_0.hex", 0x00000000, 0x00010ec1, CRC(9aeda38e) SHA1(591f2ffa5b9aa16183315803514e93ade260a7c2))
@@ -4273,9 +4274,10 @@ CORE_CLONEDEF(ff, 106h, 104h, "Foo Fighters (Limited Edition 1.06.0)", 2023, "St
 /*-------------------------------------------------------------------
 / Foo Fighters 1.06.0 - Pro: 1.05's switches, coils and LEDs, boards, root files and kernel; its
 / own program and conagent; the other 42 ROMs are the 1.06 LE's (node firmware 1.44). 5.0 GB in
-/ 974 files, 44 of them ROMs: ff_106/ or a zip, with boot/zImage
+/ 974 files, 44 of them ROMs: ff_106/ or a zip, with boot/zImage. 1.05's backbox speaker lights too
+/ (node 7, 820-888)
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(ff_106, "foo_fighters_pro", 237, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 106, 107, 108, 109, 111, 114), 0)
+SPIKE2_INIT_SPEAKERS(ff_106, "foo_fighters_pro", 888, FLIP_L | FLIP_UR, 600, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 24, 106, 107, 108, 109, 111, 114), SPIKE2_BOARD(7))
 ROM_START(ff_106)
   ROM_REGION(0x04419000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_44_0.hex", 0x00000000, 0x00010ec1, CRC(3e5b8970) SHA1(f27a8390d122d1186be8679df5279f0b01db164f))
