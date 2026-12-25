@@ -56,6 +56,11 @@ typedef struct {
 	const char *seed;       /* files the game needs in the state folder before its first boot, from the set's game/:
 	                           "target=source ...", space-separated ("highscores.config=code/config/default_highscores.config").
 	                           One there already is kept. NULL: none */
+	const char *godot;      /* a game on Godot (Looney Tunes): the engine's version (4.1.2). Its set's zip is its pack, which
+	                           the official Godot of that version runs (godot\<version>\ beside VPMU, with vpmu_fast_gd.dll
+	                           for the class its board opens through). Windows; NULL: a Unity game */
+	const char *port;       /* the name the game opens its board by, where it is not /dev/WARDEN (Looney Tunes on Windows:
+	                           COM3); NULL: the board's own */
 } spooky_start_info;
 
 void spooky_pinmame_set_log(spooky_log_fn log);

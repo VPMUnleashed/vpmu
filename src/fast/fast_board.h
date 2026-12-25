@@ -76,6 +76,11 @@ public:
 	// reports it after its SL: mode (2 = inverted) and fires the rules that name it
 	void set_switch(int id, bool closed, double now_ms);
 	bool switch_closed(int id) const;
+	// a switch as the game sees it (active: a ball on it, a button in), whatever its SL: mode: the board keeps it
+	// so when the game sets the mode (an opto the game inverts is closed while no ball is on it). Once set so, a
+	// switch stays the game's way round until set_switch sets it again
+	void set_active(int id, bool active, double now_ms);
+	bool switch_active(int id) const { return id >= 0 && id < m_switches && active(id); }
 	int switch_mode(int id) const { return id >= 0 && id < MAX_SWITCHES ? m_sw[id].mode : -1; }
 	// a driver: on now (held, or a pulse not over); pulses since the last call
 	bool driver_on(int n, double now_ms) const;
@@ -84,6 +89,8 @@ public:
 	bool watchdog_running(double now_ms) const;
 	// LEDs and motors on the EXP boards, by board index in machine::exp (0 = the Neuron's own)
 	int exp_boards() const { return int(m_exp.size()); }
+	int exp_leds(int board) const { return board >= 0 && board < exp_boards() ? int(m_exp[size_t(board)].led.size()) : 0; }
+	int exp_motors(int board) const { return board >= 0 && board < exp_boards() ? int(m_exp[size_t(board)].motor.size()) : 0; }
 	uint32_t led(int board, int index) const;           // 0xRRGGBB, the colour it is fading to
 	int motor(int board, int index) const;               // the last MP: position 0-255, -1 before any
 	int exp_index(const std::string &address) const;     // machine::exp index of an address, -1 if none
@@ -97,6 +104,7 @@ public:
 private:
 	struct sw_state {
 		bool closed = false;
+		int logical = -1;          // set_active's: 0 or 1, the closed state follows the mode; -1: set_switch's
 		int mode = 1;              // power-on: report normally (sl.md)
 		int close_ms = 2, open_ms = 20;
 	};
@@ -125,6 +133,7 @@ private:
 	void net_line(const std::string &line, double now_ms);
 	void exp_command(const std::string &verb, const std::string &address, const std::string &args, double now_ms);
 	void fire(int n, double now_ms, bool by_switch);
+	void change(int id, bool closed, double now_ms);   // a switch's line, its report and the rules it fires
 	void report(int id);
 	bool active(int id) const { return m_sw[id].closed != (m_sw[id].mode == 2); }
 	void say_net(const std::string &s) { m_net_out += s; m_net_out += '\r'; }
@@ -150,9 +159,11 @@ private:
 };
 
 // Barrels of Fun's Labyrinth (2026-01-30): Neuron firmware 02.25 (the game checks it), the I/O loop the game
-// asks CN: for (0024, 0804, 3208, 1616 = 80 switches), the Neuron's own EXP processor (48) and its LED board
-// (b4). The topper boards (ac, b5) do not answer: a machine without the topper.
-machine labyrinth_machine();
+// asks CN: for (0024, 0804, 3208, 1616 = 80 switches, 36 drivers), the Neuron's own EXP processor (48: 56 LEDs, on
+// 0-27 and 32-59) and the playfield's LED and servo board (b4: 128 LEDs, servos). The topper's board answers at b5
+// (the game asks ac, then b5): its 27 LEDs (0, 32, 64, 96-119) and two servos (the game's 4 and 5). Without the
+// topper (topper false) neither answers, and the game plays without it.
+machine labyrinth_machine(bool topper = true);
 
 } // namespace fast
 

@@ -85,6 +85,7 @@
 #   VPMU_PROC_PLAYER  ffpyplayer: the game's videos as above (set by the game's own VPMU_PROC_START)
 #   VPMU_PROC_MUTE    1: the maker's PinMAME runs silent (a headless run)
 #   VPMU_PROC_PINMAME_AT x,y: where the maker's PinMAME's window goes (to look at it); else behind VPX's window
+#   VPMU_PROC_LIFELINE Linux, a game with no display: the pipe's end whose closing ends the game
 #
 # Python 2.7 and 3.
 
@@ -751,10 +752,19 @@ def sdl_loaders():
             SET.prefetch(i)
         return rwops.SDL_RWFromConstMem(at, i.file_size)
 
+    def here(name):
+        """the set unpacked (Linux, or a folder of the user's own): a file's path here for SDL's own loader, a cabinet
+        path (/game/...) as the set's or the state folder's, as open() has it (a game's default font:
+        /game/RickAndMorty/assets/fonts/...). The set as one file, or any other name: as it is"""
+        if SET is not None or not isinstance(name, (bytes, _text)): return name
+        raw = isinstance(name, bytes)
+        p = for_read(name.decode('utf-8') if raw and not PY2 else name)
+        return p.encode('utf-8') if raw and not isinstance(p, bytes) else p
+
     def via(real, load_rw, streamed=False):
         def f(name, *a):
             rw = set_rw(name, streamed)
-            return load_rw(rw, *a) if rw is not None else real(name, *a)
+            return load_rw(rw, *a) if rw is not None else real(here(name), *a)
         f.__name__ = getattr(real, '__name__', 'load')
         return f
 
@@ -764,6 +774,7 @@ def sdl_loaders():
         if b'r' in m and b'+' not in m:
             rw = set_rw(name)
             if rw is not None: return rw
+            name = here(name)
         return real_from_file(name, mode)
     rwops.SDL_RWFromFile = sdl2.SDL_RWFromFile = from_file
     done = ['SDL_RWFromFile']
@@ -773,7 +784,7 @@ def sdl_loaders():
         real_texture = img.IMG_LoadTexture
         def load_texture(renderer, name):
             rw = set_rw(name)
-            return img.IMG_LoadTexture_RW(renderer, rw, 1) if rw is not None else real_texture(renderer, name)
+            return img.IMG_LoadTexture_RW(renderer, rw, 1) if rw is not None else real_texture(renderer, here(name))
         img.IMG_LoadTexture = load_texture
         done += ['IMG_Load', 'IMG_LoadTexture']
     except Exception as e:
@@ -797,6 +808,7 @@ def sdl_loaders():
     except Exception as e:
         note('SDL_ttf as it is (%s)' % e)
     if SET is not None: note("SDL's loaders read the set's files from its zip: " + ', '.join(done))
+    else: note("SDL's loaders take cabinet paths as the set's folder has them: " + ', '.join(done))
 
 
 # --- pygame's sounds and music: its own SDL opens a path itself, so a file of the set's zip goes to it as open() gives
@@ -1073,6 +1085,43 @@ def sqlite_paths():
             database = for_write(database, keep=True)
         return real(database, *a, **k)
     sqlite3.connect = connect
+
+
+# --- ssl with no OpenSSL (Linux, macOS): VPMU's Python there has no _ssl, which would tie the set to this computer's
+#     OpenSSL, and a game whose urllib3 imports ssl as it starts (The Big Lebowski's menu, for its internet update:
+#     from ssl import CertificateError) would stop there. So ssl stands in: Python's errors and constants, no
+#     SSLContext and no SNI (urllib3 takes them as missing), and a connection over SSL fails with ssl.SSLError
+def ssl_standin():
+    try:
+        import _ssl
+        return
+    except ImportError:
+        pass
+    import socket
+    class SSLError(socket.error): pass
+    class SSLZeroReturnError(SSLError): pass
+    class SSLWantReadError(SSLError): pass
+    class SSLWantWriteError(SSLError): pass
+    class SSLSyscallError(SSLError): pass
+    class SSLEOFError(SSLError): pass
+    class CertificateError(ValueError): pass
+    def no_ssl(*a, **k):
+        raise SSLError("no SSL here: VPMU's Python has no OpenSSL")
+    def match_hostname(cert, hostname):
+        raise CertificateError("no SSL here: VPMU's Python has no OpenSSL")
+    errors = (SSLError, SSLZeroReturnError, SSLWantReadError, SSLWantWriteError, SSLSyscallError, SSLEOFError, CertificateError)
+    m = types.ModuleType('ssl')
+    for e in errors:
+        e.__module__ = 'ssl'
+        setattr(m, e.__name__, e)
+    m.__dict__.update(CERT_NONE=0, CERT_OPTIONAL=1, CERT_REQUIRED=2, PROTOCOL_SSLv3=1, PROTOCOL_SSLv23=2, PROTOCOL_TLS=2,
+                      PROTOCOL_TLSv1=3, PROTOCOL_TLSv1_1=4, PROTOCOL_TLSv1_2=5, HAS_SNI=False, HAS_ECDH=False,
+                      HAS_NPN=False, HAS_ALPN=False, OPENSSL_VERSION='none', OPENSSL_VERSION_INFO=(0, 0, 0, 0, 0),
+                      OPENSSL_VERSION_NUMBER=0, socket_error=socket.error, wrap_socket=no_ssl,
+                      get_server_certificate=no_ssl, match_hostname=match_hostname)
+    m.__doc__ = "VPMU's stand-in for ssl: this Python has no OpenSSL, so nothing connects over SSL"
+    sys.modules['ssl'] = m
+    note('ssl stands in: this Python has no OpenSSL (_ssl), so a connection over SSL fails with ssl.SSLError')
 
 
 # --- the cabinet's pywin32 (Windows): a game that knows it runs on Windows calls it for its process's priority, the
@@ -1601,6 +1650,27 @@ def made_files(spec):
         note("made the cabinet's %s (empty, as a new cabinet has it)" % name)
 
 
+# --- the lifeline (Linux, VPMU_PROC_LIFELINE=<fd>): a game with no display, whose host would end it, ends with the
+#     program that started it. A thread waits on the pipe's end; when it closes (the program stops the game, or goes),
+#     the game's process group is ended. Taken before the game's os.kill is refused below
+_lifeline_kill, _lifeline_exit = getattr(os, 'kill', None), os._exit
+def lifeline(fd):
+    import threading, signal
+    fd = int(fd)
+    def watch():
+        try:
+            while os.read(fd, 64): pass
+        except OSError:
+            pass
+        note('the lifeline closed: the game ends')
+        try:
+            _lifeline_kill(0, signal.SIGKILL)
+        finally:
+            _lifeline_exit(1)
+    t = threading.Thread(target=watch, name='vpmu-lifeline')
+    t.daemon = True
+    t.start()
+
 # --- no shell
 def refused(what, args):
     note('refused %s %r' % (what, args[0] if args else ''))
@@ -1947,7 +2017,8 @@ def video_player(kind):
     import ctypes, threading, multiprocessing
     from collections import deque
     if kind != 'ffpyplayer': raise ValueError('no player %r' % kind)
-    path = os.path.join(os.path.dirname(_abspath(__file__)), 'ftd2xx.dll')
+    # VPMU's library beside this file that holds the decoder: ftd2xx.dll on Windows, libvpmu_video.so on Linux
+    path = os.path.join(os.path.dirname(_abspath(__file__)), 'ftd2xx.dll' if os.name == 'nt' else 'libvpmu_video.so')
     lib = ctypes.CDLL(path)
     P, I, D = ctypes.c_void_p, ctypes.c_int, ctypes.c_double
     lib.vpmu_video_open.restype, lib.vpmu_video_error.restype = P, ctypes.c_char_p
@@ -2237,6 +2308,7 @@ def resolve(name, default):
 
 # --- the game
 def main():
+    if not WINDOWS and os.environ.get('VPMU_PROC_LIFELINE'): lifeline(os.environ['VPMU_PROC_LIFELINE'])
     words = START.split()
     for w in words[:-1]:     # the start-up's environment first, as it sets it before the game is imported
         k, _, v = w.partition('=')
@@ -2259,7 +2331,7 @@ def main():
              % (SET.path, len(SET.files), ', mapped' if SET.base else ''))
     else:
         _chdir(CODE)
-    if SET is not None or TRACE: sdl_loaders()
+    sdl_loaders()   # the set as one file: SDL reads its files from the zip; unpacked: cabinet paths as its folder has them
     standins = STANDINS
     for x in sorted(standins - set(['aux', 'pygame', 'numpy', 'sqlite', 'pywin32', 'multiprocessing', 'pinmame'])):
         note('VPMU_PROC_STANDINS: no stand-in %r' % x)
@@ -2267,6 +2339,7 @@ def main():
     sys.meta_path.insert(0, AfterImport('numpy', numpy_files) if 'numpy' in standins else Hidden('numpy'))
     if 'sqlite' in standins: sys.meta_path.insert(0, AfterImport('sqlite3', sqlite_paths))
     if WINDOWS and 'pywin32' in standins: win32_standins('pinmame' in standins)
+    if not WINDOWS: ssl_standin()
     if 'multiprocessing' in standins: multiprocessing_standins()
     for var, setup in (('VPMU_PROC_CONFIG', cabinet_config), ('VPMU_PROC_FILES', made_files), ('VPMU_PROC_FRAMES', screens),
                        ('VPMU_PROC_DISPLAY', display_port), ('VPMU_PROC_PLAYER', video_player)):

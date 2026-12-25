@@ -28,12 +28,16 @@ int payload_length(uint8_t op)
 	switch (op) {
 	case 0x89: case 0x8A: case 0x8B: case 0x8C: // PWM on/off, 48 V on/off
 	case 0x8E: case 0x93:                       // flipper rules off, auto-actions off
+	case 0x91:                                  // all coils off
+	case 0xC9:                                  // the number sign off (Beetlejuice's, Looney Tunes' turn-o-matic)
 	case 0x96: case 0x97:                       // firmware info, hardware info
 	case 0xD3: case 0xD4: case 0xD5: case 0xD6: // stepper: home, status, error, I2C polling
 	case 0xD7: case 0xD8: case 0xD9:            // stepper: stop, disable, enable
 		return 0;
+	case 0x81: case 0x82:                       // coil c on, off
 	case 0x85:                                  // pulse c
 	case 0x88: case 0x9C:                       // set at start-up (88 10, 9C 00)
+	case 0xC8:                                  // the number sign shows n
 	case 0x98:                                  // switch state s
 	case 0x9B: case 0xAE:                       // all LEDs colour (the second of each LED pair: on the overlay)
 	case 0xA8:                                  // coil configuration c
@@ -57,7 +61,7 @@ int payload_length(uint8_t op)
 	case 0xBD:                                  // switch line as an output s level
 		return 2;
 	case 0x92:                                  // auto-action sw coil delay
-	case 0x95:                                  // pulse c ms pwm
+	case 0x94: case 0x95:                       // pulse c ms pwm
 	case 0x9D: case 0xAF:                       // blink LED which colour speed
 	case 0xA0: case 0xB1:                       // palette blink LED which palette(2 x 4 bits) speed
 	case 0xA6:                                  // pulse c ms(16, big-endian)
@@ -65,7 +69,7 @@ int payload_length(uint8_t op)
 	case 0xB8: case 0xB9:                       // crossfade LED which colour colour
 	case 0xBF:                                  // pulse and hold c ms(16) / a 360 servo's value(16)
 	case 0xC0: case 0xC1:                       // LEDs which count colour
-	case 0xC5:                                  // breathe LEDs which count colour (overlay)
+	case 0xC4: case 0xC5:                       // breathe LEDs which count colour (0xC5 on the overlay)
 		return 3;
 	case 0x90:                                  // flipper rule button high low eos
 	case 0xAB: case 0xAD:                       // LED which r g b
@@ -74,6 +78,8 @@ int payload_length(uint8_t op)
 	case 0xD0: case 0xD1: case 0xD2:            // stepper accel, speed, move to: 32 bits big-endian
 		return 4;
 	case 0x8F:                                  // configure coil c pulse_ms pulse_pwm hold_ms hold_pwm
+	case 0xC6: case 0xC7:                       // LEDs which count r g b (0xC7 on the overlay)
+	case 0xDA: case 0xDB:                       // blink LED which r g b speed (0xDB on the overlay)
 		return 5;
 	default:
 		return -1;
@@ -276,7 +282,10 @@ void spooky_warden::command(const uint8_t *c, size_t n, double now)
 	case 0x85: if (p[0] < OUTPUTS) pulse(p[0], m_out[p[0]].pulse_ms, m_out[p[0]].pulse_pwm, false, 0, now); break;
 	case 0x84: if (p[0] < OUTPUTS) pulse(p[0], p[1], m_out[p[0]].pulse_pwm, false, 0, now); break;
 	case 0xA6: if (p[0] < OUTPUTS) pulse(p[0], (unsigned(p[1]) << 8) | p[2], m_out[p[0]].pulse_pwm, false, 0, now); break;
-	case 0x95: if (p[0] < OUTPUTS) pulse(p[0], p[1], p[2], false, 0, now); break;
+	case 0x94: case 0x95: if (p[0] < OUTPUTS) pulse(p[0], p[1], p[2], false, 0, now); break;
+	case 0x81: if (p[0] < OUTPUTS) steady(p[0], 255); break;
+	case 0x82: if (p[0] < OUTPUTS) steady(p[0], 0); break;
+	case 0x91: for (int n = 0; n < OUTPUTS; n++) if (!is_servo_output(n) && m_out[n].used) steady(n, 0); break;
 	case 0xBA: if (p[0] < OUTPUTS) pulse(p[0], m_out[p[0]].pulse_ms, m_out[p[0]].pulse_pwm, true, m_out[p[0]].hold_ms, now); break;
 	case 0xBB: if (p[0] < OUTPUTS) pulse(p[0], m_out[p[0]].pulse_ms, m_out[p[0]].pulse_pwm, true, -1, now); break;
 	case 0xBF:
@@ -352,7 +361,9 @@ void spooky_warden::command(const uint8_t *c, size_t n, double now)
 		break;
 	}
 	case 0x9F: case 0xB0: { uint8_t a[3]; unpack(p[1], a); set_leds(op == 0xB0, p[0], 1, led_state::BREATHE, a); break; }
-	case 0xC5: { uint8_t a[3]; unpack(p[2], a); set_leds(true, p[0], p[1], led_state::BREATHE, a); break; }
+	case 0xC4: case 0xC5: { uint8_t a[3]; unpack(p[2], a); set_leds(op == 0xC5, p[0], p[1], led_state::BREATHE, a); break; }
+	case 0xC6: case 0xC7: set_leds(op == 0xC7, p[0], p[1], led_state::SOLID, p + 2); break;
+	case 0xDA: case 0xDB: set_leds(op == 0xDB, p[0], 1, led_state::BLINK, p + 1, nullptr, p[4]); break;
 	case 0xB7: case 0xB6: set_leds(op == 0xB6, p[0], 1, led_state::BREATHE, p + 1); break;
 	case 0xB8: case 0xB9: {
 		uint8_t a[3], b[3];
@@ -375,6 +386,7 @@ void spooky_warden::command(const uint8_t *c, size_t n, double now)
 
 	// --- cabinet lights: bits 0 and 1 clear = the start and launch buttons' lights on (Scooby-Doo: the other way round)
 	case 0xBC: m_cabinet = p[0]; break;
+	case 0xC8: case 0xC9: break; // the number sign (Beetlejuice's "Now Serving", Looney Tunes' turn-o-matic): no table has one
 
 	// --- the stepper (Evil Dead's hand)
 	case 0xCD: case 0xCE: case 0xCF: break; // current, decay, step mode

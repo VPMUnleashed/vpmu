@@ -412,7 +412,9 @@ struct zipent* readzip(ZIP* zip) {
         return 0;
     }
 
-	/* ZIP64: a size or offset at its 32-bit limit is in the extra field 0x0001, in this order */
+	/* ZIP64: a size or offset at its 32-bit limit is in the extra field 0x0001, in this order. A file of 4 GB and more
+	   (a game's data beside its ROMs, as in a Spooky game's set) stays at the limit: no ROM is that long, so none is
+	   loaded from it, and the files after it are still listed */
 	if (zip->ent.uncompressed_size == 0xffffffff || zip->ent.compressed_size == 0xffffffff || zip->ent.offset_lcl_hdr_frm_frst_disk == 0xffffffff) {
 		char* extra = zip->cd + zip->cd_pos + ZIPCFN + zip->ent.filename_length;
 		char* const end = extra + zip->ent.extra_field_length;
@@ -424,13 +426,11 @@ struct zipent* readzip(ZIP* zip) {
 			UINT64 v;
 			if (zip->ent.uncompressed_size == 0xffffffff && p + 8 <= stop) {
 				v = read_qword(p); p += 8;
-				if (v > 0xfffffffe) { errormsg("File over 4 GB", ERROR_UNSUPPORTED, zip->zip); return 0; }
-				zip->ent.uncompressed_size = (UINT32)v;
+				zip->ent.uncompressed_size = v > 0xffffffff ? 0xffffffff : (UINT32)v;
 			}
 			if (zip->ent.compressed_size == 0xffffffff && p + 8 <= stop) {
 				v = read_qword(p); p += 8;
-				if (v > 0xfffffffe) { errormsg("File over 4 GB", ERROR_UNSUPPORTED, zip->zip); return 0; }
-				zip->ent.compressed_size = (UINT32)v;
+				zip->ent.compressed_size = v > 0xffffffff ? 0xffffffff : (UINT32)v;
 			}
 			if (zip->ent.offset_lcl_hdr_frm_frst_disk == 0xffffffff && p + 8 <= stop)
 				zip->ent.offset_lcl_hdr_frm_frst_disk = read_qword(p);

@@ -446,6 +446,15 @@ std::unique_ptr<Stream> open_file_stream(const fs::path& p, int64_t base, int64_
    return std::make_unique<FileStream>(p, base, length);
 }
 
+size_t MemoryStream::read(uint8_t* out, size_t n)
+{
+   const size_t k = std::min(n, m_b->size() - std::min(m_at, m_b->size()));
+   if (k > 0)
+      std::memcpy(out, m_b->data() + m_at, k);
+   m_at += k;
+   return k;
+}
+
 std::unique_ptr<Stream> open_inflate(std::unique_ptr<File> f, bool gzip)
 {
    return std::make_unique<InflateStream>(std::move(f), gzip);

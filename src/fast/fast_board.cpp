@@ -60,7 +60,7 @@ constexpr double kBareTapMs = 30;
 
 } // namespace
 
-machine labyrinth_machine()
+machine labyrinth_machine(bool topper)
 {
 	machine m;
 	m.firmware = "02.25";
@@ -75,6 +75,7 @@ machine labyrinth_machine()
 		{ "48", "FP-EXP-2000", "0.8", 128, 0 },
 		{ "b4", "FP-EXP-0071", "0.11", 128, 8 },
 	};
+	if (topper) m.exp.push_back({ "b5", "FP-EXP-0071", "0.11", 128, 8 });
 	return m;
 }
 
@@ -95,7 +96,13 @@ board::board(const machine &m) : m_machine(m)
 
 void board::reset()
 {
-	for (sw_state &s : m_sw) { const bool c = s.closed; s = sw_state(); s.closed = c; }
+	for (sw_state &s : m_sw) {
+		const bool c = s.closed;
+		const int l = s.logical;
+		s = sw_state();
+		s.logical = l;
+		s.closed = l >= 0 ? l != 0 : c;   // power-on mode: closed is active
+	}
 	for (driver &d : m_drv) d = driver();
 	for (exp_state &e : m_exp) { std::fill(e.led.begin(), e.led.end(), 0u); std::fill(e.motor.begin(), e.motor.end(), -1); e.fade_ms = 0; }
 	m_net_line.clear(); m_net_out.clear(); m_exp_out.clear(); m_exp_in.clear();
@@ -140,7 +147,14 @@ void board::report(int id)
 
 void board::set_switch(int id, bool closed, double now_ms)
 {
-	if (id < 0 || id >= m_switches || m_sw[id].closed == closed) return;
+	if (id < 0 || id >= m_switches) return;
+	m_sw[id].logical = -1;
+	change(id, closed, now_ms);
+}
+
+void board::change(int id, bool closed, double now_ms)
+{
+	if (m_sw[id].closed == closed) return;
 	m_sw[id].closed = closed;
 	report(id);
 	// what the board does on its own: the rules this switch fires, holds, releases or cancels. A rule reads
@@ -158,6 +172,13 @@ void board::set_switch(int id, bool closed, double now_ms)
 }
 
 bool board::switch_closed(int id) const { return id >= 0 && id < m_switches && m_sw[id].closed; }
+
+void board::set_active(int id, bool active_now, double now_ms)
+{
+	if (id < 0 || id >= m_switches) return;
+	m_sw[id].logical = active_now ? 1 : 0;   // kept for the next SL:
+	change(id, active_now != (m_sw[id].mode == 2), now_ms);
+}
 
 // ---------------------------------------------------------------------------------------------------- drivers
 
@@ -296,6 +317,9 @@ void board::net_line(const std::string &line, double now_ms)
 		uint32_t mode = 0, c = 0, o = 0;
 		if (f.size() >= 2 && hex_number(f[0], a) && hex_number(f[1], mode) && int(a) < m_switches) {
 			m_sw[a].mode = int(mode);
+			// a switch set the game's way round stays so: its line now as the new mode reads it (no report:
+			// the game reads SA: after its SL:s)
+			if (m_sw[a].logical >= 0) m_sw[a].closed = (m_sw[a].logical != 0) != (m_sw[a].mode == 2);
 			if (f.size() >= 3 && hex_number(f[2], c)) m_sw[a].close_ms = int(c);
 			if (f.size() >= 4 && hex_number(f[3], o)) m_sw[a].open_ms = int(o);
 			say_net("SL:P");

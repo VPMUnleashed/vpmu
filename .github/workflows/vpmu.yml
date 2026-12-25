@@ -15,9 +15,14 @@
 # games' screens; VPX does not ship it), built from its sources with vcpkg's angle port at the vcpkg commit below and
 # cached by it, with its licences in ANGLE-NOTICES.txt; and vpmu_view.exe, which runs a game without VPX.
 #
-# Spooky Pinball's and American Pinball's games are Windows only for now: that package carries what starts them too, in
-# the plugin folder (spooky_host.exe; proc_host.py, ftd2xx.dll and pinproc.pyd, with its licence). pinproc.pyd is built
-# from libpinproc and pypinproc with Python 2.7's headers, each downloaded and checked by the SHA-256 cmake/proc.cmake pins.
+# Spooky Pinball's, American Pinball's and Dutch Pinball's games: the Windows package carries what starts them too, in
+# the plugin folder (spooky_host.exe; proc_host.py, ftd2xx.dll and pinproc.pyd, with its licence), and vpmu_fast_gd.dll,
+# the Godot extension a Godot game loads; the Linux x64 package carries libspooky_host.so, proc_host.py, pinproc.so
+# (with its licence) and libvpmu_video.so (ARM64 has none of them: the games' players are x86-64 programs). pinproc is
+# built from libpinproc and pypinproc with Python 2.7's headers, each downloaded and checked by the SHA-256
+# cmake/proc.cmake pins; on Linux those headers are VPMU's own Python for Linux's, built here by
+# scripts/proc/build-python27-linux.sh from its sources (each checked by the SHA-256 it pins), and libvpmu_video.so
+# against FFmpeg 7.1.5's headers (ffmpeg.org's source release, checked by its SHA-256: Ubuntu 24.04 has FFmpeg 6.1).
 #
 # The installers (installer/README.md): Windows gets a setup of its own beside the .zip, VPMU-...-setup.exe, made by
 # Inno Setup (on the Windows runner) from the unpacked package; the Linux and macOS packages carry install.sh, and
@@ -52,6 +57,8 @@ env:
 jobs:
   build:
     name: ${{ matrix.name }}
+    # a release builds only when its tag is a version's (v1.2.3): another release (VPMU's Python for Linux) has no packages
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -97,6 +104,22 @@ jobs:
           git checkout -q FETCH_HEAD
           git submodule update --init externals/fmt externals/mcl externals/robin-map externals/xbyak \
                                       externals/zycore externals/zydis externals/oaknut
+
+      - name: Python 2.7 and FFmpeg 7's headers (Linux x64, for Spooky's and the P-ROC games)
+        if: runner.os == 'Linux' && matrix.arch == 'x64'
+        run: |
+          # VPMU's Python for Linux as a set holds it: pinproc.so is built against its headers (no sandbox on the runner)
+          VPMU_BUILD_SANDBOX=0 scripts/proc/build-python27-linux.sh "$RUNNER_TEMP/py27" > "$RUNNER_TEMP/py27.log" 2>&1 ||
+            { tail -40 "$RUNNER_TEMP/py27.log"; exit 1; }
+          tail -3 "$RUNNER_TEMP/py27.log"
+          # FFmpeg 7.1.5's headers only (no library built): the video decoder opens the system's FFmpeg 7 when a video plays
+          f="$RUNNER_TEMP/ffmpeg-7.1.5.tar.xz"
+          curl -fsSL -o "$f" https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz
+          echo "de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f  $f" | sha256sum -c -
+          tar -xJf "$f" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/ffmpeg-7.1.5"
+          ./configure --prefix="$RUNNER_TEMP/ff7" --cc=gcc-14 --disable-everything --disable-programs --disable-doc --disable-x86asm > /dev/null
+          make install-headers > /dev/null
 
       - name: ANGLE from the cache
         if: runner.os == 'Windows'
@@ -170,7 +193,12 @@ jobs:
                   -DCMAKE_BUILD_TYPE=Release "$@"
           else
             command -v ninja >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ninja-build; }
-            CC=gcc-14 CXX=g++-14 cmake -S . -B build -G Ninja -DPLATFORM=linux -DARCH=x64 -DCMAKE_BUILD_TYPE=Release "$@"
+            # x64: Spooky's and the P-ROC games too (the step above: the Python's and FFmpeg 7's headers)
+            ff="$RUNNER_TEMP/ff7/include"
+            CC=gcc-14 CXX=g++-14 cmake -S . -B build -G Ninja -DPLATFORM=linux -DARCH=x64 -DCMAKE_BUILD_TYPE=Release \
+                  -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON -DPINMAME_PROC_PYTHON27="$RUNNER_TEMP/py27/python" \
+                  -DPINMAME_PROC_FFMPEG_TARBALL="$RUNNER_TEMP/ffmpeg-7.1.5.tar.xz" -DPINMAME_PROC_AVCODEC_INCLUDE="$ff" \
+                  -DPINMAME_PROC_AVUTIL_INCLUDE="$ff" -DPINMAME_PROC_SWSCALE_INCLUDE="$ff" -DCMAKE_CXX_FLAGS="-isystem $ff" "$@"
           fi
 
       - name: Build
@@ -231,7 +259,8 @@ jobs:
           else
             sudo apt-get update -q
             sudo apt-get install -y -q $dev
-            CC=gcc-14 CXX=g++-14 cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DVPMU_ROMBUILD_TESTS=ON
+            CC=gcc-14 CXX=g++-14 cmake -S src/vpmu-app -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DVPMU_ROMBUILD_TESTS=ON \
+                  -DVPMU_APP_SPOOKY_PROC=ON
             cmake --build build-app
             build-app/Release/vpmu --version
           fi
@@ -259,9 +288,11 @@ jobs:
           pkg="_pkg/$NAME"
           mkdir -p "$pkg/plugins/vpmu" "$pkg/scripts" "$pkg/source"
           if [ "$RUNNER_OS" = Windows ]; then files="plugin.cfg plugin-vpmu64.dll vpmu64.dll"; else files="plugin.cfg plugin-vpmu.so libvpmu.so"; fi
-          # what starts Spooky Pinball's, American Pinball's and Dutch Pinball's games (Windows only for now); ftd2xx32.dll:
-          # the 32-bit ftd2xx.dll that Add a game puts beside a maker's 32-bit PinMAME (Bride of Pinbot 2.0's 1991 game)
-          if [ "$RUNNER_OS" = Windows ]; then files="$files spooky_host.exe proc_host.py ftd2xx.dll ftd2xx32.dll pinproc.pyd pinproc.pyd.LICENSE.txt"; fi
+          # what starts Spooky Pinball's, American Pinball's and Dutch Pinball's games (Windows, Linux x64); ftd2xx32.dll:
+          # the 32-bit ftd2xx.dll that Add a game puts beside a maker's 32-bit PinMAME (Bride of Pinbot 2.0's 1991 game);
+          # vpmu_fast_gd.dll: the Godot extension a Godot game loads
+          if [ "$RUNNER_OS" = Windows ]; then files="$files spooky_host.exe proc_host.py ftd2xx.dll ftd2xx32.dll pinproc.pyd pinproc.pyd.LICENSE.txt vpmu_fast_gd.dll"; fi
+          if [ "$RUNNER_OS" = Linux ] && [ "${{ matrix.arch }}" = x64 ]; then files="$files libspooky_host.so proc_host.py pinproc.so pinproc.so.LICENSE.txt libvpmu_video.so"; fi
           for f in $files; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
           if [ "$RUNNER_OS" = Windows ]; then
             cp _deps/angle/libEGL.dll _deps/angle/libGLESv2.dll _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"
@@ -311,7 +342,7 @@ jobs:
 
   build-macos:
     name: ${{ matrix.name }}
-    if: github.repository == 'VPMUnleashed/vpmu'
+    if: github.repository == 'VPMUnleashed/vpmu' && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v'))
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     strategy:
@@ -507,7 +538,7 @@ jobs:
     # Windows and Linux must build; macOS need not (its job runs on VPMUnleashed/vpmu only, and a job GitHub cancels
     # for want of a runner is no reason to hold the rest back: always()). The release gets what built, and re-running
     # this run's failed jobs later builds the rest, after which this job adds only the packages the release lacks.
-    if: always() && github.event_name == 'release' && needs.build.result == 'success'
+    if: always() && github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v') && needs.build.result == 'success'
     needs: [build, build-macos]
     runs-on: ubuntu-24.04
     permissions:

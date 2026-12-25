@@ -18,6 +18,7 @@
 option(PINMAME_SPOOKY "Build the Spooky Pinball subsystem (src/spooky)" OFF)
 
 set(_PINMAME_SPOOKY_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
+include(${CMAKE_CURRENT_LIST_DIR}/godot_extension.cmake)
 
 set(_PINMAME_SPOOKY_SOURCES
    src/spooky/spooky_pinmame.cpp
@@ -55,6 +56,8 @@ function(_pinmame_spooky_add_libraries reference_target)
          target_compile_definitions(spooky_host PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
       endif()
       target_link_libraries(spooky_host PRIVATE ws2_32 user32)
+      # the Godot game's (Looney Tunes): the SerialPort class its board opens through (cmake/godot_extension.cmake)
+      pinmame_add_godot_extension()
    elseif(UNIX AND NOT APPLE)
       # Linux: preloaded under the game's own player, in the output folder beside the library (no versioned name)
       add_library(spooky_host SHARED ${_PINMAME_SPOOKY_LIST_DIR}/../src/spooky/host/spooky_host_linux.c)
@@ -84,7 +87,7 @@ function(pinmame_enable_spooky target)
    )
    if(WIN32)
       set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ws2_32)
-      add_dependencies(${target} spooky_host)
+      add_dependencies(${target} spooky_host vpmu_fast_gd)
    elseif(UNIX AND NOT APPLE)
       # dladdr (the library's own folder), shm_open (the game's frames)
       set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ${CMAKE_DL_LIBS} rt)

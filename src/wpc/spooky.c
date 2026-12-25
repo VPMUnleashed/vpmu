@@ -102,6 +102,8 @@ typedef struct {
   int boardTitle;        /* the PinHeck's: the game its flash names (0 Halloween, 1 Ultraman) */
   const char *seed;      /* files the game needs in its state folder before its first boot, "target=source ..." */
   const char *rest;      /* switches the machine starts closed, space-separated: those closed at rest (a table may change them) */
+  const char *godot;     /* a game on Godot: the engine's version (NULL: a Unity game); its set's zip is its pack */
+  const char *port;      /* the name it opens its board by, where it is not /dev/WARDEN (NULL: the board's own) */
 } spooky_tGameData;
 
 static const spooky_tGameData *spooky_game(void) { return (const spooky_tGameData *)core_gameData; }
@@ -547,6 +549,8 @@ static MACHINE_INIT(spooky)
   info.board = spooky_game()->board;
   info.board_title = spooky_game()->boardTitle;
   info.seed = spooky_game()->seed;
+  info.godot = spooky_game()->godot;
+  info.port = spooky_game()->port;
   if (!spooky_pinmame_start(&info, error, sizeof(error))) {
     usrintf_showmessage_secs(30, "Spooky: %s", error);
     spooky_log(error);
@@ -607,10 +611,22 @@ MACHINE_DRIVER_END
   SPOOKY_INPUT_PORTS(name) \
   static spooky_tGameData name##GameData = { SPOOKY_CORE(leds, lcd), player, unity, folders, __VA_ARGS__, leds, width, height, servo, start, shell, second, line, loaded }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
+/* a game on the Warden whose machine starts with switches closed: those closed at rest (its trough's balls, a home
+   switch), which the game asks the board for as it starts, before a table may have set them */
+#define SPOOKY_REST_INIT(name, rest, lcd, player, second, line, unity, folders, shell, loaded, leds, servo, start, width, height, ...) \
+  SPOOKY_INPUT_PORTS(name) \
+  static spooky_tGameData name##GameData = { SPOOKY_CORE(leds, lcd), player, unity, folders, __VA_ARGS__, leds, width, height, servo, start, shell, second, line, loaded, NULL, 0, NULL, rest }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
 /* a game on the PinHeck: its flash's title, the files it needs before its first boot, the switches closed at rest */
 #define SPOOKY_PINHECK_INIT(name, title, seed, rest, player, unity, folders, loaded, leds, width, height, ...) \
   SPOOKY_INPUT_PORTS(name) \
   static spooky_tGameData name##GameData = { SPOOKY_CORE(leds, spooky_lcd), player, unity, folders, __VA_ARGS__, leds, width, height, 0, 0, NULL, NULL, NULL, loaded, "pinheck", title, seed, rest }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
+/* a game on Godot (Looney Tunes): on the Warden, its engine's version, the name it opens its board by on Windows, the
+   switches closed at rest */
+#define SPOOKY_GODOT_INIT(name, godot, port, rest, leds, servo, start, width, height, ...) \
+  SPOOKY_INPUT_PORTS(name) \
+  static spooky_tGameData name##GameData = { SPOOKY_CORE(leds, spooky_lcd), NULL, NULL, NULL, __VA_ARGS__, leds, width, height, servo, start, NULL, NULL, NULL, NULL, NULL, 0, NULL, rest, godot, port }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
 
 /*-------------------------------------------------------------------
@@ -716,5 +732,84 @@ ROM_START(ultraman_119)
     ROM_LOAD("game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00004000, 0x000f7200, CRC(2cf5eec5) SHA1(8848b14ea4f8166e4da5d7c08cf5275850c0e642))
 ROM_END
 CORE_GAMEDEF(ultraman, 119, "Ultraman: Kaiju Rumble! (v1.19)", 2021, "Spooky Pinball", spooky, 0)
+
+/*-------------------------------------------------------------------
+/ Beetlejuice (Spooky Pinball, 2024)
+/ 118 RGB LEDs on two chains (21 + 97). Coils (solenoid = coil + 1): 0 and 50 the slingshots (left, right),
+/ 1 + 2 the left flipper (power, hold), 55 + 53 the right one's, 63 + 61 the upper flipper's; 3 the magna-save
+/ and 27 Beetlejuice's magnet (plain coils, levels); 4 Beetlejuice's kicker, 5 the knocker, 7 the shaker; 48
+/ and 49 the drop targets' knockdown and reset, 51 the trough, 52 the mystery scoop, 54 the auto launcher, 56,
+/ 57 and 60 the pops (bottom, top, middle), 58 the Juno scoop, 59 the lost souls' scoop, 62 the up post. Coil
+/ 6 drives nothing: the game sets it up as its watchdog. Flashers on 24-26 and 28-31 (the marquee, the drop
+/ targets, the coffin, the camera, the Juno scoop, the lost souls, the mystery scoop). Servos on 32-38 (mech
+/ 0-6: 32 the ramp, 34 the bridge, 35 the sandworm, 38 the couch).
+/ Flipper buttons: left 86 (EOS 21), right 80 (EOS 13); the upper flipper on the right upper button 82 (EOS
+/ 35); the left upper button 83 has no flipper.
+/ At rest the trough's six balls are on 7, 6, 5, 4, 3 and 1 (0 is its seventh place, empty; 2 its jam
+/ switch). Start 87, launch 85, action 81, tilt 84, coin 90.
+/ The set: Spooky's update as game/code/uptest (from VPMU's ROM builder). The game writes its settings and
+/ high scores to /game/code/config, and logs, and reads its light shows from the update (/game/code/uptest/
+/ lightshows). Its voice topper (a dummy switch above the board's 96) reads as not there
+/-------------------------------------------------------------------*/
+SPOOKY_REST_INIT(beetlejuice, "1 3 4 5 6 7", spooky_lcd, "code/uptest", NULL, NULL, "2022.3.36f1", "code/config logs media/lightshows tmp", NULL, NULL, 118, 32, 0, 1280, 720,
+  { { 86, 80, 21, 13, 83, 82, -1, 35 }, 90, 87, 85, 81, 84, { 94, 93, 92, 91 } })
+ROM_START(beetlejuice_261119)
+  ROM_REGION(0x00210000, REGION_USER1, 0)
+    ROM_LOAD("game/code/uptest/version.txt", 0x00000000, 0x0000000f, CRC(18990862) SHA1(2fd35d6c7ec8842881ac4bf3b4aa38e063adb800))
+    ROM_LOAD("game/code/uptest/main.x86_64", 0x00002000, 0x00003980, CRC(8d09adb1) SHA1(fdeeef7bc74cd222d16ee616a0dab2936a3dbbf0))
+    ROM_LOAD("game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00006000, 0x00209600, CRC(b609ec0d) SHA1(701ee41eba70b3e5878018ce267c85bfd776ac93))
+ROM_END
+CORE_GAMEDEF(beetlejuice, 261119, "Beetlejuice (2026.11.19)", 2024, "Spooky Pinball", spooky, 0)
+
+/*-------------------------------------------------------------------
+/ Texas Chainsaw Massacre (Spooky Pinball, 2023)
+/ 98 RGB LEDs on a chain of 102. 24 coils (solenoid = coil + 1); the door's magnet on 17. Servos on 42-46
+/ (mech 0-4: 42 the freezer, 43 Leatherface, a continuous servo, 44 the hook, 45 the grinder, continuous, 46
+/ the door; a continuous one stops at 90). Levels on 24 (the apron's lights), 25 (the playfield's), 31 (the
+/ backglass) and 11 (the shaker).
+/ Flipper buttons: left 86 (EOS 21), right 80 (EOS 13), upper left 83 (EOS 27), upper right 82 (EOS 35).
+/ At rest the trough's seven places are full, 49 and 6-1 (7 the shooter lane), and the orbit diverter's switch
+/ 43 reads active (without it the game reports the diverter stuck). Start 87, launch 85, action 81, tilt 84,
+/ coin 90.
+/ The set: Spooky's update as game/code (from VPMU's ROM builder): its player in uptest, its sounds and light
+/ shows in assets, its defaults in config. The game writes its audits, settings and logs to /game, its
+/ light settings over the set's /game/code/config/lightconfig.json (kept beside the set, as every write into
+/ the set's files). It runs on Unity 2019.3, as Alice Cooper's display does
+/-------------------------------------------------------------------*/
+SPOOKY_REST_INIT(tcm, "49 6 5 4 3 2 1 43", spooky_lcd, "code/uptest", NULL, NULL, "2019.3.0b10", "audits game_settings logs media settings tmp", NULL, NULL, 102, 42, 1, 1280, 720,
+  { { 86, 80, 21, 13, 83, 82, 27, 35 }, 90, 87, 85, 81, 84, { 94, 93, 92, 91 } })
+ROM_START(tcm_121)
+  ROM_REGION(0x00140000, REGION_USER1, 0)
+    ROM_LOAD("game/code/version.txt", 0x00000000, 0x00000029, CRC(131f8a5a) SHA1(4e7d686e6d9181f061e166ee0b12605185fd8368))
+    ROM_LOAD("game/code/uptest/main.x86_64", 0x00001000, 0x00001880, CRC(ec1406a3) SHA1(ec3ab96ef49178d93f0d589b8f71117609cd318d))
+    ROM_LOAD("game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00004000, 0x00131000, CRC(8345d6ee) SHA1(1817d03bc4e7dbccee643d191cb6eaab0d4174ff))
+ROM_END
+CORE_GAMEDEF(tcm, 121, "Texas Chainsaw Massacre (v1.21)", 2023, "Spooky Pinball", spooky, 0)
+
+/*-------------------------------------------------------------------
+/ Looney Tunes (Spooky Pinball, 2025)
+/ Made with Godot 4.1.2, on the Warden: VPMU runs Godot's official 4.1.2 release build for Windows with the update's
+/ program as its main pack (godot_start, spooky_pinmame.cpp), and the board through VPMU's SerialPort extension
+/ (src/fast/gd), as COM3 (the game's name for its board on Windows); COM4, the speaker kit's, is not there.
+/ 104 RGB LEDs on two chains (98 + 6, the second one's from 98). 24 coils (solenoid = coil + 1): 0 and 13 the
+/ slingshots, 1 + 2 the left flipper (power, hold), 8 + 10 the right one's, 16 + 23 the upper left one's, 20 + 18
+/ the upper right one's; 17 the magnet, 11 the shaker, 14 the knocker. Levels on 24 (the apron's lights) and 25 (the
+/ playfield's). Servos on 42-46 (mech 0-4: 42 the TNT plunger, 43 Taz, turning, 44 the lock's diverter, 45 the
+/ grinder, 46 the crate's door).
+/ Flipper buttons: left 86 (EOS 21), right 80 (EOS 13), upper left 83 (EOS 27), upper right 82 (EOS 35).
+/ At rest the trough's seven places are full, 49 and 6-1 (7 the shooter lane), the orbit diverter's switch 43 reads
+/ active, and Taz is home (59: a table opens it while servo 43 turns, once a turn). Start 87, launch 85, action 81,
+/ tilt 84, coin 90.
+/ The set: the update's program and version.txt under game/, as shipped, and a copy of the program's pack
+/ directory (from VPMU's ROM builder, build_spooky_godot); the game writes its settings to Godot's user folder,
+/ in the machine's folder below nvram
+/-------------------------------------------------------------------*/
+SPOOKY_GODOT_INIT(looney, "4.1.2", "COM3", "49 6 5 4 3 2 1 43 59", 104, 42, 1, 1280, 720,
+  { { 86, 80, 21, 13, 83, 82, 27, 35 }, 90, 87, 85, 81, 84, { 94, 93, 92, 91 } })
+ROM_START(looney_261016)
+  ROM_REGION(0x00001000, REGION_USER1, 0)
+    ROM_LOAD("game/version.txt", 0x00000000, 0x0000000b, CRC(54836e4f) SHA1(6a3e37b16f8c210df48cbc58e698a942224d41b6))
+ROM_END
+CORE_GAMEDEF(looney, 261016, "Looney Tunes (2026.10.16)", 2025, "Spooky Pinball", spooky, 0)
 
 #endif /* HAS_SPOOKY */

@@ -41,7 +41,7 @@ The plugin folder:
 | the emulator (PinMAME's core and the machines below) | `vpmu64.dll` | `libvpmu.so` | `libvpmu.dylib` |
 | the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` | `plugin-vpmu.dylib` |
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` | `plugin.cfg` |
-| what starts Spooky Pinball's, American Pinball's and Dutch Pinball's games | `spooky_host.exe`, `proc_host.py`, `ftd2xx.dll` (VPMU's own stand-in for the board's USB library), `pinproc.pyd` and its licences | not yet | not yet |
+| what starts Spooky Pinball's, American Pinball's and Dutch Pinball's games | `spooky_host.exe`, `proc_host.py`, `ftd2xx.dll` (VPMU's own stand-in for the board's USB library), `pinproc.pyd` and its licences | x64: `libspooky_host.so`, `proc_host.py`, `pinproc.so` and its licence, `libvpmu_video.so` (the P-ROC games' video decoder); ARM64: not yet | not yet |
 | ANGLE, which draws the SPIKE 2 games' screens, and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` (OpenGL ES on Direct3D 11) | none: the system's EGL and OpenGL ES | `libEGL.dylib`, `libGLESv2.dylib`, `ANGLE-NOTICES.txt` (OpenGL ES on Metal) |
 
 It needs Visual Pinball X 10.9 or newer. Tested
@@ -72,6 +72,8 @@ title by title: [src/spike2/README.md](src/spike2/README.md).
 | Avengers: Infinity Quest (Pro 1.12.0) | `aiq_112` |
 | Batman 66 (Limited Edition 1.13.0) | `bm66_113h` |
 | Batman 66 (Limited Edition 1.14.0) | `bm66_114h` |
+| Beastie Boys (Iron Maiden: Legacy of the Beast Limited Edition 1.16.0 unofficial MOD) | `beastie_116h` |
+| Beastie Boys (Iron Maiden: Legacy of the Beast Pro 1.16.0 unofficial MOD) | `beastie_116` |
 | Black Knight: Sword of Rage (Limited Edition 1.19.0) | `bksor_119h` |
 | Black Knight: Sword of Rage (Pro 1.19.0) | `bksor_119` |
 | Deadpool (Limited Edition 1.16.0) | `dpool_116h` |
@@ -106,6 +108,7 @@ title by title: [src/spike2/README.md](src/spike2/README.md).
 | John Wick (Limited Edition 1.02.0) | `jw_102h` |
 | John Wick (Pro 1.02.0) | `jw_102` |
 | Jurassic Park (Home Edition 1.05.0) | `jpark_105e` |
+| Jurassic Park (Limited Edition 1.15.0, unofficial custom assets MOD) | `jpark_115hc` |
 | Jurassic Park (Limited Edition 1.16.0) | `jpark_116h` |
 | Jurassic Park (Pro 1.16.0) | `jpark_116` |
 | King Kong: Myth of Terror Island (Limited Edition 0.97.0) | `kkong_097h` |
@@ -135,9 +138,9 @@ title by title: [src/spike2/README.md](src/spike2/README.md).
 | The Munsters (Limited Edition 1.28.0) | `munsters_128h` |
 | The Munsters (Pro 1.28.0) | `munsters_128` |
 | The Uncanny X-Men (Limited Edition 0.98.0) | `uxm_098h` |
-| The Uncanny X-Men (Limited Edition 0.98.0, Animated Series MOD) | `uxm_098ch` |
+| The Uncanny X-Men (Limited Edition 0.98.0, unofficial Animated Series MOD) | `uxm_098hc` |
 | The Uncanny X-Men (Pro 0.98.0) | `uxm_098` |
-| The Uncanny X-Men (Pro 0.98.0, Animated Series MOD) | `uxm_098c` |
+| The Uncanny X-Men (Pro 0.98.0, unofficial Animated Series MOD) | `uxm_098c` |
 | Venom (Limited Edition 1.07.0) | `venom_107h` |
 | Venom (Pro 1.07.0) | `venom_107` |
 
@@ -181,22 +184,28 @@ around it emulated. How it works: [src/cgc/README.md](src/cgc/README.md).
 Spooky Pinball's games run on a PC in the cabinet, their screen a Unity program (Rick and Morty's a Python one). VPMU starts the game as Spooky ships it,
 in the background, under a small host program of its own, and emulates the board behind it: the Warden (Evil Dead, Scooby-Doo),
 the PinHeck board (Halloween, Ultraman: Kaiju Rumble!) or Multimorphic's P3-ROC (Alice Cooper's Nightmare Castle, Rick and Morty).
-Windows only for now. Each game's switches, coils, servos and lamps: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c)
+On Windows and Linux. On Linux the game runs inside bubblewrap (`bwrap`, which must be installed): it sees the system
+read-only, its set and the VPMU files it needs read-only, its state folder, and a home of its own. `SPOOKY_SANDBOX=0` runs
+it without. Each game's switches, coils, servos and lamps: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c)
 and [src/wpc/proc.c](src/wpc/proc.c).
 
 | Machine | Set |
 |---|---|
 | Alice Cooper's Nightmare Castle (1.1.0.5) | `acnc_1105` |
+| Beetlejuice (2026.11.19) | `beetlejuice_261119` |
 | Evil Dead (2026.10.30) | `evildead_261030` |
 | Halloween (v1.19) | `halloween_119` |
+| Looney Tunes (2026.10.16) | `looney_261016` |
 | Rick and Morty (2023.03.22) | `rickmorty_230322` |
 | Scooby-Doo, Where Are You! (2026.09.30) | `scooby_260930` |
+| Texas Chainsaw Massacre (v1.21) | `tcm_121` |
 | Ultraman: Kaiju Rumble! (v1.19) | `ultraman_119` |
 
 ### American Pinball
 
 American Pinball's games are Python programs on a PC, with Multimorphic's P3-ROC board, which VPMU emulates. It runs the
-game as its maker ships it, on Python 2.7, and shows both of Houdini's screens. Windows only for now. Each game's
+game as its maker ships it, on Python 2.7, and shows both of Houdini's screens. On Windows and Linux; on Linux the
+set carries its own Python 2.7 (VPMU's build of it) and the game runs inside bubblewrap, as Spooky's do. Each game's
 switches, coils, servos and lamps: [src/wpc/proc.c](src/wpc/proc.c).
 
 | Machine | Set |
@@ -207,8 +216,9 @@ switches, coils, servos and lamps: [src/wpc/proc.c](src/wpc/proc.c).
 ### Dutch Pinball
 
 Dutch Pinball's The Big Lebowski is a Python program too, with Multimorphic's P3-ROC board, which VPMU emulates. It runs the
-game's own modules, as its maker ships them, on Python 2.7. Windows only for now. Its switches, coils, steppers and lamps:
-[src/wpc/proc.c](src/wpc/proc.c). Its set is large (about 7 GB): on a slow disk the first start takes a while, and the
+game's own modules, as its maker ships them, on Python 2.7. On Windows and Linux (on Linux in bubblewrap, as above), but
+Bride of Pinbot 2.0, whose menu runs the maker's own PinMAME, a Windows program: Windows only for now. Its switches,
+coils, steppers and lamps: [src/wpc/proc.c](src/wpc/proc.c). Its set is large (about 7 GB): on a slow disk the first start takes a while, and the
 rug toy may home late then, so the first START is missed; the game homes it again by itself within a minute or two.
 
 | Machine | Set |
@@ -278,7 +288,7 @@ alone. The folder is named after the VPX version: `10.9` for VPX 10.9.
 | | Windows | Linux (VPX standalone, x64 or ARM64) | macOS (arm64 or x64) |
 |---|---|---|---|
 | your VPX folder | `%APPDATA%\VPinballX\10.9` | `~/.local/share/VPinballX/10.9` | `~/Library/Application Support/VPinballX/10.9` |
-| its `plugins\vpmu` folder | the package's `plugins\vpmu` folder, all of it | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` | the package's `plugins/vpmu` folder, all of it |
+| its `plugins\vpmu` folder | the package's `plugins\vpmu` folder, all of it | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` (and, for the Spooky, American and Dutch Pinball games, `libspooky_host.so`, `proc_host.py`, `pinproc.so`, `libvpmu_video.so`) | the package's `plugins/vpmu` folder, all of it |
 | its `scripts` folder | `spike2.vbs`, `cgc.vbs` (the stubs) | `spike2.vbs`, `cgc.vbs` (the stubs) | `spike2.vbs`, `cgc.vbs` (the stubs) |
 
 1. Make the `plugins\vpmu` and `scripts` folders if they are not there, and copy the files in.
@@ -314,6 +324,9 @@ Good to know:
   system's. Debian, SteamOS and Batocera have it; Ubuntu 24.04: `sudo apt install libavcodec60`; Arch:
   `sudo pacman -S ffmpeg`; Fedora and openSUSE need the full FFmpeg (RPM Fusion's, Packman's). On macOS it is
   the FFmpeg (libavcodec) that comes with VPX, so there is nothing to install.
+- On Linux, Rick and Morty's and Hot Wheels' videos play through the system's FFmpeg 7, loaded when the game starts:
+  `libavformat.so.61`, `libavcodec.so.61`, `libavutil.so.59` and `libswscale.so.8` (Debian 13: `sudo apt install
+  libavformat61 libswscale8`; Arch: `sudo pacman -S ffmpeg`). Without it the games run, without their videos.
 - The games have no network here: their online features are not emulated.
 
 ## Watching a game without VPX
@@ -502,6 +515,26 @@ cmake --build build --target vpmu_plugin
 The three files land in `build/Release`, and nothing else does. `libvpmu.so` is one file (no versioned name behind
 links), and `plugin-vpmu.so` finds it beside itself. Built this way they need glibc 2.38 or newer and the libstdc++
 of GCC 13 or newer (Debian 13, Ubuntu 24.04 and later); on an older system, build them there.
+
+Spooky Pinball's, American Pinball's and Dutch Pinball's games also need `pinproc.so`, built against VPMU's own
+Python 2.7 for Linux. Build that Python first (from python.org's sources, inside bubblewrap when it is there, with no
+network once the sources are fetched):
+
+```
+scripts/proc/build-python27-linux.sh <work>
+cmake -S . -B build -G Ninja -DPLATFORM=linux -DARCH=x64 -DCMAKE_BUILD_TYPE=Release \
+      -DSPIKE2_DYNARMIC_DIR=<dynarmic> -DCGC_DYNARMIC_DIR=<dynarmic> \
+      -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON -DPINMAME_PROC_PYTHON27=<work>/python
+cmake --build build --target vpmu_plugin
+```
+
+`build/Release` then holds `libspooky_host.so`, `proc_host.py`, `pinproc.so`, `libvpmu_video.so` too, to copy beside
+the other three. `<work>/out/vpmu-python-2.7.18-linux-x86_64.zip` is the Python a set holds: the script prints its
+size and SHA-256, which must match `python27_linux_kit` in
+[src/vpmu-app/rombuild/sets_data.cpp](src/vpmu-app/rombuild/sets_data.cpp). Configuring fetches FFmpeg 7.1.5's
+source (for libavformat's headers only, checked by its SHA-256; `-DPINMAME_PROC_FFMPEG_TARBALL=<file>` to use one
+already here); the library links no FFmpeg. The VPMU app makes these sets on Linux when built with
+`-DVPMU_APP_SPOOKY_PROC=ON`.
 
 ### Linux ARM64
 

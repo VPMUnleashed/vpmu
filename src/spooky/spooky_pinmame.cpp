@@ -22,6 +22,7 @@
 #include "spooky_frames.h"
 #include "spooky_unpack.h"
 #include "../wpc/core_rgb_cxx.h"
+#include "spooky_sandbox.h"
 
 #include <algorithm>
 #include <atomic>
@@ -96,6 +97,7 @@ spooky_unpack::set_unpack g_unpack;
 struct start_copy {
 	std::string set, zip, state, player, folders, unity_args, unity, shell, second, second_line, loaded, seed;
 	std::string device = "/dev/WARDEN";   // the board's serial device, as the game opens it
+	std::string godot;       // a game on Godot: the engine's version (empty: Unity)
 	bool one_file = false;   // Windows: the game runs from the zip as it is (spooky_unpack::one_file)
 	int width = 0, height = 0, fullscreen = 0, second_width = 0, second_height = 0;
 	bool wanted = false;
@@ -811,6 +813,146 @@ bool process_start(const start_copy &info, std::string &error)
 	return true;
 }
 
+// --- a game on Godot (Looney Tunes)
+// The set's zip is the game's pack: its program as Spooky ships it (game/code/main.x86_64, the engine for Linux with
+// the game's pack at its end), stored, then a copy of the pack's directory whose places count from the zip's start,
+// which the zip's last 12 bytes point Godot at (the ROM builder writes both). The official Godot of the game's version
+// runs it, kept once beside VPMU (godot\<version>\, as FAST's games have theirs), started in a folder of ours (vpmu\game\
+// in the state folder) whose extension list names vpmu_fast_gd.dll: its SerialPort class is how the game opens its
+// board, the port it opens (COM3) the Warden's link, paced and with its token as the Unity host's (VPMU_GD_PORTS). Its
+// window, out of sight, is kept the size of the game's LCD; the extension puts each of its pictures in the LCD's block.
+// What it writes (user://) goes below the state folder, as APPDATA.
+
+// a file that says text; one that says it already is left as it is (the engine may have it open)
+bool write_text(const std::wstring &path, const std::string &text)
+{
+	HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (f != INVALID_HANDLE_VALUE) {
+		std::string had(text.size() + 1, '\0');
+		DWORD got = 0;
+		const BOOL ok = ReadFile(f, &had[0], DWORD(had.size()), &got, nullptr);
+		CloseHandle(f);
+		if (ok && got == text.size() && had.compare(0, got, text) == 0) return true;
+	}
+	f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (f == INVALID_HANDLE_VALUE) return false;
+	DWORD put = 0;
+	const BOOL ok = WriteFile(f, text.data(), DWORD(text.size()), &put, nullptr);
+	CloseHandle(f);
+	return ok && put == text.size();
+}
+
+// the official engine of the version: its release build (what a shipped game runs on), else its editor (which runs a
+// game's pack the same)
+std::wstring godot_engine(const std::string &version)
+{
+	const std::wstring dir = library_folder() + L"\\godot\\" + widen(version) + L"\\";
+	for (const std::wstring &name : { std::wstring(L"windows_release_x86_64.exe"), L"Godot_v" + widen(version) + L"-stable_win64.exe" })
+		if (is_file(dir + name)) return dir + name;
+	return std::wstring();
+}
+
+bool godot_start(const start_copy &info, std::string &error)
+{
+	if (info.state.empty()) { error = "the game has no folder for what it writes (PinMAME's NVRAM folder)"; return false; }
+	const std::wstring engine = godot_engine(info.godot);
+	if (engine.empty()) { error = "Godot " + info.godot + " is not beside VPMU (godot\\" + info.godot + "\\): VPMU's ROM builder puts it there"; return false; }
+	const std::wstring extension = library_folder() + L"\\vpmu_fast_gd.dll";
+	if (!is_file(extension)) { error = "vpmu_fast_gd.dll is not beside the library"; return false; }
+	const std::wstring zip = widen(info.zip);
+	// Godot reads an override.cfg beside the pack it opens and beside itself over the game's own settings
+	for (const std::wstring &dir : { zip.substr(0, zip.find_last_of(L"\\/") + 1), engine.substr(0, engine.find_last_of(L"\\/") + 1) })
+		if (is_file(dir + L"override.cfg")) logf("note: %s holds override.cfg, which Godot reads over the game's own settings", narrow(dir).c_str());
+
+	const std::wstring root = widen(info.state), work = root + L"\\vpmu", game = work + L"\\game";
+	if (!make_dirs(game + L"\\.godot") || !make_dirs(work + L"\\temp") || !make_dirs(work + L"\\local")) {
+		error = "the game's state folder cannot be made: " + info.state;
+		return false;
+	}
+	// the extension's library by its whole path: with a main pack Godot 4.1 has no resource folder, so res:// files not
+	// in the pack are found from the folder it runs in, but res://vpmu_fast_gd.dll would be loaded by its bare name, which
+	// Windows looks for beside the engine, not there
+	std::string library = narrow(game) + "/vpmu_fast_gd.dll";
+	std::replace(library.begin(), library.end(), '\\', '/');
+	const bool listed = write_text(game + L"\\.godot\\extension_list.cfg", "res://vpmu_fast.gdextension\n")
+		&& write_text(game + L"\\vpmu_fast.gdextension",
+			"[configuration]\n\nentry_symbol = \"vpmu_fast_gd_init\"\ncompatibility_minimum = \"4.1\"\n\n"
+			"[libraries]\n\nwindows.x86_64 = \"" + library + "\"\n");
+	if (!listed) { error = "the game's folder cannot be written: " + narrow(game); return false; }
+	if (!CopyFileW(extension.c_str(), (game + L"\\vpmu_fast_gd.dll").c_str(), FALSE)) {
+		if (!is_file(game + L"\\vpmu_fast_gd.dll")) { error = "vpmu_fast_gd.dll cannot be copied into " + narrow(game); return false; }
+		logf("vpmu_fast_gd.dll in the game's folder is in use: the one there is used");
+	}
+
+	const program p = main_program(info);
+	const std::string block = make_block(p);
+	const std::wstring size = std::to_wstring(p.width) + L"x" + std::to_wstring(p.height);
+	std::vector<wchar_t> env = environment({
+		{ L"VPMU_GD_PORTS", widen(p.links) },
+		{ L"VPMU_GD_SIZE", size },
+		{ L"VPMU_FAST_GD_LOG", work + L"\\gd.log" },
+		{ L"VPMU_FAST_FRAMES", widen(block) },
+		// PinMAME shows 60 frames a second: no more pictures than that
+		{ L"VPMU_FAST_FRAMES_HZ", L"60" },
+		{ L"VPMU_FAST_PARK", L"1" },
+		{ L"APPDATA", root },
+		{ L"LOCALAPPDATA", work + L"\\local" },
+		{ L"TEMP", work + L"\\temp" },
+		{ L"TMP", work + L"\\temp" },
+	});
+	DeleteFileW((work + L"\\gd.log").c_str());
+
+	SECURITY_ATTRIBUTES sa { sizeof sa, nullptr, TRUE };
+	HANDLE out = CreateFileW((work + L"\\godot.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	g_proc.job = CreateJobObjectW(nullptr, nullptr);
+	if (g_proc.job) {
+		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li {};
+		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+		SetInformationJobObject(g_proc.job, JobObjectExtendedLimitInformation, &li, sizeof li);
+	}
+	std::wstring cmd = L"\"" + engine + L"\" --path \"" + game + L"\" --main-pack \"" + zip + L"\"";
+	STARTUPINFOW si {};
+	si.cb = sizeof si;
+	if (out != INVALID_HANDLE_VALUE) {
+		si.dwFlags = STARTF_USESTDHANDLES;
+		si.hStdInput = nullptr;
+		si.hStdOutput = si.hStdError = out;
+	}
+	PROCESS_INFORMATION pi {};
+	const BOOL started = CreateProcessW(engine.c_str(), &cmd[0], nullptr, nullptr, out != INVALID_HANDLE_VALUE,
+		CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW, env.data(), game.c_str(), &si, &pi);
+	if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+	if (!started) {
+		char e[64];
+		snprintf(e, sizeof e, "the game does not start (error %lu)", GetLastError());
+		error = e;
+		if (g_proc.job) CloseHandle(g_proc.job);
+		g_proc.job = nullptr;
+		g_screens[0].block.close();
+		return false;
+	}
+	if (g_proc.job && !AssignProcessToJobObject(g_proc.job, pi.hProcess))
+		logf("the game's process is in no job of ours (error %lu): it is stopped by hand", GetLastError());
+	ResumeThread(pi.hThread);
+	CloseHandle(pi.hThread);
+	{
+		std::lock_guard<std::mutex> lk(g_pause.mu);
+		g_proc.process = pi.hProcess;
+		g_pause.suspended = false;
+		g_pause.watch = true;
+	}
+	g_proc.pid = pi.dwProcessId;
+	logf("the game runs on Godot %s: process %lu, %s", info.godot.c_str(), pi.dwProcessId, narrow(cmd).c_str());
+	// its pack read ahead, as a Unity set's zip is
+	std::vector<spooky_unpack::place> places;
+	if (spooky_unpack::zip_places(info.zip, places)) {
+		std::vector<ahead_piece> pieces;
+		for (const spooky_unpack::place &pl : places) pieces.push_back({ std::filesystem::path(zip), pl.at, pl.size, ahead_turn(pl.name) });
+		read_ahead(std::move(pieces));
+	}
+	return true;
+}
+
 // the game's second program, once the game wants it
 bool second_start(const start_copy &info, std::string &error)
 {
@@ -944,99 +1086,11 @@ struct places {
 	pid_t group = 0;     // the game's process group; 0: this program starts it
 } g_places;
 
-// --- The sandbox: the game runs inside bubblewrap (bwrap), not raw.
-// The shim (libspooky_host.so) stops the programs the game starts and maps /game, but it is not a boundary:
-// any other path, the network and direct system calls pass. bwrap gives the game its own mount namespace:
-// the system read-only (/usr, /etc, /sys), a fresh /dev with only the GPU's nodes, an empty /tmp, a $HOME of
-// its own (the state folder's vpmu/home, so Unity's settings persist and the real home stays hidden), and of
-// the user's files only the set (read-only), the state folder (read-write) and the shim. Also its own PID,
-// IPC and UTS namespaces. The network is shared: the board's link is TCP on 127.0.0.1 to this library.
-// No --new-session: the game must stay in the process group this library signals (pause, end). No
-// --die-with-parent: it fires when the thread that forked exits, not the process; the lifeline ends the game.
-// SPOOKY_SANDBOX=0 runs the game raw. Without bwrap the game does not start, and the table's display says to
-// install bubblewrap; when bwrap itself fails (no user namespaces, say), its error line is the reason shown
-// (bwrap's and the game's error output go in the state folder's vpmu/errors.log).
-
-// a program on the PATH, or "" when there is none
-std::string find_on_path(const char *name)
-{
-	const char *path = getenv("PATH");
-	std::string dirs = path && *path ? path : "/usr/local/bin:/usr/bin:/bin";
-	for (size_t at = 0; at <= dirs.size();) {
-		size_t end = dirs.find(':', at);
-		if (end == std::string::npos) end = dirs.size();
-		const std::string f = dirs.substr(at, end - at) + "/" + name;
-		if (end > at && access(f.c_str(), X_OK) == 0) return f;
-		at = end + 1;
-	}
-	return std::string();
-}
-
-bool sandbox_wanted()
-{
-	const char *v = getenv("SPOOKY_SANDBOX");
-	return !(v && v[0] == '0');
-}
-
-// bwrap's arguments up to (not including) the program it runs
-std::vector<std::string> sandbox_args(const std::string &bwrap, const places &at, const std::string &game,
-	const std::string &home, const std::string &preload)
-{
-	std::vector<std::string> a = { bwrap, "--unshare-pid", "--unshare-ipc", "--unshare-uts",
-		"--unshare-cgroup-try", "--hostname", "spooky" };
-	auto add = [&a](std::initializer_list<std::string> l) { a.insert(a.end(), l); };
-	std::error_code ec;
-
-	// the system, read-only; merged-/usr systems' /bin, /lib... are links into /usr
-	add({ "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc", "--ro-bind", "/sys", "/sys" });
-	for (const char *d : { "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32" }) {
-		if (std::filesystem::is_symlink(d, ec)) add({ "--symlink", std::filesystem::read_symlink(d, ec).string(), d });
-		else if (std::filesystem::is_directory(d, ec)) add({ "--ro-bind", d, d });
-	}
-	add({ "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run" });
-
-	// the GPU: Mesa's DRM nodes, NVIDIA's own, and WSL's: under WSL there is no /dev/dri, Mesa's d3d12 driver
-	// reaches the GPU through /dev/dxg, and its libraries (/usr/lib/wsl, mounted there) come in with /usr above
-	if (std::filesystem::exists("/dev/dri", ec)) add({ "--dev-bind", "/dev/dri", "/dev/dri" });
-	if (std::filesystem::exists("/dev/dxg", ec)) add({ "--dev-bind", "/dev/dxg", "/dev/dxg" });
-	for (std::filesystem::directory_iterator i("/dev", ec), end; !ec && i != end; i.increment(ec)) {
-		const std::string n = i->path().filename().string();
-		if (n.rfind("nvidia", 0) == 0) add({ "--dev-bind", i->path().string(), i->path().string() });
-	}
-	// the frame block (spooky_frames.h, shm_open): shared memory is /dev/shm
-	add({ "--bind", "/dev/shm", "/dev/shm" });
-
-	// the window system and the sound server: only their sockets
-	add({ "--ro-bind-try", "/tmp/.X11-unix", "/tmp/.X11-unix" });
-	const char *xauth = getenv("XAUTHORITY");
-	const char *real_home = getenv("HOME");
-	const std::string xa = xauth && *xauth ? xauth : (real_home ? std::string(real_home) + "/.Xauthority" : std::string());
-	const char *rt = getenv("XDG_RUNTIME_DIR");
-	if (rt && *rt) {
-		std::string r = rt;
-		while (r.size() > 1 && r.back() == '/') r.pop_back();   // WSLg's ends in one
-		add({ "--dir", r, "--chmod", "0700", r });
-		const char *wl = getenv("WAYLAND_DISPLAY");
-		const std::string w = wl && *wl ? (wl[0] == '/' ? std::string(wl) : r + "/" + wl) : r + "/wayland-0";
-		add({ "--bind-try", w, w, "--bind-try", r + "/pulse/native", r + "/pulse/native",
-			"--bind-try", r + "/pipewire-0", r + "/pipewire-0" });
-	}
-	// a sound server named by PULSE_SERVER, as WSLg names its own (unix:/mnt/wslg/PulseServer): its socket
-	const char *ps = getenv("PULSE_SERVER");
-	if (ps && *ps) {
-		std::string s(ps, strcspn(ps, " "));
-		if (s.rfind("unix:", 0) == 0) s.erase(0, 5);
-		if (!s.empty() && s[0] == '/') add({ "--bind-try", s, s });
-	}
-
-	// a home of its own, then the user's files the game needs (after it: they may lie below the real home)
-	if (real_home && *real_home) add({ "--bind", home, real_home });
-	if (!xa.empty() && is_file(xa)) add({ "--ro-bind", xa, xa });
-	add({ "--ro-bind", at.set, at.set, "--bind", at.root, at.root, "--ro-bind", at.shim, at.shim });
-
-	add({ "--setenv", "LD_PRELOAD", preload, "--chdir", game });
-	return a;
-}
+// --- The sandbox: the game runs inside bubblewrap (bwrap), not raw (spooky_sandbox.h, shared with the P-ROC games).
+// Of the user's files it sees the set (read-only), the state folder (read-write) and the shim. Without bwrap the game
+// does not start, and the table's display says to install bubblewrap; when bwrap itself fails (no user namespaces,
+// say), its error line is the reason shown (bwrap's and the game's error output go in the state folder's
+// vpmu/errors.log). SPOOKY_SANDBOX=0 runs the game raw.
 
 // sandboxed, the file the game's error output goes in, bwrap's first; "" when the game runs raw
 std::string g_errors_log;
@@ -1070,10 +1124,10 @@ pid_t launch(const program &p, const places &at, std::string &error)
 	const std::string preload = at.shim + (pre && *pre ? std::string(":") + pre : std::string());
 	// sandboxed: the shim must not load into bwrap itself (its exec hook would stop bwrap starting the game), so
 	// bwrap's environment has no LD_PRELOAD and bwrap sets it for the game (--setenv)
-	const bool sandboxed = sandbox_wanted();
+	const bool sandboxed = spooky_sandbox::wanted();
 	std::string bwrap;
 	if (sandboxed) {
-		bwrap = find_on_path("bwrap");
+		bwrap = spooky_sandbox::find_on_path("bwrap");
 		// on the table's display for half a minute ("Spooky: " and this): what to do first
 		if (bwrap.empty()) { error = "install bubblewrap: the game runs only inside it, and its program (bwrap) is not on the PATH"; return 0; }
 		if (!make_dirs(at.work + "/home")) { error = "the game's home cannot be made: " + at.work + "/home"; return 0; }
@@ -1097,7 +1151,13 @@ pid_t launch(const program &p, const places &at, std::string &error)
 		"-screen-width", std::to_string(p.width), "-screen-height", std::to_string(p.height), "-logFile", tag + "player.log" };
 	for (const std::string &a : split_args(p.args)) args.push_back(a);
 	if (sandboxed) {
-		std::vector<std::string> wrapped = sandbox_args(bwrap, at, game, at.work + "/home", preload);
+		spooky_sandbox::paths sp;
+		sp.ro = { at.set, at.shim };
+		sp.rw = { at.root };
+		sp.home = at.work + "/home";
+		sp.chdir = game;
+		sp.setenv = { { "LD_PRELOAD", preload } };
+		std::vector<std::string> wrapped = spooky_sandbox::args(bwrap, sp);
 		wrapped.insert(wrapped.end(), args.begin(), args.end());
 		args.swap(wrapped);
 	}
@@ -1309,6 +1369,8 @@ int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_s
 	g_board->reset();
 	g_start = start_copy();
 	if (pinheck) g_start.device = "/dev/pinheck";
+	if (info->port && *info->port) g_start.device = info->port;
+	g_start.godot = info->godot ? info->godot : "";
 	g_start.seed = info->seed ? info->seed : "";
 	g_start.set = info->set ? info->set : "";
 	g_start.zip = info->zip ? info->zip : "";
@@ -1341,12 +1403,23 @@ int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_s
 	if (!note.empty()) logf("%s", note.c_str());
 	if (g_start.one_file) {
 		logf("the set runs from its zip, read where it lies: %s", g_start.zip.c_str());
-		if (process_start(g_start, why)) return 1;
+		if (g_start.godot.empty() ? process_start(g_start, why) : godot_start(g_start, why)) return 1;
 		link_close();
 		snprintf(error, size_t(error_size), "%s", why.c_str());
 		return 0;
 	}
 #endif
+	// a game on Godot runs only from the ROM builder's zip, the pack Godot opens: there is nothing to unpack for it
+	if (!g_start.godot.empty()) {
+		link_close();
+#ifdef _WIN32
+		snprintf(error, size_t(error_size), "a game on Godot runs from its set's zip as VPMU's ROM builder writes it: %s",
+			g_start.zip.empty() ? "there is none" : note.empty() ? "this one is not" : note.c_str());
+#else
+		snprintf(error, size_t(error_size), "a game on Godot runs on Windows only, for now");
+#endif
+		return 0;
+	}
 	const int u = g_unpack.begin(g_start.set, info->zip ? info->zip : "", note);
 	if (u == spooky_unpack::set_unpack::missing) why = note;
 	else if (u == spooky_unpack::set_unpack::unpacking) {

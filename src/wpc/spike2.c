@@ -1123,6 +1123,24 @@ static const spike2_coil_number spike2_coils_stle_113h[] = {
   { "Center 4 Bank Drop Reset", 21 }, { "Center 4 Bank Drop Trip", 22 }, { "Demogorgon", 25 },
   { "Coin Meter", 33 }, { "Ticket Meter", 34 }, { "Ticket Dispenser", 35 }
 };
+/* Iron Maiden 1.18.0's, LE and Pro, for the Beastie Boys MOD on 1.16.0 (beastie_116h, beastie_116) */
+static const spike2_coil_number spike2_coils_iron_118h[] = {
+  { "Trough", 1 }, { "Auto Plunger", 2 }, { "Left Flipper", 3 }, { "Right Flipper", 4 },
+  { "Left Slingshot", 5 }, { "Right Slingshot", 6 }, { "Shaker Motor", 7 },
+  { "Up Left Flipper", 8 }, { "Up Right Flipper", 9 }, { "3-Bank Drop Reset", 10 },
+  { "Left Pop Bumper", 11 }, { "Right Pop Bumper", 12 }, { "Up Post Right", 13 },
+  { "Up Post Left", 14 }, { "Up/Down Ramp", 15 }, { "Tomb Lock Gate", 16 }, { "Top Eject", 18 },
+  { "Bottom Pop Bumper", 19 }, { "Up/Down Ramp Release", 20 }, { "Coin Meter", 33 },
+  { "Ticket Meter", 34 }, { "Ticket Dispenser", 35 }
+};
+static const spike2_coil_number spike2_coils_iron_118[] = {
+  { "Trough", 1 }, { "Auto Plunger", 2 }, { "Left Flipper", 3 }, { "Right Flipper", 4 },
+  { "Left Slingshot", 5 }, { "Right Slingshot", 6 }, { "Shaker Motor", 7 },
+  { "Up Left Flipper", 8 }, { "Up Right Flipper", 9 }, { "3-Bank Drop Reset", 10 },
+  { "Left Pop Bumper", 11 }, { "Right Pop Bumper", 12 }, { "Up Post Right", 13 },
+  { "Up Post Left", 14 }, { "Bottom Pop Bumper", 19 }, { "Coin Meter", 33 }, { "Ticket Meter", 34 },
+  { "Ticket Dispenser", 35 }
+};
 static const spike2_coil_number spike2_coils_bm66_114h[] = {
   { "Trough", 1 }, { "Auto Plunger", 2 }, { "Left Flipper", 3 }, { "Right Flipper", 4 },
   { "Left Slingshot", 5 }, { "Right Slingshot", 6 }, { "Shaker Motor", 7 }, { "Top Eject", 10 },
@@ -1131,9 +1149,21 @@ static const spike2_coil_number spike2_coils_bm66_114h[] = {
   { "Turntable Lock Release", 21 }, { "Control Gate", 22 }, { "Coin Meter", 33 },
   { "Ticket Meter", 34 }, { "Ticket Dispenser", 35 }
 };
+static const spike2_coil_number spike2_coils_jpark_116h[] = {
+  { "Trough", 1 }, { "Auto Plunger", 2 }, { "Left Flipper", 3 }, { "Right Flipper", 4 },
+  { "Left Slingshot", 5 }, { "Right Slingshot", 6 }, { "Shaker Motor", 7 },
+  { "Up Post-L Return Lane", 8 }, { "Up Right Flipper", 9 }, { "Left Pop Bumper", 11 },
+  { "Right Pop Bumper", 12 }, { "Top Pop Bumper", 13 }, { "Up Post-Top", 14 },
+  { "Up Post-Control Room", 15 }, { "Lock-Raptor Pit", 16 }, { "Motor-Raptor Pit", 17 },
+  { "T-Rex Magnet-Mouth", 19 }, { "T-Rex Jaw", 20 }, { "Coin Meter", 33 }, { "Ticket Meter", 34 },
+  { "Ticket Dispenser", 35 }
+};
 static const struct { const char *parent; const spike2_coil_number *coils; unsigned count; } spike2_coilNumbers[] = {
   { "stle_113h", spike2_coils_stle_113h, sizeof(spike2_coils_stle_113h) / sizeof(spike2_coils_stle_113h[0]) },
+  { "iron_118h", spike2_coils_iron_118h, sizeof(spike2_coils_iron_118h) / sizeof(spike2_coils_iron_118h[0]) },
+  { "iron_118", spike2_coils_iron_118, sizeof(spike2_coils_iron_118) / sizeof(spike2_coils_iron_118[0]) },
   { "bm66_114h", spike2_coils_bm66_114h, sizeof(spike2_coils_bm66_114h) / sizeof(spike2_coils_bm66_114h[0]) },
+  { "jpark_116h", spike2_coils_jpark_116h, sizeof(spike2_coils_jpark_116h) / sizeof(spike2_coils_jpark_116h[0]) },
 };
 
 /* a clone's parent's coil numbers by name, for a program with none (above) */
@@ -2578,6 +2608,66 @@ ROM_END
 CORE_GAMEDEF(jpark, 116h, "Jurassic Park (Limited Edition 1.16.0)", 2019, "Stern", spike2, 0)
 
 /*-------------------------------------------------------------------
+/ Jurassic Park LE 1.15.0, unofficial custom assets MOD: a modified card
+/ (jurassic_park_le-1_15_new.raw). Stern's 1.15.0 (2024-11-26; system 3.85.0 on OS 2.7.0, the
+/ program built Nov 8 2024; Stern's install index on the card,
+/ spk/index/jurassic_park_le-1_15_0.sidx, names its 578 files) with 213 LCD files of two scenes
+/ swapped (their sizes are not the index's), the program and image.bin changed in place (their sizes
+/ are the index's, their MD5s are not). 1.16's switches, coils and LEDs on the same boards and
+/ channels (the game's device tables; the older SDK's names in capitals, the Action Button its
+/ LOCKDOWN BUTTON), boards (1, 8, 9), root files and kernel; node firmware 1.19 (15 files, so 42
+/ ROMs; 1.16: 1.33, 17). Its program has no table of the manual's coil numbers (all 0), so its 21
+/ coils take 1.16's by name (spike2_coilNumbers; all named alike, on the same outputs): a table made
+/ for 1.16 runs it. 2.9 GB in 578 files, 42 of them ROMs: jpark_115hc/ or a zip, with boot/zImage
+/-------------------------------------------------------------------*/
+ROM_START(jpark_115hc)
+  ROM_REGION(0x00e89000, REGION_USER1, 0)
+    ROM_LOAD("coil4node-LPC1112_101-1_19_0.hex", 0x00000000, 0x00008784, CRC(30778a56) SHA1(e587860c3c0ecb2f8cf3de273bb18228cc504de0))
+    ROM_LOAD("coil4node-LPC1112_201-1_19_0.hex", 0x00009000, 0x00008784, CRC(5d4ed878) SHA1(61a09d6bbd335739f5db101b92b28fec12fe72e3))
+    ROM_LOAD("coil4node-LPC1313-1_19_0.hex", 0x00012000, 0x0000f839, CRC(4e66d74e) SHA1(89c370ded18a59a02dd8554d854d43a20f1a5132))
+    ROM_LOAD("conagent", 0x00022000, 0x0003ccac, CRC(21e6a76c) SHA1(d1ab787720462f7d2a1436eddec1fbcc50e5fb70))
+    ROM_LOAD("game", 0x0005f000, 0x00678dc0, CRC(c6fd2336) SHA1(648f506046685ff6a2ad947aff2b34ed66673c78))
+    ROM_LOAD("hdmi_ws2812node-LPC1313-1_19_0.hex", 0x006d8000, 0x00009e0c, CRC(a4579e73) SHA1(620eb46e62f0e17e6fb7a1f9f943ee349a33f3dc))
+    ROM_LOAD("hdminode-LPC1313-1_19_0.hex", 0x006e2000, 0x0000b494, CRC(43bf4e7e) SHA1(c485894bea65e6b21f8da0a77e3b953c926cbd91))
+    ROM_LOAD("lcdnode-LPC1113_302-1_19_0.hex", 0x006ee000, 0x0000bfe5, CRC(b99d4913) SHA1(362af9a1effa7c69639d676687aa147a4aa22a90))
+    ROM_LOAD("magsensornode-LPC812-1_19_0.hex", 0x006fa000, 0x00008784, CRC(c9da3b9d) SHA1(055b47c13d4370eb422b8d5219086ab05b0717d2))
+    ROM_LOAD("node4-LPC1124_303-1_19_0.hex", 0x00703000, 0x00009e0c, CRC(8459fbbe) SHA1(16a6e0b16a859e58139ecde3341555ffc3850a0b))
+    ROM_LOAD("node4-LPC812-1_19_0.hex", 0x0070d000, 0x00008784, CRC(cbb8b4ee) SHA1(846cad17f363f1aab4b8306100b6317ed67e6920))
+    ROM_LOAD("pinnode-LPC1112_101-1_19_0.hex", 0x00716000, 0x00008784, CRC(ec011c79) SHA1(eb6569f483b75f3893307c7d8a33cdb2bfa814da))
+    ROM_LOAD("pinnode-LPC1112_201-1_19_0.hex", 0x0071f000, 0x00008784, CRC(b7855f41) SHA1(2cc8d82bcc7398946183219aad66e3b6596a058f))
+    ROM_LOAD("pinnode-LPC1313-1_19_0.hex", 0x00728000, 0x0001037d, CRC(3b0205a9) SHA1(50adf814ba9fc348f51a15c395c77324fad71667))
+    ROM_LOAD("tmc2590node-LPC1313-1_19_0.hex", 0x00739000, 0x00008784, CRC(9d3fff98) SHA1(590dbac9f129e57cb75acb5d1525534ee209704a))
+    ROM_LOAD("tmc5041node-LPC1313-1_19_0.hex", 0x00742000, 0x00009e0c, CRC(a4168162) SHA1(768f3693e15be41d4dd32234fd17d10e823bf000))
+    ROM_LOAD("ws2812node-LPC1313-1_19_0.hex", 0x0074c000, 0x00009e0c, CRC(90ba5b44) SHA1(b999482b094d7b81c113ab5e817707639692874b))
+    ROM_LOAD("root/lib/ld-linux.so.3", 0x00756000, 0x00020cf8, CRC(eefb6171) SHA1(f239de5ac7d7506b7d07f225e20be040215dd120))
+    ROM_LOAD("root/lib/libc.so.6", 0x00777000, 0x0012b650, CRC(65b9748b) SHA1(fcfd0a5e93137697916f5e9c9c89b54a97399f24))
+    ROM_LOAD("root/lib/libcrypto.so.1.0.0", 0x008a3000, 0x00166778, CRC(6726d24c) SHA1(e6bf3d18c34b92d78458891fae2efb2fa843953d))
+    ROM_LOAD("root/lib/libdl.so.2", 0x00a0a000, 0x000025f4, CRC(220642d5) SHA1(49d48a8afb611b0582242d088555b681735a2f6f))
+    ROM_LOAD("root/lib/libgcc_s.so.1", 0x00a0d000, 0x0001c424, CRC(ed1c5232) SHA1(d4839761639ced035bb5e1d70fc02259c34d7f91))
+    ROM_LOAD("root/lib/libm.so.6", 0x00a2a000, 0x0006a5ec, CRC(50fb4f73) SHA1(d31ed70183725d86f624f8f35341752227577c55))
+    ROM_LOAD("root/lib/libpthread.so.0", 0x00a95000, 0x000159ec, CRC(2e4e29a2) SHA1(763af58e843053a36ad67cece3ec15668f6cd620))
+    ROM_LOAD("root/lib/librt.so.1", 0x00aab000, 0x000067b8, CRC(c7134f97) SHA1(c1d5328f308373d28a0f62030988e6332a3c421c))
+    ROM_LOAD("root/lib/libtinfo.so.5", 0x00ab2000, 0x0001ca7c, CRC(24888a30) SHA1(4dedd5c2c8f127e250ce4cbe70130d2734af1833))
+    ROM_LOAD("root/lib/libusb-1.0.so.0", 0x00acf000, 0x00012cfc, CRC(8d94f559) SHA1(0106eb93cfad4af70930abb5f840d552d9548605))
+    ROM_LOAD("root/lib/libuuid.so.1", 0x00ae2000, 0x00003088, CRC(e64da102) SHA1(427c68bd9198b4739f74301518719255110ef1f8))
+    ROM_LOAD("root/lib/libz.so.1", 0x00ae6000, 0x00012300, CRC(01731f1e) SHA1(817abb5426140067d7aae3d37f481213d3d4a2fb))
+    ROM_LOAD("root/usr/lib/libcurl.so.4", 0x00af9000, 0x0004be4c, CRC(20ef0bff) SHA1(0e6a6bfb4e4b1b7b06977718c68026b1112c7806))
+    ROM_LOAD("root/usr/lib/libfreetype.so.6", 0x00b45000, 0x000788b0, CRC(32c27fd1) SHA1(d9b9c3eadec666157bd0ee7b3b7b597ba21ca0ed))
+    ROM_LOAD("root/usr/lib/libgmp.so.10", 0x00bbe000, 0x0005ddf4, CRC(fb1b4a1e) SHA1(39450fd2d9a90baf444a77ff4f178e8a6045dfa0))
+    ROM_LOAD("root/usr/lib/libgnutls.so.28", 0x00c1c000, 0x000f255c, CRC(206a0e0f) SHA1(eeacfa686a1654ab89916542853bcce6e3dc17aa))
+    ROM_LOAD("root/usr/lib/libhogweed.so.2", 0x00d0f000, 0x00027b74, CRC(bb4c89e1) SHA1(49d2138061becfe2fd0d749a53ee1ece61dea848))
+    ROM_LOAD("root/usr/lib/libnettle.so.4", 0x00d37000, 0x00030048, CRC(66c8263f) SHA1(919c96a852a687f5e5a08e0522b2b58167815af8))
+    ROM_LOAD("root/usr/lib/libnl-3.so.200", 0x00d68000, 0x0001727c, CRC(72a5dba9) SHA1(ed1cf04ceb50b2a5648ceba713a2ba1a59794e39))
+    ROM_LOAD("root/usr/lib/libnl-genl-3.so.200", 0x00d80000, 0x00004088, CRC(287fce82) SHA1(82094e953785fcf930b390e0597c5bbc24c1c224))
+    ROM_LOAD("root/usr/lib/libreadline.so.6", 0x00d85000, 0x00037280, CRC(70c67cab) SHA1(c8cbf0ca9c153699d493650dee9e5de832e3a5cc))
+    ROM_LOAD("root/usr/lib/libstdc++.so.6", 0x00dbd000, 0x000c59bc, CRC(9990486b) SHA1(432a139ceff20c5a559127e3a9cb059c023a0581))
+    ROM_LOAD("root/etc/fstab", 0x00e83000, 0x00000785, CRC(e4c4be6b) SHA1(51494b53df11e6ef6d33b8bbdde2d69e0d670d37))
+    ROM_LOAD("root/etc/ld.so.cache", 0x00e84000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
+    ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00e88000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
+ROM_END
+CORE_CLONEDEF(jpark, 115hc, 116h, "Jurassic Park (Limited Edition 1.15.0, unofficial custom assets MOD)", 2026, "Stern", spike2, 0)
+
+/*-------------------------------------------------------------------
 / Jurassic Park (Stern, 2019) - Pro
 / Its own program and conagent (folder jurassic_park_pro; it calls itself JURASSIC PARK PRO and has
 / the alert "PRE/LE CODE PRESENT ON PRO GAME"), image.bin and 18 LCD scenes; the other 42 ROMs (node
@@ -3389,6 +3479,70 @@ ROM_END
 CORE_CLONEDEF(iron, 117h, 118h, "Iron Maiden: Legacy of the Beast (Limited Edition 1.17.0)", 2018, "Stern", spike2, 0)
 
 /*-------------------------------------------------------------------
+/ Beastie Boys, an unofficial MOD of Iron Maiden: Legacy of the Beast LE 1.16.0 (a modified card,
+/ BEASTIES2 iron_maiden_le-1_16_0.Release.8G.sdcard.raw). Stern's 1.16.0 (system 2.7.0, the program
+/ built Nov 7 2024; Stern's install index on the card, spk/index/iron_maiden_le-1_16_0.sidx, names
+/ its 418 files) with 237 LCD files changed (217 in three scenes, of other sizes: the index's 2.1 GB
+/ become 3.8 GB; 20 more of the same size) and the program and image.bin changed in place (the
+/ index's sizes, other MD5s; the program's display text names the MOD's modes). 1.18's switches,
+/ coils and LEDs on the same boards and channels (the game's device tables; the older SDK's names in
+/ capitals, the Action Button its LOCKDOWN BUTTON), boards (1, 8, 9, 10), motor channels (the lock
+/ ramp and the diverter: PinMAME's mechs 0 and 1), root files and kernel; node firmware 1.19 (15
+/ files, so 42 ROMs; 1.18: 1.33, 17). Its program has no table of the manual's coil numbers (all 0),
+/ so its 22 coils take 1.18's by name (spike2_coilNumbers; all named alike, on the same outputs): a
+/ table made for 1.18 runs it. A retheme has a name of its own, as upstream's MODs do: several may
+/ share one base version. A clone of iron_118h.
+/ 3.8 GB in 418 files, 42 of them ROMs: beastie_116h/ or a zip, with boot/zImage
+/-------------------------------------------------------------------*/
+SPIKE2_INIT(beastie_116h, "iron_maiden_le", 215, FLIP_L | FLIP_UL | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 23, 24, 76, 77, 78, 79, 81, 84), 0)
+ROM_START(beastie_116h)
+  ROM_REGION(0x00d78000, REGION_USER1, 0)
+    ROM_LOAD("coil4node-LPC1112_101-1_19_0.hex", 0x00000000, 0x00008784, CRC(a5a06d17) SHA1(11c7922de0668584493b8228839c50ab3f322129))
+    ROM_LOAD("coil4node-LPC1112_201-1_19_0.hex", 0x00009000, 0x00008784, CRC(b2e723c6) SHA1(2f281c607dd97fb7978841a01111a933f474c552))
+    ROM_LOAD("coil4node-LPC1313-1_19_0.hex", 0x00012000, 0x0000f839, CRC(4dd91f8c) SHA1(ce4f7679128a991a71379ed1d41c53f63c407afd))
+    ROM_LOAD("conagent", 0x00022000, 0x0003ccac, CRC(9c00ff1e) SHA1(6d959228e0980aa30187ac17a7a513e0114a15fb))
+    ROM_LOAD("game", 0x0005f000, 0x00567b00, CRC(f68e858f) SHA1(2b3df50047b965e42af4d708c43e8db52e3470c0))
+    ROM_LOAD("hdmi_ws2812node-LPC1313-1_19_0.hex", 0x005c7000, 0x00009e0c, CRC(58ff2acb) SHA1(af327d81bbd04fc33f0edcd35a6d21cd118c1449))
+    ROM_LOAD("hdminode-LPC1313-1_19_0.hex", 0x005d1000, 0x0000b494, CRC(c952289f) SHA1(d338f70854f4dae5360a99ae6cd3600ae46ece14))
+    ROM_LOAD("lcdnode-LPC1113_302-1_19_0.hex", 0x005dd000, 0x0000bfe5, CRC(0ebf18a9) SHA1(8dd3b70f691b4da87ecc2f64f923be20eb49e086))
+    ROM_LOAD("magsensornode-LPC812-1_19_0.hex", 0x005e9000, 0x00008784, CRC(0da36615) SHA1(7372786e7be5283d5dc7ac70f319ef181f9186de))
+    ROM_LOAD("node4-LPC1124_303-1_19_0.hex", 0x005f2000, 0x00009e0c, CRC(53f56022) SHA1(a1b87e03128409989b1d682b41acc0e81c45c478))
+    ROM_LOAD("node4-LPC812-1_19_0.hex", 0x005fc000, 0x00008784, CRC(02990403) SHA1(317a5fc4022fbdf8633fa386fe6d94ca8d939fa1))
+    ROM_LOAD("pinnode-LPC1112_101-1_19_0.hex", 0x00605000, 0x00008784, CRC(0b1b98ca) SHA1(ec7143e304b3c2d504d9b776bfc1b3718dabcc3a))
+    ROM_LOAD("pinnode-LPC1112_201-1_19_0.hex", 0x0060e000, 0x00008784, CRC(d9a44970) SHA1(d28933025fc3dc8e9a5739f365f3535ecc2ac5d6))
+    ROM_LOAD("pinnode-LPC1313-1_19_0.hex", 0x00617000, 0x0001037d, CRC(70dab867) SHA1(e8d75e7ff1f63d0ae21999576a2ca7c1c1538c8a))
+    ROM_LOAD("tmc2590node-LPC1313-1_19_0.hex", 0x00628000, 0x00008784, CRC(88b1a848) SHA1(f02382c2966c71365a418d5dab5fafad79081f77))
+    ROM_LOAD("tmc5041node-LPC1313-1_19_0.hex", 0x00631000, 0x00009e0c, CRC(66fa9468) SHA1(f20d9d860315254d696ada204d4e6410a65fdb78))
+    ROM_LOAD("ws2812node-LPC1313-1_19_0.hex", 0x0063b000, 0x00009e0c, CRC(de805c5e) SHA1(26442e2f2a2bb384c9a9efbd64eceb3f5c968350))
+    ROM_LOAD("root/lib/ld-linux.so.3", 0x00645000, 0x00020cf8, CRC(eefb6171) SHA1(f239de5ac7d7506b7d07f225e20be040215dd120))
+    ROM_LOAD("root/lib/libc.so.6", 0x00666000, 0x0012b650, CRC(65b9748b) SHA1(fcfd0a5e93137697916f5e9c9c89b54a97399f24))
+    ROM_LOAD("root/lib/libcrypto.so.1.0.0", 0x00792000, 0x00166778, CRC(6726d24c) SHA1(e6bf3d18c34b92d78458891fae2efb2fa843953d))
+    ROM_LOAD("root/lib/libdl.so.2", 0x008f9000, 0x000025f4, CRC(220642d5) SHA1(49d48a8afb611b0582242d088555b681735a2f6f))
+    ROM_LOAD("root/lib/libgcc_s.so.1", 0x008fc000, 0x0001c424, CRC(ed1c5232) SHA1(d4839761639ced035bb5e1d70fc02259c34d7f91))
+    ROM_LOAD("root/lib/libm.so.6", 0x00919000, 0x0006a5ec, CRC(50fb4f73) SHA1(d31ed70183725d86f624f8f35341752227577c55))
+    ROM_LOAD("root/lib/libpthread.so.0", 0x00984000, 0x000159ec, CRC(2e4e29a2) SHA1(763af58e843053a36ad67cece3ec15668f6cd620))
+    ROM_LOAD("root/lib/librt.so.1", 0x0099a000, 0x000067b8, CRC(c7134f97) SHA1(c1d5328f308373d28a0f62030988e6332a3c421c))
+    ROM_LOAD("root/lib/libtinfo.so.5", 0x009a1000, 0x0001ca7c, CRC(24888a30) SHA1(4dedd5c2c8f127e250ce4cbe70130d2734af1833))
+    ROM_LOAD("root/lib/libusb-1.0.so.0", 0x009be000, 0x00012cfc, CRC(8d94f559) SHA1(0106eb93cfad4af70930abb5f840d552d9548605))
+    ROM_LOAD("root/lib/libuuid.so.1", 0x009d1000, 0x00003088, CRC(e64da102) SHA1(427c68bd9198b4739f74301518719255110ef1f8))
+    ROM_LOAD("root/lib/libz.so.1", 0x009d5000, 0x00012300, CRC(01731f1e) SHA1(817abb5426140067d7aae3d37f481213d3d4a2fb))
+    ROM_LOAD("root/usr/lib/libcurl.so.4", 0x009e8000, 0x0004be4c, CRC(20ef0bff) SHA1(0e6a6bfb4e4b1b7b06977718c68026b1112c7806))
+    ROM_LOAD("root/usr/lib/libfreetype.so.6", 0x00a34000, 0x000788b0, CRC(32c27fd1) SHA1(d9b9c3eadec666157bd0ee7b3b7b597ba21ca0ed))
+    ROM_LOAD("root/usr/lib/libgmp.so.10", 0x00aad000, 0x0005ddf4, CRC(fb1b4a1e) SHA1(39450fd2d9a90baf444a77ff4f178e8a6045dfa0))
+    ROM_LOAD("root/usr/lib/libgnutls.so.28", 0x00b0b000, 0x000f255c, CRC(206a0e0f) SHA1(eeacfa686a1654ab89916542853bcce6e3dc17aa))
+    ROM_LOAD("root/usr/lib/libhogweed.so.2", 0x00bfe000, 0x00027b74, CRC(bb4c89e1) SHA1(49d2138061becfe2fd0d749a53ee1ece61dea848))
+    ROM_LOAD("root/usr/lib/libnettle.so.4", 0x00c26000, 0x00030048, CRC(66c8263f) SHA1(919c96a852a687f5e5a08e0522b2b58167815af8))
+    ROM_LOAD("root/usr/lib/libnl-3.so.200", 0x00c57000, 0x0001727c, CRC(72a5dba9) SHA1(ed1cf04ceb50b2a5648ceba713a2ba1a59794e39))
+    ROM_LOAD("root/usr/lib/libnl-genl-3.so.200", 0x00c6f000, 0x00004088, CRC(287fce82) SHA1(82094e953785fcf930b390e0597c5bbc24c1c224))
+    ROM_LOAD("root/usr/lib/libreadline.so.6", 0x00c74000, 0x00037280, CRC(70c67cab) SHA1(c8cbf0ca9c153699d493650dee9e5de832e3a5cc))
+    ROM_LOAD("root/usr/lib/libstdc++.so.6", 0x00cac000, 0x000c59bc, CRC(9990486b) SHA1(432a139ceff20c5a559127e3a9cb059c023a0581))
+    ROM_LOAD("root/etc/fstab", 0x00d72000, 0x00000785, CRC(e4c4be6b) SHA1(51494b53df11e6ef6d33b8bbdde2d69e0d670d37))
+    ROM_LOAD("root/etc/ld.so.cache", 0x00d73000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
+    ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00d77000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
+ROM_END
+CORE_CLONEDEFNV(beastie_116h, iron_118h, "Beastie Boys (Iron Maiden: Legacy of the Beast Limited Edition 1.16.0 unofficial MOD)", 2026, "Stern", spike2, 0)
+
+/*-------------------------------------------------------------------
 / Iron Maiden: Legacy of the Beast (Stern, 2018) - Pro
 / Its own program and conagent (folder iron_maiden_pro; it calls itself IRON MAIDEN PRO and has the
 / alert "PRE/LE CODE PRESENT ON PRO GAME"), image.bin and 20 LCD scenes; the other 42 ROMs (node
@@ -3452,6 +3606,66 @@ ROM_START(iron_118)
     ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00e27000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
 ROM_END
 CORE_GAMEDEFNV(iron_118, "Iron Maiden: Legacy of the Beast (Pro 1.18.0)", 2018, "Stern", spike2, 0)
+
+/*-------------------------------------------------------------------
+/ Beastie Boys, an unofficial MOD of Iron Maiden: Legacy of the Beast Pro 1.16.0 (a modified card,
+/ BEASTIES2 iron_maiden_pro-1_16_0.Release_FULLUPGRAGE.raw). Stern's Pro 1.16.0 (system 2.7.0, the
+/ program built Nov 7 2024; the card's index, spk/index/iron_maiden_pro-1_16_0.sidx, names its 418
+/ files) with 227 LCD files changed (211 in three scenes, of other sizes; 16 more of the same size)
+/ and the program and image.bin changed in place (the index's sizes, other MD5s; the program's display
+/ text names the MOD's modes). Pro 1.18's switches, coils and LEDs on the same boards and channels
+/ (names in capitals, LOCKDOWN BUTTON), boards (1, 8, 9), root files and kernel; node firmware 1.19,
+/ as the LE MOD's. No table of the manual's coil numbers: its 18 coils take Pro 1.18's by name.
+/ A clone of iron_118.
+/ 2.2 GB in 418 files, 42 of them ROMs: beastie_116/ or a zip, with boot/zImage
+/-------------------------------------------------------------------*/
+SPIKE2_INIT(beastie_116, "iron_maiden_pro", 174, FLIP_L | FLIP_UL | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 23, 24, 76, 77, 78, 79, 81, 84), 0)
+ROM_START(beastie_116)
+  ROM_REGION(0x00d60000, REGION_USER1, 0)
+    ROM_LOAD("coil4node-LPC1112_101-1_19_0.hex", 0x00000000, 0x00008784, CRC(a5a06d17) SHA1(11c7922de0668584493b8228839c50ab3f322129))
+    ROM_LOAD("coil4node-LPC1112_201-1_19_0.hex", 0x00009000, 0x00008784, CRC(b2e723c6) SHA1(2f281c607dd97fb7978841a01111a933f474c552))
+    ROM_LOAD("coil4node-LPC1313-1_19_0.hex", 0x00012000, 0x0000f839, CRC(4dd91f8c) SHA1(ce4f7679128a991a71379ed1d41c53f63c407afd))
+    ROM_LOAD("conagent", 0x00022000, 0x0003ccac, CRC(792f512a) SHA1(21e7c5540c78e509aef4ce65cc719a59d2ee831b))
+    ROM_LOAD("game", 0x0005f000, 0x0054fdd8, CRC(684ea005) SHA1(d16cd62c058170426fc68a918a6013aaac741627))
+    ROM_LOAD("hdmi_ws2812node-LPC1313-1_19_0.hex", 0x005af000, 0x00009e0c, CRC(58ff2acb) SHA1(af327d81bbd04fc33f0edcd35a6d21cd118c1449))
+    ROM_LOAD("hdminode-LPC1313-1_19_0.hex", 0x005b9000, 0x0000b494, CRC(c952289f) SHA1(d338f70854f4dae5360a99ae6cd3600ae46ece14))
+    ROM_LOAD("lcdnode-LPC1113_302-1_19_0.hex", 0x005c5000, 0x0000bfe5, CRC(0ebf18a9) SHA1(8dd3b70f691b4da87ecc2f64f923be20eb49e086))
+    ROM_LOAD("magsensornode-LPC812-1_19_0.hex", 0x005d1000, 0x00008784, CRC(0da36615) SHA1(7372786e7be5283d5dc7ac70f319ef181f9186de))
+    ROM_LOAD("node4-LPC1124_303-1_19_0.hex", 0x005da000, 0x00009e0c, CRC(53f56022) SHA1(a1b87e03128409989b1d682b41acc0e81c45c478))
+    ROM_LOAD("node4-LPC812-1_19_0.hex", 0x005e4000, 0x00008784, CRC(02990403) SHA1(317a5fc4022fbdf8633fa386fe6d94ca8d939fa1))
+    ROM_LOAD("pinnode-LPC1112_101-1_19_0.hex", 0x005ed000, 0x00008784, CRC(0b1b98ca) SHA1(ec7143e304b3c2d504d9b776bfc1b3718dabcc3a))
+    ROM_LOAD("pinnode-LPC1112_201-1_19_0.hex", 0x005f6000, 0x00008784, CRC(d9a44970) SHA1(d28933025fc3dc8e9a5739f365f3535ecc2ac5d6))
+    ROM_LOAD("pinnode-LPC1313-1_19_0.hex", 0x005ff000, 0x0001037d, CRC(70dab867) SHA1(e8d75e7ff1f63d0ae21999576a2ca7c1c1538c8a))
+    ROM_LOAD("tmc2590node-LPC1313-1_19_0.hex", 0x00610000, 0x00008784, CRC(88b1a848) SHA1(f02382c2966c71365a418d5dab5fafad79081f77))
+    ROM_LOAD("tmc5041node-LPC1313-1_19_0.hex", 0x00619000, 0x00009e0c, CRC(66fa9468) SHA1(f20d9d860315254d696ada204d4e6410a65fdb78))
+    ROM_LOAD("ws2812node-LPC1313-1_19_0.hex", 0x00623000, 0x00009e0c, CRC(de805c5e) SHA1(26442e2f2a2bb384c9a9efbd64eceb3f5c968350))
+    ROM_LOAD("root/lib/ld-linux.so.3", 0x0062d000, 0x00020cf8, CRC(eefb6171) SHA1(f239de5ac7d7506b7d07f225e20be040215dd120))
+    ROM_LOAD("root/lib/libc.so.6", 0x0064e000, 0x0012b650, CRC(65b9748b) SHA1(fcfd0a5e93137697916f5e9c9c89b54a97399f24))
+    ROM_LOAD("root/lib/libcrypto.so.1.0.0", 0x0077a000, 0x00166778, CRC(6726d24c) SHA1(e6bf3d18c34b92d78458891fae2efb2fa843953d))
+    ROM_LOAD("root/lib/libdl.so.2", 0x008e1000, 0x000025f4, CRC(220642d5) SHA1(49d48a8afb611b0582242d088555b681735a2f6f))
+    ROM_LOAD("root/lib/libgcc_s.so.1", 0x008e4000, 0x0001c424, CRC(ed1c5232) SHA1(d4839761639ced035bb5e1d70fc02259c34d7f91))
+    ROM_LOAD("root/lib/libm.so.6", 0x00901000, 0x0006a5ec, CRC(50fb4f73) SHA1(d31ed70183725d86f624f8f35341752227577c55))
+    ROM_LOAD("root/lib/libpthread.so.0", 0x0096c000, 0x000159ec, CRC(2e4e29a2) SHA1(763af58e843053a36ad67cece3ec15668f6cd620))
+    ROM_LOAD("root/lib/librt.so.1", 0x00982000, 0x000067b8, CRC(c7134f97) SHA1(c1d5328f308373d28a0f62030988e6332a3c421c))
+    ROM_LOAD("root/lib/libtinfo.so.5", 0x00989000, 0x0001ca7c, CRC(24888a30) SHA1(4dedd5c2c8f127e250ce4cbe70130d2734af1833))
+    ROM_LOAD("root/lib/libusb-1.0.so.0", 0x009a6000, 0x00012cfc, CRC(8d94f559) SHA1(0106eb93cfad4af70930abb5f840d552d9548605))
+    ROM_LOAD("root/lib/libuuid.so.1", 0x009b9000, 0x00003088, CRC(e64da102) SHA1(427c68bd9198b4739f74301518719255110ef1f8))
+    ROM_LOAD("root/lib/libz.so.1", 0x009bd000, 0x00012300, CRC(01731f1e) SHA1(817abb5426140067d7aae3d37f481213d3d4a2fb))
+    ROM_LOAD("root/usr/lib/libcurl.so.4", 0x009d0000, 0x0004be4c, CRC(20ef0bff) SHA1(0e6a6bfb4e4b1b7b06977718c68026b1112c7806))
+    ROM_LOAD("root/usr/lib/libfreetype.so.6", 0x00a1c000, 0x000788b0, CRC(32c27fd1) SHA1(d9b9c3eadec666157bd0ee7b3b7b597ba21ca0ed))
+    ROM_LOAD("root/usr/lib/libgmp.so.10", 0x00a95000, 0x0005ddf4, CRC(fb1b4a1e) SHA1(39450fd2d9a90baf444a77ff4f178e8a6045dfa0))
+    ROM_LOAD("root/usr/lib/libgnutls.so.28", 0x00af3000, 0x000f255c, CRC(206a0e0f) SHA1(eeacfa686a1654ab89916542853bcce6e3dc17aa))
+    ROM_LOAD("root/usr/lib/libhogweed.so.2", 0x00be6000, 0x00027b74, CRC(bb4c89e1) SHA1(49d2138061becfe2fd0d749a53ee1ece61dea848))
+    ROM_LOAD("root/usr/lib/libnettle.so.4", 0x00c0e000, 0x00030048, CRC(66c8263f) SHA1(919c96a852a687f5e5a08e0522b2b58167815af8))
+    ROM_LOAD("root/usr/lib/libnl-3.so.200", 0x00c3f000, 0x0001727c, CRC(72a5dba9) SHA1(ed1cf04ceb50b2a5648ceba713a2ba1a59794e39))
+    ROM_LOAD("root/usr/lib/libnl-genl-3.so.200", 0x00c57000, 0x00004088, CRC(287fce82) SHA1(82094e953785fcf930b390e0597c5bbc24c1c224))
+    ROM_LOAD("root/usr/lib/libreadline.so.6", 0x00c5c000, 0x00037280, CRC(70c67cab) SHA1(c8cbf0ca9c153699d493650dee9e5de832e3a5cc))
+    ROM_LOAD("root/usr/lib/libstdc++.so.6", 0x00c94000, 0x000c59bc, CRC(9990486b) SHA1(432a139ceff20c5a559127e3a9cb059c023a0581))
+    ROM_LOAD("root/etc/fstab", 0x00d5a000, 0x00000785, CRC(e4c4be6b) SHA1(51494b53df11e6ef6d33b8bbdde2d69e0d670d37))
+    ROM_LOAD("root/etc/ld.so.cache", 0x00d5b000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
+    ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00d5f000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
+ROM_END
+CORE_CLONEDEFNV(beastie_116, iron_118, "Beastie Boys (Iron Maiden: Legacy of the Beast Pro 1.16.0 unofficial MOD)", 2026, "Stern", spike2, 0)
 
 /*-------------------------------------------------------------------
 / Guardians of the Galaxy (Stern, 2017) - Limited Edition
@@ -5851,14 +6065,16 @@ CORE_GAMEDEFNV(uxm_098, "The Uncanny X-Men (Pro 0.98.0)", 2024, "Stern", spike2,
 
 /*-------------------------------------------------------------------
 / The Uncanny X-Men, Animated Series MOD (Silentcorp) on 0.98.0, the
-/ LE (uxm_098ch) and the Pro (uxm_098c): Stern's cards with other
+/ LE (uxm_098hc) and the Pro (uxm_098c): Stern's cards with other
 / videos, pictures, sounds and some other texts. The ROMs are the stock
 / sets' but for the game, which has the new texts, its check of its own
 / files passed over and one more segment, code and data in one, after
-/ its own (spike2_linux::load_elf). Same devices and switches.
+/ its own (spike2_linux::load_elf). Same devices and switches. Named as
+/ upstream names Stern's Colored MODs (xmn_151hc, xmn_151c): clones of
+/ the stock sets, the year the MOD's own (its program 2026-10-12).
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(uxm_098ch, "uncanny_xmen_le", 292, FLIP_L | FLIP_UL, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 0, 23, 0, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(7))
-ROM_START(uxm_098ch)
+SPIKE2_INIT(uxm_098hc, "uncanny_xmen_le", 292, FLIP_L | FLIP_UL, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 0, 23, 0, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(7))
+ROM_START(uxm_098hc)
   ROM_REGION(0x00ece000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(d74bdcbe) SHA1(90329bc5134baf6efb06b9e08b57b99469d4d742))
     ROM_LOAD("coil4node-LPC1112_101-1_33_0.hex", 0x00011000, 0x00008784, CRC(9ccc104f) SHA1(f2e2a3fb49d5e55b2576d45f43ccc90cfc314aea))
@@ -5905,7 +6121,7 @@ ROM_START(uxm_098ch)
     ROM_LOAD("root/etc/ld.so.cache", 0x00ec9000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
     ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00ecd000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
 ROM_END
-CORE_GAMEDEFNV(uxm_098ch, "The Uncanny X-Men (Limited Edition 0.98.0, Animated Series MOD)", 2024, "Silentcorp", spike2, 0)
+CORE_CLONEDEF(uxm, 098hc, 098h, "The Uncanny X-Men (Limited Edition 0.98.0, unofficial Animated Series MOD)", 2026, "Stern / Silentcorp", spike2, 0)
 
 SPIKE2_INIT(uxm_098c, "uncanny_xmen_pro", 292, FLIP_L | FLIP_UL, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 0, 23, 0, 96, 97, 98, 99, 101, 104), SPIKE2_BOARD(7))
 ROM_START(uxm_098c)
@@ -5955,7 +6171,7 @@ ROM_START(uxm_098c)
     ROM_LOAD("root/etc/ld.so.cache", 0x00ecd000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
     ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00ed1000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
 ROM_END
-CORE_GAMEDEFNV(uxm_098c, "The Uncanny X-Men (Pro 0.98.0, Animated Series MOD)", 2024, "Silentcorp", spike2, 0)
+CORE_CLONEDEFNV(uxm_098c, uxm_098, "The Uncanny X-Men (Pro 0.98.0, unofficial Animated Series MOD)", 2026, "Stern / Silentcorp", spike2, 0)
 
 /*-------------------------------------------------
 / Venom (Stern, 2023) - Premium / Limited Edition

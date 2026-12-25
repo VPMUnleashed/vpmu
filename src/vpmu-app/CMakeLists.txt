@@ -157,8 +157,9 @@ option(VPMU_APP_SPOOKY_PROC "make Spooky Pinball's sets on Linux too (a test: th
 if(VPMU_APP_SPOOKY_PROC)
    target_compile_definitions(vpmu_app PRIVATE VPMU_SPOOKY_PROC=1)
 endif()
-# Barrels of Fun's games (FAST): Add a game lists them only with this on, until the builder makes their sets
-option(VPMU_APP_FAST "list Barrels of Fun's games in Add a game (a test: the builder does not make their sets yet)" OFF)
+# Barrels of Fun's games (FAST): the builder makes their sets, and Add a game lists them, only with this on, until a
+# release's library runs them
+option(VPMU_APP_FAST "make Barrels of Fun's sets and list their games in Add a game (a test, until a release runs them)" OFF)
 if(VPMU_APP_FAST)
    target_compile_definitions(vpmu_app PRIVATE VPMU_FAST=1)
 endif()

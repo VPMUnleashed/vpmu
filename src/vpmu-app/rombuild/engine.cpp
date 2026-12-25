@@ -9,6 +9,7 @@
 #include "../sha256.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <ctime>
@@ -1095,20 +1096,31 @@ static void put64(uint8_t* b, int64_t v) { put32(b, static_cast<uint32_t>(v)); p
 
 static Bytes local_header(const FoundFile& f)
 {
-   Bytes h(30 + f.name.size());
-   put32(&h[0], 0x04034b50); put16(&h[4], 10); put16(&h[6], 0); put16(&h[8], 0);
+   const bool big = f.size >= 0xFFFFFFFFLL;   // its sizes in a ZIP64 field after its name
+   Bytes h(static_cast<size_t>(zip_header_size(f)));
+   put32(&h[0], 0x04034b50); put16(&h[4], big ? 45 : 10); put16(&h[6], 0); put16(&h[8], 0);
    put16(&h[10], 0); put16(&h[12], 0x21);   // 1980-01-01 00:00
-   put32(&h[14], f.crc); put32(&h[18], static_cast<uint32_t>(f.size)); put32(&h[22], static_cast<uint32_t>(f.size));
-   put16(&h[26], static_cast<int>(f.name.size())); put16(&h[28], 0);
+   put32(&h[14], f.crc);
+   put32(&h[18], big ? 0xFFFFFFFFu : static_cast<uint32_t>(f.size)); put32(&h[22], big ? 0xFFFFFFFFu : static_cast<uint32_t>(f.size));
+   put16(&h[26], static_cast<int>(f.name.size())); put16(&h[28], big ? 20 : 0);
    std::memcpy(&h[30], f.name.data(), f.name.size());
+   if (big)
+   {
+      put16(&h[30 + f.name.size()], 1);
+      put16(&h[32 + f.name.size()], 16);
+      put64(&h[34 + f.name.size()], f.size);
+      put64(&h[42 + f.name.size()], f.size);
+   }
    return h;
 }
 
 // Lays the zip out, copies every file to its place in one forward pass over each input, and takes the CRCs of what
 // landed. verify then says what is wrong with them, if anything: the zip is finished either way, and stays a .partial
 // when it is refused. A set that needs it - over 4 GB, or of 65535 files and more (a Spike 2 set) - is a ZIP64 zip:
-// the entries past 4 GB carry their place in a ZIP64 field of the directory, and the directory's own place and count
-// are in a ZIP64 end record. A smaller set's zip has none of it
+// the entries past 4 GB carry their place in a ZIP64 field of the directory, a file of 4 GB and more its sizes (in its
+// local header and in the directory), and the directory's own place and count are in a ZIP64 end record. A smaller
+// set's zip has none of it. A comment, when the set has one, ends the zip (a Godot
+// game's pack trailer)
 // The set's own folder, when the caller places each set (a table's roms folder); else the output folder
 fs::path Builder::set_folder(const fs::path& out_dir, const std::string& set_name)
 {
@@ -1123,7 +1135,7 @@ fs::path Builder::set_folder(const fs::path& out_dir, const std::string& set_nam
 }
 
 std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_name, std::vector<std::shared_ptr<FoundFile>>& files,
-   const std::function<std::string(OutFile&)>& verify)
+   const std::function<std::string(OutFile&)>& verify, const std::function<Bytes(OutFile&, int64_t comment_at)>& comment)
 {
    std::error_code ec;
    const fs::path dir = set_folder(out_dir, set_name);
@@ -1136,9 +1148,7 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
    int64_t pos = 0, sizes = 0;
    for (auto& f : files)
    {
-      if (f->size >= 0xFFFFFFFFLL)
-         throw BuildError(f->name + " is over 4 GB, more than a file of a set may be");
-      f->data_offset = pos + 30 + static_cast<int64_t>(f->name.size());
+      f->data_offset = pos + zip_header_size(*f);
       pos = f->data_offset + f->size;
       sizes += f->size;
    }
@@ -1259,18 +1269,29 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
          const Bytes lh = local_header(*f);
          const int64_t header_at = f->data_offset - static_cast<int64_t>(lh.size());
          output.write_at(header_at, lh.data(), lh.size());
-         const bool beyond = header_at >= 0xFFFFFFFFLL;
-         Bytes ch(46 + f->name.size() + (beyond ? 12 : 0));
-         put32(&ch[0], 0x02014b50); put16(&ch[4], beyond ? 45 : 20); put16(&ch[6], beyond ? 45 : 10);
+         const bool beyond = header_at >= 0xFFFFFFFFLL, big = f->size >= 0xFFFFFFFFLL;
+         // the ZIP64 field: the sizes (a file of 4 GB and more), then the header's place (past 4 GB), each 8 bytes
+         const size_t field = (big ? 16 : 0) + (beyond ? 8 : 0);
+         Bytes ch(46 + f->name.size() + (field ? 4 + field : 0));
+         put32(&ch[0], 0x02014b50); put16(&ch[4], beyond || big ? 45 : 20); put16(&ch[6], beyond || big ? 45 : 10);
          std::memcpy(&ch[8], &lh[6], 26 - 6 + 2);   // flags .. name length: same fields as the local header
-         put16(&ch[30], beyond ? 12 : 0); put16(&ch[32], 0); put16(&ch[34], 0); put16(&ch[36], 0); put32(&ch[38], 0);
+         put16(&ch[30], field ? static_cast<int>(4 + field) : 0); put16(&ch[32], 0); put16(&ch[34], 0); put16(&ch[36], 0); put32(&ch[38], 0);
          put32(&ch[42], beyond ? 0xFFFFFFFFu : static_cast<uint32_t>(header_at));
          std::memcpy(&ch[46], f->name.data(), f->name.size());
-         if (beyond)
+         if (field)
          {
-            put16(&ch[46 + f->name.size()], 1);
-            put16(&ch[48 + f->name.size()], 8);
-            put64(&ch[50 + f->name.size()], header_at);
+            size_t at = 46 + f->name.size();
+            put16(&ch[at], 1);
+            put16(&ch[at + 2], static_cast<int>(field));
+            at += 4;
+            if (big)
+            {
+               put64(&ch[at], f->size);
+               put64(&ch[at + 8], f->size);
+               at += 16;
+            }
+            if (beyond)
+               put64(&ch[at], header_at);
          }
          central.insert(central.end(), ch.begin(), ch.end());
       }
@@ -1285,10 +1306,19 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
          put32(&end64[56], 0x07064b50); put32(&end64[60], 0); put64(&end64[64], directory_at + static_cast<int64_t>(central.size())); put32(&end64[72], 1);
          output.write(end64, sizeof(end64));
       }
+      // the zip's comment, when the set has one (a Godot game's pack trailer): it ends the zip
+      Bytes tail;
+      if (comment && refused.empty())
+         tail = comment(output, directory_at + static_cast<int64_t>(central.size()) + (zip64 ? 76 : 0) + 22);
+      if (tail.size() > 0xFFFF)
+         throw BuildError("The zip's comment is too long.");
       uint8_t end[22] = {};
       put32(&end[0], 0x06054b50); put16(&end[8], static_cast<int>(std::min<int64_t>(count, 0xFFFF))); put16(&end[10], static_cast<int>(std::min<int64_t>(count, 0xFFFF)));
       put32(&end[12], static_cast<uint32_t>(central.size())); put32(&end[16], zip64 ? 0xFFFFFFFFu : static_cast<uint32_t>(directory_at));
+      put16(&end[20], static_cast<int>(tail.size()));
       output.write(end, sizeof(end));
+      if (!tail.empty())
+         output.write(tail.data(), tail.size());
       output.close();
    }
    if (!refused.empty())
@@ -1602,10 +1632,14 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
             found.push_back(path);
          kits.push_back(kit);
       }
-      else if (ends_with_any(name, { ".iso.zip", ".sdcard.raw.zip", ".spk" }) || spooky_is_package(name))
+      else if (ends_with_any(name, { ".iso.zip", ".sdcard.raw.zip", ".spk" }) || spooky_is_package(name) || spooky_is_godot_update(name))
          found.push_back(path);
-      else if (spooky_is_pkg(name) && (spooky_pkg_zip_length(path) >= 0 || openpgp_is_passphrase_file(path)))
+      else if (spooky_is_pkg(name) && (spooky_pkg_zip_length(path) >= 0 || openpgp_is_passphrase_file(path) || spooky_pkg_is_gzip(path)))
          found.push_back(path);
+#if VPMU_FAST
+      else if (fast_is_update(name) && openpgp_is_passphrase_file(path))
+         found.push_back(path);
+#endif
       else if (ends_with_i(name, ".7z"))
       {
          if (holds_image(path))
@@ -1634,7 +1668,8 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
 // (a whole card or eMMC image, not a partition image or a game's own image.bin); a .7z whose largest file is such an
 // image (or that can not be listed: its build says why); each Pedretti kit's files once for a folder, the build finding
 // the others beside the one given; a Spooky Pinball game's package (its build takes Unity's installer from beside
-// it, when it is there). Links to other folders and the system's hidden folders are not followed
+// it, when it is there); a Barrels of Fun game's update (VPMU_FAST; its build takes Godot's export templates from
+// beside it). Links to other folders and the system's hidden folders are not followed
 std::vector<fs::path> Builder::find_software(const fs::path& folder)
 {
    std::vector<fs::path> found;
@@ -1772,6 +1807,10 @@ std::string Builder::build_folder(const fs::path& folder_in, const fs::path& out
          one.python_dir = python_dir;
          one.unity_dir = unity_dir;
          one.pinmame_dir = pinmame_dir;
+         one.godot_dir = godot_dir;
+         one.fast_rows = fast_rows;
+         one.godot_rows = godot_rows;
+         one.spooky_godot_rows = spooky_godot_rows;
          one.may_download = may_download;
          one.ask_key = ask_key;
          one.user_agent = user_agent;
@@ -1843,6 +1882,36 @@ std::string Builder::build(const std::vector<fs::path>& inputs, const fs::path& 
    }
 }
 
+// Stern's update package for a USB stick, zipped (the game code page's .spk.zip: a .spk in
+// it, or the parts of one): no SD card image, and no set comes from it. The zip by its name, or by the file in it when
+// its name is another (a browser's "(1)")
+static void refuse_zipped_package(const fs::path& input)
+{
+   auto lower = [](std::string s) {
+      std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      return s;
+   };
+   const std::string name = lower(name_of(input));
+   if (!ends_with_i(name, ".zip"))
+      return;
+   std::string inside;
+   if (!ends_with_i(name, ".spk.zip"))
+   {
+      try
+      {
+         inside = lower(ImageSource(input).entry_name);
+      }
+      catch (const std::exception&)
+      {
+         return;   // the build reads it again and says why
+      }
+      if (!ends_with_i(inside, ".spk") && inside.find(".spk.") == std::string::npos)
+         return;
+   }
+   throw SetSkipped("This is a Stern game's update package (a .spk in a zip, for a USB stick), not its SD card image. A Stern "
+                    "Spike 2 game's set comes from its SD card image: choose the .sdcard.raw.zip from Stern's SD card images page.");
+}
+
 std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::path& out_dir)
 {
    std::error_code ec;
@@ -1882,12 +1951,20 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
    // A P-ROC game (Spooky Pinball's, American Pinball's): its encrypted update (or that update already decrypted, as a
    // .zip), and Unity's installer if the user has it
    if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) {
-          return (spooky_is_pkg(name_of(in)) && !openpgp_is_passphrase_file(in)) || (ends_with_i(name_of(in), ".zip") && proc_game_of_zip(in));
+          return (spooky_is_pkg(name_of(in)) && !openpgp_is_passphrase_file(in) && !spooky_pkg_is_gzip(in)) || (ends_with_i(name_of(in), ".zip") && proc_game_of_zip(in));
        }))
       return build_proc(inputs, out_dir);
+#if VPMU_FAST
+   // A Barrels of Fun game: its update, and Godot's export templates if the user has them
+   if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) { return fast_is_update(name_of(in)) || godot_is_templates(name_of(in)); }))
+      return build_fast(inputs, out_dir);
+#endif
+   // A Spooky Pinball game on Godot: its update, and Godot's export templates if the user has them
+   if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) { return spooky_is_godot_update(name_of(in)); }))
+      return build_spooky_godot(inputs, out_dir);
    // A Spooky Pinball game: its package, and Unity's installer if the user has it
    if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) {
-          return spooky_is_package(name_of(in)) || unity_is_installer(name_of(in)) || (spooky_is_pkg(name_of(in)) && openpgp_is_passphrase_file(in));
+          return spooky_is_package(name_of(in)) || unity_is_installer(name_of(in)) || (spooky_is_pkg(name_of(in)) && (openpgp_is_passphrase_file(in) || spooky_pkg_is_gzip(in)));
        }))
       return build_spooky(inputs, out_dir);
    if (inputs.size() != 1)
@@ -1895,6 +1972,7 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
    const fs::path& input = inputs[0];
    if (!fs::exists(input, ec))
       throw BuildError(u8(input) + " is not there.");
+   refuse_zipped_package(input);
    if (spike2_is_download(u8(input)))
       return build_spike2(input, out_dir);
    // A Chicago Gaming game by its name: the file's, or for a .7z or a .zip the card image's inside it

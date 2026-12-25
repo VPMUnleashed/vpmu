@@ -491,13 +491,15 @@ bool av_video::wait_all(int ms)
 
 } // namespace vpmu_proc
 
-#else
+#elif !defined(VPMU_PROC_FFMPEG)
+
+// Linux built with FFmpeg's headers: av_video_ffmpeg.cpp. Elsewhere no decoder
 
 namespace vpmu_proc {
 
 std::unique_ptr<av_video> av_video::open(const av_blob &, const std::string &, bool, int, int)
 {
-	return nullptr;   // the maker's own display program draws there
+	return nullptr;
 }
 
 bool av_video::wait_all(int)

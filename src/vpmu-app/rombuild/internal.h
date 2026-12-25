@@ -65,6 +65,12 @@ struct FoundFile
    int block_size = 0;
    std::shared_ptr<Nest> nest;
 };
+// The bytes before a file's data in a set's zip (write_zip): its local header, with its name, and for a file of 4 GB
+// and more the ZIP64 field with its sizes
+inline int64_t zip_header_size(const FoundFile& f)
+{
+   return 30 + static_cast<int64_t>(f.name.size()) + (f.size >= 0xFFFFFFFFLL ? 20 : 0);
+}
 
 struct DirList
 {

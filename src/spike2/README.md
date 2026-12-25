@@ -676,6 +676,21 @@ libpinmame build expects.)
   ball 2; 52-59 fps. Its lights are lamps since the library counts the different LEDs a table names, not its
   entries (2026-11-27, as Star Wars Home's): a table of pointers names device 77, an LED, 112 times and won
   before; the real one (0x582ae4) has 84 entries, one per LED (+12: device << 16 | number), its 83 LEDs 1-226.
+- **Jurassic Park LE 1.15.0, custom assets MOD** is `jpark_115hc` (2026-12-24, a clone of `jpark_116h`): a copy of
+  Stern's 1.15.0 card (2024-11-26; system 3.85.0, conagent 1.0.16, node firmware 1.19: 15 files, so 42 ROMs) with some
+  of its videos swapped, named as upstream names Stern's Colored MODs (an LE's `hc`); `jpark_115h` is left for Stern's.
+  The card's install index (`spk/index/jurassic_park_le-1_15_0.sidx`: each file's size and MD5) names its 578 files;
+  all are Stern's but 213 videos in two scenes (`scene.assets/2.asset/*`, other sizes; the index's are 1.16's) and
+  the program and `image.bin` (the index's sizes, other bytes: changed in place). Devices are 1.16's: the same
+  switches, LED channels and node boards (1, 8, 9; 7 is the backbox speaker lights), the 21 coils on the same
+  outputs; names in capitals, ACTION BUTTON is LOCKDOWN BUTTON. The older SDK has no coil-number table, so the coils
+  take 1.16's by name. Root files and kernel are 1.16's; none of 1.16's service-menu files (`assets/nuk`).
+  spike2.vbs's `jpark` case fits it. Harness (lptest, online service off, `--bank 17:44:45:1500 --tilt
+  0:64:65:66:2000:0.5:0.05`): Guided Setup opens at boot (`--coins 0 --start-at 9999 --press 22:111:200 --press
+  25:109:200`), attract; at power-on the T-Rex head runs Up to Mid and the raptor bank down (44) and up (45), no
+  alert; 4 coins on 76, START 73 -> GAME ON (33), the T-Rex sweeps -35 / +70 / -35, the trough (1), LOCKDOWN 70 ->
+  the auto plunger (2), BALL 1; the first hit on Target Motor Bank (43) lowers the bank; the head runs Up / Mid and
+  stops on each; a drain -> bonus, BALL 2. Eight minutes of attract show no validation error. 42-53 fps.
 - **The LCD** is a 1360x768 `CORE_VIDEO` display (Bond's 800x480: `SPIKE2_INIT_LCD`, machine
   driver `spike2_800`, `spike2_pinmame_set_lcd()`) in 32-bit colour: read back from the GPU as b,g,r,x bytes (with
   `GL_EXT_read_format_bgra`, else red and blue swapped while the rows are flipped), the screen's own words, which
@@ -870,6 +885,25 @@ libpinmame build expects.)
   open Guided Setup at boot, cursor on Language (`--coins 0 --start-at 9999 --press 20:111:200 --press 23:109:200`);
   then 4 coins on 76 = 1 credit, START 73 -> GAME ON (33), the trough (1), Action 70 -> the auto plunger (2), BALL 1;
   the Pro fires none of the LE-only coils; 57-59 fps.
+  The Beastie Boys MOD of Iron Maiden 1.16.0 is `beastie_116h` (LE, a clone of `iron_118h`) and `beastie_116` (Pro,
+  a clone of `iron_118`) (2026-12-24): modified cards of Stern's 1.16.0 (system 2.7.0, conagent 1.0.16, node firmware
+  1.19: 15 files, so 42 ROMs). A retheme gets a name of its own, as upstream's MODs do: several may share one base
+  version. Each card's install index (`spk/index/iron_maiden_le-1_16_0.sidx`, `iron_maiden_pro-1_16_0.sidx`) names its
+  418 files; all are Stern's but LCD files in three scenes (LE 217, Pro 211 of other sizes; 20 and 16 more of the
+  same size) and the program and `image.bin` (the index's sizes, other bytes: changed in place; the program's text
+  names the MOD's modes). Devices are 1.18's (the LE `iron_118h`'s switches, LED channels, coils, motor channels and
+  boards 1, 8, 9, 10; the Pro `iron_118`'s, boards 1, 8, 9); names in capitals, the Action Button is LOCKDOWN BUTTON.
+  The older SDK has no coil-number table, so the coils take 1.18's by name. Root files and kernel are 1.18's. The
+  builder picks a row by game folder and sizes, and the MOD's `game` keeps Stern's 1.16.0 size: Stern's own 1.16.0
+  card would be taken for the MOD and stopped at the CRC check (a row for it needs a pick by CRC). spike2.vbs's
+  `beastie` case is `iron`'s.
+  The year is the MOD's (2026, the cards'), as for the other MODs. Harness (lptest, online service off; the LE's
+  toys `--axis 0:2400:0.04:0.4375:62@0,65@0.4375,64@0.6875,63@1 --axis 1:600:0.06:0:67@0,66@1`): Guided Setup at boot
+  with 1.18's presses; at power-on the lock ramp runs to CPU Unload (62), then to Load (63), the diverter stays Down
+  (67); 4 coins on 76, START 73 -> GAME ON (33), the ramp to Flat, the trough (1), LOCKDOWN 70 -> the auto plunger (2),
+  BALL 1 with the MOD's song select, videos and music; captive-ball hits (39) shake (7) and raise the diverter; a
+  drain -> bonus, BALL 2. The Pro the same without the LE's toys and coils. Eight minutes of attract show no
+  validation error. 56-59 fps.
   Guardians of the Galaxy: its motors are
   bare lines (a table reads `GetMech(5)`, Enable, then 6 and 7: Control 1 alone Away, Control 2 alone
   Home; 1-3 for the Orb), and a table closes Home and Away itself; every insert is an RGB LED, three
@@ -1261,8 +1295,11 @@ libpinmame build expects.)
   LE, 000001-I0-<MAC> (harness, both screens). The record's form: found by PAD (Pinball Asset
   Decryptor, MIT, Copyright (c) 2026 David Vanderburgh), tools/spike2_emu/hwshim.c:4277-4345 and
   plugins/stern/cabinet_model.py:18-21 at e161080e; confirmed in our own analysis of the program.
-- **Modified cards** (2026-12-16): `uxm_098ch` (LE) and `uxm_098c` (Pro), Silentcorp's Animated Series MOD of
-  The Uncanny X-Men 0.98.0, added with permission. Next to Stern's sets only `game`, `image.bin`,
+- **Modified cards** (2026-12-16): `uxm_098hc` (LE, a clone of `uxm_098h`) and `uxm_098c` (Pro, of `uxm_098`),
+  Silentcorp's Animated Series MOD of The Uncanny X-Men 0.98.0, added with permission; named as upstream names
+  Stern's Colored MODs (`xmn_151hc`, `xmn_151c`), "unofficial ... MOD" in the long name, maker "Stern / Silentcorp"
+  (until 2026-12-24 the LE was `uxm_098ch`: a set built under that name plays once renamed, its `.nv` too). Next to Stern's
+  sets only `game`, `image.bin`,
   `assets/lcd/GameLogo.png`, some `scene.radium` files and the videos (`scene.assets/*/*.asset`) differ; the
   other 43 ROMs are the same files. The program has some other texts, its check of its files passed over, and
   one more segment, code and data in one, where its GNU_STACK header was: `load_elf` keeps the program's own

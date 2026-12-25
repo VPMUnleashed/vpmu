@@ -71,9 +71,9 @@ private:
 class HttpsRange : public RangeSource
 {
 public:
-   HttpsRange(std::string url, std::string agent, std::function<void()> check)
-      : m_url(std::move(url)), m_agent(std::move(agent)), m_check(std::move(check)) { }
-   int64_t length() const override { return -1; }   // not asked: the installer's own header says it
+   HttpsRange(std::string url, std::string agent, std::function<void()> check, RangeServer whose)
+      : m_url(std::move(url)), m_agent(std::move(agent)), m_check(std::move(check)), m_whose(std::move(whose)) { }
+   int64_t length() const override { return -1; }   // not asked: the file's own header says it (Unity's), or its maker's row (Godot's)
    Bytes read(int64_t at, size_t n) override
    {
       Bytes b;
@@ -111,13 +111,14 @@ public:
          m_fetched += static_cast<int64_t>(b.size());
          if (ok && status == 206 && b.size() == n)
             return b;
+         const RangeServer& w = m_whose;
          if (ok && status == 200)
-            throw BuildError("Unity's server sent the whole installer instead of a part of it: VPMU reads only the parts it needs. "
-               "Download " + file_name_of(m_url) + " yourself from Unity and give it to the ROM builder with the game's package.");
+            throw BuildError(w.server + " sent the whole " + w.what + " instead of a part of it: VPMU reads only the parts it needs. "
+               "Download " + file_name_of(m_url) + " yourself from " + w.maker + " and give it to the ROM builder with " + w.with + ".");
          if (status == 404 || status == 403)
-            throw BuildError("Unity's server does not have " + file_name_of(m_url) + " (HTTP " + std::to_string(status) + ").");
+            throw BuildError(w.server + " does not have " + file_name_of(m_url) + " (HTTP " + std::to_string(status) + ").");
          if (attempt == 3)
-            throw BuildError("Unity's installer could not be read from Unity's server: "
+            throw BuildError(w.maker + "'s " + w.what + " could not be read from " + w.server + ": "
                + (error.empty() ? "HTTP " + std::to_string(status) : error) + ".");
       }
    }
@@ -127,6 +128,7 @@ public:
 private:
    std::string m_url, m_agent;
    std::function<void()> m_check;
+   RangeServer m_whose;
    int64_t m_fetched = 0;
 };
 
@@ -388,9 +390,10 @@ bool ends_with_text(const std::string& s, const std::string& end)
 
 std::unique_ptr<RangeSource> open_local_range(const fs::path& path) { return std::make_unique<LocalRange>(path); }
 
-std::unique_ptr<RangeSource> open_https_range(const std::string& url, const std::string& user_agent, std::function<void()> check)
+std::unique_ptr<RangeSource> open_https_range(const std::string& url, const std::string& user_agent, std::function<void()> check,
+   const RangeServer& whose)
 {
-   return std::make_unique<HttpsRange>(url, user_agent, std::move(check));
+   return std::make_unique<HttpsRange>(url, user_agent, std::move(check), whose);
 }
 
 std::string unity_installer_name(const std::string& version) { return "UnitySetup64-" + version + ".exe"; }

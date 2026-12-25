@@ -3651,6 +3651,7 @@ DRIVER(kkong,103h)      //          2025    King Kong: Myth of Terror Island (Li
 DRIVERNV(kkong_101)      //          2025    King Kong: Myth of Terror Island (Pro 1.01.0)
 DRIVERNV(kkong_103)      //          2025    King Kong: Myth of Terror Island (Pro 1.03.0)
 DRIVER(jpark,116h)      //Spike 2:  2019    Jurassic Park (Limited Edition 1.16.0)
+DRIVER(jpark,115hc)     //          2026    Jurassic Park (Limited Edition 1.15.0, unofficial custom assets MOD)
 DRIVERNV(jpark_116)      //          2019    Jurassic Park (Pro 1.16.0)
 DRIVERNV(jpark_105e)     //          2021    Jurassic Park (Home Edition 1.05.0)
 DRIVER(swars,131h)      //Spike 2:  2017    Star Wars (Limited Edition 1.31.0)
@@ -3665,6 +3666,8 @@ DRIVERNV(munsters_128)   //Spike 2:  2019    The Munsters (Pro 1.28.0)
 DRIVER(iron,118h)       //Spike 2:  2018    Iron Maiden: Legacy of the Beast (Limited Edition 1.18.0)
 DRIVER(iron,117h)       //          2018    Iron Maiden: Legacy of the Beast (Limited Edition 1.17.0)
 DRIVERNV(iron_118)       //          2018    Iron Maiden: Legacy of the Beast (Pro 1.18.0)
+DRIVERNV(beastie_116h)   //          2026    Beastie Boys (Iron Maiden: Legacy of the Beast Limited Edition 1.16.0 unofficial MOD)
+DRIVERNV(beastie_116)    //          2026    Beastie Boys (Iron Maiden: Legacy of the Beast Pro 1.16.0 unofficial MOD)
 DRIVER(gotg,115h)       //Spike 2:  2017    Guardians of the Galaxy (Limited Edition 1.15.0)
 DRIVERNV(gotg_115)       //          2017    Guardians of the Galaxy (Pro 1.15.0)
 DRIVER(stle,113h)       //Spike 2:  2019    Stranger Things (Limited Edition 1.13.0)
@@ -3703,9 +3706,9 @@ DRIVERNV(lz_122)         //Spike 2:  2020    Led Zeppelin (Pro 1.22.0)
 DRIVER(mando,145h)      //Spike 2:  2021    The Mandalorian (Limited Edition 1.45.0)
 DRIVERNV(mando_145)      //Spike 2:  2021    The Mandalorian (Pro 1.45.0)
 DRIVER(uxm,098h)        //Spike 2:  2024    The Uncanny X-Men (Limited Edition 0.98.0)
+DRIVER(uxm,098hc)       //          2026    The Uncanny X-Men (Limited Edition 0.98.0, unofficial Animated Series MOD)
 DRIVERNV(uxm_098)        //          2024    The Uncanny X-Men (Pro 0.98.0)
-DRIVERNV(uxm_098ch)     //          2024    The Uncanny X-Men (Limited Edition 0.98.0, Animated Series MOD)
-DRIVERNV(uxm_098c)      //          2024    The Uncanny X-Men (Pro 0.98.0, Animated Series MOD)
+DRIVERNV(uxm_098c)      //          2026    The Uncanny X-Men (Pro 0.98.0, unofficial Animated Series MOD)
 DRIVER(venom,107h)      //Spike 2:  2023    Venom (Limited Edition 1.07.0)
 DRIVERNV(venom_107)      //Spike 2:  2023    Venom (Pro 1.07.0)
 #endif
@@ -3728,8 +3731,11 @@ DRIVER(totanr,0992)     //CGC:      2026    Tales of the Arabian Nights (Pedrett
 
 #if HAS_SPOOKY
 DRIVER(evildead,261030) //Spooky:   2025    Evil Dead (2026.10.30)
+DRIVER(beetlejuice,261119) //Spooky: 2024  Beetlejuice (2026.11.19)
 DRIVER(scooby,260930)   //Spooky:   2023    Scooby-Doo, Where Are You! (2026.09.30)
+DRIVER(tcm,121)         //Spooky:   2023    Texas Chainsaw Massacre (v1.21)
 DRIVER(halloween,119)   //Spooky:   2019    Halloween (v1.19)
+DRIVER(looney,261016)   //Spooky:   2025    Looney Tunes (2026.10.16)
 DRIVER(ultraman,119)    //Spooky:   2021    Ultraman: Kaiju Rumble! (v1.19)
 #endif
 
@@ -3740,6 +3746,10 @@ DRIVER(hotwheels,211024) //P-ROC:   2021    Hot Wheels (21.10.24)
 DRIVER(rickmorty,230322) //P-ROC:   2020    Rick and Morty (2023.03.22)
 DRIVER(tbl,115)         //P-ROC:    2019    The Big Lebowski (1.15)
 DRIVER(bop2,121)        //P-ROC:    2014    Bride of Pinbot 2.0 (1.21)
+#endif
+
+#if HAS_FAST
+DRIVER(labyrinth,260130) //FAST:    2025    Labyrinth (2026.01.30)
 #endif
 
 #ifdef PIN2K_SOUND_TEST

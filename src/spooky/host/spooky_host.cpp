@@ -59,6 +59,7 @@
 #include <winternl.h>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -952,7 +953,24 @@ BOOL WINAPI h_GetFileAttributesExW(LPCWSTR p, GET_FILEEX_INFO_LEVELS l, LPVOID d
     }
     return real_GetFileAttributesExW(m, l, d);
 }
+// A listing of the cabinet's /dev (X:\dev\<pattern>, \dev\.., /dev/..; Mono's SerialPort on its Unix branch looks
+// for tty*): an empty folder. The devices the game opens by name are the host's ports (pi_CreateFileW, ux_open_serial)
+bool dev_search(LPCWSTR p) {
+    if (!p) return false;
+    if (wcsncmp(p, L"\\\\?\\", 4) == 0) p += 4;
+    auto sep = [](wchar_t c) { return c == L'\\' || c == L'/'; };
+    if (g_game_drive && towupper(p[0]) == g_game_drive && p[1] == L':') p += 2;
+    if (!sep(p[0]) || _wcsnicmp(p + 1, L"dev", 3) != 0 || !sep(p[4])) return false;
+    for (const wchar_t* q = p + 5; *q; ++q)
+        if (sep(*q)) return false;
+    return true;
+}
+
 HANDLE WINAPI h_FindFirstFileW(LPCWSTR p, LPWIN32_FIND_DATAW d) {
+    if (dev_search(p)) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
     std::wstring k;
     LPCWSTR m = mapped("FindFirstFileW", p, k);
     bool handled = false;
@@ -960,6 +978,10 @@ HANDLE WINAPI h_FindFirstFileW(LPCWSTR p, LPWIN32_FIND_DATAW d) {
     return handled ? h : real_FindFirstFileW(m, d);
 }
 HANDLE WINAPI h_FindFirstFileExW(LPCWSTR p, FINDEX_INFO_LEVELS l, LPVOID d, FINDEX_SEARCH_OPS o, LPVOID f, DWORD x) {
+    if (dev_search(p)) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
     std::wstring k;
     LPCWSTR m = mapped("FindFirstFileExW", p, k);
     if (g_zip_on && (l == FindExInfoStandard || l == FindExInfoBasic) && d) {
@@ -2424,8 +2446,210 @@ void* zip_proc(HMODULE m, FARPROC f, LPCSTR name) {
     return nullptr;
 }
 
+// ------------------------------------------------------------------------- the board through Mono's Unix serial
+// An older Mono (Unity 2019's) told the platform is Unix (answer_os_version) takes SerialPort's Unix branch: its
+// stream calls MonoPosixHelper's serial functions, which Windows' MonoPosixHelper.dll does not have, and
+// SerialPort's default name lists /dev. The host answers both: the functions here, on its own port (open_port: the
+// same link, pacing and token as Mono's Windows stream gets), the descriptor being the port's handle; /dev as an
+// empty folder (dev_search). Signatures as Mono's SerialPortStream declares them (bool = a 4-byte BOOL)
+std::shared_ptr<Port> port_of_fd(int fd) { return port_of(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(static_cast<uint32_t>(fd)))); }
+
+int ux_fail(DWORD e) {
+    SetLastError(e);
+    return -1;
+}
+
+int ux_open_serial(const char* name) {
+    HANDLE h = name ? open_port(name) : INVALID_HANDLE_VALUE;
+    if (h == INVALID_HANDLE_VALUE) return ux_fail(ERROR_FILE_NOT_FOUND);
+    return static_cast<int>(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h)));
+}
+
+int ux_close_serial(int fd) {
+    if (!port_of_fd(fd)) return ux_fail(ERROR_INVALID_HANDLE);
+    pi_CloseHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(static_cast<uint32_t>(fd))));
+    return 0;
+}
+
+// readable within timeout ms (-1: no limit): data there, or the far end closed (the read then says so)
+BOOL ux_poll_serial(int fd, int* error, int timeout) {
+    if (error) *error = 0;
+    auto p = port_of_fd(fd);
+    if (!p) {
+        if (error) *error = -1;
+        return FALSE;
+    }
+    if (pending_in(*p) > 0) return TRUE;
+    fd_set rs;
+    FD_ZERO(&rs);
+    FD_SET(p->s, &rs);
+    timeval tv{timeout / 1000, (timeout % 1000) * 1000};
+    const int sel = select(0, &rs, nullptr, nullptr, timeout < 0 ? nullptr : &tv);
+    if (sel < 0) {
+        if (error) *error = -1;
+        return FALSE;
+    }
+    return sel > 0;
+}
+
+int ux_read_serial(int fd, uint8_t* buffer, int offset, int count) {
+    auto p = port_of_fd(fd);
+    if (!p || !buffer || count < 0) return ux_fail(ERROR_INVALID_HANDLE);
+    if (count == 0) return 0;
+    fd_set rs;
+    FD_ZERO(&rs);
+    FD_SET(p->s, &rs);
+    timeval zero{0, 0};
+    if (select(0, &rs, nullptr, nullptr, &zero) <= 0) return ux_fail(ERROR_NO_DATA);   // EAGAIN: nothing there
+    const int k = recv(p->s, reinterpret_cast<char*>(buffer + offset), count, 0);
+    if (k < 0) {
+        logf("[serial] %s: board link closed (read)", p->dev.c_str());
+        return ux_fail(ERROR_DEVICE_NOT_CONNECTED);
+    }
+    return k;   // 0: the link closed
+}
+
+int ux_write_serial(int fd, const uint8_t* buffer, int offset, int count, int /*timeout*/) {
+    if (!port_of_fd(fd) || !buffer || count < 0) return ux_fail(ERROR_INVALID_HANDLE);
+    DWORD put = 0;
+    if (!pi_WriteFile(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(static_cast<uint32_t>(fd))), buffer + offset, DWORD(count), &put, nullptr))
+        return ux_fail(GetLastError());
+    return int(put);
+}
+
+BOOL ux_set_attributes(int fd, int /*baud*/, int /*parity*/, int /*bits*/, int /*stop*/, int /*handshake*/) {
+    return port_of_fd(fd) ? TRUE : FALSE;   // the link's own pacing stands for the line's speed
+}
+
+int ux_get_bytes_in_buffer(int fd, int input) {
+    auto p = port_of_fd(fd);
+    if (!p) return ux_fail(ERROR_INVALID_HANDLE);
+    if (input) return int(pending_in(*p));
+    std::lock_guard<std::mutex> lk(p->wmu);
+    return int(pacing_backlog(*p));
+}
+
+int ux_discard_buffer(int fd, BOOL input) {
+    HANDLE h = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(static_cast<uint32_t>(fd)));
+    if (!port_of_fd(fd)) return ux_fail(ERROR_INVALID_HANDLE);
+    pi_PurgeComm(h, input ? PURGE_RXCLEAR : PURGE_TXCLEAR);
+    return 0;
+}
+
+int ux_get_signals(int fd, int* error) {   // the board is there: carrier, clear to send, data set ready
+    if (error) *error = port_of_fd(fd) ? 0 : -1;
+    return 1 | 2 | 4;
+}
+
+int ux_set_signal(int fd, int /*signal*/, BOOL /*value*/) { return port_of_fd(fd) ? 1 : ux_fail(ERROR_INVALID_HANDLE); }
+int ux_breakprop(int fd) { return port_of_fd(fd) ? 0 : ux_fail(ERROR_INVALID_HANDLE); }
+BOOL ux_is_baud_rate_legal(int baud) { return baud > 0; }
+
+const Repl kPosixSerial[] = {
+    {"open_serial", reinterpret_cast<void*>(&ux_open_serial)},
+    {"close_serial", reinterpret_cast<void*>(&ux_close_serial)},
+    {"poll_serial", reinterpret_cast<void*>(&ux_poll_serial)},
+    {"read_serial", reinterpret_cast<void*>(&ux_read_serial)},
+    {"write_serial", reinterpret_cast<void*>(&ux_write_serial)},
+    {"set_attributes", reinterpret_cast<void*>(&ux_set_attributes)},
+    {"get_bytes_in_buffer", reinterpret_cast<void*>(&ux_get_bytes_in_buffer)},
+    {"discard_buffer", reinterpret_cast<void*>(&ux_discard_buffer)},
+    {"get_signals", reinterpret_cast<void*>(&ux_get_signals)},
+    {"set_signal", reinterpret_cast<void*>(&ux_set_signal)},
+    {"breakprop", reinterpret_cast<void*>(&ux_breakprop)},
+    {"is_baud_rate_legal", reinterpret_cast<void*>(&ux_is_baud_rate_legal)},
+};
+
+// ------------------------------------------------------------------------------ the game's own libc calls
+// A game whose code calls the Linux C library itself (DllImport "libc": Beetlejuice saves its settings with open,
+// fsync, close and rename) finds it in the host: the host's own module answers as libc (unity_LoadLibraryW), and
+// these names in it (mono_GetProcAddress); the paths are the cabinet's, as the file calls take them. A descriptor is
+// the host's own, nothing is read or written through it; rename replaces what is there, as on Linux. A name not here
+// is not in it: that call fails as it did without this
+std::mutex g_libc_mu;
+std::set<int> g_libc_fds;
+int g_libc_next = 3;
+
+bool is_libc(LPCWSTR n) {
+    if (!n) return false;
+    const std::wstring b = basename_lower(n);
+    return b == L"libc" || b == L"libc.dll" || b == L"libc.so" || b == L"libc.so.6";
+}
+
+std::wstring libc_path(const char* p) {
+    std::wstring w;
+    const int n = p ? MultiByteToWideChar(CP_UTF8, 0, p, -1, nullptr, 0) : 0;
+    if (n > 1) {
+        w.resize(size_t(n) - 1);
+        MultiByteToWideChar(CP_UTF8, 0, p, -1, &w[0], n);
+    }
+    return w;
+}
+
+int libc_fail(int e) {
+    _set_errno(e);
+    SetLastError(e == ENOENT ? ERROR_FILE_NOT_FOUND : e == EBADF ? ERROR_INVALID_HANDLE : ERROR_ACCESS_DENIED);
+    return -1;
+}
+
+int libc_open(const char* path, int flags, int /*mode*/) {
+    const std::wstring p = libc_path(path);
+    if (p.empty()) return libc_fail(ENOENT);
+    if (h_GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        if (!(flags & 0100)) return libc_fail(ENOENT);   // O_CREAT: made, empty
+        HANDLE h = h_CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return libc_fail(EACCES);
+        h_CloseHandle(h);
+    }
+    std::lock_guard<std::mutex> lk(g_libc_mu);
+    const int fd = g_libc_next++;
+    g_libc_fds.insert(fd);
+    return fd;
+}
+
+int libc_fsync(int fd) {
+    std::lock_guard<std::mutex> lk(g_libc_mu);
+    return g_libc_fds.count(fd) ? 0 : libc_fail(EBADF);
+}
+
+int libc_close(int fd) {
+    std::lock_guard<std::mutex> lk(g_libc_mu);
+    return g_libc_fds.erase(fd) ? 0 : libc_fail(EBADF);
+}
+
+int libc_rename(const char* from, const char* to) {
+    const std::wstring a = libc_path(from), b = libc_path(to);
+    if (a.empty() || b.empty()) return libc_fail(ENOENT);
+    if (h_MoveFileExW(a.c_str(), b.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return 0;
+    const DWORD e = GetLastError();
+    return libc_fail(e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? ENOENT : EACCES);
+}
+
+char* libc_strerror(int e) { return strerror(e); }   // Mono's Unix serial stream words its errors with it
+
+const Repl kLibc[] = {
+    {"strerror", reinterpret_cast<void*>(&libc_strerror)},
+    {"open", reinterpret_cast<void*>(&libc_open)},
+    {"fsync", reinterpret_cast<void*>(&libc_fsync)},
+    {"close", reinterpret_cast<void*>(&libc_close)},
+    {"rename", reinterpret_cast<void*>(&libc_rename)},
+};
+
 // Mono resolves P/Invoke targets by name: for kernel32's comm set, hand out the port-aware versions.
 FARPROC WINAPI mono_GetProcAddress(HMODULE m, LPCSTR name) {
+    if (m && m == GetModuleHandleW(nullptr) && HIWORD(reinterpret_cast<uintptr_t>(name)))   // the game's libc
+        for (auto& r : kLibc)
+            if (strcmp(name, r.name) == 0) {
+                logf("[libc] %s", name);
+                return reinterpret_cast<FARPROC>(r.fn);
+            }
+    if (m && m == GetModuleHandleW(L"MonoPosixHelper.dll") && HIWORD(reinterpret_cast<uintptr_t>(name)))   // Mono's Unix serial
+        for (auto& r : kPosixSerial)
+            if (strcmp(name, r.name) == 0) {
+                logf("[serial] Mono's Unix serial: %s", name);
+                return reinterpret_cast<FARPROC>(r.fn);
+            }
     FARPROC f = GetProcAddress(m, name);
     if (!f || !HIWORD(reinterpret_cast<uintptr_t>(name))) return f;
     if (g_trace && m != g_mono) {
@@ -2619,9 +2843,27 @@ LPCWSTR zip_loadable(LPCWSTR p, std::wstring& keep) {
     return keep.c_str();
 }
 
+// A library named bare (Unity 2019 loads MonoPosixHelper.dll so, having found it beside the game): where the game's
+// folder has the player's runtime, it is in the player's own (MonoBleedingEdge\EmbedRuntime\, beside VPMU)
+std::wstring runtime_library(LPCWSTR n) {
+    if (!n || !*n || wcschr(n, L'\\') || wcschr(n, L'/') || wcschr(n, L':') || g_player_dir.empty()) return std::wstring();
+    std::wstring p = g_player_dir + L"\\MonoBleedingEdge\\EmbedRuntime\\" + n;
+    if (real_GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) p += L".dll";
+    return real_GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES ? std::wstring() : p;
+}
+
 HMODULE WINAPI unity_LoadLibraryW(LPCWSTR n) {
+    if (is_libc(n)) {
+        SetLastError(ERROR_SUCCESS);
+        return GetModuleHandleW(nullptr);
+    }
     std::wstring k, z;
     HMODULE m = real_LoadLibraryW(zip_loadable(mapped("LoadLibraryW", n, k), z));
+    if (!m) {
+        const std::wstring r = runtime_library(n);
+        if (!r.empty() && (m = real_LoadLibraryExW(r.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)) != nullptr)
+            logf("[load] %s from the player's runtime", u8(n).c_str());
+    }
     DWORD e = GetLastError();
     on_loaded(m);
     SetLastError(e);
@@ -2629,8 +2871,17 @@ HMODULE WINAPI unity_LoadLibraryW(LPCWSTR n) {
 }
 
 HMODULE WINAPI unity_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl) {
+    if (is_libc(n)) {
+        SetLastError(ERROR_SUCCESS);
+        return GetModuleHandleW(nullptr);
+    }
     std::wstring k, z;
     HMODULE m = real_LoadLibraryExW(zip_loadable(mapped("LoadLibraryExW", n, k), z), f, fl);
+    if (!m) {
+        const std::wstring r = runtime_library(n);
+        if (!r.empty() && (m = real_LoadLibraryExW(r.c_str(), f, LOAD_WITH_ALTERED_SEARCH_PATH)) != nullptr)
+            logf("[load] %s from the player's runtime", u8(n).c_str());
+    }
     DWORD e = GetLastError();
     on_loaded(m);
     SetLastError(e);

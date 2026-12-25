@@ -68,6 +68,19 @@ public:
 };
 
 std::unique_ptr<Stream> open_file_stream(const fs::path& p, int64_t base = 0, int64_t length = -1);
+// Bytes the build holds in memory (Unity's player, a part read from a server), read as a stream (seekable)
+class MemoryStream : public Stream
+{
+public:
+   explicit MemoryStream(std::shared_ptr<const std::vector<uint8_t>> b) : m_b(std::move(b)) { }
+   size_t read(uint8_t* out, size_t n) override;
+   bool seekable() const override { return true; }
+   void seek(int64_t at) override { m_at = at > 0 ? static_cast<size_t>(at) : 0; }
+
+private:
+   std::shared_ptr<const std::vector<uint8_t>> m_b;
+   size_t m_at = 0;
+};
 // zlib's raw Deflate (method 8) or gzip (one member) from the file's position on
 std::unique_ptr<Stream> open_inflate(std::unique_ptr<File> f, bool gzip);
 // the same from a stream (a decrypted one), from its position on

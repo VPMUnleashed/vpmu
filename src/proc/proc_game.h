@@ -10,7 +10,9 @@
 // for PinMAME's screen: spooky_frames.h), then, once the display listens on its port, the game under VPMU's
 // Python host (proc_host.py, beside the library), with the board's link in VPMU_PROC_LINK. On Windows the
 // display is Unity's Windows player and Python the set's player/windows/python; on Linux the update's own Linux
-// player and the set's player/linux/python. Not on a Mac yet.
+// player and the set's player/linux/python, both inside bubblewrap (spooky_sandbox.h). A game with no
+// Unity display: its own windows' frames taken by the host (game_setup::screens), or VPMU's stand-in for its display
+// program (Hot Wheels); on Linux the game's host then watches the lifeline itself. Not on a Mac yet.
 //
 // When the machine stops running (PinMAME paused) both are suspended (Linux: stopped, SIGSTOP), and the next
 // pump resumes them, as Spooky's game is.

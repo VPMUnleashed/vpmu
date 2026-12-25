@@ -2,9 +2,9 @@
 
 // The ROM builder: a PinMAME ROM set from the game's software for the user's machine (Stern Spike 1 and Spike 2,
 // FunHouse 2.0, Whirlwind: Total Chaos, Tales of the Arabian Nights' remake, Chicago Gaming's Pulp Fiction, Cactus
-// Canyon and WPC remakes, Spooky Pinball's Unity games), read where it lies - no temporary copy - in a few forward passes, written as <set>.zip
-// (stored), every file checked against the set's CRCs. Given a folder, a set from each game's software in it and its
-// subfolders, one at a time.
+// Canyon and WPC remakes, Spooky Pinball's Unity games, Barrels of Fun's Godot games), read where it lies - no
+// temporary copy - in a few forward passes, written as <set>.zip (stored), every file checked against the set's CRCs.
+// Given a folder, a set from each game's software in it and its subfolders, one at a time.
 #pragma once
 
 #include "sets.h"
@@ -87,8 +87,18 @@ public:
    // library (FTD2XX.dll, from VPMU's folder's ftd2xx32.dll), where the library's host looks for it. As python_dir:
    // installed once, in no set; empty: the build says that it installed none
    fs::path pinmame_dir;
+   // Where Godot's release build goes, for a game made with Godot (Barrels of Fun's), on Windows: VPMU's own folder's
+   // godot/, each version's in <version>/ there, where the library looks for it. As unity_dir: installed once, in no
+   // set; empty: the build says that it installed none
+   fs::path godot_dir;
+   // The Barrels of Fun games the build knows, and the Godot releases they run on: PinMAME's (sets.h). A test gives
+   // its own
+   std::span<const FastGame> fast_rows { fast_games, fast_game_count };
+   std::span<const GodotEngine> godot_rows { godot_engines, godot_engine_count };
+   std::span<const FastGame> spooky_godot_rows { spooky_godot_games };
    // Asked before the build reads a part VPMU does not ship from its maker's server (Unity's player, for a Spooky
-   // Pinball game; Python 2.7 and its packages, for a P-ROC game): the question says what, from where and how much.
+   // Pinball game; Python 2.7 and its packages, for a P-ROC game; Godot's release build, for a Barrels of Fun game):
+   // the question says what, from where and how much.
    // true: go ahead. Not set, or false: the build stops and says how to give that part instead. Called on the
    // build's thread
    std::function<bool(const std::string& question)> may_download;
@@ -166,8 +176,9 @@ private:
 
    // the zip
    fs::path set_folder(const fs::path& out_dir, const std::string& set_name);   // where the set goes: place's, else out_dir
+   // `comment`, when set: the zip's comment, made once the files are checked, from where the comment starts (it ends the zip)
    std::string write_zip(const fs::path& out_dir, const std::string& set_name, std::vector<std::shared_ptr<FoundFile>>& files,
-      const std::function<std::string(OutFile&)>& verify);
+      const std::function<std::string(OutFile&)>& verify, const std::function<Bytes(OutFile&, int64_t comment_at)>& comment = {});
 
    // the machines
    std::string build_one(const std::vector<fs::path>& inputs, const fs::path& out_dir);
@@ -186,6 +197,13 @@ private:
    std::string build_kit(const PedrettiKit& kit, const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_totan(const fs::path& image, const fs::path& out_dir);
    std::string build_spooky(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::string build_fast(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::string build_spooky_godot(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   // A gzipped tar encrypted with a passphrase (OpenPGP): the passphrase asked for until it opens the file, then what
+   // reads the tar with it. `whose`: whose update it is, for the question ("Halloween's")
+   std::function<std::unique_ptr<ForwardReader>()> open_with_passphrase(const fs::path& package, const std::string& whose);
+   void install_godot(const FastGame& game, fs::path templates, const fs::path& update);
+   bool has_godot(const FastGame& game) const;   // Godot's release build of the game's version is beside VPMU
    std::string build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_proc_set(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::vector<PlayerFile> unity_player_of(const std::string& game, const std::string& unity, const std::string& changeset,

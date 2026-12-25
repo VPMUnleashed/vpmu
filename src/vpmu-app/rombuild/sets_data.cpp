@@ -1381,6 +1381,25 @@ static const KnownFile s2_jpark_116h[] = {
    { "ws2812node-LPC1313-1_33_0.hex", 0x00009e0c, 0xd503a4dd },
    { "ws2812pinnode-LPC1313-1_33_0.hex", 0x0000cb29, 0xdf7f811b },
 };
+static const KnownFile s2_jpark_115hc[] = {
+   { "coil4node-LPC1112_101-1_19_0.hex", 0x00008784, 0x30778a56 },
+   { "coil4node-LPC1112_201-1_19_0.hex", 0x00008784, 0x5d4ed878 },
+   { "coil4node-LPC1313-1_19_0.hex", 0x0000f839, 0x4e66d74e },
+   { "conagent", 0x0003ccac, 0x21e6a76c },
+   { "game", 0x00678dc0, 0xc6fd2336 },
+   { "hdmi_ws2812node-LPC1313-1_19_0.hex", 0x00009e0c, 0xa4579e73 },
+   { "hdminode-LPC1313-1_19_0.hex", 0x0000b494, 0x43bf4e7e },
+   { "lcdnode-LPC1113_302-1_19_0.hex", 0x0000bfe5, 0xb99d4913 },
+   { "magsensornode-LPC812-1_19_0.hex", 0x00008784, 0xc9da3b9d },
+   { "node4-LPC1124_303-1_19_0.hex", 0x00009e0c, 0x8459fbbe },
+   { "node4-LPC812-1_19_0.hex", 0x00008784, 0xcbb8b4ee },
+   { "pinnode-LPC1112_101-1_19_0.hex", 0x00008784, 0xec011c79 },
+   { "pinnode-LPC1112_201-1_19_0.hex", 0x00008784, 0xb7855f41 },
+   { "pinnode-LPC1313-1_19_0.hex", 0x0001037d, 0x3b0205a9 },
+   { "tmc2590node-LPC1313-1_19_0.hex", 0x00008784, 0x9d3fff98 },
+   { "tmc5041node-LPC1313-1_19_0.hex", 0x00009e0c, 0xa4168162 },
+   { "ws2812node-LPC1313-1_19_0.hex", 0x00009e0c, 0x90ba5b44 },
+};
 static const KnownFile s2_jpark_116[] = {
    { "coil4_lednode-LPC1313-1_33_0.hex", 0x00010ec1, 0xd1e65858 },
    { "coil4node-LPC1112_101-1_33_0.hex", 0x00008784, 0xcaf83e91 },
@@ -1674,6 +1693,44 @@ static const KnownFile s2_iron_118[] = {
    { "tmc5041node-LPC1313-1_33_0.hex", 0x0000a950, 0x66a15c27 },
    { "ws2812node-LPC1313-1_33_0.hex", 0x00009e0c, 0x607f758f },
    { "ws2812pinnode-LPC1313-1_33_0.hex", 0x0000cb29, 0xfaee7b78 },
+};
+static const KnownFile s2_beastie_116h[] = {
+   { "coil4node-LPC1112_101-1_19_0.hex", 0x00008784, 0xa5a06d17 },
+   { "coil4node-LPC1112_201-1_19_0.hex", 0x00008784, 0xb2e723c6 },
+   { "coil4node-LPC1313-1_19_0.hex", 0x0000f839, 0x4dd91f8c },
+   { "conagent", 0x0003ccac, 0x9c00ff1e },
+   { "game", 0x00567b00, 0xf68e858f },
+   { "hdmi_ws2812node-LPC1313-1_19_0.hex", 0x00009e0c, 0x58ff2acb },
+   { "hdminode-LPC1313-1_19_0.hex", 0x0000b494, 0xc952289f },
+   { "lcdnode-LPC1113_302-1_19_0.hex", 0x0000bfe5, 0x0ebf18a9 },
+   { "magsensornode-LPC812-1_19_0.hex", 0x00008784, 0x0da36615 },
+   { "node4-LPC1124_303-1_19_0.hex", 0x00009e0c, 0x53f56022 },
+   { "node4-LPC812-1_19_0.hex", 0x00008784, 0x02990403 },
+   { "pinnode-LPC1112_101-1_19_0.hex", 0x00008784, 0x0b1b98ca },
+   { "pinnode-LPC1112_201-1_19_0.hex", 0x00008784, 0xd9a44970 },
+   { "pinnode-LPC1313-1_19_0.hex", 0x0001037d, 0x70dab867 },
+   { "tmc2590node-LPC1313-1_19_0.hex", 0x00008784, 0x88b1a848 },
+   { "tmc5041node-LPC1313-1_19_0.hex", 0x00009e0c, 0x66fa9468 },
+   { "ws2812node-LPC1313-1_19_0.hex", 0x00009e0c, 0xde805c5e },
+};
+static const KnownFile s2_beastie_116[] = {
+   { "coil4node-LPC1112_101-1_19_0.hex", 0x00008784, 0xa5a06d17 },
+   { "coil4node-LPC1112_201-1_19_0.hex", 0x00008784, 0xb2e723c6 },
+   { "coil4node-LPC1313-1_19_0.hex", 0x0000f839, 0x4dd91f8c },
+   { "conagent", 0x0003ccac, 0x792f512a },
+   { "game", 0x0054fdd8, 0x684ea005 },
+   { "hdmi_ws2812node-LPC1313-1_19_0.hex", 0x00009e0c, 0x58ff2acb },
+   { "hdminode-LPC1313-1_19_0.hex", 0x0000b494, 0xc952289f },
+   { "lcdnode-LPC1113_302-1_19_0.hex", 0x0000bfe5, 0x0ebf18a9 },
+   { "magsensornode-LPC812-1_19_0.hex", 0x00008784, 0x0da36615 },
+   { "node4-LPC1124_303-1_19_0.hex", 0x00009e0c, 0x53f56022 },
+   { "node4-LPC812-1_19_0.hex", 0x00008784, 0x02990403 },
+   { "pinnode-LPC1112_101-1_19_0.hex", 0x00008784, 0x0b1b98ca },
+   { "pinnode-LPC1112_201-1_19_0.hex", 0x00008784, 0xd9a44970 },
+   { "pinnode-LPC1313-1_19_0.hex", 0x0001037d, 0x70dab867 },
+   { "tmc2590node-LPC1313-1_19_0.hex", 0x00008784, 0x88b1a848 },
+   { "tmc5041node-LPC1313-1_19_0.hex", 0x00009e0c, 0x66fa9468 },
+   { "ws2812node-LPC1313-1_19_0.hex", 0x00009e0c, 0xde805c5e },
 };
 static const KnownFile s2_gotg_115h[] = {
    { "coil4_lednode-LPC1313-1_33_0.hex", 0x00010ec1, 0xbcb8bca8 },
@@ -2469,7 +2526,7 @@ static const KnownFile s2_uxm_098h[] = {
    { "ws2812node-LPC1313-1_33_0.hex", 0x00009e0c, 0xfc5ede5d },
    { "ws2812pinnode-LPC1313-1_33_0.hex", 0x0000cb29, 0x08f0f41a },
 };
-static const KnownFile s2_uxm_098ch[] = {
+static const KnownFile s2_uxm_098hc[] = {
    { "coil4_lednode-LPC1313-1_33_0.hex", 0x00010ec1, 0xd74bdcbe },
    { "coil4node-LPC1112_101-1_33_0.hex", 0x00008784, 0x9ccc104f },
    { "coil4node-LPC1112_201-1_33_0.hex", 0x00008784, 0xb2ebe373 },
@@ -2596,6 +2653,7 @@ const Spike2Set spike2_sets[] = {
    { "kkong_103h", "king_kong_le", "King Kong: Myth of Terror Island LE 1.03.0", kernel_2021, s2_kkong_103h },
    { "kkong_103", "king_kong_pro", "King Kong: Myth of Terror Island Pro 1.03.0", kernel_2021, s2_kkong_103 },
    { "jpark_116h", "jurassic_park_le", "Jurassic Park LE 1.16.0", kernel_2021, s2_jpark_116h },
+   { "jpark_115hc", "jurassic_park_le", "Jurassic Park LE 1.15.0, custom assets MOD", kernel_2021, s2_jpark_115hc },
    { "jpark_116", "jurassic_park_pro", "Jurassic Park Pro 1.16.0", kernel_2021, s2_jpark_116 },
    { "jpark_105e", "jurassic_park_the_pin", "Jurassic Park Home Edition 1.05.0", { "boot/zImage", 0x005c2e70, 0xd1f37fd2 }, s2_jpark_105e },
    { "swars_131h", "star_wars_le", "Star Wars LE 1.31.0", kernel_2021, s2_swars_131h },
@@ -2610,6 +2668,8 @@ const Spike2Set spike2_sets[] = {
    { "iron_117h", "iron_maiden_le", "Iron Maiden: Legacy of the Beast LE 1.17.0", kernel_2021, s2_iron_117h },
    { "iron_118h", "iron_maiden_le", "Iron Maiden: Legacy of the Beast LE 1.18.0", kernel_2021, s2_iron_118h },
    { "iron_118", "iron_maiden_pro", "Iron Maiden: Legacy of the Beast Pro 1.18.0", kernel_2021, s2_iron_118 },
+   { "beastie_116h", "iron_maiden_le", "Beastie Boys (Iron Maiden: Legacy of the Beast LE 1.16.0 unofficial MOD)", kernel_2021, s2_beastie_116h },
+   { "beastie_116", "iron_maiden_pro", "Beastie Boys (Iron Maiden: Legacy of the Beast Pro 1.16.0 unofficial MOD)", kernel_2021, s2_beastie_116 },
    { "gotg_115h", "guardians_le", "Guardians of the Galaxy LE 1.15.0", kernel_2021, s2_gotg_115h },
    { "gotg_115", "guardians", "Guardians of the Galaxy Pro 1.15.0", kernel_2021, s2_gotg_115 },
    { "stle_112h", "stranger_things_le", "Stranger Things LE 1.12.0", kernel_2021, s2_stle_112h },
@@ -2648,7 +2708,7 @@ const Spike2Set spike2_sets[] = {
    { "mando_145h", "mando_le", "The Mandalorian LE 1.45.0", kernel_2021, s2_mando_145h },
    { "mando_145", "mando_pro", "The Mandalorian Pro 1.45.0", kernel_2021, s2_mando_145 },
    { "uxm_098h", "uncanny_xmen_le", "The Uncanny X-Men LE 0.98.0", kernel_2021, s2_uxm_098h },
-   { "uxm_098ch", "uncanny_xmen_le", "The Uncanny X-Men LE 0.98.0, Animated Series MOD", kernel_2021, s2_uxm_098ch },
+   { "uxm_098hc", "uncanny_xmen_le", "The Uncanny X-Men LE 0.98.0, Animated Series MOD", kernel_2021, s2_uxm_098hc },
    { "uxm_098", "uncanny_xmen_pro", "The Uncanny X-Men Pro 0.98.0", kernel_2021, s2_uxm_098 },
    { "uxm_098c", "uncanny_xmen_pro", "The Uncanny X-Men Pro 0.98.0, Animated Series MOD", kernel_2021, s2_uxm_098c },
    { "venom_107h", "venom_le", "Venom LE 1.07.0", kernel_2021, s2_venom_107h },
@@ -3058,6 +3118,16 @@ static const KnownFile scooby_260930_roms[] = {
    { "game/code/uptest/main.x86_64", 0x00003980, 0x8d09adb1 },
    { "game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x000faa00, 0x53cbee95 },
 };
+static const KnownFile beetlejuice_261119_roms[] = {
+   { "game/code/uptest/version.txt", 0x0000000f, 0x18990862 },
+   { "game/code/uptest/main.x86_64", 0x00003980, 0x8d09adb1 },
+   { "game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00209600, 0xb609ec0d },
+};
+static const KnownFile tcm_121_roms[] = {
+   { "game/code/version.txt", 0x00000029, 0x131f8a5a },
+   { "game/code/uptest/main.x86_64", 0x00001880, 0xec1406a3 },
+   { "game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x00131000, 0x8345d6ee },
+};
 static const KnownFile halloween_119_roms[] = {
    { "game/code/uptest/main.x86_64", 0x00003980, 0x8d09adb1 },
    { "game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x000f9800, 0x10819625 },
@@ -3070,6 +3140,11 @@ const SpookyGame spooky_games[] = {
    { "Evil Dead", "evildead_261030", "Evil Dead (2026.10.30)", "2026.10.30", ".ed", "uptest", "2022.3.6f1", "b9e6e7e9fa2d", ed_261030_roms },
    { "Scooby-Doo", "scooby_260930", "Scooby-Doo, Where Are You! (2026.09.30)", "v2026.09.30.14", ".scooby", "uptest", "2022.3.36f1", "95a4219250e5",
      scooby_260930_roms, "uptest/" },
+   { "Beetlejuice", "beetlejuice_261119", "Beetlejuice (2026.11.19)", "v2026.11.19.11", ".beetlejuice", "uptest", "2022.3.36f1", "95a4219250e5",
+     beetlejuice_261119_roms, "uptest/" },
+   // a plain .pkg (a gzipped tar of /game/code), told from the PinHeck games' and a P-ROC game's by what it holds
+   { "Texas Chainsaw Massacre", "tcm_121", "Texas Chainsaw Massacre (v1.21)", "tcm-1_21", ".pkg", "uptest", "2019.3.0b10", "7955ac590a97",
+     tcm_121_roms },
    // the PinHeck games: their package is code_H78.pkg, code_UM.pkg, encrypted with a passphrase (package.h)
    { "Halloween", "halloween_119", "Halloween (v1.19)", "v1.19", ".pkg", "uptest", "2022.3.36f1", "95a4219250e5", halloween_119_roms, "", "code_H78" },
    { "Ultraman", "ultraman_119", "Ultraman: Kaiju Rumble! (v1.19)", "v1.19", ".pkg", "uptest", "2022.3.36f1", "95a4219250e5", ultraman_119_roms, "",
@@ -3119,14 +3194,14 @@ static const KitPart python27_kit[] = {
 };
 
 // Linux: VPMU's own build of Python 2.7.18 from python.org's source (python.org publishes none for Linux),
-// published with VPMU's release, with SQLite 3.55.0 and bzip2 1.0.8 built in (the game's procgame.dmd.animation
-// imports sqlite3 and bz2); the same packages' Linux files; SDL2 from pysdl2-dll (libsdl-org publishes no libraries
-// for Linux)
+// published with VPMU's release, made by scripts/proc/build-python27-linux.sh with zlib 1.3.1, bzip2 1.0.8, SQLite
+// 3.46.1 and libffi 3.4.6 built in (the game's procgame.dmd.animation imports sqlite3 and bz2); the same packages'
+// Linux files; SDL2 from pysdl2-dll (libsdl-org publishes no libraries for Linux)
 #ifndef _WIN32
 static const KitPart python27_linux_kit[] = {
    { "vpmu-python-2.7.18-linux-x86_64.zip", "VPMU",
-      "https://github.com/VPMUnleashed/vpmu/releases/download/python-2.7.18-linux-1/vpmu-python-2.7.18-linux-x86_64.zip",
-      5720592, "647a0e43165beebd522de190d73d7e2a2262c543b2e42503075f381a6d14e4cb", KitPart::python_zip },
+      "https://github.com/VPMUnleashed/vpmu/releases/download/python-2.7.18-linux-2/vpmu-python-2.7.18-linux-x86_64.zip",
+      5517693, "1b0cc1a148a1b5e627e48d06fbf83dac88a2cb001936ed018249848a91cde79d", KitPart::python_zip },
    { "pygame-1.9.6-cp27-cp27mu-manylinux1_x86_64.whl", "PyPI",
       "https://files.pythonhosted.org/packages/d6/07/115e632437dc28cc624e92da6e1c69e7b3232cfe2f3d7e0aa3c8353cdf18/pygame-1.9.6-cp27-cp27mu-manylinux1_x86_64.whl",
       11327616, "0480fe82cd41a43e3eea497fa2c059c72ac54cb5d003d5aa2ed06a04541c384e", KitPart::wheel },
@@ -3147,8 +3222,7 @@ static const KitPart python27_linux_kit[] = {
 #endif
 
 // Rick and Morty 2023.03.22: its update is the cabinet's /game/RickAndMorty. The game draws its display and plays its
-// sound with python27_kit alone; ffpyplayer, which plays its videos on the cabinet, VPMU's own decoder stands in for.
-// Made on Windows only for now, as American Pinball's
+// sound with python27_kit alone; ffpyplayer, which plays its videos on the cabinet, VPMU's own decoder stands in for
 static const KnownFile rickmorty_230322_roms[] = {
    { "game/RickAndMorty/config.yaml", 0x00000c31, 0xd054320e },
    { "game/RickAndMorty/config/RM_PROTOTYPE1.yaml", 0x0000c1f7, 0x00bd7750 },
@@ -3157,8 +3231,7 @@ static const KnownFile rickmorty_230322_roms[] = {
    { "game/RickAndMorty/procgame/game/skeletongame.pyc", 0x0000e2be, 0x48acdcb2 },
 };
 
-// ---------- American Pinball's P-ROC games (src/wpc/proc.c): the update is the cabinet's /game/<game> folder. Their
-// sets are made on Windows only for now (build_proc)
+// ---------- American Pinball's P-ROC games (src/wpc/proc.c): the update is the cabinet's /game/<game> folder
 static const KnownFile houdini_211025_roms[] = {
    { "game/houdini/config/houdini.yaml", 0x0000737a, 0x6544c612 },
    { "game/houdini/config.yaml", 0x00000946, 0x40a5a929 },
@@ -3168,12 +3241,18 @@ static const KnownFile houdini_211025_roms[] = {
 };
 
 // What American Pinball's games import besides python27_kit: SDL2_mixer, under sdl2 (procgame's sound.py plays the
-// game's sounds, all WAV, through PySDL2's sdlmixer; the zip's optional codecs are not needed)
+// game's sounds, all WAV, through PySDL2's sdlmixer; the zip's optional codecs are not needed). Linux: nothing more,
+// pysdl2-dll's wheel in python27_linux_kit holds SDL2_mixer 2.6 already (libSDL2_mixer-2.0.so, under sdl2 too)
+#ifdef _WIN32
 static const KitPart ap_python27_more[] = {
    { "SDL2_mixer-2.6.2-win32-x64.zip", "GitHub (libsdl-org)",
       "https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.6.2/SDL2_mixer-2.6.2-win32-x64.zip", 538761,
       "20dbb4f2fcff1887acd7a20a92e6425dd78e23465f6fdfe5bd3aa9e194d78cba", KitPart::sdl },
 };
+#define VPMU_AP_PYTHON27_MORE ap_python27_more
+#else
+#define VPMU_AP_PYTHON27_MORE std::span<const KitPart>()
+#endif
 
 // Hot Wheels 21.10.24: its update is the cabinet's /game/hw, the game in hw/hotWheels (its display program,
 // a Linux one, is in the set as the maker's file; VPMU draws the display itself)
@@ -3190,7 +3269,7 @@ static const KnownFile hotwheels_211024_roms[] = {
 // Python as files (the game's modules dp and game, and what VPMU's Python lacks of the rest: requests and its
 // packages), which VPMU's Python 2.7 runs, with numpy besides python27_kit. An update holds only the files that
 // changed: the rest of the game's assets come from a copy of a cabinet's /game, the version folder's assets/ (what the
-// earlier updates brought) and the shared /game/assets. Made on Windows only for now
+// earlier updates brought) and the shared /game/assets
 static const KnownFile tbl_115_roms[] = {
    { "game/code/config/machine.yaml", 0x00013289, 0x9d7072f1 },
    { "game/code/start", 0x003d90e5, 0x63b22fe9 },
@@ -3217,11 +3296,20 @@ static const KnownFile bop2_121_roms[] = {
 };
 static const char* const bop2_modules[] = { "dp", "game", "requests" };
 
+// numpy, the same version for each system (Linux's: its libraries, OpenBLAS and gfortran, in numpy/.libs)
+#ifdef _WIN32
 static const KitPart dp_python27_more[] = {
    { "numpy-1.16.6-cp27-cp27m-win_amd64.whl", "PyPI",
       "https://files.pythonhosted.org/packages/14/ef/9f2eeb4ff0c733ad9149f17266e388c308e171fdb8c2415dbb472e2bbc0f/numpy-1.16.6-cp27-cp27m-win_amd64.whl",
       11864111, "7a5a1f49a643aa1ab3e0579da0a48b8a48ea4369eb63c5065459d0a37f430237", KitPart::wheel },
 };
+#else
+static const KitPart dp_python27_more[] = {
+   { "numpy-1.16.6-cp27-cp27mu-manylinux1_x86_64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/3a/5f/47e578b3ae79e2624e205445ab77a1848acdaa2929a00eeef6b16eaaeb20/numpy-1.16.6-cp27-cp27mu-manylinux1_x86_64.whl",
+      17008014, "1680c8d5086a88d293dfd1a10b6429a09140cacee878034fa2308472ec835db4", KitPart::wheel },
+};
+#endif
 
 const ProcGame proc_games[] = {
    { "Alice Cooper's Nightmare Castle", "acnc_1105", "Alice Cooper's Nightmare Castle (1.1.0.5)", "1.1.0.5", "ac-gamecode.pkg", "uptest",
@@ -3229,14 +3317,49 @@ const ProcGame proc_games[] = {
    { "Rick and Morty", "rickmorty_230322", "Rick and Morty (2023.03.22)", "2023.03.22", "rm-gamecode-20230322.pkg", nullptr, nullptr, nullptr,
       rickmorty_230322_roms, VPMU_PYTHON27_KIT, "RickAndMorty" },
    { "Houdini", "houdini_211025", "Houdini (21.10.25)", "21.10.25", "houdini-gamecode_21.10.25.pkg", nullptr, nullptr, nullptr,
-      houdini_211025_roms, VPMU_PYTHON27_KIT, "houdini", "American Pinball", ap_python27_more },
+      houdini_211025_roms, VPMU_PYTHON27_KIT, "houdini", "American Pinball", VPMU_AP_PYTHON27_MORE },
    { "Hot Wheels", "hotwheels_211024", "Hot Wheels (21.10.24)", "21.10.24", "hotwheels-gamecode_21.10.24.pkg", nullptr, nullptr, nullptr,
-      hotwheels_211024_roms, VPMU_PYTHON27_KIT, "hw", "American Pinball", ap_python27_more },
+      hotwheels_211024_roms, VPMU_PYTHON27_KIT, "hw", "American Pinball", VPMU_AP_PYTHON27_MORE },
    { "The Big Lebowski", "tbl_115", "The Big Lebowski (1.15)", "1.15", "TBL-v1.15.zip", nullptr, nullptr, nullptr,
       tbl_115_roms, VPMU_PYTHON27_KIT, "code", "Dutch Pinball", dp_python27_more, "1.15", "start", tbl_modules, true },
    { "Bride of Pinbot 2.0", "bop2_121", "Bride of Pinbot 2.0 (1.21)", "1.21", "BOP2-v1.21.zip", nullptr, nullptr, nullptr,
       bop2_121_roms, VPMU_PYTHON27_KIT, "code", "Dutch Pinball", dp_python27_more, "1.21", "start.exe", bop2_modules, true, false, "1.16", "pinmame/pinmamep.exe" },
 };
 const size_t proc_game_count = sizeof(proc_games) / sizeof(proc_games[0]);
+
+// ---------- Godot's release builds for Windows (the games made with Godot)
+const GodotEngine godot_engines[] = {
+   // Looney Tunes (Spooky Pinball): its release build for Windows is at 940,498,334, Deflate, 26,222,759 bytes there
+   { "4.1.2", "Godot_v4.1.2-stable_export_templates.tpz",
+     "https://github.com/godotengine/godot/releases/download/4.1.2-stable/Godot_v4.1.2-stable_export_templates.tpz", 966723426,
+     "templates/windows_release_x86_64.exe", 940498334, 26222759, 8, 68709376, 0xe822e054,
+     "e982d9268dc1111026a7fd92e8901966cf51f77c3064bdcba866f4eaf1539b26" },
+   { "4.4.1", "Godot_v4.4.1-stable_export_templates.tpz",
+     "https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz", 1206040900,
+     "templates/windows_release_x86_64.exe", 1172888988, 33148232, 8, 97520128, 0xd7dead3f,
+     "b493c1d53fb915f7805f360cfe42d1c3126e720dfc234a4b0f2feb99200f9a4b" },
+};
+const size_t godot_engine_count = sizeof(godot_engines) / sizeof(godot_engines[0]);
+
+// ---------- Spooky Pinball's games on Godot (src/wpc/spooky.c)
+// The set is the update's program and version.txt; the speaker kit's firmware (speaker_kit.hex) is the cabinet's to load
+// into the kit, of no use off it
+static const KnownFile looney_261016_roms[] = {
+   { "version.txt", 0x0000000b, 0x54836e4f },
+};
+static const FastGame spooky_godot_game_rows[] = {
+   { "Looney Tunes", "looney_261016", "Looney Tunes (2026.10.16)", "2026.10.16", "4.1.2", "2026.10.16",
+     { "main.x86_64", 0x6d883020, 0xe8a0a570 }, looney_261016_roms },
+};
+const std::span<const FastGame> spooky_godot_games { spooky_godot_game_rows };
+
+// ---------- Barrels of Fun's games (src/wpc/fast.c)
+// The set is the program alone: the update's update/ folder is the cabinet's updater (its .bash_profile, main, update.sh,
+// updatecode.sh), of no use off the cabinet, and updatecode.sh holds the update's passphrase as it is
+const FastGame fast_games[] = {
+   { "Labyrinth", "labyrinth_260130", "Labyrinth (2026.01.30)", "2026.01.30", "4.4.1", "lab",
+     { "GDCraze_linux_20260130.x86_64", 0xfe961108, 0x99ecb91c }, {} },
+};
+const size_t fast_game_count = sizeof(fast_games) / sizeof(fast_games[0]);
 
 } // namespace rombuild

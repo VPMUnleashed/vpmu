@@ -30,6 +30,9 @@ extern const char* const video_key_format;
 std::string video_key_digits(const std::string& typed);
 // The zip, decrypted where it is read (seekable). Throws BuildError when the key does not open the package
 std::unique_ptr<Stream> open_spooky_pkg(const fs::path& p, const std::array<uint8_t, 32>& key);
+// Whether a .pkg is a Unity game's package as it is, a gzipped tar (Texas Chainsaw Massacre's, on the Warden board),
+// not a P-ROC game's update
+bool spooky_pkg_is_gzip(const fs::path& p);
 
 // ---------- Files encrypted with a passphrase (OpenPGP)
 
@@ -54,6 +57,17 @@ std::string openpgp_unreadable(const fs::path& p);
 // BuildError for a message VPMU does not read (openpgp_unreadable) or that holds no plain file (a compressed one)
 std::unique_ptr<Stream> open_openpgp(const fs::path& p, const std::string& passphrase);
 
+// ---------- Files signed with a key and not encrypted (OpenPGP)
+
+// A file gpg signed and left as it is: an OpenPGP message of the signature's packets, the file in a literal packet,
+// then the signature. Spooky Pinball's Beetlejuice updates (.beetlejuice, a gzipped tar inside) are such files. The
+// signature is not checked: what the file holds is checked as it is read (a gzip's CRC).
+//
+// Whether the file is such a message (signature packets, then the literal packet)
+bool openpgp_is_signed_file(const fs::path& p);
+// The file it holds, as it is read, front to back. Throws BuildError when it is not such a message
+std::unique_ptr<Stream> open_openpgp_signed(const fs::path& p);
+
 // ---------- zips
 
 struct ZipMember
@@ -77,5 +91,39 @@ std::unique_ptr<Stream> open_zip_members(std::function<std::unique_ptr<Stream>()
    std::function<void()> check);
 // One file of a zip, whole, in memory (a small one: a manifest, a wheel's RECORD)
 std::vector<uint8_t> read_zip_member(std::function<std::unique_ptr<Stream>()> open, const ZipMember& member, const std::string& what);
+
+// ---------- Godot: a game's pack, the engine
+
+// n bytes at `at` of a file (a program in the zip being written, Godot's export templates on a server)
+using ReadAt = std::function<std::vector<uint8_t>(int64_t at, size_t n)>;
+// A Godot pack at the end of a file of `length` bytes (a game's program, as Godot's export writes one): the file's last
+// 12 bytes are the pack's size and "GDPC", and the pack's header there says its format and the Godot version it is of
+struct GodotPack
+{
+   int64_t at = -1;       // where it starts in the file; -1: the file ends with no pack
+   uint32_t format = 0;   // the pack's format: 2 (Godot 4.0 to 4.4), 3 (4.5 on)
+   std::string version;   // "4.4.1"
+   uint32_t flags = 0;    // 1: its directory encrypted; 2: its files' places counted from the pack's start
+};
+GodotPack godot_pack_at_end(const ReadAt& read, int64_t length);
+// Why Godot of `version` does not open the pack where it lies in another file (a set); empty: it does
+std::string godot_pack_problem(const GodotPack& pack, const std::string& version);
+// The 12 bytes that end a file in which such a pack starts at `pack_at`, they themselves at `trailer_at`: Godot opens the
+// file as its pack by them (its pack's size, and "GDPC")
+std::vector<uint8_t> godot_pack_trailer(int64_t pack_at, int64_t trailer_at);
+// Why Godot of `version` does not open the pack from a copy of its directory elsewhere (godot_pack_directory_moved);
+// empty: it does. A pack of format 2 whose directory is not encrypted
+std::string godot_pack_copy_problem(const GodotPack& pack, const std::string& version);
+// A copy of the directory of the pack at the end of a file of `length` bytes (`read`) - its header and every file's
+// entry, as they lie - with its files' base moved by `move`: a pack whose files' places count from the start of the file
+// holding it (Godot 4.1's, flags without 2) opens from that copy when the file lies `move` bytes into another (a set)
+// and the other file's trailer points at the copy, each file read where it lies. Throws InvalidData on a directory that
+// is not as Godot writes one, or whose files are not all within the file
+std::vector<uint8_t> godot_pack_directory_moved(const ReadAt& read, const GodotPack& pack, int64_t length, int64_t move);
+// Godot's release build for Windows out of the export templates (`read`), where the engine's row says it is: its local
+// header read, then the header and the data at once, inflated, checked against the row's size, CRC-32 and SHA-256.
+// Throws BuildError when they are not those
+struct GodotEngine;
+std::vector<uint8_t> godot_release_build(const ReadAt& read, const GodotEngine& engine);
 
 } // namespace rombuild

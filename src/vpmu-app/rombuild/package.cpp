@@ -3,6 +3,7 @@
 #include "package.h"
 
 #include "aes.h"
+#include "sets.h"
 #include "../sha256.h"
 
 #include <zlib.h>
@@ -220,6 +221,20 @@ int64_t spooky_pkg_zip_length(const fs::path& p)
    return 24 + (zip + 15) / 16 * 16 == length ? static_cast<int64_t>(zip) : -1;
 }
 
+bool spooky_pkg_is_gzip(const fs::path& p)
+{
+   try
+   {
+      File f(p);
+      uint8_t h[3] {};
+      return f.read(h, sizeof(h)) == sizeof(h) && h[0] == 0x1f && h[1] == 0x8b && h[2] == 8;
+   }
+   catch (const std::exception&)
+   {
+      return false;
+   }
+}
+
 // What a copy from a page, a mail or a text file brings along around a key: spaces (a web page's too), a line's end, a
 // text file's byte order mark; and one pair of quotes
 static std::string bare_key(std::string t)
@@ -431,6 +446,179 @@ std::vector<uint8_t> read_zip_member(std::function<std::unique_ptr<Stream>()> op
          throw InvalidData(member.name + " in " + what + " ends early.");
       got += k;
    }
+   return b;
+}
+
+// ---------- Godot
+
+static constexpr uint32_t k_gdpc = 0x43504447;   // "GDPC", as Godot writes it (little-endian)
+
+GodotPack godot_pack_at_end(const ReadAt& read, int64_t length)
+{
+   GodotPack p;
+   if (length < 12 + 24)
+      return p;
+   const std::vector<uint8_t> t = read(length - 12, 12);
+   if (t.size() < 12)
+      return p;
+   const uint64_t size = le64(t.data());
+   if (le32(&t[8]) != k_gdpc || size < 24 || size > static_cast<uint64_t>(length - 12))
+      return p;
+   const int64_t at = length - 12 - static_cast<int64_t>(size);
+   const std::vector<uint8_t> h = read(at, 24);
+   if (h.size() < 24 || le32(h.data()) != k_gdpc)
+      return p;
+   p.at = at;
+   p.format = le32(&h[4]);
+   p.version = std::to_string(le32(&h[8])) + "." + std::to_string(le32(&h[12])) + "." + std::to_string(le32(&h[16]));
+   p.flags = p.format >= 2 ? le32(&h[20]) : 0;
+   return p;
+}
+
+std::string godot_pack_problem(const GodotPack& pack, const std::string& version)
+{
+   if (pack.at < 0)
+      return "it ends with no Godot pack";
+   if (pack.format < 2 || pack.format > 3)
+      return "its Godot pack is of format " + std::to_string(pack.format) + ", which VPMU does not read";
+   if (pack.version != version)
+      return "its Godot pack is Godot " + pack.version + "'s, not " + version + "'s";
+   if (pack.flags & 1)
+      return "its Godot pack's directory is encrypted";
+   if (!(pack.flags & 2))
+      return "its Godot pack counts its files' places from the program's start: it opens nowhere else";
+   return "";
+}
+
+std::vector<uint8_t> godot_pack_trailer(int64_t pack_at, int64_t trailer_at)
+{
+   const uint64_t size = static_cast<uint64_t>(trailer_at - pack_at);
+   std::vector<uint8_t> t(12);
+   for (int i = 0; i < 8; i++)
+      t[static_cast<size_t>(i)] = static_cast<uint8_t>(size >> (8 * i));
+   for (int i = 0; i < 4; i++)
+      t[static_cast<size_t>(8 + i)] = static_cast<uint8_t>(k_gdpc >> (8 * i));
+   return t;
+}
+
+std::string godot_pack_copy_problem(const GodotPack& pack, const std::string& version)
+{
+   if (pack.at < 0)
+      return "it ends with no Godot pack";
+   if (pack.format != 2)
+      return "its Godot pack is of format " + std::to_string(pack.format) + ", whose directory VPMU does not copy";
+   if (pack.version != version)
+      return "its Godot pack is Godot " + pack.version + "'s, not " + version + "'s";
+   if (pack.flags & 1)
+      return "its Godot pack's directory is encrypted";
+   return "";
+}
+
+// Format 2's header: "GDPC", the format, the version's three numbers, the flags, the files' base (8 bytes), 16 words
+// kept for later, the count of files; then each file's entry: its path's length (padded to 4), the path, its place
+// from the base and its size (8 bytes each), its MD5, its flags
+std::vector<uint8_t> godot_pack_directory_moved(const ReadAt& read, const GodotPack& pack, int64_t length, int64_t move)
+{
+   constexpr size_t k_header = 100, k_most = size_t(64) << 20;   // a directory of more than 64 MB: not Godot's
+   if (pack.at < 0 || pack.format != 2 || (pack.flags & 1))
+      throw InvalidData("not a pack VPMU copies the directory of");
+   std::vector<uint8_t> d = read(pack.at, k_header);
+   if (d.size() < k_header || le32(d.data()) != k_gdpc)
+      throw InvalidData("the pack's header ends early");
+   const uint64_t base = le64(&d[24]);
+   const uint32_t count = le32(&d[96]);
+   const bool from_pack = (pack.flags & 2) != 0;   // the files' places count from the pack's start (Godot 4.2 on)
+   const int64_t first = (from_pack ? pack.at : 0) + static_cast<int64_t>(base);
+   if (base > static_cast<uint64_t>(length) || first < pack.at + static_cast<int64_t>(k_header) || first > length || count > 1000000)
+      throw InvalidData("the pack's header is not Godot's");
+   // the entries, read in parts
+   int64_t at = pack.at + static_cast<int64_t>(k_header);
+   std::vector<uint8_t> part;
+   size_t used = 0;
+   auto take = [&](size_t n) -> const uint8_t* {
+      if (part.size() - used < n)
+      {
+         part.erase(part.begin(), part.begin() + static_cast<std::ptrdiff_t>(used));
+         used = 0;
+         const size_t want = std::max<size_t>(n - part.size(), size_t(1) << 16);
+         const std::vector<uint8_t> more = read(at, static_cast<size_t>(std::min<int64_t>(static_cast<int64_t>(want), length - at)));
+         at += static_cast<int64_t>(more.size());
+         part.insert(part.end(), more.begin(), more.end());
+         if (part.size() < n)
+            throw InvalidData("the pack's directory ends early");
+      }
+      const uint8_t* p = part.data() + used;
+      used += n;
+      d.insert(d.end(), p, p + n);
+      if (d.size() > k_most)
+         throw InvalidData("the pack's directory is too large");
+      return d.data() + d.size() - n;
+   };
+   for (uint32_t i = 0; i < count; i++)
+   {
+      const uint32_t path = le32(take(4));
+      if (path == 0 || path > 4096)
+         throw InvalidData("a path in the pack's directory is not Godot's");
+      take(path);
+      const uint8_t* e = take(8 + 8 + 16 + 4);
+      const uint64_t ofs = le64(e), size = le64(e + 8);
+      if (ofs > static_cast<uint64_t>(length) || size > static_cast<uint64_t>(length) || first + static_cast<int64_t>(ofs) + static_cast<int64_t>(size) > length)
+         throw InvalidData("a file of the pack lies past the end of the program");
+   }
+   if (pack.at + static_cast<int64_t>(d.size()) > first)
+      throw InvalidData("the pack's directory runs into its files");
+   // the files' base, moved: a pack that counts from its own start is read where it lies, with no copy, and is not moved
+   if (!from_pack)
+   {
+      const uint64_t moved = base + static_cast<uint64_t>(move);
+      for (int i = 0; i < 8; i++)
+         d[24 + static_cast<size_t>(i)] = static_cast<uint8_t>(moved >> (8 * i));
+   }
+   return d;
+}
+
+std::vector<uint8_t> godot_release_build(const ReadAt& read, const GodotEngine& e)
+{
+   const std::string what = e.templates;
+   if (e.size <= 0 || !*e.sha256)
+      throw BuildError(std::string("VPMU does not know yet where Godot ") + e.version + "'s release build for Windows is in " + what + ".");
+   const std::string other = what + " is not Godot's export templates of " + e.version + " as Godot published them: ";
+   const std::vector<uint8_t> h = read(e.header_at, 30);
+   if (h.size() < 30)
+      throw BuildError(other + "it ends early.");
+   const size_t name_len = le16(&h[26]), extra_len = le16(&h[28]);
+   if (le32(h.data()) != 0x04034b50 || name_len != std::strlen(e.member))
+      throw BuildError(other + e.member + " is not where they have it.");
+   // the header and the data, in parts of 8 MB
+   auto all = std::make_shared<std::vector<uint8_t>>();
+   const size_t total = 30 + name_len + extra_len + static_cast<size_t>(e.packed);
+   all->reserve(total);
+   while (all->size() < total)
+   {
+      const std::vector<uint8_t> part = read(e.header_at + static_cast<int64_t>(all->size()), std::min<size_t>(total - all->size(), 8 << 20));
+      if (part.empty())
+         throw BuildError(other + "it ends early.");
+      all->insert(all->end(), part.begin(), part.end());
+   }
+   if (std::memcmp(all->data() + 30, e.member, name_len) != 0)
+      throw BuildError(other + e.member + " is not where they have it.");
+   ZipMember m;
+   m.name = e.member;
+   m.size = e.size;
+   m.packed = e.packed;
+   m.method = e.method;
+   m.crc = e.crc;
+   std::vector<uint8_t> b;
+   try
+   {
+      b = read_zip_member([all] { return std::make_unique<MemoryStream>(all); }, m, what);
+   }
+   catch (const InvalidData& x)
+   {
+      throw BuildError(other + x.what());
+   }
+   if (sha256_hex(std::string_view(reinterpret_cast<const char*>(b.data()), b.size())) != e.sha256)
+      throw BuildError(other + "its " + e.member + " is not the one VPMU takes (its SHA-256 differs).");
    return b;
 }
 
@@ -874,6 +1062,145 @@ std::string openpgp_unreadable(const fs::path& p)
 std::unique_ptr<Stream> open_openpgp(const fs::path& p, const std::string& passphrase)
 {
    return std::make_unique<PgpStream>(p, passphrase);
+}
+
+// ---------- Files signed with a key and not encrypted (OpenPGP)
+
+namespace
+{
+
+constexpr int k_pgp_signature = 2, k_pgp_one_pass = 4;
+
+// The literal packet's data: where it starts, its first part's length, and whether more parts follow
+struct PgpSigned
+{
+   int64_t data_at = 0, length = 0;
+   bool partial = false;
+};
+
+// The message's signature packets (a one-pass one before the file, or the signature itself), its literal packet, and
+// in that its own header (its format, its name, its date)
+PgpSigned pgp_signed(File& f, const std::string& file)
+{
+   const int64_t length = f.length();
+   int64_t at = 0;
+   f.seek(0);
+   const auto next = [&f, &at, length, &file]() -> uint8_t {
+      uint8_t b;
+      if (at >= length || f.read(&b, 1) != 1)
+         throw BuildError(file + " ends early. Is the file complete?");
+      at++;
+      return b;
+   };
+   for (bool signature = false;;)
+   {
+      const PgpHeader h = pgp_header(next);
+      if ((h.tag == k_pgp_one_pass || h.tag == k_pgp_signature || h.tag == k_pgp_marker) && !h.partial && !h.indeterminate)
+      {
+         signature = signature || h.tag != k_pgp_marker;
+         if (h.length > length - at)
+            throw BuildError(file + " ends early. Is the file complete?");
+         at += h.length;
+         f.seek(at);
+         continue;
+      }
+      if (!signature)
+         throw BuildError(file + " is not a file VPMU can open: it is not a signed file.");
+      if (h.tag == k_pgp_compressed)
+         throw BuildError(file + " is not a file VPMU can open: the file in it is compressed.");
+      if (h.tag != k_pgp_literal)
+         throw BuildError(file + " is not a file VPMU can open: it holds no file.");
+      PgpSigned s;
+      s.partial = h.partial;
+      int64_t part = h.indeterminate ? length - at : h.length;
+      if (part < 6)   // the literal data's own header in its first part: a part is 512 bytes at least
+         throw BuildError(file + " is not a file VPMU can open: its file's header is cut.");
+      next();
+      const int name = next();
+      if (part < 6 + name)
+         throw BuildError(file + " is not a file VPMU can open: its file's header is cut.");
+      at += name + 4;
+      f.seek(at);
+      s.data_at = at;
+      s.length = part - 6 - name;
+      return s;
+   }
+}
+
+class PgpSignedStream : public Stream
+{
+public:
+   explicit PgpSignedStream(const fs::path& p) : m_f(p), m_file(name_of(p))
+   {
+      const PgpSigned s = pgp_signed(m_f, m_file);
+      m_f.seek(s.data_at);
+      m_left = m_f.length() - s.data_at;
+      m_part = s.length;
+      m_partial = s.partial;
+   }
+   size_t read(uint8_t* out, size_t n) override
+   {
+      size_t done = 0;
+      while (done < n)
+      {
+         if (m_part == 0)
+         {
+            if (!m_partial)
+               break;
+            m_part = pgp_new_length(byte(), m_partial, [this] { return byte(); });
+            continue;
+         }
+         const size_t k = static_cast<size_t>(std::min<int64_t>({ static_cast<int64_t>(n - done), m_part, m_left }));
+         if (k == 0)
+            throw EndOfStream(m_file + " ends early. Is the file complete?");
+         const size_t got = m_f.read(out + done, k);
+         if (got == 0)
+            throw EndOfStream(m_file + " ends early. Is the file complete?");
+         done += got;
+         m_part -= static_cast<int64_t>(got);
+         m_left -= static_cast<int64_t>(got);
+      }
+      return done;
+   }
+
+private:
+   uint8_t byte()
+   {
+      uint8_t b;
+      if (m_left <= 0 || m_f.read(&b, 1) != 1)
+         throw EndOfStream(m_file + " ends early. Is the file complete?");
+      m_left--;
+      return b;
+   }
+
+   File m_f;
+   std::string m_file;
+   int64_t m_left = 0, m_part = 0;   // the file's bytes still to read; the bytes left of the literal data's current part
+   bool m_partial = false;
+};
+
+} // namespace
+
+bool openpgp_is_signed_file(const fs::path& p)
+{
+   try
+   {
+      File f(p);
+      uint8_t b = 0;
+      if (f.read(&b, 1) != 1 || !(b & 0x80))   // not a packet: a plain gzip's 1F, a zip's 'P'
+         return false;
+      pgp_signed(f, name_of(p));
+      return true;
+   }
+   catch (const std::exception&)
+   {
+      return false;
+   }
+}
+
+std::unique_ptr<Stream> open_openpgp_signed(const fs::path& p)
+{
+   return std::make_unique<PgpSignedStream>(p);
 }
 
 } // namespace rombuild

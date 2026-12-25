@@ -36,9 +36,10 @@
 // P-ROC game's .pkg, Spooky's or American Pinball's; the build uses it and keeps it nowhere) or of a Spike 1 game's LCD
 // videos (WWE WrestleMania LE's; it goes in <set>.txt beside the set, where PinMAME reads it): a line of the user's file,
 // or of standard input for "-". Several keys, a line each: the build takes the first that fits. What a game runs on besides its set - Python 2.7 (a P-ROC game's), Unity's
-// player (Evil Dead, Alice Cooper's display) - the build installs once beside VPMU, in the python and unity folders of
-// VPX's VPMU, and puts in no set; --python and --unity name other folders for them, and with --out and neither the
-// build installs none. Those games are made on Windows only for now. The log on stdout; exit 0, 1 (a set not built),
+// player (Evil Dead, Alice Cooper's display), Godot's release build (Barrels of Fun's games, with VPMU_FAST) - the build
+// installs once beside VPMU, in the python, unity and godot folders of VPX's VPMU, and puts in no set; --python, --unity
+// and --godot name other folders for them, and with --out and none of them the build installs none. Those games are made
+// on Windows only for now. The log on stdout; exit 0, 1 (a set not built),
 // 2 (usage). Ctrl+C stops it.
 
 #include "app.h"
@@ -72,7 +73,7 @@ struct Options
    Overrides where;
    bool report = false, games = false, version = false, help = false, go_on = false, check_update = false, update = false, find_vpx = false;
    bool download = false;
-   std::string fix, out, bad, use_vpx, state, key_file, python, unity;
+   std::string fix, out, bad, use_vpx, state, key_file, python, unity, godot;
    std::vector<std::string> build, software, use_ini;
 };
 
@@ -82,7 +83,11 @@ const char* const usage_text =
    "       VPMU --games [<where>]\n"
    "       VPMU --fix <enable|pinmame|roms|unquarantine|repair> [<where>]\n"
    "       VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [--download] [--key-file <file|->]\n"
+#if VPMU_FAST
+   "                    [--python <folder>] [--unity <folder>] [--godot <folder>] [<where>]\n"
+#else
    "                    [--python <folder>] [--unity <folder>] [<where>]\n"
+#endif
    "       VPMU --use-vpx <folder|auto>\n"
    "       VPMU --use-ini <file|auto> [--use-ini <file>...]\n"
    "       VPMU --find-vpx [--state <file>] [--out <file>]\n"
@@ -150,6 +155,10 @@ Options parse(int argc, char** argv)
          o.python = argv[++i];
       else if (a == "--unity" && has_value)
          o.unity = argv[++i];
+#if VPMU_FAST
+      else if (a == "--godot" && has_value)
+         o.godot = argv[++i];
+#endif
       else if (a == "--report")
          o.report = true;
       else if (a == "--games")
@@ -236,7 +245,8 @@ int build_command(const Options& o)
       inputs.push_back(path_u8(b));
    rombuild::Builder builder;
    builder.continue_run = o.go_on;
-   // VPMU's Python and Unity's player: --python and --unity, else beside VPX's VPMU when the sets go as the setup has them
+   // VPMU's Python, Unity's player and Godot's release build: --python, --unity and --godot, else beside VPX's VPMU when the
+   // sets go as the setup has them
    if (!o.python.empty())
       builder.python_dir = path_u8(o.python);
    else if (o.out.empty() && !x.plugin().empty())
@@ -250,6 +260,10 @@ int build_command(const Options& o)
       builder.pinmame_dir = x.plugin() / "pinmame";
    else if (!o.python.empty())
       builder.pinmame_dir = path_u8(o.python).parent_path() / "pinmame";
+   if (!o.godot.empty())
+      builder.godot_dir = path_u8(o.godot);
+   else if (o.out.empty() && !x.plugin().empty())
+      builder.godot_dir = x.plugin() / "godot";
    builder.user_agent = std::string("VPMU/") + VPMU_VERSION;
    builder.may_download = [&o](const std::string& question) {
       print(question + (o.download ? " Yes (--download).\n" : " No: run the build again with --download to agree.\n"));
@@ -553,11 +567,12 @@ int command_line(const Options& o)
       return find_vpx_command(o);
    if (o.check_update || o.update)
       return update_command_line(o);
-   if (o.go_on || o.download || !o.key_file.empty() || !o.python.empty() || !o.unity.empty())
+   if (o.go_on || o.download || !o.key_file.empty() || !o.python.empty() || !o.unity.empty() || !o.godot.empty())
    {
       std::fputs(o.go_on ? "VPMU: --continue goes with --build\n" : o.download ? "VPMU: --download goes with --build\n"
          : !o.key_file.empty() ? "VPMU: --key-file goes with --build\n"
-         : !o.python.empty() ? "VPMU: --python goes with --build\n" : "VPMU: --unity goes with --build\n", stderr);
+         : !o.python.empty() ? "VPMU: --python goes with --build\n" : !o.unity.empty() ? "VPMU: --unity goes with --build\n"
+         : "VPMU: --godot goes with --build\n", stderr);
       std::fputs(usage_text, stderr);
       return 2;
    }
@@ -775,7 +790,7 @@ int main(int argc, char** argv)
    const Options o = parse(argc, argv);
    rombuild::Builder::records_dir = build_records();
    if (o.report || o.games || o.version || o.help || !o.fix.empty() || !o.bad.empty() || !o.build.empty() || o.go_on || o.download || !o.use_vpx.empty()
-      || !o.use_ini.empty() || o.check_update || o.update || o.find_vpx || !o.key_file.empty() || !o.python.empty() || !o.unity.empty())
+      || !o.use_ini.empty() || o.check_update || o.update || o.find_vpx || !o.key_file.empty() || !o.python.empty() || !o.unity.empty() || !o.godot.empty())
    {
       plat::attach_console();
       return command_line(o);

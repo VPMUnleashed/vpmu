@@ -11,6 +11,9 @@
 //    opened with its key, asked for again when it is wrong, in a folder's build too
 //  - files encrypted with a passphrase (OpenPGP): GnuPG's, and ones the tests encrypt in each form the reader takes or
 //    refuses; a Spooky Pinball update of that kind built, its passphrase asked for again when it is wrong
+//  - Godot: a game's pack at its program's end, the trailer that has Godot open a zip as the pack, the release build out
+//    of export templates; with VPMU_FAST, a Barrels of Fun game's set from an update of the tests' own game (their own
+//    rows: Builder::fast_rows, godot_rows) and the engine installed beside it
 // Built with -DVPMU_ROMBUILD_TESTS=ON. It writes only in VPMU_TEST_DIR, which it needs (an empty scratch folder): about
 // 30 MB, and three files of 4 GB that are sparse where the file system keeps holes (NTFS, ext4, APFS).
 //    VPMU_TEST_BIG=0     leaves out the files past 4 GB
@@ -279,7 +282,7 @@ struct Entry
 {
    std::string name;
    uint32_t crc = 0;
-   uint64_t size = 0, offset = 0;
+   uint64_t size = 0, offset = 0, packed = 0;
    uint16_t method = 0;
 };
 
@@ -313,6 +316,7 @@ bool list_zip(const Bytes& z, std::vector<Entry>& out, bool& zip64)
       en.method = static_cast<uint16_t>(get16(z, p + 10));
       en.crc = get32(z, p + 16);
       en.size = get32(z, p + 24);
+      en.packed = get32(z, p + 20);
       en.offset = get32(z, p + 42);
       const size_t n = get16(z, p + 28), x = get16(z, p + 30), c = get16(z, p + 32);
       en.name.assign(reinterpret_cast<const char*>(&z[p + 46]), n);
@@ -332,6 +336,54 @@ bool list_zip(const Bytes& z, std::vector<Entry>& out, bool& zip64)
       p += 46 + n + x + c;
    }
    return true;
+}
+
+// Deflate in stored blocks (the shape, not the packing: the app's zlib inflates only)
+Bytes deflate_stored(const Bytes& data)
+{
+   Bytes d;
+   size_t at = 0;
+   do
+   {
+      const size_t n = std::min<size_t>(65535, data.size() - at);
+      d.insert(d.end(), { static_cast<uint8_t>(at + n == data.size()), static_cast<uint8_t>(n), static_cast<uint8_t>(n >> 8),
+                          static_cast<uint8_t>(~n), static_cast<uint8_t>(~n >> 8) });
+      d.insert(d.end(), data.begin() + static_cast<std::ptrdiff_t>(at), data.begin() + static_cast<std::ptrdiff_t>(at + n));
+      at += n;
+   } while (at < data.size());
+   return d;
+}
+
+// A zip of files as the tests write them, each stored (method 0) or Deflated (8), with no comment
+Bytes zip_files(const std::vector<std::pair<std::string, Bytes>>& files, int method)
+{
+   Bytes z, cd;
+   for (const auto& [name, data] : files)
+   {
+      const Bytes packed = method == 8 ? deflate_stored(data) : data;
+      const uint32_t crc = crc_of(data), at = static_cast<uint32_t>(z.size());
+      for (Bytes* h : { &z, &cd })
+      {
+         const bool central = h == &cd;
+         put32(*h, central ? 0x02014b50 : 0x04034b50);
+         if (central)
+            put16(*h, 20);
+         put16(*h, method == 8 ? 20 : 10); put16(*h, 0); put16(*h, static_cast<uint32_t>(method)); put16(*h, 0); put16(*h, 0x21);
+         put32(*h, crc); put32(*h, static_cast<uint32_t>(packed.size())); put32(*h, static_cast<uint32_t>(data.size()));
+         put16(*h, static_cast<uint32_t>(name.size())); put16(*h, 0);
+         if (central)
+         {
+            put16(*h, 0); put16(*h, 0); put16(*h, 0); put32(*h, 0); put32(*h, at);
+         }
+         put(*h, name);
+      }
+      put(z, packed);
+   }
+   const uint32_t cd_at = static_cast<uint32_t>(z.size());
+   put(z, cd);
+   put32(z, 0x06054b50); put16(z, 0); put16(z, 0); put16(z, static_cast<uint32_t>(files.size())); put16(z, static_cast<uint32_t>(files.size()));
+   put32(z, static_cast<uint32_t>(cd.size())); put32(z, cd_at); put16(z, 0);
+   return z;
 }
 
 // The entry's data, from its local header (stored)
@@ -665,6 +717,57 @@ void test_spk(const fs::path& dir)
 
 // What a folder's build finds, and what it makes of it: a package of no PinMAME set is passed over, a file that is no
 // package is not built; a subfolder of a UTF-8 name
+// Stern's update packages (the game code page's): no set, and the build says what to choose
+void test_update_packages(const fs::path& dir)
+{
+   const fs::path out = dir / "packages-out";
+   fs::create_directories(out);
+   // a Spike 2 game's package: its game folder holds conagent beside game and image.bin
+   const std::vector<SpkFile> game = { { "conagent", noise(4000, 21) }, { "game", noise(30000, 22) }, { "image.bin", noise(20000, 23) } };
+   const Bytes package = spk({ spk_group("patches", { { "patch.txt", noise(100, 24) } }), spk_group("foo_fighters_le", game) }, 0);
+   struct Case
+   {
+      std::string file;
+      Bytes bytes;
+      std::string says;
+   };
+   const std::vector<Case> cases = {
+      { "foo_fighters_le-1_06_0_spike2.spk", package, "update package of a Stern Spike 2 game (game folder foo_fighters_le)" },
+      { "foo_fighters_le-1_06_0_spike2.spk.zip", stored_zip("foo_fighters_le-1_06_0_spike2.spk", package), "a .spk in a zip" },
+      { "foo_fighters_le-1_06_0_spike2.spk (1).zip", stored_zip("foo_fighters_le-1_06_0_spike2.spk", package), "a .spk in a zip" },
+      { "game_le-1_00_0 (1).zip", stored_zip("game_le-1_00_0.spk.002.000", noise(5000, 25)), "a .spk in a zip" },
+   };
+   for (const Case& c : cases)
+   {
+      const fs::path file = dir / c.file;
+      check(save(file, c.bytes), c.file + " written");
+      for (const bool known_only : { false, true })
+      {
+         const std::string what = c.file + (known_only ? ", known sets only" : "") + ": no set, and what to choose";
+         try
+         {
+            rombuild::Builder b;
+            b.log = [](const std::string&) {};
+            b.known_sets_only = known_only;
+            b.build({ file }, out);
+            check(false, what + ": a set was built");
+         }
+         catch (const rombuild::SetSkipped& x)
+         {
+            const std::string got = x.what();
+            const bool ok = got.find(c.says) != std::string::npos;
+            check(ok, ok ? what : what + ": " + got);
+         }
+         catch (const std::exception& x)
+         {
+            check(false, what + ": " + x.what());
+         }
+      }
+   }
+   std::error_code ec;
+   check(fs::is_empty(out, ec), "update packages: nothing written");
+}
+
 void test_folder(const fs::path& dir)
 {
    const fs::path find = dir / "find", sub = find / path_u8("Sp\xC3\xBCl \xE2\x9C\x93 Fl\xC3\xADpper");
@@ -989,17 +1092,29 @@ Bytes read_all(rombuild::Stream& s)
    }
 }
 
-// A tar of one file, gzipped (in stored blocks: the gzip is the shape, not the packing): a Spooky Pinball game's
-// package in shape
-Bytes tar_gz(const std::string& name, const Bytes& content)
+// A tar of files, gzipped (in stored blocks: the gzip is the shape, not the packing): a Spooky Pinball game's package
+// in shape, a Barrels of Fun game's update
+Bytes tar_files(const std::vector<std::pair<std::string, Bytes>>& files)
 {
-   Bytes tar(512, 0);
-   std::memcpy(tar.data(), name.data(), name.size());
-   std::snprintf(reinterpret_cast<char*>(tar.data()) + 124, 12, "%011o", static_cast<unsigned>(content.size()));
-   tar[156] = '0';
-   std::memcpy(tar.data() + 257, "ustar\0" "00", 8);
-   tar.insert(tar.end(), content.begin(), content.end());
-   tar.resize((tar.size() + 511) / 512 * 512 + 1024, 0);
+   Bytes tar;
+   for (const auto& [name, content] : files)
+   {
+      Bytes h(512, 0);
+      std::memcpy(h.data(), name.data(), name.size());
+      std::snprintf(reinterpret_cast<char*>(h.data()) + 124, 12, "%011o", static_cast<unsigned>(content.size()));
+      h[156] = '0';
+      std::memcpy(h.data() + 257, "ustar\0" "00", 8);
+      tar.insert(tar.end(), h.begin(), h.end());
+      tar.insert(tar.end(), content.begin(), content.end());
+      tar.resize((tar.size() + 511) / 512 * 512, 0);
+   }
+   tar.resize(tar.size() + 1024, 0);
+   return tar;
+}
+
+Bytes tar_gz_files(const std::vector<std::pair<std::string, Bytes>>& files)
+{
+   const Bytes tar = tar_files(files);
    Bytes gz { 0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF };
    for (size_t at = 0; at < tar.size(); at += 65535)
    {
@@ -1013,6 +1128,11 @@ Bytes tar_gz(const std::string& name, const Bytes& content)
       for (int s = 0; s < 32; s += 8)
          gz.push_back(static_cast<uint8_t>(v >> s));
    return gz;
+}
+
+Bytes tar_gz(const std::string& name, const Bytes& content)
+{
+   return tar_gz_files({ { name, content } });
 }
 
 void test_openpgp(const fs::path& dir)
@@ -1297,6 +1417,13 @@ void test_ready_set(const fs::path& dir)
       Log log;
       check(build({ given, in / "notes.txt" }, dir / "ready-other", log).find("is not part of a P-ROC game's set made already") != std::string::npos,
          "a set made already, with a file that is no part of it: refused");
+   }
+#elif VPMU_SPOOKY_PROC
+   {
+      // Linux: the game runs here on the set's own Python, which a set made on Windows does not hold
+      Log log;
+      check(build({ given }, out, log).find("holds no Python for this system") != std::string::npos && !fs::exists(target, ec),
+         "The Big Lebowski's set made already on Windows, given on Linux: refused, nothing written");
    }
 #else
    {
@@ -1588,6 +1715,541 @@ void test_pyinstaller()
    check(run && *run == compiled, "a PyInstaller program: a script kept compiled comes as it is, its last 0 too");
 }
 
+// ---------- Barrels of Fun's games: Godot
+
+// A program as a Godot game for Linux is made: the engine (`engine` bytes), the game's pack (of `version`, `flags`),
+// and the trailer that says where the pack starts
+Bytes godot_program(size_t engine, const std::string& version, uint32_t flags, uint32_t seed)
+{
+   Bytes b = noise(engine, seed), pack;
+   unsigned major = 0, minor = 0, patch = 0;
+   std::sscanf(version.c_str(), "%u.%u.%u", &major, &minor, &patch);
+   put32(pack, 0x43504447); put32(pack, 2); put32(pack, major); put32(pack, minor); put32(pack, patch); put32(pack, flags);
+   put64(pack, 0);              // the files' base, from the pack's start (flags 2)
+   put(pack, Bytes(64, 0));     // reserved
+   put32(pack, 0);              // no files listed: the test reads the header only
+   put(pack, noise(3000, seed + 1));
+   put(b, pack);
+   put64(b, pack.size());
+   put32(b, 0x43504447);
+   return b;
+}
+
+rombuild::ReadAt read_of(const Bytes& b)
+{
+   return [&b](int64_t at, size_t n) {
+      if (at < 0 || static_cast<uint64_t>(at) > b.size())
+         return Bytes();
+      const size_t from = static_cast<size_t>(at), m = std::min(n, b.size() - from);
+      return Bytes(b.begin() + static_cast<std::ptrdiff_t>(from), b.begin() + static_cast<std::ptrdiff_t>(from + m));
+   };
+}
+
+// A game's pack at its program's end, the trailer that has Godot open a set as the pack, Godot's release build out of
+// export templates; with VPMU_FAST on Windows, a set from a test game's update (the tests' own rows) and the engine
+// installed beside VPMU from templates beside the update
+void test_fast(const fs::path& dir)
+{
+   const Bytes program = godot_program(20000, "9.9.1", 2, 31);
+   rombuild::GodotPack pack = rombuild::godot_pack_at_end(read_of(program), static_cast<int64_t>(program.size()));
+   check(pack.at == 20000 && pack.format == 2 && pack.version == "9.9.1" && pack.flags == 2
+         && rombuild::godot_pack_problem(pack, "9.9.1").empty(), "a Godot game's pack at its program's end");
+   check(rombuild::godot_pack_problem(pack, "9.9.2").find("not 9.9.2's") != std::string::npos, "a pack of another Godot version is refused");
+   const Bytes locked = godot_program(100, "9.9.1", 3, 32), fixed = godot_program(100, "9.9.1", 0, 33), none = noise(5000, 34);
+   check(rombuild::godot_pack_problem(rombuild::godot_pack_at_end(read_of(locked), static_cast<int64_t>(locked.size())), "9.9.1").find("encrypted")
+         != std::string::npos, "a pack whose directory is encrypted is refused");
+   check(rombuild::godot_pack_problem(rombuild::godot_pack_at_end(read_of(fixed), static_cast<int64_t>(fixed.size())), "9.9.1").find("nowhere else")
+         != std::string::npos, "a pack that opens only where it is is refused");
+   check(rombuild::godot_pack_at_end(read_of(none), static_cast<int64_t>(none.size())).at < 0, "a program with no pack");
+   const Bytes trailer = rombuild::godot_pack_trailer(100, 1100);
+   check(trailer.size() == 12 && get64(trailer, 0) == 1000 && get32(trailer, 8) == 0x43504447, "a pack's trailer");
+
+   // Godot's release build for Windows out of its export templates (Deflate, read in parts of 8 MB)
+   Bytes exe;
+   put(exe, std::string("MZ a made-up release build of Godot\n"));
+   put(exe, noise(9 << 20, 41));
+   const Bytes templates = zip_files({ { "templates/version.txt", Bytes(12, '9') }, { "templates/windows_release_x86_64.exe", exe },
+                                       { "templates/linux_release.x86_64", noise(1000, 42) } }, 8);
+   std::vector<Entry> entries;
+   bool zip64 = false;
+   list_zip(templates, entries, zip64);
+   const std::string exe_sha = sha_of(exe), other_sha = sha_of(noise(10, 43));
+   rombuild::GodotEngine engine { "9.9.1", "Godot_v9.9.1-stable_export_templates.tpz", "https://example.invalid/templates.tpz",
+      static_cast<int64_t>(templates.size()), "templates/windows_release_x86_64.exe", 0, 0, 8, static_cast<int64_t>(exe.size()),
+      crc_of(exe), exe_sha.c_str() };
+   for (const Entry& en : entries)
+      if (en.name == engine.member)
+      {
+         engine.header_at = static_cast<int64_t>(en.offset);
+         engine.packed = static_cast<int64_t>(en.packed);
+      }
+   const auto release_build = [&templates](const rombuild::GodotEngine& e) {
+      try
+      {
+         return std::make_pair(rombuild::godot_release_build(read_of(templates), e), std::string());
+      }
+      catch (const std::exception& x)
+      {
+         return std::make_pair(Bytes(), std::string(x.what()));
+      }
+   };
+   check(engine.packed > (8 << 20) && release_build(engine).first == exe, "Godot's release build out of its export templates");
+   rombuild::GodotEngine wrong = engine;
+   wrong.sha256 = other_sha.c_str();
+   check(release_build(wrong).second.find("SHA-256") != std::string::npos, "a release build that is not the one pinned is refused");
+   wrong = engine;
+   wrong.header_at++;
+   check(release_build(wrong).second.find("not where they have it") != std::string::npos, "a release build where the templates have none");
+   wrong = engine;
+   wrong.sha256 = "";
+   check(release_build(wrong).second.find("does not know yet") != std::string::npos, "a release build not pinned yet");
+
+   // The release builds VPMU pins: each inside its export templates, and one for the version of every Spooky game on Godot
+   bool pinned_inside = true;
+   for (size_t i = 0; i < rombuild::godot_engine_count; i++)
+   {
+      const rombuild::GodotEngine& e = rombuild::godot_engines[i];
+      if (e.size > 0)
+         pinned_inside = pinned_inside && std::strlen(e.sha256) == 64 && e.templates_size > 0
+                         && e.header_at + 30 + static_cast<int64_t>(std::strlen(e.member)) + e.packed <= e.templates_size;
+   }
+   check(pinned_inside, "each pinned Godot release build is inside its export templates");
+   bool spooky_pinned = !rombuild::spooky_godot_games.empty();
+   for (const rombuild::FastGame& g : rombuild::spooky_godot_games)
+   {
+      bool has = false;
+      for (size_t i = 0; i < rombuild::godot_engine_count; i++)
+         has = has || (std::strcmp(rombuild::godot_engines[i].version, g.godot) == 0 && rombuild::godot_engines[i].size > 0);
+      spooky_pinned = spooky_pinned && has;
+   }
+   check(spooky_pinned, "every Spooky game on Godot has its version's release build pinned");
+
+   // A Barrels of Fun game's set from its update, as `VPMU --build` makes it
+   const std::string passphrase = "A made-up passphrase for a Godot game";
+   const fs::path updates = dir / "fast", out = dir / "fast-out", godot = dir / "fast-godot";
+   fs::create_directories(updates);
+   fs::create_directories(out);
+   const Bytes game_program = godot_program(30000, "9.9.1", 2, 51), main_file = noise(2000, 52);
+   const std::string script = "#!/bin/bash\necho a made-up update script\n";
+   const std::string updater = "#!/bin/bash\ngpg --batch --passphrase '" + passphrase + "' -d lab.tar.gz.gpg\n";   // as a cabinet's own
+   const Bytes script_file(script.begin(), script.end()), updater_file(updater.begin(), updater.end());
+   const fs::path update = updates / "fasttest.fun";
+   save(update, pgp_message(tar_gz_files({ { "update/main", main_file }, { "update/update.sh", script_file },
+                                           { "update/updatecode.sh", updater_file }, { "GDTest_linux_1.x86_64", game_program } }), passphrase));
+   save(updates / engine.templates, templates);
+   const rombuild::KnownFile roms[] = { { "update/main", static_cast<int64_t>(main_file.size()), crc_of(main_file) } };
+   const rombuild::FastGame game { "Testgame", "vpmu_fasttest", "Testgame (a test)", "1.0", "9.9.1", "fasttest",
+      { "GDTest_linux_1.x86_64", static_cast<int64_t>(game_program.size()), crc_of(game_program) }, roms };
+   std::vector<rombuild::KeyRequest> asked;
+   std::vector<std::string> answers;
+   const auto build = [&](const fs::path& what, const fs::path& to, Log& log, rombuild::Builder& b, const rombuild::FastGame& row) {
+      asked.clear();
+      b.fast_rows = { &row, 1 };
+      b.godot_rows = { &engine, 1 };
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      b.ask_key = [&](const rombuild::KeyRequest& ask) {
+         asked.push_back(ask);
+         return asked.size() <= answers.size() ? answers[asked.size() - 1] : std::string();
+      };
+      try
+      {
+         b.build({ what }, to);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+      return std::string();
+   };
+#if VPMU_FAST && defined(_WIN32)
+   const auto no_passphrase = [&passphrase](const Log& log) {
+      return std::none_of(log.lines.begin(), log.lines.end(), [&passphrase](const std::string& l) { return l.find(passphrase) != std::string::npos; });
+   };
+   {
+      Log log;
+      rombuild::Builder b;
+      b.godot_dir = godot;
+      answers = { "Another made-up passphrase", passphrase };
+      const std::string why = build(update, out, log, b, game);
+      check(why.empty() && asked.size() == 2 && asked[0].question.find("Testgame's update") != std::string::npos
+            && asked[1].wrong.find("does not open") != std::string::npos, "a Godot game's set: its update's passphrase asked for, again when wrong");
+      const Bytes z = load(out / "vpmu_fasttest.zip");
+      std::vector<Entry> in_set;
+      bool z64 = true;
+      const bool listed = list_zip(z, in_set, z64) && !z64 && in_set.size() == 2;
+      bool files_ok = listed;
+      const std::vector<std::pair<std::string, Bytes>> want = { { "GDTest_linux_1.x86_64", game_program }, { "update/main", main_file } };
+      for (size_t i = 0; files_ok && i < want.size(); i++)
+         files_ok = in_set[i].name == want[i].first && in_set[i].method == 0 && in_set[i].crc == crc_of(want[i].second)
+            && entry_data(z, in_set[i]) == want[i].second;
+      check(files_ok, "a Godot game's set: the update's files its row names, stored, under their paths, and no others");
+      check(std::search(z.begin(), z.end(), passphrase.begin(), passphrase.end()) == z.end(),
+         "a Godot game's set: no passphrase in it (the update's own updater, which holds it, is left out)");
+      // Godot opens the set itself as the game's pack: the zip's comment is the trailer, which says where the pack is
+      size_t e = z.size() >= 22 ? z.size() - 22 : 0;
+      while (e > 0 && get32(z, e) != 0x06054b50)
+         e--;
+      const rombuild::GodotPack in_zip = rombuild::godot_pack_at_end(read_of(z), static_cast<int64_t>(z.size()));
+      const size_t program_data = listed ? static_cast<size_t>(in_set[0].offset) + 30 + get16(z, static_cast<size_t>(in_set[0].offset) + 26)
+            + get16(z, static_cast<size_t>(in_set[0].offset) + 28) : 0;
+      check(listed && get16(z, e + 20) == 12 && e + 22 + 12 == z.size() && in_zip.at == static_cast<int64_t>(program_data) + 30000
+            && in_zip.version == "9.9.1" && get32(z, static_cast<size_t>(in_zip.at)) == 0x43504447,
+         "a Godot game's set: Godot opens the zip as the game's pack (the trailer in its comment)");
+      check(load(godot / "9.9.1" / "windows_release_x86_64.exe") == exe && fs::exists(godot / "9.9.1" / "vpmu-godot.txt")
+            && log.has("Godot's export templates: " + std::string(engine.templates)), "Godot's release build installed from the templates beside the update");
+      check(no_passphrase(log), "the passphrase is not in the log");
+      if (failures)
+         log.show();
+   }
+   {
+      // a folder's build: no passphrase asked for when the set and the engine are there
+      Log log;
+      rombuild::Builder c;
+      c.godot_dir = godot;
+      answers = { passphrase };
+      build(updates, out, log, c, game);
+      check(asked.empty() && c.results.size() == 1 && c.results[0].text.find("vpmu_fasttest.zip is in") != std::string::npos,
+         "a folder's build: no passphrase asked for a Godot game's set that is there already");
+   }
+   {
+      Log log;
+      rombuild::Builder b;
+      answers = {};
+      fs::create_directories(dir / "fast-none");
+      check(build(update, dir / "fast-none", log, b, game).find("No passphrase was given") != std::string::npos, "no passphrase: the build stops");
+   }
+   const auto refused = [&](rombuild::FastGame row, const std::string& folder, const std::string& expect, const std::string& what,
+                            bool godot_beside = true) {
+      fs::create_directories(dir / folder);
+      Log log;
+      rombuild::Builder b;
+      if (godot_beside)
+         b.godot_dir = godot;
+      answers = { passphrase };
+      const std::string why = build(update, dir / folder, log, b, row);
+      std::error_code ec;
+      const bool ok = why.find(expect) != std::string::npos && !fs::exists(dir / folder / "vpmu_fasttest.zip", ec);
+      check(ok, what);
+      if (!ok)
+      {
+         std::printf("     | %s\n", why.c_str());
+         log.show();
+      }
+   };
+   rombuild::FastGame row = game;
+   row.program.size++;
+   refused(row, "fast-version", "not those of a version PinMAME has a set for", "an update of another version: no set");
+   const rombuild::KnownFile other_roms[] = { { "update/main", roms[0].size, roms[0].crc ^ 1 } };
+   row = game;
+   row.roms = other_roms;
+   refused(row, "fast-crc", "do not match the set", "an update's file of another CRC: no set");
+   row = game;
+   row.godot = "9.9.2";
+   refused(row, "fast-godot-version", "whose release build VPMU does not know yet", "a game of a Godot version VPMU does not know: no set");
+   refused(row, "fast-pack-version", "is Godot 9.9.1's, not 9.9.2's", "a program whose pack is of another Godot version: no set", false);
+   {
+      // the engine not there and not to be fetched: the build stops before it writes the set
+      Log log;
+      rombuild::Builder b;
+      b.godot_dir = dir / "fast-godot-none";
+      answers = { passphrase };
+      const fs::path alone = dir / "fast-alone";
+      fs::create_directories(alone);
+      fs::copy_file(update, alone / "fasttest.fun");
+      fs::create_directories(dir / "fast-alone-out");
+      const std::string why = build(alone / "fasttest.fun", dir / "fast-alone-out", log, b, game);
+      check(why.find("Agree to fetch it from GitHub") != std::string::npos && !fs::exists(dir / "fast-alone-out" / "vpmu_fasttest.zip"),
+         "Godot's release build not given and not to be fetched: the build says how to give it");
+   }
+#elif VPMU_FAST
+   {
+      Log log;
+      rombuild::Builder b;
+      answers = { passphrase };
+      check(build(update, out, log, b, game).find("Windows only") != std::string::npos && asked.empty(),
+         "a Godot game off Windows: refused before a passphrase is asked for");
+   }
+#else
+   {
+      Log log;
+      rombuild::Builder b;
+      answers = { passphrase };
+      check(!build(update, out, log, b, game).empty() && asked.empty(), "a Godot game's update with VPMU_FAST off: not built, nothing asked");
+   }
+#endif
+}
+
+
+// ---------- Spooky Pinball's games on Godot
+
+// A program as a Godot 4.1 game for Linux is made: the engine (`engine` bytes), the game's pack listing `files` - its
+// files' base counted from the program's start, as Godot 4.1 writes an embedded pack (no flag 2) - the files after
+// its directory, and the trailer that says where the pack starts
+Bytes godot41_program(size_t engine, const std::vector<std::pair<std::string, Bytes>>& files, uint32_t seed)
+{
+   Bytes b = noise(engine, seed), d;
+   const size_t pack_at = b.size();
+   put32(d, 0x43504447); put32(d, 2); put32(d, 4); put32(d, 1); put32(d, 2); put32(d, 0);
+   const size_t base_at = d.size();
+   put64(d, 0);
+   put(d, Bytes(64, 0));
+   put32(d, static_cast<uint32_t>(files.size()));
+   uint64_t ofs = 0;
+   for (const auto& [path, data] : files)
+   {
+      Bytes name(path.begin(), path.end());
+      name.resize((name.size() + 3) / 4 * 4, 0);
+      put32(d, static_cast<uint32_t>(name.size()));
+      put(d, name);
+      put64(d, ofs);
+      put64(d, data.size());
+      put(d, Bytes(16, 0x5a));   // its MD5: Godot does not check it when it reads
+      put32(d, 0);
+      ofs += (data.size() + 15) / 16 * 16;
+   }
+   const size_t base = (pack_at + d.size() + 15) / 16 * 16;
+   for (int i = 0; i < 8; i++)
+      d[base_at + static_cast<size_t>(i)] = static_cast<uint8_t>(static_cast<uint64_t>(base) >> (8 * i));
+   put(b, d);
+   b.resize(base, 0);
+   for (const auto& f : files)
+   {
+      put(b, f.second);
+      b.resize((b.size() + 15) / 16 * 16, 0);
+   }
+   put64(b, b.size() - pack_at);
+   put32(b, 0x43504447);
+   return b;
+}
+
+// A file of a pack read as Godot 4.1 reads it from the file `z` holding it (PackedSourcePCK: the header the trailer
+// points at, each file at the files' base plus its place); empty: not found
+Bytes godot41_read(const Bytes& z, const std::string& want)
+{
+   const auto get64 = [&z](size_t at) { return static_cast<uint64_t>(get32(z, at)) | (static_cast<uint64_t>(get32(z, at + 4)) << 32); };
+   if (z.size() < 12 || get32(z, z.size() - 4) != 0x43504447)
+      return {};
+   const size_t at = z.size() - 12 - static_cast<size_t>(get64(z.size() - 12));
+   if (get32(z, at) != 0x43504447)
+      return {};
+   const uint64_t base = get64(at + 24);
+   const uint32_t count = get32(z, at + 96);
+   size_t e = at + 100;
+   for (uint32_t i = 0; i < count && e + 4 <= z.size(); i++)
+   {
+      const uint32_t n = get32(z, e);
+      const std::string path(reinterpret_cast<const char*>(z.data()) + e + 4, strnlen(reinterpret_cast<const char*>(z.data()) + e + 4, n));
+      const size_t f = e + 4 + n;
+      const uint64_t ofs = base + get64(f), size = get64(f + 8);
+      if (path == want)
+         return ofs + size <= z.size() ? Bytes(z.begin() + static_cast<std::ptrdiff_t>(ofs), z.begin() + static_cast<std::ptrdiff_t>(ofs + size)) : Bytes();
+      e = f + 36;
+   }
+   return {};
+}
+
+// Looney Tunes' kind of set: a plain tar's program, whose Godot 4.1 pack counts its files from the program's start,
+// opened from the zip through a moved copy of its directory
+void test_spooky_godot(const fs::path& dir)
+{
+   const std::vector<std::pair<std::string, Bytes>> in_pack = { { "res://project.binary", noise(700, 61) },
+      { "res://autoloads/warden.gd", noise(5000, 62) }, { "res://.godot/imported/a.ctex", noise(40000, 63) } };
+   const Bytes program = godot41_program(25000, in_pack, 64);
+   rombuild::GodotPack pack = rombuild::godot_pack_at_end(read_of(program), static_cast<int64_t>(program.size()));
+   check(pack.at == 25000 && pack.flags == 0 && rombuild::godot_pack_copy_problem(pack, "4.1.2").empty()
+         && !rombuild::godot_pack_problem(pack, "4.1.2").empty(), "a Godot 4.1 pack: its files counted from the program's start, copied, not opened where it lies");
+   check(godot41_read(program, "res://autoloads/warden.gd") == in_pack[1].second, "the test's own reader reads a Godot 4.1 pack as Godot does");
+   const Bytes moved = rombuild::godot_pack_directory_moved(read_of(program), pack, static_cast<int64_t>(program.size()), 1000);
+   check(moved.size() > 100 && get32(moved, 24) == get32(program, 25000 + 24) + 1000 && std::equal(moved.begin() + 32, moved.end(), program.begin() + 25000 + 32),
+      "a pack's directory copied: its files' base moved, all else as it lies");
+   {
+      bool refused = false;
+      try
+      {
+         rombuild::godot_pack_directory_moved(read_of(program), pack, static_cast<int64_t>(program.size()) - 100, 0);   // its last file cut short
+      }
+      catch (const rombuild::InvalidData&)
+      {
+         refused = true;
+      }
+      check(refused, "a pack whose files lie past the program's end: its directory not copied");
+   }
+
+   // the set, as `VPMU --build` makes it from the update
+   const fs::path updates = dir / "lt", out = dir / "lt-out";
+   fs::create_directories(updates);
+   fs::create_directories(out);
+   const std::string v = "2026.10.16\n", kit = ":10000000 a made-up speaker kit\n";
+   const Bytes version(v.begin(), v.end()), speaker(kit.begin(), kit.end());
+   const fs::path update = updates / "1.0.looney";
+   save(update, tar_files({ { "main.x86_64", program }, { "speaker_kit.hex", speaker }, { "version.txt", version } }));
+   const rombuild::KnownFile roms[] = { { "version.txt", static_cast<int64_t>(version.size()), crc_of(version) } };
+   const rombuild::FastGame game { "Testtunes", "vpmu_lttest", "Testtunes (a test)", "1.0", "4.1.2", "1.0",
+      { "main.x86_64", static_cast<int64_t>(program.size()), crc_of(program) }, roms };
+   const auto build = [&](const fs::path& what, const fs::path& to, Log& log, rombuild::Builder& b, const rombuild::FastGame& row) {
+      b.spooky_godot_rows = { &row, 1 };
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      try
+      {
+         b.build({ what }, to);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+      return std::string();
+   };
+#ifdef _WIN32
+   {
+      Log log;
+      rombuild::Builder b;
+      const std::string why = build(update, out, log, b, game);
+      check(why.empty(), "a Spooky game on Godot: its set made (" + why + ")");
+      const Bytes z = load(out / "vpmu_lttest.zip");
+      std::vector<Entry> in_set;
+      bool z64 = true;
+      const bool listed = list_zip(z, in_set, z64) && !z64 && in_set.size() == 3;
+      bool files_ok = listed;
+      const std::vector<std::pair<std::string, Bytes>> want = { { "game/main.x86_64", program }, { "game/version.txt", version } };
+      for (size_t i = 0; files_ok && i < want.size(); i++)
+         files_ok = in_set[i].name == want[i].first && in_set[i].method == 0 && in_set[i].crc == crc_of(want[i].second)
+            && entry_data(z, in_set[i]) == want[i].second;
+      check(files_ok && listed && in_set[2].name == "vpmu/pack-directory" && in_set[2].method == 0,
+         "a Spooky game on Godot's set: its program and version.txt as the update has them, stored, under game/; the speaker kit's firmware left out");
+      bool all = listed;
+      for (const auto& f : in_pack)
+         all = all && godot41_read(z, f.first) == f.second;
+      check(all, "a Spooky game on Godot's set: Godot 4.1 opens the zip as the game's pack, each file where it lies in the program");
+      if (failures)
+         log.show();
+   }
+   {
+      Log log;
+      rombuild::Builder b;
+      rombuild::FastGame row = game;
+      row.godot = "4.1.3";
+      fs::create_directories(dir / "lt-version");
+      check(build(update, dir / "lt-version", log, b, row).find("is Godot 4.1.2's, not 4.1.3's") != std::string::npos,
+         "a Spooky game on Godot whose pack is of another Godot version: no set");
+   }
+#else
+   {
+      Log log;
+      rombuild::Builder b;
+      check(build(update, out, log, b, game).find("Windows only") != std::string::npos, "a Spooky game on Godot off Windows: refused");
+   }
+#endif
+}
+
+// ---------- files signed with a key and not encrypted (OpenPGP), and a plain .pkg
+
+// A message as gpg --sign makes one (RFC 4880), as Spooky Pinball's Beetlejuice updates are: a one-pass signature
+// packet (old form), the literal packet of `content` (old form with a 4-byte length, or new form in parts of `part`
+// bytes), then the signature (here made-up bytes, which the reader does not read)
+Bytes pgp_signed(const Bytes& content, size_t part = 0)
+{
+   Bytes m { 0x90, 13, 3, 0, 8, 1, 0xA2, 0x5D, 0xAD, 0x3A, 0x15, 0xF2, 0xB2, 0x54, 1 };
+   Bytes lit { 'b', 10 };
+   for (const char c : std::string("v2.beetle0"))
+      lit.push_back(static_cast<uint8_t>(c));
+   lit.insert(lit.end(), { 0x6A, 0xA9, 0x72, 0x5B });
+   lit.insert(lit.end(), content.begin(), content.end());
+   if (part)
+   {
+      const Bytes p = pgp_packet(11, lit, part);
+      m.insert(m.end(), p.begin(), p.end());
+   }
+   else
+   {
+      m.push_back(0xAE);
+      for (int s = 24; s >= 0; s -= 8)
+         m.push_back(static_cast<uint8_t>(lit.size() >> s));
+      m.insert(m.end(), lit.begin(), lit.end());
+   }
+   const Bytes sig = pgp_packet(2, Bytes(300, 0x5A));
+   m.insert(m.end(), sig.begin(), sig.end());
+   return m;
+}
+
+void test_signed(const fs::path& dir)
+{
+   std::printf("signed files (OpenPGP), a plain .pkg\n");
+   const fs::path in = dir / "signed";
+   fs::create_directories(in);
+   const auto opened = [](const fs::path& p) {
+      auto s = rombuild::open_openpgp_signed(p);
+      Bytes out, buf(777);
+      for (size_t n; (n = s->read(buf.data(), buf.size())) > 0;)
+         out.insert(out.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(n));
+      return out;
+   };
+   Bytes big(300000);
+   for (size_t i = 0; i < big.size(); i++)
+      big[i] = static_cast<uint8_t>((i * 2654435761u) >> 11);
+   bool all = true;
+   for (const size_t part : { size_t(0), size_t(512), size_t(8192) })
+   {
+      const fs::path f = in / ("big-" + std::to_string(part) + ".beetlejuice");
+      save(f, pgp_signed(big, part));
+      try
+      {
+         all = all && rombuild::openpgp_is_signed_file(f) && opened(f) == big;
+      }
+      catch (const std::exception& x)
+      {
+         all = false;
+         std::printf("     %s: %s\n", u8(f.filename()).c_str(), x.what());
+      }
+   }
+   check(all, "signed files of 300 KB in one and in parts of 512 and 8192 bytes, the signature after: as they were");
+   save(in / "plain.pkg", tar_gz("uptest/readme.txt", Bytes(100, 'x')));
+   save(in / "houdini.pkg", unbase64(fixture_pkg));
+   check(!rombuild::openpgp_is_signed_file(in / "plain.pkg") && !rombuild::openpgp_is_signed_file(in / "houdini.pkg")
+         && !rombuild::openpgp_is_signed_file(dir / "openpgp" / "readme.gpg"),
+      "a gzip, a P-ROC update and a file encrypted with a passphrase are not signed files");
+   check(rombuild::spooky_pkg_is_gzip(in / "plain.pkg") && !rombuild::spooky_pkg_is_gzip(in / "houdini.pkg")
+         && !rombuild::spooky_pkg_is_gzip(dir / "openpgp" / "readme.gpg"),
+      "a plain .pkg by what it holds: not a P-ROC update, not an encrypted one");
+   Bytes cut = pgp_signed(big);
+   cut.resize(cut.size() / 2);
+   save(in / "cut.beetlejuice", cut);
+   std::string why;
+   try
+   {
+      opened(in / "cut.beetlejuice");
+   }
+   catch (const std::exception& x)
+   {
+      why = x.what();
+   }
+   check(why.find("ends early") != std::string::npos, "a signed file cut short: it ends early");
+
+#if VPMU_SPOOKY_PROC && !defined(__APPLE__)
+   // the builder takes both as a Spooky game's package: each opened and read through, for a version it has no set of
+   const fs::path out = dir / "signed-out";
+   fs::create_directories(out);
+   save(in / "v2026.01.01.01.beetlejuice", pgp_signed(tar_gz("main.x86_64", Bytes(100, 'x'))));
+   for (const char* name : { "v2026.01.01.01.beetlejuice", "plain.pkg" })
+   {
+      rombuild::Builder b;
+      Log log;
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      why.clear();
+      try
+      {
+         b.build({ in / name }, out);
+      }
+      catch (const std::exception& x)
+      {
+         why = x.what();
+      }
+      check(why.find("version PinMAME has a set for") != std::string::npos, std::string(name) + ": read as a Spooky game's package");
+      if (failures)
+         log.show();
+   }
+#endif
+}
+
 } // namespace
 
 int main()
@@ -1605,6 +2267,7 @@ int main()
    else
       std::printf("(VPMU_TEST_BIG=0: past 4 GB left out)\n");
    test_spk(dir);
+   test_update_packages(dir);
    test_folder(dir);
    test_keys();
    test_pkg(dir);
@@ -1612,6 +2275,9 @@ int main()
    test_ready_set(dir);
    test_ready_set_bop2(dir);
    test_pyinstaller();
+   test_signed(dir);
+   test_fast(dir);
+   test_spooky_godot(dir);
    std::printf("%d passed, %d failed\n", passes, failures);
    return failures ? 1 : 0;
 }

@@ -184,7 +184,7 @@ Private Sub spike2Cabinet(ByVal aGame)
 			swLLFlip = 9 : swLRFlip = 10 : swULFlip = 13 : swURFlip = 14 : swCoinDoor = 1024
 			swDip1 = 1001 : swEnter = 1009 : swUp = 1010 : swDown = 1011 : swCancel = 1012
 			If Right(LCase(aGame), 1) <> "h" Then swULFlip = 0 : swURFlip = 0 ' the Pro (munsters_128: no h) has no lower playfield, so no second pair of flippers
-		Case "iron"                     ' Iron Maiden: numbered as Star Wars, upper left and right flippers on the buttons' second leaves, the Action Button on the lockdown bar
+		Case "iron", "beastie"          ' Iron Maiden (beastie: its Beastie Boys MOD): numbered as Star Wars, upper left and right flippers on the buttons' second leaves, the Action Button on the lockdown bar
 			swCoin1 = 76 : swCoin2 = 77 : swCoin3 = 78 : swCoin4 = 79
 			swStartButton = 73 : swTournament = 74 : swLaunch = 70 : swTilt = 81 : swSlamTilt = 84
 			swLLFlip = 9 : swLRFlip = 10 : swULFlip = 13 : swURFlip = 14 : swCoinDoor = 124

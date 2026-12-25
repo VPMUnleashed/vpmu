@@ -1,7 +1,8 @@
 // license:BSD-3-Clause
 
 // The ROM builder's machines: what each one's set is made of, read off its software (Stern Spike 1 and Spike 2,
-// Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes, FunHouse 2.0, Tales of the Arabian Nights' remake)
+// Chicago Gaming's Pulp Fiction, Cactus Canyon and WPC remakes, FunHouse 2.0, Tales of the Arabian Nights' remake,
+// Spooky Pinball's and American Pinball's games, Barrels of Fun's)
 
 #include "internal.h"
 #include "msi.h"
@@ -204,6 +205,13 @@ std::string Builder::build_spike1(const fs::path& path, const fs::path& out_dir)
       m_game_part.reset();
       return build_spike2(path, out_dir);
    }
+   // A Spike 2 game's update package (.spk, Stern's game code page, for a USB stick): its game folder holds conagent
+   // too, but the package has none of the root partition's files and the kernel a Spike 2 set takes; the game's SD card
+   // image has them
+   if (package && find_named(m_files, "conagent"))
+      throw SetSkipped("This is the update package of a Stern Spike 2 game (game folder " + m_folder + "): it holds the game, "
+                       "not the machine's own files its set takes. Choose the game's SD card image instead (a .sdcard.raw.zip, from "
+                       "Stern's SD card images page).");
 
    // Which set: the known set from this folder whose file sizes match
    const KnownSet* set = nullptr;
@@ -761,8 +769,11 @@ struct TarEntry
    int64_t size, at;
 };
 
+// A package that is a gzipped tar: as it is, or signed (Beetlejuice's, package.h)
 std::unique_ptr<ForwardReader> open_gzip(const fs::path& path)
 {
+   if (openpgp_is_signed_file(path))
+      return std::make_unique<ForwardReader>(open_inflate(open_openpgp_signed(path), true));
    return std::make_unique<ForwardReader>(open_inflate(std::make_unique<File>(path), true));
 }
 
@@ -1166,27 +1177,6 @@ std::string Builder::build_kit(const PedrettiKit& kit, const std::vector<fs::pat
 namespace
 {
 
-// Files the build holds in memory (Unity's player), read as one more input
-class MemoryStream : public Stream
-{
-public:
-   explicit MemoryStream(std::shared_ptr<const Bytes> b) : m_b(std::move(b)) { }
-   size_t read(uint8_t* out, size_t n) override
-   {
-      const size_t k = std::min(n, m_b->size() - std::min(m_at, m_b->size()));
-      if (k > 0)
-         std::memcpy(out, m_b->data() + m_at, k);
-      m_at += k;
-      return k;
-   }
-   bool seekable() const override { return true; }
-   void seek(int64_t at) override { m_at = static_cast<size_t>(std::max<int64_t>(0, at)); }
-
-private:
-   std::shared_ptr<const Bytes> m_b;
-   size_t m_at = 0;
-};
-
 // A package's path as the set takes it: '/'-separated, no "./" before it, nothing outside the package's folder
 std::string package_path(std::string name)
 {
@@ -1213,8 +1203,9 @@ std::string package_path(std::string name)
 } // namespace
 
 // The set (SpookyGame, sets.h): the game's package under game/code/, each file as the cabinet holds it in /game/code,
-// and nothing else. The package is a gzipped tar, or that tar encrypted with a passphrase (OpenPGP, package.h: the
-// PinHeck games' .pkg), which the user types. What plays it: on Windows Unity's player for Windows, installed once beside VPMU (install_unity),
+// and nothing else. The package is a gzipped tar (Texas Chainsaw Massacre's under the name .pkg), that tar signed
+// (OpenPGP, package.h: Beetlejuice's), or that tar encrypted with a passphrase (OpenPGP: the PinHeck games' .pkg), which
+// the user types. What plays it: on Windows Unity's player for Windows, installed once beside VPMU (install_unity),
 // in no set; on Linux the game's own Linux player, in its package; a Mac: not yet. Which set: the
 // one whose ROMs - the files that tell the game's version - the package holds at their sizes, the package's name
 // deciding between sets of the same files; their CRCs are checked in the zip
@@ -1224,7 +1215,7 @@ std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs:
    for (const auto& given : inputs)
    {
       const std::string n = name_of(given);
-      if (spooky_is_package(n) || (spooky_is_pkg(n) && openpgp_is_passphrase_file(given)))
+      if (spooky_is_package(n) || (spooky_is_pkg(n) && (openpgp_is_passphrase_file(given) || spooky_pkg_is_gzip(given))))
       {
          if (!package.empty())
             throw BuildError("Choose one game's package: " + name_of(package) + " and " + n + " are both packages.");
@@ -1274,36 +1265,7 @@ std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs:
             if (spooky_games[i].package)
                games += std::string(games.empty() ? "" : " or ") + spooky_games[i].name + "'s";
       say("Package: " + file + " (" + mb_of(u8(package)) + " MB, encrypted)");
-      if (const std::string why = openpgp_unreadable(package); !why.empty())
-         throw BuildError(why);
-      if (!ask_key)
-         throw BuildError(file + " is encrypted with a passphrase VPMU does not have: build the set in VPMU's window, which asks for it, or "
-            "with VPMU --build, which reads it.");
-      KeyRequest ask;
-      ask.question = file + " is encrypted. Type or paste its passphrase: the one the cabinet's update program uses for " + games
-         + " update. VPMU does not have it: you obtain it yourself. It is used for this build only and kept nowhere.";
-      ask.format = openpgp_passphrase_format;
-      for (bool opened = false; !opened;)
-      {
-         std::string typed = ask_key(ask);
-         check();
-         while (!typed.empty() && (typed.back() == '\r' || typed.back() == '\n'))   // a line's end is not part of it
-            typed.pop_back();
-         if (typed.empty())
-            throw BuildError(ask.wrong.empty() ? std::string("No passphrase was given: the set is not built.") : ask.wrong);
-         try
-         {
-            open_openpgp(package, typed);   // throws WrongKey when the passphrase does not open it
-            open_package = [package, typed] { return std::make_unique<ForwardReader>(open_inflate(open_openpgp(package, typed), true)); };
-            opened = true;
-         }
-         catch (const WrongKey& x)
-         {
-            ask.wrong = x.what();
-            say(ask.wrong);
-         }
-         std::fill(typed.begin(), typed.end(), '\0');
-      }
+      open_package = open_with_passphrase(package, games);
    }
    else
       say("Package: " + file + " (" + mb_of(u8(package)) + " MB)");
@@ -1418,11 +1380,522 @@ std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs:
    return target;
 }
 
-// Spooky Pinball's and American Pinball's games where VPMU does not run them (VPMU_SPOOKY_PROC, sets.h): their software
-// is refused by its name, in one line, before anything of it is read, asked for or fetched. Empty: none of `inputs` is
-// such a game's
+// A gzipped tar encrypted with a passphrase (OpenPGP, package.h: the PinHeck games' .pkg, Barrels of Fun's updates): the
+// passphrase asked for, again when it does not open the file, then what reads the tar with it, front to back. The
+// passphrase is kept in what this returns, for the build's passes, and nowhere else
+std::function<std::unique_ptr<ForwardReader>()> Builder::open_with_passphrase(const fs::path& package, const std::string& whose)
+{
+   const std::string file = name_of(package);
+   if (const std::string why = openpgp_unreadable(package); !why.empty())
+      throw BuildError(why);
+   if (!ask_key)
+      throw BuildError(file + " is encrypted with a passphrase VPMU does not have: build the set in VPMU's window, which asks for it, or "
+         "with VPMU --build, which reads it.");
+   KeyRequest ask;
+   ask.question = file + " is encrypted. Type or paste its passphrase: the one the cabinet's update program uses for " + whose
+      + " update. VPMU does not have it: you obtain it yourself. It is used for this build only and kept nowhere.";
+   ask.format = openpgp_passphrase_format;
+   std::function<std::unique_ptr<ForwardReader>()> opened;
+   while (!opened)
+   {
+      std::string typed = ask_key(ask);
+      check();
+      while (!typed.empty() && (typed.back() == '\r' || typed.back() == '\n'))   // a line's end is not part of it
+         typed.pop_back();
+      if (typed.empty())
+         throw BuildError(ask.wrong.empty() ? std::string("No passphrase was given: the set is not built.") : ask.wrong);
+      try
+      {
+         open_openpgp(package, typed);   // throws WrongKey when the passphrase does not open it
+         opened = [package, typed] { return std::make_unique<ForwardReader>(open_inflate(open_openpgp(package, typed), true)); };
+      }
+      catch (const WrongKey& x)
+      {
+         ask.wrong = x.what();
+         say(ask.wrong);
+      }
+      std::fill(typed.begin(), typed.end(), '\0');
+   }
+   return opened;
+}
+
+// ---------- Barrels of Fun's games
+
+// The set (FastGame, sets.h): the files the row names of the update - the gzipped tar in it, which the passphrase the
+// user types opens - each under its path in the tar, stored, the zip's comment a pack trailer: Godot opens the set itself
+// as the game's pack, which is at the end of the game's program. The update's other files are left out (the cabinet's
+// updater: one holds the passphrase). What runs it on Windows: Godot's release build of the game's version, installed
+// once beside VPMU (install_godot), in no set. Which set: the one whose program the update holds at its size; the
+// files' CRCs are checked in the zip, and the pack must be of the game's Godot version and open where it lies
+std::string Builder::build_fast(const std::vector<fs::path>& inputs, const fs::path& out_dir)
+{
+   fs::path update, templates;
+   for (const auto& given : inputs)
+   {
+      const std::string n = name_of(given);
+      if (fast_is_update(n))
+      {
+         if (!update.empty())
+            throw BuildError("Choose one game's update: " + name_of(update) + " and " + n + " are both updates.");
+         update = given;
+      }
+      else if (godot_is_templates(n))
+      {
+         if (!templates.empty())
+            throw BuildError("Choose one of Godot's export templates: " + name_of(templates) + " and " + n + " are both.");
+         templates = given;
+      }
+      else
+         throw BuildError(n + " is not part of a Barrels of Fun game's set: choose the game's update, and Godot's export templates if you "
+            "have them.");
+   }
+   if (update.empty())
+      throw BuildError("Choose the game's update too: the set is made of it.");
+   std::error_code ec;
+   if (!fs::exists(update, ec))
+      throw BuildError(u8(update) + " is not there.");
+   const std::string file = name_of(update);
+   if (!openpgp_is_passphrase_file(update))
+      throw BuildError(file + " is not a Barrels of Fun game's update VPMU takes: it is not encrypted with a passphrase alone.");
+
+   // the game, by the update's name: a folder's build keeps a set that is there - no passphrase to ask for - when
+   // Godot's release build is there too
+   std::string games;
+   for (const FastGame& g : fast_rows)
+   {
+      if (!begins_with_i(file, g.package))
+         continue;
+      games = std::string(g.name) + "'s";
+      const fs::path dir = keep_existing ? set_folder(out_dir, g.set) : fs::path();
+      if (keep_existing && fs::exists(dir / path_u8(std::string(g.set) + ".zip"), ec) && (godot_dir.empty() || has_godot(g)))
+         throw SetSkipped(std::string(g.set) + ".zip is in " + (dir == out_dir ? std::string("the output folder") : u8(dir)) + " already.");
+   }
+   if (games.empty())
+      for (const FastGame& g : fast_rows)
+         games += std::string(games.empty() ? "" : " or ") + g.name + "'s";
+   say("Update: " + file + " (" + mb_of(u8(update)) + " MB, encrypted)");
+   const auto open_update = open_with_passphrase(update, games);
+   const std::vector<TarEntry> members = list_tar_of(open_update, file, [this] { check(); }, [this](const std::string& s) { stage(s, -1); },
+      "a Barrels of Fun game's update (a gzipped tar)");
+   std::map<std::string, const TarEntry*> held;
+   for (const TarEntry& m : members)
+   {
+      const std::string path = package_path(m.name);
+      if (path.empty())
+         throw BuildError(file + " holds " + m.name + ", a file outside the update's folder: it is not an update VPMU takes.");
+      held[path] = &m;
+   }
+   if (held.empty())
+      throw BuildError(file + " holds no files.");
+
+   // Which game, which version: the one whose program the update holds at its size
+   const FastGame* game = nullptr;
+   std::string known;
+   for (const FastGame& g : fast_rows)
+   {
+      known += std::string(known.empty() ? "" : ", ") + g.set + " (" + g.code + ")";
+      const auto it = held.find(g.program.name);
+      if (it != held.end() && it->second->size == g.program.size)
+         game = &g;
+   }
+   if (!game)
+   {
+      const std::string why = "The update's files are not those of a version PinMAME has a set for (PinMAME's: " + known + ").";
+      if (known_sets_only)
+         throw SetSkipped(why);
+      throw BuildError(why);
+   }
+   say(std::string(game->name) + " " + game->code + ": " + std::to_string(held.size()) + " files in the update, made with Godot " + game->godot);
+
+   // What it runs on, beside VPMU
+   install_godot(*game, templates, update);
+
+   // The set's files: those of the update the row names (a file it names that is not there: the zip's check says so)
+   std::set<std::string> taken { game->program.name };
+   for (const KnownFile& rom : game->roms)
+      taken.insert(rom.name);
+   std::map<std::string, std::shared_ptr<FoundFile>> files_by_name;
+   const int update_input = static_cast<int>(m_inputs.size());
+   m_inputs.push_back(open_update);
+   for (const auto& [path, member] : held)
+   {
+      if (!taken.count(path))
+         continue;
+      auto f = std::make_shared<FoundFile>();
+      f->name = path;
+      f->size = member->size;
+      f->source = member->at;
+      f->input = update_input;
+      files_by_name[f->name] = f;
+   }
+   std::vector<std::shared_ptr<FoundFile>> files;
+   for (const auto& entry : files_by_name)   // the paths in ordinal order
+      files.push_back(entry.second);
+   const std::shared_ptr<FoundFile> program = files_by_name[game->program.name];
+   say(std::string("Set: ") + game->set + " - " + game->title);
+
+   int64_t pack_at = -1;
+   const std::string target = write_zip(out_dir, game->set, files, [this, game, &files_by_name, &program, &pack_at](OutFile& out) -> std::string {
+      std::vector<KnownFile> needed(game->roms.begin(), game->roms.end());
+      needed.push_back(game->program);
+      bool ok = true;
+      for (const KnownFile& rom : needed)
+      {
+         const auto it = files_by_name.find(rom.name);
+         if (it == files_by_name.end())
+         {
+            ok = false;
+            say(std::string("MISSING: ") + rom.name + ", which the set needs");
+         }
+         else if (it->second->crc != rom.crc)
+         {
+            ok = false;
+            say(std::string("CRC MISMATCH: ") + rom.name + " is " + hex8(it->second->crc) + ", the set needs " + hex8(rom.crc));
+         }
+      }
+      if (!ok)
+         return std::string("The files do not match the set. PinMAME's ") + game->set + " is " + game->code + ".";
+      // the game's pack, at its program's end
+      const GodotPack pack = godot_pack_at_end([&out, &program](int64_t at, size_t n) {
+         std::vector<uint8_t> b(n);
+         if (out.read_at(program->data_offset + at, b.data(), n) != n)
+            throw EndOfStream("The zip ends early");
+         return b;
+      }, program->size);
+      if (const std::string why = godot_pack_problem(pack, game->godot); !why.empty())
+         return std::string("The update's program is not as the set needs it: ") + why + ".";
+      pack_at = program->data_offset + pack.at;
+      say("The game's pack: Godot " + pack.version + "'s, " + mb(program->size - pack.at) + " MB at the end of its program");
+      return "";
+   }, [&pack_at](OutFile&, int64_t comment_at) { return godot_pack_trailer(pack_at, comment_at); });
+   say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + (files.size() == 1 ? " file" : " files")
+      + " of the update's, which match the set; Godot opens it as the game's pack)");
+   stage("Done", 1);
+   return target;
+}
+
+// ---------- Spooky Pinball's games on Godot
+
+// The set (spooky_godot_games, sets.h): the update's program and the files the row names, under game/ at their paths
+// in the update, stored, as Spooky ships them; then vpmu/pack-directory, a copy of the program's pack directory whose
+// files' base is moved by where the program lies in the zip (Godot 4.1 counts a pack's files from the start of the file
+// that holds it); the zip's comment a pack trailer pointing at that copy, so that Godot opens the set itself as the
+// game's pack, each file read where it lies in the program. (A pack that counts from its own start, Godot 4.2's on, is
+// pointed at where it lies, as Barrels of Fun's are: no copy.) The update is a plain tar. What runs it on Windows:
+// Godot's release build of the game's version, installed once beside VPMU (install_godot). Which set: the one whose
+// program the update holds at its size; the files' CRCs are checked in the zip
+std::string Builder::build_spooky_godot(const std::vector<fs::path>& inputs, const fs::path& out_dir)
+{
+   fs::path update, templates;
+   for (const auto& given : inputs)
+   {
+      const std::string n = name_of(given);
+      if (spooky_is_godot_update(n))
+      {
+         if (!update.empty())
+            throw BuildError("Choose one game's update: " + name_of(update) + " and " + n + " are both updates.");
+         update = given;
+      }
+      else if (godot_is_templates(n))
+      {
+         if (!templates.empty())
+            throw BuildError("Choose one of Godot's export templates: " + name_of(templates) + " and " + n + " are both.");
+         templates = given;
+      }
+      else
+         throw BuildError(n + " is not part of a Spooky Pinball game's set: choose the game's update (such as 2026.10.16.looney), and "
+            "Godot's export templates if you have them.");
+   }
+   if (update.empty())
+      throw BuildError("Choose the game's update too: the set is made of it.");
+   std::error_code ec;
+   if (!fs::exists(update, ec))
+      throw BuildError(u8(update) + " is not there.");
+   const std::string file = name_of(update);
+   if (spooky_godot_rows.empty())
+      throw BuildError(file + " is a Spooky Pinball game's update on Godot, for which PinMAME has no set yet.");
+
+   // a folder's build keeps a set that is there, when Godot's release build is there too
+   for (const FastGame& g : spooky_godot_rows)
+   {
+      if (!begins_with_i(file, g.package))
+         continue;
+      const fs::path dir = keep_existing ? set_folder(out_dir, g.set) : fs::path();
+      if (keep_existing && fs::exists(dir / path_u8(std::string(g.set) + ".zip"), ec) && (godot_dir.empty() || has_godot(g)))
+         throw SetSkipped(std::string(g.set) + ".zip is in " + (dir == out_dir ? std::string("the output folder") : u8(dir)) + " already.");
+   }
+   say("Update: " + file + " (" + mb_of(u8(update)) + " MB)");
+   const std::function<std::unique_ptr<ForwardReader>()> open_update = [update] { return std::make_unique<ForwardReader>(open_file_stream(update)); };
+   const std::vector<TarEntry> members = list_tar_of(open_update, file, [this] { check(); }, [this](const std::string& s) { stage(s, -1); },
+      "a Spooky Pinball game's update (a tar)");
+   std::map<std::string, const TarEntry*> held;
+   for (const TarEntry& m : members)
+   {
+      const std::string path = package_path(m.name);
+      if (path.empty())
+         throw BuildError(file + " holds " + m.name + ", a file outside the update's folder: it is not an update VPMU takes.");
+      held[path] = &m;
+   }
+   if (held.empty())
+      throw BuildError(file + " holds no files.");
+
+   // Which game, which version: the one whose program the update holds at its size
+   const FastGame* game = nullptr;
+   std::string known;
+   for (const FastGame& g : spooky_godot_rows)
+   {
+      known += std::string(known.empty() ? "" : ", ") + g.set + " (" + g.code + ")";
+      const auto it = held.find(g.program.name);
+      if (it != held.end() && it->second->size == g.program.size)
+         game = &g;
+   }
+   if (!game)
+   {
+      const std::string why = "The update's files are not those of a version PinMAME has a set for (PinMAME's: " + known + ").";
+      if (known_sets_only)
+         throw SetSkipped(why);
+      throw BuildError(why);
+   }
+   say(std::string(game->name) + " " + game->code + ": " + std::to_string(held.size()) + " files in the update, made with Godot " + game->godot);
+
+   // The program's pack, read where it lies in the update: its directory, copied, is part of the set
+   const TarEntry& program_entry = *held[game->program.name];
+   const std::unique_ptr<Stream> program_bytes = open_file_stream(update, program_entry.at, program_entry.size);
+   const ReadAt read_program = [&program_bytes, &program_entry](int64_t at, size_t n) {
+      if (at < 0 || at + static_cast<int64_t>(n) > program_entry.size)
+         throw InvalidData("past the program's end");
+      std::vector<uint8_t> b(n);
+      program_bytes->seek(at);
+      for (size_t got = 0; got < n;)
+      {
+         const size_t k = program_bytes->read(b.data() + got, n - got);
+         if (k == 0)
+            throw InvalidData("the update ends early");
+         got += k;
+      }
+      return b;
+   };
+   GodotPack pack;
+   std::vector<uint8_t> directory;
+   try
+   {
+      pack = godot_pack_at_end(read_program, program_entry.size);
+      if (const std::string why = godot_pack_copy_problem(pack, game->godot); !why.empty())
+         throw BuildError("The update's program is not as the set needs it: " + why + ".");
+      directory = godot_pack_directory_moved(read_program, pack, program_entry.size, 0);   // moved below, once its place is known
+   }
+   catch (const InvalidData& e)
+   {
+      throw BuildError("The update's program is not as the set needs it: its Godot pack's directory is not one VPMU reads (" + std::string(e.what()) + ").");
+   }
+   const bool copied = !(pack.flags & 2);
+
+   // What it runs on, beside VPMU
+   install_godot(*game, templates, update);
+
+   // The set's files: the program and those the row names, under game/; the directory's copy after them
+   std::map<std::string, std::shared_ptr<FoundFile>> files_by_name;
+   const int update_input = static_cast<int>(m_inputs.size());
+   m_inputs.push_back(open_update);
+   std::vector<KnownFile> needed(game->roms.begin(), game->roms.end());
+   needed.push_back(game->program);
+   for (const KnownFile& rom : needed)
+   {
+      const auto it = held.find(rom.name);
+      if (it == held.end())
+         continue;   // the zip's check says so
+      auto f = std::make_shared<FoundFile>();
+      f->name = "game/" + it->first;
+      f->size = it->second->size;
+      f->source = it->second->at;
+      f->input = update_input;
+      files_by_name[f->name] = f;
+   }
+   std::vector<std::shared_ptr<FoundFile>> files;
+   for (const auto& entry : files_by_name)   // the paths in ordinal order
+      files.push_back(entry.second);
+   const std::shared_ptr<FoundFile> program = files_by_name["game/" + std::string(game->program.name)];
+   std::shared_ptr<FoundFile> copy;
+   if (copied)
+   {
+      // where the program's data lies in the zip, as write_zip lays the files out: each after the one before, behind
+      // its local header (zip_header_size)
+      int64_t at = 0, program_at = -1;
+      for (const auto& f : files)
+      {
+         at += zip_header_size(*f);
+         if (f == program)
+            program_at = at;
+         at += f->size;
+      }
+      uint64_t base = 0;   // the header's files' base: 8 bytes at 24, little-endian
+      for (int i = 7; i >= 0; i--)
+         base = (base << 8) | directory[24 + static_cast<size_t>(i)];
+      base += static_cast<uint64_t>(program_at);
+      for (int i = 0; i < 8; i++)
+         directory[24 + static_cast<size_t>(i)] = static_cast<uint8_t>(base >> (8 * i));
+      auto data = std::make_shared<const Bytes>(std::move(directory));
+      copy = std::make_shared<FoundFile>();
+      copy->name = "vpmu/pack-directory";
+      copy->size = static_cast<int64_t>(data->size());
+      copy->source = 0;
+      copy->input = static_cast<int>(m_inputs.size());
+      m_inputs.push_back([data] { return std::make_unique<ForwardReader>(std::make_unique<MemoryStream>(data)); });
+      files.push_back(copy);   // last: "vpmu/" after "game/"
+   }
+   say(std::string("Set: ") + game->set + " - " + game->title);
+
+   int64_t pack_at = -1;
+   const std::string target = write_zip(out_dir, game->set, files, [this, game, &files_by_name, &program, &copy, &pack_at, &pack](OutFile& out) -> std::string {
+      std::vector<KnownFile> needed(game->roms.begin(), game->roms.end());
+      needed.push_back(game->program);
+      bool ok = true;
+      for (const KnownFile& rom : needed)
+      {
+         const auto it = files_by_name.find("game/" + std::string(rom.name));
+         if (it == files_by_name.end())
+         {
+            ok = false;
+            say(std::string("MISSING: ") + rom.name + ", which the set needs");
+         }
+         else if (it->second->crc != rom.crc)
+         {
+            ok = false;
+            say(std::string("CRC MISMATCH: ") + rom.name + " is " + hex8(it->second->crc) + ", the set needs " + hex8(rom.crc));
+         }
+      }
+      if (!ok)
+         return std::string("The files do not match the set. PinMAME's ") + game->set + " is " + game->code + ".";
+      // the pack as it landed: the program's, and the copy of its directory, which must be the program's own moved
+      const ReadAt read_zip = [&out](int64_t at, size_t n) {
+         std::vector<uint8_t> b(n);
+         if (out.read_at(at, b.data(), n) != n)
+            throw EndOfStream("The zip ends early");
+         return b;
+      };
+      const GodotPack landed = godot_pack_at_end([&read_zip, &program](int64_t at, size_t n) { return read_zip(program->data_offset + at, n); },
+         program->size);
+      if (landed.at != pack.at)
+         return "The program's pack is not where it was in the update.";
+      if (!copy)
+      {
+         pack_at = program->data_offset + landed.at;
+         say("The game's pack: Godot " + landed.version + "'s, " + mb(program->size - landed.at) + " MB at the end of its program");
+         return "";
+      }
+      const std::vector<uint8_t> own = godot_pack_directory_moved([&read_zip, &program](int64_t at, size_t n) { return read_zip(program->data_offset + at, n); },
+         landed, program->size, program->data_offset);
+      if (own.size() != static_cast<size_t>(copy->size) || read_zip(copy->data_offset, own.size()) != own)
+         return "The copy of the program's pack directory is not the program's own, moved to where the program lies.";
+      pack_at = copy->data_offset;
+      say("The game's pack: Godot " + landed.version + "'s, " + mb(program->size - landed.at) + " MB at the end of its program; its directory ("
+         + std::to_string(own.size() / 1024) + " KB), moved to where the program lies in the zip, after it");
+      return "";
+   }, [&pack_at](OutFile&, int64_t comment_at) { return godot_pack_trailer(pack_at, comment_at); });
+   say("Done: " + target + " (" + mb_of(target) + " MB; Godot opens it as the game's pack)");
+   stage("Done", 1);
+   return target;
+}
+
+// Godot's release build of the game's version is beside VPMU, each file of it as the builder put it there
+bool Builder::has_godot(const FastGame& game) const
+{
+   return !godot_dir.empty() && Installed(godot_dir / path_u8(game.godot), "vpmu-godot.txt").all_there();
+}
+
+// Godot's release build for Windows of the game's Godot version, installed once in godot_dir/<version>/ for every game
+// made with that version and in no set (the library looks for it there). Its record, vpmu-godot.txt, lists the file
+// VPMU put there. Out of Godot's export templates of the version: a copy the user chose with the update or that lies
+// beside it, else read from GitHub (Godot's releases) in parts once the user agrees (may_download): only the build's
+void Builder::install_godot(const FastGame& game, fs::path templates, const fs::path& update)
+{
+   const std::string version = game.godot, what = "Godot " + version + "'s release build";
+   if (godot_dir.empty())
+   {
+      say(std::string(game.name) + " runs on " + what + " for Windows, which goes beside VPMU: this build installed none (it was given no VPMU "
+         "folder), and the game does not start until a build does (Add a game, or VPMU --build with --godot <VPMU's folder>/godot).");
+      return;
+   }
+   const GodotEngine* engine = nullptr;
+   for (const GodotEngine& e : godot_rows)
+      if (version == e.version)
+         engine = &e;
+   if (!engine)
+      throw BuildError(std::string(game.name) + " was made with Godot " + version + ", whose release build VPMU does not know yet.");
+   const char* const record_name = "vpmu-godot.txt";
+   const Installed had(godot_dir / path_u8(version), record_name);
+   if (had.all_there())
+   {
+      say(std::string(game.name) + " runs on " + what + ", which VPMU has: " + u8(had.dir));
+      return;
+   }
+   if (engine->size <= 0 || !*engine->sha256 || engine->templates_size <= 0)
+      throw BuildError(std::string(game.name) + " runs on " + what + " for Windows, which VPMU can not fetch yet: it does not know where it "
+         "is in Godot's export templates.");
+   std::error_code ec;
+   if (templates.empty())
+      templates = find_ci(fs::absolute(update, ec).parent_path(), engine->templates);
+   std::unique_ptr<RangeSource> source;
+   if (!templates.empty())
+   {
+      if (!iequals(name_of(templates), engine->templates))
+         throw BuildError(name_of(templates) + " are not Godot's export templates of the version " + game.name + " was made with: those are "
+            + engine->templates + ".");
+      source = open_local_range(templates);
+      if (source->length() != engine->templates_size)
+         throw BuildError(name_of(templates) + " is not Godot's export templates as Godot published them: it is " + std::to_string(source->length())
+            + " bytes, they are " + std::to_string(engine->templates_size) + ".");
+      say("Godot's export templates: " + name_of(templates) + " (" + mb_of(u8(templates)) + " MB)");
+   }
+   else
+   {
+      const std::string question = std::string(game.name) + " runs on Godot " + version + ", the version the game was made with: the official "
+         "engine, Godot's release build for Windows. VPMU does not ship it: it reads it out of Godot's own export templates, " + engine->templates
+         + ", on GitHub (Godot's releases). That file is over 1 GB; VPMU fetches only the part that holds the release build, about "
+         + std::to_string((engine->packed + 524288) / 1048576) + " MB, and keeps it once, in its own folder, for every game made with that "
+         "version. Fetch it from GitHub now?";
+      if (!may_download || !may_download(question))
+         throw BuildError(std::string(game.name) + " runs on " + what + " for Windows, which VPMU does not ship. Agree to fetch it from GitHub when "
+            "the builder asks, or download " + engine->templates + " from Godot yourself (" + engine->url + ") and choose it with the update, or "
+            "put it beside the update.");
+      say("Godot's export templates: " + std::string(engine->url) + " (read in part)");
+      source = open_https_range(engine->url, user_agent, [this] { check(); }, { "Godot", "export templates", "GitHub", "the game's update" });
+   }
+   stage("Reading " + what, -1);
+   std::vector<PlayerFile> files { { file_name_of(engine->member),
+      godot_release_build([&source](int64_t at, size_t n) { return source->read(at, n); }, *engine) } };
+   if (source->fetched() > 0)
+      say("Fetched " + std::to_string((source->fetched() + 524288) / 1048576) + " MB from GitHub");
+   const std::string record = "# " + what + " for Windows, out of Godot's own export templates, put here by VPMU's ROM builder for the games "
+                              "made with that version. VPMU writes this file.\n"
+                              "# file <SHA-256> <size> <path>: a file VPMU put here\n";
+   install_files(had, record_name, record, files, what, what + " for Windows");
+}
+
+// Spooky Pinball's and American Pinball's games where VPMU does not run them (VPMU_SPOOKY_PROC, sets.h), and Barrels of
+// Fun's off Windows (VPMU_FAST): their software is refused by its name, in one line, before anything of it is read, asked
+// for or fetched. Empty: none of `inputs` is such a game's
 std::string Builder::not_on_this_system(const std::vector<fs::path>& inputs)
 {
+#if VPMU_FAST && !defined(_WIN32)
+   // Barrels of Fun's games: the library runs them on Windows only
+   for (const auto& in : inputs)
+   {
+      const std::string n = name_of(in);
+      if (!fast_is_update(n) && !godot_is_templates(n))
+         continue;
+      for (size_t i = 0; i < fast_game_count; i++)
+         if (fast_is_update(n) && begins_with_i(n, fast_games[i].package))
+            return std::string(fast_games[i].name) + " runs on Windows only for now.";
+      return "Barrels of Fun's games run on Windows only for now.";
+   }
+#endif
+#ifndef _WIN32
+   // Spooky Pinball's games on Godot: the library runs them on Windows only
+   for (const auto& in : inputs)
+      if (spooky_is_godot_update(name_of(in)))
+         return "Spooky Pinball's games on Godot (Looney Tunes) run on Windows only for now.";
+#endif
 #if VPMU_SPOOKY_PROC
    (void)inputs;
 #else
@@ -2494,12 +2967,13 @@ std::string Builder::build_proc_set(const std::vector<fs::path>& inputs, const f
       install_maker_pinmame(*game, program);
    }
 #else
-   if (!game->unity)
-      throw BuildError(std::string(game->name) + " runs on Windows only for now: VPMU does not run it on this system yet.");
+   if (game->maker_pinmame)
+      throw BuildError(std::string(game->name) + " runs on Windows only for now: its menu runs the maker's own PinMAME, a Windows program.");
    if (std::none_of(members.begin(), members.end(), [](const ZipMember& m) { return m.name.rfind("player/linux/python/", 0) == 0; }))
       throw BuildError(file + " was made on Windows: it holds no Python for this system. Make the set here from the game's update.");
    if (!installer.empty())
-      say("(Unity's installer is not needed on Linux: the set runs the display's own Linux player.)");
+      say(game->unity ? std::string("(Unity's installer is not needed on Linux: the set runs the display's own Linux player.)")
+                      : name_of(installer) + " is left out: " + game->name + "'s display is not made with Unity.");
 #endif
 
    // Where it goes: there already, each file is checked where it is; else it is copied there, and checked. The set's
@@ -2585,10 +3059,10 @@ std::string Builder::build_proc_set(const std::vector<fs::path>& inputs, const f
 // the others), each file of the zip in the maker's .pkg as the cabinet's update program puts it in that folder.
 // What the game runs on is in no set on Windows: VPMU's own Python (install_python) and, for a game whose display is a
 // Unity program, Unity's player for Windows (install_unity), each once beside VPMU. On Linux the set holds its Python,
-// under player/linux/python/, and the display is the update's own Linux player: Alice Cooper only, the others are made
-// on Windows only for now. A Mac: not yet. The package is encrypted: the user types its key, which the build
-// uses for its reads and keeps nowhere. An update already decrypted (the same zip, as a .zip) needs no key. Which set:
-// the one whose ROMs the zip's directory lists at their sizes and CRCs
+// under player/linux/python/, and a Unity display is the update's own Linux player. A Mac: not yet. The package is
+// encrypted: the user types its key, which the build uses for its reads and keeps nowhere. An update already
+// decrypted (the same zip, as a .zip) needs no key. Which set: the one whose ROMs the zip's directory lists at their
+// sizes and CRCs
 std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir)
 {
    fs::path package, installer, cabinet;
@@ -2601,7 +3075,7 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
       const bool plain = !of_kit && ends_with_i(n, ".zip") && proc_game_of_zip(given);
       if (of_kit)
          kit.push_back(given);
-      else if ((spooky_is_pkg(n) && !openpgp_is_passphrase_file(given)) || plain)
+      else if ((spooky_is_pkg(n) && !openpgp_is_passphrase_file(given) && !spooky_pkg_is_gzip(given)) || plain)
       {
          if (!package.empty())
             throw BuildError("Choose one game's update: " + name_of(package) + " and " + n + " are both updates.");
@@ -2735,8 +3209,9 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
    };
 
 #ifndef _WIN32
-   if (!game->unity)
-      throw BuildError(std::string(game->name) + "'s set can be made on Windows only for now: VPMU does not run it on this system yet.");
+   // a game whose menu runs the maker's own PinMAME (Bride of Pinbot 2.0): that is a Windows program
+   if (game->maker_pinmame)
+      throw BuildError(std::string(game->name) + "'s set can be made on Windows only for now: its menu runs the maker's own PinMAME, a Windows program.");
 #endif
    std::vector<PlayerFile> python;   // Linux: the set's own
 #ifdef _WIN32
@@ -2756,11 +3231,16 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
    if (game->maker_pinmame)
       install_maker_pinmame(*game, read_zip_member(open, *code.at(in_zip + game->maker_pinmame), file));
 #else
-   // the display: the update's own Linux player
-   if (!code.count(std::string(game->player) + "/main.x86_64"))
-      throw BuildError("The update has no Linux player for the game's display (" + std::string(game->player) + "/main.x86_64).");
-   if (!installer.empty())
-      say("(Unity's installer is not needed on Linux: the set runs the display's own Linux player.)");
+   if (game->unity)
+   {
+      // the display: the update's own Linux player
+      if (!code.count(std::string(game->player) + "/main.x86_64"))
+         throw BuildError("The update has no Linux player for the game's display (" + std::string(game->player) + "/main.x86_64).");
+      if (!installer.empty())
+         say("(Unity's installer is not needed on Linux: the set runs the display's own Linux player.)");
+   }
+   else if (!installer.empty())
+      say(name_of(installer) + " is left out: " + game->name + "'s display is not made with Unity.");
    std::vector<KitPart> parts(game->kit.begin(), game->kit.end());
    parts.insert(parts.end(), game->more_kit.begin(), game->more_kit.end());
    python = python_kit_of(game->name, parts, kit, package);

@@ -40,17 +40,28 @@ such a binary on must pass on these notices with it.
   with its Deflate64 decoder, `contrib/infback9` (`ext/zlib`, `ext/infback9`; zlib licence, Jean-loup Gailly and Mark
   Adler), and the LZMA SDK's 7z reader (`ext/lzma`; public domain, Igor Pavlov). Their licences are below and on the
   app's About page.
-- **Spooky Pinball's, American Pinball's and Dutch Pinball's games** (Windows): beside the library, the VPMU workflow's package holds
-  three programs and libraries of this repository (`spooky_host.exe`; `ftd2xx.dll`, VPMU's own stand-in for the USB
-  chip's library, with none of FTDI's code; `proc_host.py`) and `pinproc.pyd`: libpinproc
+- **Spooky Pinball's, American Pinball's and Dutch Pinball's games** (Windows, Linux x64): beside the library, the VPMU workflow's package holds
+  programs and libraries of this repository (Windows: `spooky_host.exe`; `ftd2xx.dll`, VPMU's own stand-in for the USB
+  chip's library, with none of FTDI's code; `proc_host.py`. Linux: `libspooky_host.so`, `proc_host.py`,
+  `libvpmu_video.so`) and `pinproc.pyd` (Linux: `pinproc.so`): libpinproc
   (https://github.com/preble/libpinproc, `bd0046c`) and pypinproc (https://github.com/preble/pypinproc, `9f6c0d7`),
   MIT, Adam Preble and Gerry Stellenberg, built unchanged with Python 2.7's headers, with their notices beside it in
-  `pinproc.pyd.LICENSE.txt`. The build downloads their sources. The library itself compiles in, to draw and play an
+  `pinproc.pyd.LICENSE.txt` (`pinproc.so.LICENSE.txt`). The build downloads their sources. The library itself compiles in, to draw and play an
   American Pinball game's display, stb_image (`ext/stb`) and stb_truetype (`ext/imgui`), stb_vorbis and miniaudio
   (`ext/miniaudio`), each public domain or MIT, and JSON for Modern C++ (`ext/nlohmann`; MIT). Their licences are below.
-- **What the ROM builder downloads**: when a game needs them, the VPMU app fetches Unity's player from Unity, and Python
-  2.7.18 and the packages a game imports from python.org, PyPI and libsdl-org, after asking. None of it is in this
-  repository or in a VPMU package.
+- **What the ROM builder downloads**: when a game needs them, the VPMU app fetches Unity's player from Unity, Python
+  2.7.18 and the packages a game imports from python.org, PyPI and libsdl-org (on Linux, VPMU's own build of Python
+  2.7.18 from this project's releases, its licences inside its zip), and a Godot game's Godot release build from
+  Godot's GitHub releases, after asking. None of it is in this repository or in a VPMU package.
+- **FFmpeg 7** (LGPL-2.1-or-later; on Linux, for Rick and Morty's and Hot Wheels' videos): `libvpmu_video.so` opens the
+  system's FFmpeg 7 libraries (`libavformat.so.61`, `libavcodec.so.61`, `libavutil.so.59`, `libswscale.so.8`) when a
+  video plays; nothing of FFmpeg is linked or shipped. Its build reads FFmpeg 7's headers (libavformat's from
+  ffmpeg.org's FFmpeg 7.1.5 source release, checked by its SHA-256).
+- **Godot's GDExtension interface header** (`src/fast/gd/godot/gdextension_interface.h`; MIT, Godot Engine
+  contributors and Juan Linietsky, Ariel Manzur, with its notice in the file): compiled into `vpmu_fast_gd.dll`, the
+  Godot extension the Windows build makes beside the library (`src/fast/gd`, `cmake/godot_extension.cmake`) and the
+  VPMU workflow's Windows package ships: a Barrels of Fun game or Spooky's Godot game loads it to reach the emulated
+  board. Its licence is below.
 
 ## Data in this repository
 
@@ -348,6 +359,32 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## Godot's GDExtension interface header (MIT), in vpmu_fast_gd.dll
+
+```
+Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md).
+Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ## Dear ImGui (MIT), in the VPMU app

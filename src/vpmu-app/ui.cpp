@@ -964,8 +964,11 @@ const Choice choices[] = {
    { "Dutch Pinball", "the game's set (tbl_115.zip, bop2_121.zip) if you have it; else the newest update (.zip) and a zip of the machine's "
      "game folder (Bride of Pinbot 2.0: or the full version 1.16's update)", "The Big Lebowski, Bride of Pinbot 2.0", true },
 #else
+   // Linux: The Big Lebowski as on Windows; Bride of Pinbot 2.0's menu runs the maker's PinMAME, a Windows program
+   { "Dutch Pinball", "the game's set (tbl_115.zip) if you have it; else the newest update (.zip) and a zip of the machine's game folder",
+     "The Big Lebowski", false },
    { "Dutch Pinball", "the game's set, or the newest update and a zip of the machine's game folder, in VPMU for Windows",
-     "The Big Lebowski, Bride of Pinbot 2.0", true },
+     "Bride of Pinbot 2.0", true },
 #endif
 #else
    { "Spooky Pinball", "the game's update package, in VPMU for Windows", "Evil Dead, Scooby-Doo, Halloween, Ultraman, Alice Cooper's Nightmare Castle, Rick and Morty", true },
@@ -1306,12 +1309,14 @@ void App::start_build(bool go_on)
       r->stage = stage + (f >= 0 && f < 1 ? " (" + std::to_string(static_cast<int>(f * 100)) + "%)" : "");
       r->fraction = f;
    };
-   // VPMU's Python and Unity's player, for a game that runs on them: once, beside the VPMU VPX uses (in no set)
+   // VPMU's Python, Unity's player and Godot's release build, for a game that runs on them: once, beside the VPMU VPX uses
+   // (in no set)
    if (!m_vpx.plugin().empty())
    {
       run->builder.python_dir = m_vpx.plugin() / "python";
       run->builder.unity_dir = m_vpx.plugin() / "unity";
       run->builder.pinmame_dir = m_vpx.plugin() / "pinmame";
+      run->builder.godot_dir = m_vpx.plugin() / "godot";
    }
    // each set with its table: placed once the build knows which set it is (the games and tables as they are now)
    if (target.by_game)

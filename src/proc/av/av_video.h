@@ -3,8 +3,8 @@
 // VPMU's P-ROC subsystem: a video's decoder, for the display of an American Pinball game and for a game that shows
 // its videos itself (host_video.cpp). A thread of its own decodes a few frames ahead from the file's bytes (the
 // set's zip, mapped), as 0xFFRRGGBB, top row first, or as I420 planes at a size asked for; looping, it starts
-// over at the end with no gap. Windows: Media Foundation (H.264 in MP4, AVI). Elsewhere none yet: the maker's own
-// display program runs there (the Linux cabinet's).
+// over at the end with no gap. Windows: Media Foundation (H.264 in MP4, AVI). Linux: FFmpeg 7, its libraries looked
+// up when the first video plays (av_video_ffmpeg.cpp). Elsewhere none.
 
 #ifndef VPMU_PROC_AV_VIDEO_H
 #define VPMU_PROC_AV_VIDEO_H

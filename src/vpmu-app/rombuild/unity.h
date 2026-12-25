@@ -34,9 +34,16 @@ public:
 };
 
 std::unique_ptr<RangeSource> open_local_range(const fs::path& path);
-// The file at an HTTPS address, its length from the first answer. check() is called between requests and while
-// one runs (it throws Cancelled to stop)
-std::unique_ptr<RangeSource> open_https_range(const std::string& url, const std::string& user_agent, std::function<void()> check);
+// Whose file it is, for the messages of a read that fails: "<maker>'s <what> could not be read from <server>"; "download
+// it yourself from <maker> and give it to the ROM builder with <with>"
+struct RangeServer
+{
+   std::string maker = "Unity", what = "installer", server = "Unity's server", with = "the game's package";
+};
+// The file at an HTTPS address; its length is not asked (-1). check() is called between requests and while one runs
+// (it throws Cancelled to stop)
+std::unique_ptr<RangeSource> open_https_range(const std::string& url, const std::string& user_agent, std::function<void()> check,
+   const RangeServer& whose = {});
 
 // Unity's installer of the Windows editor: its name and where Unity serves it
 std::string unity_installer_name(const std::string& version);

@@ -1,13 +1,14 @@
 // license:BSD-3-Clause
 //
 // VPMU's P-ROC subsystem: the video decoder (av_video.h) for the game's own process, in VPMU's library there
-// (ftd2xx.dll). A game that shows its videos itself (Rick and Morty: ffpyplayer, in Python) gets their frames from it
-// through proc_host.py, which stands in for that player. Plain C calls, for ctypes. Windows.
+// (ftd2xx.dll on Windows, libvpmu_video.so on Linux). A game that shows its videos itself (Rick and Morty:
+// ffpyplayer, in Python) gets their frames from it through proc_host.py, which stands in for that player. Plain C
+// calls, for ctypes. Windows and Linux.
 
 #include "../av/av_video.h"
 #include "../av/av_draw.h"
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 
 #include <cstring>
 #include <new>
@@ -24,7 +25,11 @@ struct host_video {
 
 } // namespace
 
+#ifdef _WIN32
 #define HOST_API extern "C" __declspec(dllexport)
+#else
+#define HOST_API extern "C" __attribute__((visibility("default")))
+#endif
 
 // A video from its bytes, decoding at once, its frames as I420 planes of width x height (even numbers); null when it
 // cannot be. copy: the bytes are copied; else they stay where they are until the process ends (the set's mapped zip)

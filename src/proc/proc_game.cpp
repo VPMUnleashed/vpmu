@@ -35,6 +35,7 @@
 #include "av/av_display.h"
 #include "../spooky/spooky_frames.h"
 #include "../spooky/spooky_unpack.h"
+#include "../spooky/spooky_sandbox.h"
 
 #include <algorithm>
 #include <atomic>
@@ -680,7 +681,8 @@ std::string game::describe() const
 	return m->av ? std::string(s) + "; " + m->av->describe() : std::string(s);
 }
 
-#elif !defined(__APPLE__) // Linux: the display - Spooky's own Linux player - under libspooky_host.so, the game under the set's Python
+#elif !defined(__APPLE__) // Linux: the display - Spooky's own Linux player - under libspooky_host.so, or VPMU's stand-in
+// for the cabinet's display program (Hot Wheels); the game under the set's Python. Both inside bubblewrap (spooky_sandbox.h)
 
 namespace {
 
@@ -688,6 +690,8 @@ namespace {
 constexpr uint64_t k_pause_after_ms = 250;
 // how long the display has to start listening before the game starts regardless (the game then logs why)
 constexpr uint64_t k_display_wait_ms = 60000;
+// the version VPMU's stand-in for the cabinet's display program greets the game with: Hot Wheels'
+const char *const k_display_version = "1.1.3";
 
 uint64_t tick_ms()
 {
@@ -699,7 +703,10 @@ std::string library_folder()
 {
 	Dl_info di {};
 	if (!dladdr(reinterpret_cast<void *>(&tick_ms), &di) || !di.dli_fname) return std::string();
-	const std::string p = di.dli_fname;
+	// absolute: the sandbox binds it by its path
+	char *real = realpath(di.dli_fname, nullptr);
+	const std::string p = real ? std::string(real) : std::string(di.dli_fname);
+	free(real);
 	const size_t k = p.find_last_of('/');
 	return k == std::string::npos ? std::string(".") : p.substr(0, k);
 }
@@ -765,11 +772,9 @@ std::vector<unsigned long> listening_inodes(int port)
 	return out;
 }
 
-// whether process pid listens on a TCP port: one of its open files is a socket listening there
-bool listens(pid_t pid, int port)
+// whether process pid has one of these sockets open
+bool holds_socket(pid_t pid, const std::vector<unsigned long> &inodes)
 {
-	const std::vector<unsigned long> inodes = listening_inodes(port);
-	if (inodes.empty()) return false;
 	const std::string fds = "/proc/" + std::to_string(long(pid)) + "/fd";
 	DIR *d = opendir(fds.c_str());
 	if (!d) return false;
@@ -784,6 +789,34 @@ bool listens(pid_t pid, int port)
 			found = true;
 			break;
 		}
+	}
+	closedir(d);
+	return found;
+}
+
+// whether a process of the group `group` listens on a TCP port: one of its open files is a socket listening there.
+// The group, not the process VPMU started: inside the sandbox that one is bwrap, the display its child
+bool listens(pid_t group, int port)
+{
+	const std::vector<unsigned long> inodes = listening_inodes(port);
+	if (inodes.empty()) return false;
+	DIR *d = opendir("/proc");
+	if (!d) return false;
+	bool found = false;
+	for (dirent *e; !found && (e = readdir(d));) {
+		char *end = nullptr;
+		const long pid = strtol(e->d_name, &end, 10);
+		if (pid <= 0 || !end || *end) continue;
+		char path[64], line[512];
+		snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+		FILE *f = fopen(path, "r");
+		if (!f) continue;
+		const bool got = fgets(line, sizeof line, f) != nullptr;
+		fclose(f);
+		const char *close_paren = got ? strrchr(line, ')') : nullptr;   // the name may hold spaces and parentheses
+		long pgrp = 0;
+		if (close_paren && sscanf(close_paren + 1, " %*c %*d %ld", &pgrp) == 1 && pgrp == long(group))
+			found = holds_socket(pid_t(pid), inodes);
 	}
 	closedir(d);
 	return found;
@@ -819,11 +852,16 @@ struct child {
 // a child in process group `group` (0: a group of its own), its output to `out` (-1: nowhere), in cwd; `keep`: a
 // descriptor it keeps (else every one of ours marked close-on-exec closes). The child does only system calls
 // between fork and exec: everything it needs is made here first
+// `box`: inside bwrap (`bwrap`, spooky_sandbox.h), else raw
 bool launch(const std::string &exe, const std::vector<std::string> &args, const std::vector<std::string> &env, const std::string &cwd,
-	int out, pid_t group, int keep, child &c, int &error)
+	int out, pid_t group, int keep, child &c, int &error, const spooky_sandbox::paths *box = nullptr, const std::string &bwrap = std::string())
 {
+	std::vector<std::string> all;
+	if (box) all = spooky_sandbox::args(bwrap, *box);
+	all.insert(all.end(), args.begin(), args.end());
+	const std::string &program = box ? bwrap : exe;
 	std::vector<char *> argv, envp;
-	for (const std::string &a : args) argv.push_back(const_cast<char *>(a.c_str()));
+	for (const std::string &a : all) argv.push_back(const_cast<char *>(a.c_str()));
 	argv.push_back(nullptr);
 	for (const std::string &e : env) envp.push_back(const_cast<char *>(e.c_str()));
 	envp.push_back(nullptr);
@@ -841,7 +879,7 @@ bool launch(const std::string &exe, const std::vector<std::string> &args, const 
 		if (o >= 0) { dup2(o, 1); dup2(o, 2); }
 		if (keep >= 0) fcntl(keep, F_SETFD, 0);
 		if (chdir(cwd.c_str()) != 0) _exit(126);
-		execve(exe.c_str(), argv.data(), envp.data());
+		execve(program.c_str(), argv.data(), envp.data());
 		_exit(127);
 	}
 	setpgid(pid, group ? group : pid);   // also here, so it holds before we signal the group
@@ -872,10 +910,18 @@ struct game::impl {
 	uint64_t display_at = 0, last_check = 0;
 	std::string failed;
 
+	// a game whose display program VPMU stands in for (Hot Wheels): its link, listening before the game starts
+	std::unique_ptr<av_link> av;
+	std::unique_ptr<av_display> avd;   // VPMU draws the game's screen (Hot Wheels): its frames into the first block
+
 	spooky_frames::Mapping frames;
 	std::string frames_name;
 	uint32_t frames_seen = 0;
 	uint64_t frames_shown = 0;
+	// a game that draws its own windows: a block for each past the first (which is frames), and what the host is told
+	std::vector<std::unique_ptr<spooky_frames::Mapping>> more_frames;
+	std::vector<uint32_t> more_seen;   // the frames each of more_frames had when last read
+	std::string screens_spec;
 
 	// the pause: a thread of ours watches the pumps
 	std::mutex mu;                           // suspended, and the group for the watcher
@@ -886,6 +932,22 @@ struct game::impl {
 	std::atomic<bool> quit { false };
 
 	void note(const std::string &line) { if (log) log(line); }
+
+	// the sandbox both programs run in (spooky_sandbox.h, as Spooky's game): of the user's files the set and VPMU's
+	// folder (read-only), the state folder (read-write). False with why in error; raw is SPOOKY_SANDBOX=0
+	bool sandbox(spooky_sandbox::paths &p, std::string &bwrap, const std::string &cwd, std::string &error)
+	{
+		bwrap = spooky_sandbox::find_on_path("bwrap");
+		// on the table's display, as Spooky's: what to do first
+		if (bwrap.empty()) { error = "install bubblewrap: the game runs only inside it, and its program (bwrap) is not on the PATH"; return false; }
+		p.home = work + "/home";
+		if (!make_dirs(p.home)) { error = "the game's home cannot be made: " + p.home; return false; }
+		p.ro = { s.set, libdir };
+		p.rw = { root };
+		p.chdir = cwd;
+		p.hostname = "p-roc";
+		return true;
+	}
 
 	bool suspend(bool on)
 	{
@@ -924,8 +986,20 @@ struct game::impl {
 		snprintf(lifeline_fd, sizeof lifeline_fd, "%d", life[0]);
 		const bool apart = root != set_root();
 		const char *pre = getenv("LD_PRELOAD");
+		const std::string preload = shim + (pre && *pre ? std::string(":") + pre : std::string());
+		// sandboxed: the shim must not load into bwrap itself (its exec hook would stop bwrap starting the display), so
+		// bwrap's environment has no LD_PRELOAD and bwrap sets it for the display
+		const bool sandboxed = spooky_sandbox::wanted();
+		spooky_sandbox::paths box;
+		std::string bwrap;
+		if (sandboxed) {
+			if (!sandbox(box, bwrap, folder, error)) { close(life[0]); close(life[1]); return false; }
+			box.setenv = { { "LD_PRELOAD", preload } };
+		}
+		else
+			note("SPOOKY_SANDBOX=0: the display runs raw, outside bubblewrap");
 		const std::vector<std::string> env = environment({
-			{ "LD_PRELOAD", shim + (pre && *pre ? std::string(":") + pre : std::string()) },
+			{ "LD_PRELOAD", sandboxed ? std::string() : preload },
 			{ "SPOOKY_HOST_GAME", folder },
 			{ "SPOOKY_HOST_CODE", apart ? code : std::string() },
 			{ "SPOOKY_HOST_GAME_ROOT", root },
@@ -941,7 +1015,7 @@ struct game::impl {
 			"-logFile", work + "/display.log", "." };
 		const int out = open((work + "/display-output.log").c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
 		int e = 0;
-		const bool ok = launch(exe, args, env, folder, out, 0, life[0], display, e);
+		const bool ok = launch(exe, args, env, folder, out, 0, life[0], display, e, sandboxed ? &box : nullptr, bwrap);
 		if (out >= 0) close(out);
 		close(life[0]);
 		if (!ok) {
@@ -955,8 +1029,43 @@ struct game::impl {
 			group = display.pid;
 		}
 		display_at = tick_ms();
-		note("the display runs: process " + std::to_string(long(display.pid)) + ", " + joined(args));
+		note("the display runs" + std::string(sandboxed ? " in bubblewrap" : "") + ": process " + std::to_string(long(display.pid)) + ", " + joined(args));
 		return true;
+	}
+
+	// a game that draws its own windows (s.screens, "1366x768 640x480"): a block for each one's frames, the first on
+	// PinMAME's screen; the host takes the frames in the game's process (VPMU_PROC_FRAMES: "<block>=<w>x<h> ...")
+	void make_screens()
+	{
+		static unsigned made = 0;
+		screens_spec.clear();
+		more_frames.clear();
+		more_seen.clear();
+		frames_seen = 0;
+		frames_shown = 0;
+		for (size_t at = 0; at < s.screens.size();) {
+			size_t end = s.screens.find(' ', at);
+			if (end == std::string::npos) end = s.screens.size();
+			const std::string size = s.screens.substr(at, end - at);
+			at = end + 1;
+			unsigned w = 0, h = 0;
+			if (sscanf(size.c_str(), "%ux%u", &w, &h) != 2 || !w || !h || w > 8192 || h > 8192) continue;
+			char name[64];
+			snprintf(name, sizeof name, "proc_frames_%ld_%u", long(getpid()), ++made);
+			spooky_frames::Mapping *block = &frames;
+			if (!screens_spec.empty()) {
+				more_frames.emplace_back(new spooky_frames::Mapping);
+				more_seen.push_back(0);
+				block = more_frames.back().get();
+			}
+			if (!block->create(name, w * h * 4)) {
+				note("no block for the game's " + size + " window's frames: it stays black");
+				continue;
+			}
+			if (block == &frames) frames_name = name;
+			screens_spec += (screens_spec.empty() ? "" : " ") + std::string(name) + "=" + size;
+		}
+		if (!screens_spec.empty()) note("the game's windows, taken in its process: " + screens_spec);
 	}
 
 	bool start_game(std::string &error)
@@ -968,17 +1077,42 @@ struct game::impl {
 		if (access(python.c_str(), X_OK) != 0) { error = "the set's Python is not executable: " + python; return false; }
 		if (!is_file(host)) { error = "proc_host.py is not beside the library (the game runs under it)"; return false; }
 		if (!is_file(libdir + "/pinproc.so")) note("pinproc.so is not beside the library: the game finds no board");
-		if (!group) note("no display: nothing ends the game if this program goes without stopping it");
+		// no display (whose host ends the group when the lifeline closes): the game's host watches the lifeline itself
+		int life[2] = { -1, -1 };
+		if (!group) {
+			if (pipe(life) == 0) {
+				fcntl(life[0], F_SETFD, FD_CLOEXEC);
+				fcntl(life[1], F_SETFD, FD_CLOEXEC);
+			} else {
+				life[0] = life[1] = -1;
+				note("no pipe for the game's lifeline: nothing ends the game if this program goes without stopping it");
+			}
+		}
+		const bool sandboxed = spooky_sandbox::wanted();
+		spooky_sandbox::paths box;
+		std::string bwrap;
+		if (sandboxed && !sandbox(box, bwrap, code, error)) {
+			if (life[0] >= 0) { close(life[0]); close(life[1]); }
+			return false;
+		}
+		if (!sandboxed) note("SPOOKY_SANDBOX=0: the game runs raw, outside bubblewrap");
 		const std::string log_path = work + "/game.log";
 		const int out = open(log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
 		const std::string sdl = set + "/player/linux/python/sdl2";
 		const std::vector<std::string> env = environment({
 			{ "VPMU_PROC_CODE", code },
+			{ "VPMU_PROC_GAME", set + "/game" },
 			{ "VPMU_PROC_STATE", root },
 			{ "VPMU_PROC_START", s.start },
 			{ "VPMU_PROC_PATH", libdir },
 			{ "VPMU_PROC_LOG", work + "/host.log" },
 			{ "VPMU_PROC_LINK", s.link },
+			{ "VPMU_PROC_FRAMES", screens_spec },
+			{ "VPMU_PROC_CONFIG", s.config },
+			// the port the game asks for, and =<port> when VPMU's display listens on another
+			{ "VPMU_PROC_DISPLAY", s.display_port <= 0 ? std::string() : std::to_string(s.display_port)
+				+ (av && av->port() && av->port() != s.display_port ? "=" + std::to_string(av->port()) : std::string()) },
+			{ "VPMU_PROC_LIFELINE", life[0] >= 0 ? std::to_string(life[0]) : std::string() },
 			{ "PYSDL2_DLL_PATH", is_dir(sdl) ? sdl : std::string() },
 			{ "TMPDIR", work + "/temp" },
 		});
@@ -990,17 +1124,20 @@ struct game::impl {
 			std::lock_guard<std::mutex> lk(mu);
 			joins = group;
 		}
-		const bool ok = launch(python, args, env, code, out, joins, -1, py, e);
+		const bool ok = launch(python, args, env, code, out, joins, life[0], py, e, sandboxed ? &box : nullptr, bwrap);
 		if (out >= 0) close(out);
+		if (life[0] >= 0) close(life[0]);
 		if (!ok) {
+			if (life[1] >= 0) close(life[1]);
 			error = std::string("the game does not start (") + strerror(e) + ")";
 			return false;
 		}
+		if (life[1] >= 0) lifeline = life[1];
 		if (!joins) {
 			std::lock_guard<std::mutex> lk(mu);
 			group = py.pid;
 		}
-		note("the game runs: process " + std::to_string(long(py.pid)) + ", " + s.start + " (its output in " + log_path + ")");
+		note("the game runs" + std::string(sandboxed ? " in bubblewrap" : "") + ": process " + std::to_string(long(py.pid)) + ", " + s.start + " (its output in " + log_path + ")");
 		return true;
 	}
 
@@ -1028,11 +1165,6 @@ game::~game()
 bool game::start(const game_setup &setup, std::string &error)
 {
 	stop();
-	// a game VPMU draws (American Pinball's: no Unity display, its own screens) runs on Windows only for now
-	if (!setup.screens.empty() || (!setup.code.empty() && setup.code != "code")) {
-		error = "this game runs on Windows only for now (VPMU draws its screen and starts its Python there)";
-		return false;
-	}
 	m->s = setup;
 	// the set: a folder of the user's own as it is; else its zip, unpacked into that folder unless it already is
 	std::string note;
@@ -1051,10 +1183,16 @@ bool game::start_processes(std::string &error)
 {
 	const game_setup &setup = m->s;
 	m->libdir = library_folder();
-	m->code = setup.set + "/game/code";
+	// the code folder: the cabinet's /game/code, or the title's own folder there (game/houdini, game/hw/hotWheels)
+	m->code = setup.set + "/game/" + (setup.code.empty() ? std::string("code") : setup.code);
 	m->root = setup.state.empty() ? setup.set + "/game" : setup.state;
 	m->work = m->root + "/vpmu";
-	const std::string module = setup.start.substr(0, setup.start.find(':'));
+	// the start's module: its last word (the words before it are the environment the cabinet's start-up sets), a
+	// module in a package as its file there
+	const size_t space = setup.start.find_last_of(' ');
+	const std::string start = setup.start.substr(space == std::string::npos ? 0 : space + 1);
+	std::string module = start.substr(0, start.find(':'));
+	std::replace(module.begin(), module.end(), '.', '/');
 	if (!is_dir(m->code)) { error = "the set has no game in " + m->code; return false; }
 	if (!is_file(m->code + "/" + module + ".py") && !is_file(m->code + "/" + module + ".pyc")) {
 		error = "the set's game has no " + module + ".py";
@@ -1073,6 +1211,36 @@ bool game::start_processes(std::string &error)
 		m->ph = setup.display_port > 0 ? impl::phase::waiting : impl::phase::running;
 		if (m->ph == impl::phase::running && !m->start_game(error)) { stop(); return false; }
 	} else {
+		if (!setup.screens.empty()) m->make_screens();
+		if (setup.display_port > 0) {
+			// VPMU stands in for the game's display program: it listens before the game tries it, as the cabinet's does,
+			// and draws the screen from the game's assets (in the set's folder) into the first block
+			m->av.reset(new av_link([this](const std::string &line) { m->note(line); }));
+			m->avd.reset(new av_display([this](const std::string &line) { m->note(line); }));
+			std::string why;
+			const bool drawn = m->avd->start(std::string(), "game/" + (setup.code.empty() ? std::string("code") : setup.code) + "/assets/",
+				m->code + "/assets", m->work + "/sound.log",
+				[this](const std::string &json) { return m->av && m->av->send(json); },
+				[this](const uint32_t *px, int w, int h) {
+					spooky_frames::Writer out(m->frames.header());
+					if (uint8_t *p = out.begin(uint32_t(w), uint32_t(h), uint32_t(w) * 4, 0)) {
+						memcpy(p, px, size_t(w) * size_t(h) * 4);
+						out.commit();
+					}
+				}, why);
+			if (!drawn) {
+				m->note("the game's screen is not drawn: " + why);
+				m->avd.reset();
+			}
+			const char *t = getenv("VPMU_PROC_AV_TRACE");
+			const bool tracing = t && std::string(t) == "1";
+			av_link::message_fn to_display;
+			if (m->avd) to_display = [this](const std::string &line) { m->avd->message(line); };
+			if (!m->av->start(setup.display_port, k_display_version, tracing ? m->work + "/av.log" : std::string(), to_display, error)) {
+				stop();
+				return false;
+			}
+		}
 		if (!m->start_game(error)) { stop(); return false; }
 		m->ph = impl::phase::running;
 	}
@@ -1167,8 +1335,17 @@ void game::stop()
 		m->group = 0;
 		m->suspended = false;
 	}
+	if (m->avd) m->avd->stop();   // it sends over the link and writes the frames: first
+	if (m->av) {
+		m->note(m->av->describe());
+		m->av.reset();
+	}
+	m->avd.reset();
 	m->frames.close();
 	m->frames_name.clear();
+	m->more_frames.clear();
+	m->more_seen.clear();
+	m->screens_spec.clear();
 	m->ph = impl::phase::idle;
 	m->failed.clear();
 }
@@ -1193,13 +1370,20 @@ bool game::running(std::string &reason) const
 
 int game::frame(uint32_t *dst, int dst_pitch, int width, int height, int screen)
 {
-	if (screen != 0) return -1;   // the games that draw their own windows run on Windows only for now
+	if (screen > 0) {
+		const size_t i = size_t(screen - 1);
+		if (i >= m->more_frames.size()) return -1;
+		return spooky_frames::read_newest(m->more_frames[i]->header(), m->more_seen[i], dst, dst_pitch, width, height);
+	}
 	const int r = spooky_frames::read_newest(m->frames.header(), m->frames_seen, dst, dst_pitch, width, height);
 	if (r > 0) m->frames_shown++;
 	return r;
 }
 
-bool game::sound(int16_t *, int16_t *, int) { return false; }
+bool game::sound(int16_t *left, int16_t *right, int frames)
+{
+	return m->avd && m->avd->sound(left, right, frames);
+}
 
 int game::preparing() const
 {
@@ -1214,7 +1398,7 @@ std::string game::describe() const
 		m->py.alive() ? "runs" : m->py.pid ? "ended" : "not started",
 		m->display.alive() ? "runs" : m->display.pid ? "ended" : "none",
 		h ? h->frames.load() : 0u, (unsigned long long)m->frames_shown, (unsigned long long)m->pauses);
-	return s;
+	return m->av ? std::string(s) + "; " + m->av->describe() : std::string(s);
 }
 
 #else // macOS: the board and its link run here; the game's processes are started on Windows and Linux only for now

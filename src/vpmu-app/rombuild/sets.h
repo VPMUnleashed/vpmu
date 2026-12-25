@@ -134,7 +134,7 @@ extern const std::span<const KnownFile> totan_files;
 // Spooky Pinball's (Unity's and P-ROC's) and American Pinball's games: made where VPMU's library runs them, which is
 // Windows only for now. Elsewhere the builder refuses their software in one line, before it reads, asks for or fetches
 // anything (Builder::not_on_this_system), and Add a game says so. The one switch: CMake's VPMU_APP_SPOOKY_PROC turns
-// them on for Linux again, where the builder makes Spooky's (a Mac's are still to come)
+// them on for Linux again, where the builder makes them all (a Mac's are still to come)
 #ifndef VPMU_SPOOKY_PROC
 #ifdef _WIN32
 #define VPMU_SPOOKY_PROC 1
@@ -148,6 +148,52 @@ extern const std::span<const KnownFile> totan_files;
 #ifndef VPMU_FAST
 #define VPMU_FAST 0
 #endif
+
+// The official Godot that runs a game made with Godot, on Windows: Godot's release build for Windows of the game's
+// version, out of Godot's export templates of that version (a zip of every platform's builds, over 1 GB, which Godot
+// publishes on GitHub): only its local header and data are read, where its directory says (package.h). The builder
+// installs it once in VPMU's folder (godot/<version>/, Builder::godot_dir), for every game of that version, in no set;
+// VPMU ships no part of Godot
+struct GodotEngine
+{
+   const char* version;        // "4.4.1"
+   const char* templates;      // the export templates' file: its name, where Godot publishes it, its size
+   const char* url;
+   int64_t templates_size;
+   const char* member;         // the release build for Windows in it: its path,
+   int64_t header_at, packed;  // where its local header is, and its data's size there,
+   uint16_t method;            // packed so (0 stored, 8 Deflate),
+   int64_t size;               // its size, CRC-32 and SHA-256
+   uint32_t crc;
+   const char* sha256;
+};
+extern const GodotEngine godot_engines[];
+extern const size_t godot_engine_count;
+bool godot_is_templates(const std::string& name);   // Godot's export templates (.tpz), by its name
+
+// Barrels of Fun's games (src/wpc/fast.c): Godot games for Linux on FAST Pinball's boards. The set is made of the game's
+// update as its maker ships it - a gzipped tar, encrypted with a passphrase the user types (OpenPGP, package.h): the
+// files of it the row names, under their paths in the tar, stored, in a zip whose comment is a pack trailer: the game's
+// program ends with its Godot pack, and the trailer says where that pack is in the zip, so that Godot opens the set
+// itself as the game's pack. The update's other files are left out: the cabinet's own updater, which holds the update's
+// passphrase as it is (no set holds it). It runs on Godot's release build for Windows of the game's version
+// (GodotEngine). Windows only for now (not_on_this_system)
+struct FastGame
+{
+   const char* name;        // "Labyrinth"
+   const char* set;
+   const char* title;
+   const char* code;        // the update's version (its program's date)
+   const char* godot;       // the Godot version the game was made with: its pack says it
+   const char* package;     // the update's name before its extension: a folder's build skips a set that is there before
+                            // the passphrase is asked for
+   KnownFile program;       // the game's program in the update, by its path there: its pack is at its end
+   std::span<const KnownFile> roms;   // the update's other files the set takes, by their paths: the driver's ROMs (none:
+                                      // the program alone)
+};
+extern const FastGame fast_games[];
+extern const size_t fast_game_count;
+bool fast_is_update(const std::string& name);   // a Barrels of Fun game's update (.fun), by its name
 
 // Spooky Pinball's Unity games (src/wpc/spooky.c). The set is the game's package - Spooky's update, a gzipped tar
 // of the cabinet's /game/code (Evil Dead's) or of the player's folder in it (Scooby-Doo's) - under game/code/, on every
@@ -165,7 +211,8 @@ struct SpookyGame
    const char* title;
    const char* code;        // the package's version
    const char* extension;   // the end of the game's packages' names (Spooky's: <version><extension>); ".pkg": an
-                            // encrypted package (code_H78.pkg), told from a P-ROC game's by what it holds (package.h)
+                            // encrypted package (code_H78.pkg) or a plain one (tcm-1_21.pkg), told from a P-ROC game's
+                            // by what it holds (package.h)
    const char* player;      // the game's own player folder below /game/code
    const char* unity;       // the Unity version the game was made with,
    const char* changeset;   // and Unity's changeset for it
@@ -176,7 +223,18 @@ struct SpookyGame
 };
 extern const SpookyGame spooky_games[];
 extern const size_t spooky_game_count;
-bool spooky_is_package(const std::string& name);   // a Spooky game's package, by its name (an encrypted .pkg: by what it holds)
+bool spooky_is_package(const std::string& name);   // a Spooky game's package, by its name (a .pkg: by what it holds)
+
+// Spooky Pinball's games on Godot (Looney Tunes; src/wpc/spooky.c): a Godot program for Linux, its pack at its end, on
+// the Warden. The update (<version>.looney) is a plain tar of the program, version.txt and the speaker kit's firmware.
+// The set: the program and the files the row names, under game/ at their paths in the update, stored, as Spooky ships
+// them; then vpmu/pack-directory, a copy of the program's pack directory whose files' base counts from the zip's start
+// (Godot 4.1 counts a pack's files from the start of the file that holds it); the zip's comment a pack trailer
+// pointing at that copy, so that Godot opens the set itself as the game's pack. It runs on Godot's release build for
+// Windows of the game's version, beside VPMU, as Barrels of Fun's games do (godot_engines). The row: as FastGame's,
+// `package` the update's name up to its extension
+extern const std::span<const FastGame> spooky_godot_games;
+bool spooky_is_godot_update(const std::string& name);   // a Spooky game on Godot's update (.looney), by its name
 
 // P-ROC games (src/wpc/proc.c), Spooky Pinball's and American Pinball's: the game is Python 2.7 on procgame; Alice
 // Cooper's display is a Unity app, the others draw their own. The set is the game's update - the maker's .pkg, a
@@ -186,8 +244,7 @@ bool spooky_is_package(const std::string& name);   // a Spooky game's package, b
 // beside VPMU, as for spooky_games; on Linux on the display's own Linux player, in the update.
 // The game runs on Python 2.7 with the packages it imports, made of their makers' own files (KitPart). On Windows that
 // is VPMU's own, installed once in VPMU's folder (python/, Builder::python_dir) for every such game, in no set. On
-// Linux it is in the set, under player/linux/python/, for Alice Cooper; the others are made on Windows only for now,
-// and a Mac makes none yet
+// Linux it is in the set, under player/linux/python/, for every such game, and a Mac makes none yet
 //
 // A file VPMU's Python is made of, as its maker publishes it: given beside the update or fetched from its maker,
 // and taken only when its SHA-256 is this one. What VPMU's Python takes from it, by kind (Linux's site-packages are
@@ -228,7 +285,7 @@ struct ProcGame
    std::span<const KitPart> kit;      // what its Python is made of
    const char* folder = "code";               // the cabinet's folder below /game the update goes in
    const char* maker = "Spooky Pinball";
-   std::span<const KitPart> more_kit = {};    // what its Python takes besides kit (Houdini: SDL2_mixer, for its sound)
+   std::span<const KitPart> more_kit = {};    // what its Python takes besides kit (Houdini's on Windows: SDL2_mixer, for its sound)
    // Dutch Pinball's: the update's files are in a folder of its zip, its version ("1.15"); its program is a PyInstaller
    // one, whose Python the set holds as files (`program`, `modules`: their top-level names); and an update holds only
    // what changed, so the set takes the rest of the game's assets from a copy of a cabinet's /game (cabinet_assets)

@@ -190,6 +190,21 @@ bool spooky_is_pkg(const std::string& name)
    return ends_with_i(name, ".pkg") && name.size() > 4;
 }
 
+bool godot_is_templates(const std::string& name)
+{
+   return begins_with_i(name, "Godot_v") && ends_with_i(name, "_export_templates.tpz");
+}
+
+bool spooky_is_godot_update(const std::string& name)
+{
+   return ends_with_i(name, ".looney") && name.size() > 7;
+}
+
+bool fast_is_update(const std::string& name)
+{
+   return ends_with_i(name, ".fun") && name.size() > 4;
+}
+
 bool pedretti_is_package(const std::string& name)
 {
    return ends_with_i(name, ".code");

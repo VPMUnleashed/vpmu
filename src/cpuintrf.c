@@ -48,6 +48,9 @@
 #if defined(PINMAME) && (HAS_PROC)
 #include "wpc/proc.h"
 #endif
+#if defined(PINMAME) && (HAS_FAST)
+#include "wpc/fast.h"
+#endif
 #if defined(PINMAME) && (HAS_PPS4)
 #include "cpu/pps4/pps4.h"
 #endif
@@ -426,6 +429,9 @@ const struct cpu_interface cpuintrf[] =
 #endif
 #if defined(PINMAME) && (HAS_PROC)
 	CPU0(PROC,     proccpu,	 1,  0,1.00,32,32ledw, 0,32,LE,4, 4	),
+#endif
+#if defined(PINMAME) && (HAS_FAST)
+	CPU0(FAST,     fastcpu,	 1,  0,1.00,32,32ledw, 0,32,LE,4, 4	),
 #endif
 #if defined(PINMAME) && (HAS_PPS4)
 	CPU0(PPS4,	   PPS4,	 4,255,1.00, 8, 16,	  0,16,LE,1, 3	),

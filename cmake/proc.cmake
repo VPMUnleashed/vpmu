@@ -21,8 +21,14 @@
 #  On Linux libpinproc calls libftdi1: VPMU's stand-in for it (src/proc/ftdi)
 #  is built into pinproc.so, against PINMAME_PROC_PYTHON27, VPMU's own build of
 #  Python 2.7 (python.org publishes none for Linux; include/python2.7/), and
-#  without one there is no pinproc.so. The board and its link: Windows, Linux
-#  and macOS; the stand-in, the module and the start of the game's processes:
+#  without one there is no pinproc.so. On Linux the video decoder is
+#  FFmpeg's, looked up when a video plays (nothing linked): libvpmu_video.so
+#  holds it for a game that shows its videos itself, beside the library. Its
+#  headers: the system's libavcodec, libavutil and libswscale (their -dev
+#  packages) and libavformat's out of FFmpeg's release of the same version
+#  (fetched, its SHA-256 checked, only those headers taken;
+#  PINMAME_PROC_FFMPEG_TARBALL: the release when it is already here). The
+#  board and its link: Windows, Linux and macOS; the stand-in, the module and the start of the game's processes:
 #  Windows and Linux (macOS not yet).
 #
 #  The subsystem is its own OBJECT library (C++17), like Spooky's.
@@ -36,6 +42,8 @@ option(PINMAME_PROC "Build the P-ROC subsystem (src/proc)" OFF)
 set(PINMAME_PROC_PYTHON27 "" CACHE PATH "A Python 2.7 (64-bit) for pinproc: Windows, one holding include/ and libs/python27.lib (empty: python.org's installer's); Linux, VPMU's own build holding include/python2.7/ (empty: no pinproc.so)")
 set(PINMAME_PROC_PYTHON27_MSI "" CACHE FILEPATH "python-2.7.18.amd64.msi, already downloaded; empty: fetched from python.org")
 
+set(PINMAME_PROC_FFMPEG_TARBALL "" CACHE FILEPATH "Linux: ffmpeg-7.1.5.tar.xz, already downloaded (libavformat's headers, for the video decoder); empty: fetched from ffmpeg.org")
+
 set(_PINMAME_PROC_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
 
 set(_PINMAME_PROC_SOURCES
@@ -46,6 +54,7 @@ set(_PINMAME_PROC_SOURCES
    src/proc/av/av_files.cpp
    src/proc/av/av_scene.cpp
    src/proc/av/av_video.cpp
+   src/proc/av/av_video_ffmpeg.cpp
    src/proc/proc_av.cpp
    src/proc/proc_board.cpp
    src/proc/proc_game.cpp
@@ -111,12 +120,105 @@ function(_pinmame_proc_add_libraries reference_target)
       target_include_directories(proc_ftdi PUBLIC ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftdi)
       set_target_properties(proc_ftdi PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
       target_compile_options(proc_ftdi PRIVATE -Wall -Wextra)
+      # the video decoder (FFmpeg's), and the library that holds it for a game that shows its videos itself
+      # (host_video.cpp; proc_host.py loads it), beside the PinMAME library
+      find_package(Threads REQUIRED)
+      set(_av ${_PINMAME_PROC_LIST_DIR}/../src/proc/av)
+      add_library(proc_video SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_video.cpp ${_av}/av_video.cpp ${_av}/av_video_ffmpeg.cpp)
+      set_target_properties(proc_video PROPERTIES
+         OUTPUT_NAME vpmu_video
+         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+         LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
+      )
+      target_compile_options(proc_video PRIVATE -Wall -Wextra)
+      target_link_options(proc_video PRIVATE -Wl,--no-undefined)
+      target_link_libraries(proc_video PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+      _pinmame_proc_ffmpeg_headers(_ff)
+      if(_ff)
+         foreach(_t proc proc_video)
+            target_include_directories(${_t} SYSTEM PRIVATE ${_ff})
+            target_compile_definitions(${_t} PRIVATE VPMU_PROC_FFMPEG=1)
+         endforeach()
+      endif()
       if(PINMAME_PROC_PYTHON27)
          _pinmame_proc_add_pinproc()
       else()
          message(STATUS "P-ROC: no PINMAME_PROC_PYTHON27 (VPMU's Python 2.7 for Linux), so no pinproc.so: a P-ROC game finds no board")
       endif()
    endif()
+endfunction()
+
+# Linux: the video decoder's headers. libavcodec's, libavutil's and libswscale's are the system's; libavformat's come
+# out of FFmpeg's release of the same version (its -dev package is often not installed where its library is): the
+# release is fetched, its SHA-256 checked, and its four headers taken, nothing else. Sets out_var to the folder holding
+# libavformat/, or to "" when the system's headers are missing or not FFmpeg 7's (videos do not play then)
+function(_pinmame_proc_ffmpeg_headers out_var)
+   set(${out_var} "" PARENT_SCOPE)
+   set(_ver 7.1.5)
+   set(_sha256 de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f)
+   # the majors FFmpeg 7.1 has, which av_video_ffmpeg.cpp looks the libraries up by
+   set(_want_avcodec 61)
+   set(_want_avutil 59)
+   set(_want_swscale 8)
+   set(_want_avformat 61)
+   foreach(_p avcodec:libavcodec/version_major.h avutil:libavutil/version.h swscale:libswscale/version_major.h)
+      string(REPLACE ":" ";" _p ${_p})
+      list(GET _p 0 _lib)
+      list(GET _p 1 _file)
+      string(TOUPPER ${_lib} _up)
+      find_path(PINMAME_PROC_${_up}_INCLUDE ${_file})
+      if(NOT PINMAME_PROC_${_up}_INCLUDE)
+         message(STATUS "P-ROC: no lib${_lib}'s headers (lib${_lib}-dev), so no video decoder: a game's videos do not play")
+         return()
+      endif()
+      file(STRINGS ${PINMAME_PROC_${_up}_INCLUDE}/${_file} _m REGEX "^#define LIB${_up}_VERSION_MAJOR +[0-9]+")
+      string(REGEX MATCH "[0-9]+$" _m "${_m}")
+      if(NOT _m STREQUAL _want_${_lib})
+         message(STATUS "P-ROC: lib${_lib}'s headers are of version ${_m}, not FFmpeg 7's ${_want_${_lib}}, so no video decoder: a game's videos do not play")
+         return()
+      endif()
+   endforeach()
+   set(_dir ${CMAKE_BINARY_DIR}/_deps/ffmpeg)
+   set(_inc ${_dir}/ffmpeg-${_ver})
+   set(_hdrs avformat.h avio.h version.h version_major.h)
+   set(_have ON)
+   foreach(_h ${_hdrs})
+      if(NOT EXISTS ${_inc}/libavformat/${_h})
+         set(_have OFF)
+      endif()
+   endforeach()
+   if(NOT _have)
+      set(_tar ${PINMAME_PROC_FFMPEG_TARBALL})
+      if(NOT _tar)
+         set(_tar ${_dir}/ffmpeg-${_ver}.tar.xz)
+         if(NOT EXISTS ${_tar})
+            message(STATUS "P-ROC: fetching ffmpeg-${_ver}.tar.xz from ffmpeg.org (libavformat's headers, for the video decoder)")
+            file(DOWNLOAD https://ffmpeg.org/releases/ffmpeg-${_ver}.tar.xz ${_tar} TLS_VERIFY ON STATUS _st)
+            list(GET _st 0 _code)
+            if(NOT _code EQUAL 0)
+               file(REMOVE ${_tar})
+               message(WARNING "P-ROC: ffmpeg-${_ver}.tar.xz could not be fetched (${_st}), so no video decoder: a game's videos do not play (PINMAME_PROC_FFMPEG_TARBALL: the file, fetched elsewhere)")
+               return()
+            endif()
+         endif()
+      endif()
+      file(SHA256 ${_tar} _got)
+      if(NOT _got STREQUAL _sha256)
+         message(FATAL_ERROR "${_tar} is not ffmpeg.org's ffmpeg-${_ver}.tar.xz (its SHA-256 differs)")
+      endif()
+      set(_pick "")
+      foreach(_h ${_hdrs})
+         list(APPEND _pick ffmpeg-${_ver}/libavformat/${_h})
+      endforeach()
+      file(REMOVE_RECURSE ${_inc})
+      file(ARCHIVE_EXTRACT INPUT ${_tar} DESTINATION ${_dir} PATTERNS ${_pick})
+   endif()
+   file(STRINGS ${_inc}/libavformat/version_major.h _m REGEX "^#define LIBAVFORMAT_VERSION_MAJOR +[0-9]+")
+   string(REGEX MATCH "[0-9]+$" _m "${_m}")
+   if(NOT _m STREQUAL _want_avformat)
+      message(FATAL_ERROR "FFmpeg ${_ver}'s libavformat headers are of version ${_m}, not ${_want_avformat}")
+   endif()
+   set(${out_var} ${_inc} PARENT_SCOPE)
 endfunction()
 
 # pinproc.pyd (Windows, 64-bit) or pinproc.so (Linux): libpinproc and pypinproc, untouched, against our
@@ -291,6 +393,9 @@ function(pinmame_enable_proc target)
    elseif(NOT APPLE)
       find_package(Threads REQUIRED)
       set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES Threads::Threads ${CMAKE_DL_LIBS})
+      if(TARGET proc_video)
+         add_dependencies(${target} proc_video)
+      endif()
       if(TARGET proc_pinproc)
          add_dependencies(${target} proc_pinproc)
       endif()

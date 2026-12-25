@@ -14,7 +14,7 @@
 //     lines (textLineDuration).
 //   - Placement: width/height (numbers or "NN%"), x/y offsets, halign/valign (left/center/right or "NN%"), scale
 //     (Text about its centre, others from the top-left unless centerPoint is "center"), alpha 0-255.
-// Portable but for videos, which Windows' Media Foundation decodes (av_video.h).
+// Portable but for videos, which Windows' Media Foundation or, on Linux, FFmpeg decodes (av_video.h).
 
 #ifndef VPMU_PROC_AV_DRAW_H
 #define VPMU_PROC_AV_DRAW_H
