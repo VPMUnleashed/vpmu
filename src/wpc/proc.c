@@ -169,6 +169,7 @@ static struct {
   UINT8 coilWasOn[PROC_DRIVERS];
   UINT8 coilLevel[PROC_DRIVERS];     /* the level PinMAME shows: the board's, a pulse held on */
   double coilShowUntil[PROC_DRIVERS];
+  double frameAt;                    /* when this frame of emulated time started (proc_vblank) */
   unsigned frames;
   int lcdShown;                      /* the screen has had a frame of the display's */
   int lcdShown2;                     /* and the second window's part of it */
@@ -390,7 +391,12 @@ static int proc_flipper_on(int k, double now)
    so a pulse shorter than a frame goes on and off within one burst, and a table, which reads the coils
    in real time, almost never sees it. So a pulse shows for PROC_COILSHOW_MS of emulated time at least:
    still on at the end of two frames, it is there for about two frames of real time. A pulse the game
-   repeats within that time shows as one. The board, and so the game, keeps the real timing */
+   repeats within that time shows as one. The board, and so the game, keeps the real timing.
+   The burst also runs up to a frame ahead of real time, so a pulse the board ends by its own clock (the game's pulse
+   time) went off in the burst its end falls in: a table saw it up to a frame short, in whole frames (Bride of
+   Pinbot 2.0's lock post, 110 ms, showed for 100 and its ball did not get past). Such a pulse stays on to the end of
+   that burst, so a table sees it for at least the game's time, up to a frame more. A pulse the game itself turns off,
+   patter and schedules show as the board has them */
 static void proc_sync_coils(double now)
 {
   int i;
@@ -399,7 +405,8 @@ static void proc_sync_coils(double now)
   for (i = 0; i < PROC_DRIVERS; i++) {
     const int d = proc_driver(i);
     const int sol = i < 32 ? i + 1 : PROC_FIRSTCUSTSOL + i - 32;
-    const unsigned level = d >= 0 ? proc_pinmame_driver_level(d, now) : 0;
+    unsigned level = d >= 0 ? proc_pinmame_driver_level(d, now) : 0;
+    if (!level && d >= 0 && proc_pinmame_pulse_ended(d, locals.frameAt, now)) level = 255;
     if (level && !locals.coilWasOn[i]) {
       locals.coilPulses[i]++;
       locals.coilShowUntil[i] = now + PROC_COILSHOW_MS;
@@ -540,6 +547,7 @@ static INTERRUPT_GEN(proc_vblank)
 {
   char reason[256];
   int i;
+  locals.frameAt = proc_now();
   if (locals.running) {
     proc_sync_lamps();
     for (i = 0; i < PROC_SERVOS; i++) {

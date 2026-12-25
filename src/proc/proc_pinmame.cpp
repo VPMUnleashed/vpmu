@@ -242,6 +242,11 @@ unsigned proc_pinmame_driver_level(int number, double now_ms)
 	return unsigned(g_board->driver_duty(unsigned(number), now_ms) * 255.0 + 0.5);
 }
 
+int proc_pinmame_pulse_ended(int number, double since_ms, double now_ms)
+{
+	return g_board && number >= 0 && number < int(vpmu_proc::k_drivers) && g_board->pulse_ended(unsigned(number), since_ms, now_ms) ? 1 : 0;
+}
+
 int proc_pinmame_driver_used(int number)
 {
 	return g_board && number >= 0 && number < int(vpmu_proc::k_drivers) && g_board->driver_used(unsigned(number)) ? 1 : 0;

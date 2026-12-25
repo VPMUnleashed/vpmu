@@ -98,6 +98,8 @@ int proc_pinmame_rule_driver(int number, int closed);
 int proc_pinmame_driver(int number, double now_ms);
 unsigned proc_pinmame_driver_level(int number, double now_ms);
 int proc_pinmame_driver_used(int number);
+/* driver 0-255 is a plain pulse (no patter, no schedule) that the board's clock ended after since_ms and by now_ms */
+int proc_pinmame_pulse_ended(int number, double since_ms, double now_ms);
 /* a stepper's step input: the times driver 0-255 turned on since the start, or the rising edges on the aux port's
    data line 0-7 (the program the game runs there), a fraction of a pass while one runs */
 double proc_pinmame_driver_rises(int number, double now_ms);

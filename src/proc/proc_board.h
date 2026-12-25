@@ -82,6 +82,9 @@ public:
 	const driver_config &driver(unsigned n) const { return m_drivers[n % k_drivers]; }
 	bool driver_on(unsigned n, double now_ms) const;
 	double driver_duty(unsigned n, double now_ms) const;
+	// whether driver n is a plain pulse (no patter, no schedule) that the board's clock ended after since_ms and by
+	// now_ms: what the game's pulse time ends, not the game's own command
+	bool pulse_ended(unsigned n, double since_ms, double now_ms) const;
 	bool driver_used(unsigned n) const { return m_run[n % k_drivers].used; }
 
 	// PD-LED: an output's brightness at now_ms (0-255, as the game sent it: its polarity is the game's), and

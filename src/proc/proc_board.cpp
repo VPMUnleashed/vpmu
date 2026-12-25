@@ -540,6 +540,16 @@ bool board::driver_on(unsigned n, double now_ms) const
 	return true;
 }
 
+bool board::pulse_ended(unsigned n, double since_ms, double now_ms) const
+{
+	n %= k_drivers;
+	const driver_run &r = m_run[n];
+	const driver_config &c = m_drivers[n];
+	// tick() has ended the run by now (active false): its end and its entry still tell what it was
+	if (wpc_latched(n) || !c.on() || r.end < 0 || c.patter() || (c.timeslots() && !c.future()) || m_wd_expired) return false;
+	return r.end > since_ms && r.end <= now_ms;
+}
+
 double board::driver_duty(unsigned n, double now_ms) const
 {
 	n %= k_drivers;
