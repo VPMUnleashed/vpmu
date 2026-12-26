@@ -52,6 +52,7 @@
 #include "../proc/proc_public.h"
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 #if HAS_PROC
 
@@ -77,6 +78,7 @@
                                     own width, so its rows are copied rather than stretched */
 #define PROC_WIDTH2       640    /* a game's second window (Houdini's marquee), below the first: display 1 */
 #define PROC_HEIGHT2      480
+#define PROC_SIDE2        480    /* a square second window, below a wide display: machine driver proc_wide2 */
 #define PROC_WIDTHW       1366   /* a wide display's screen (machine driver proc_wide): The Big Lebowski's */
 #define PROC_HEIGHTW      512
 #define PROC_WIDTHD       1932   /* a dot display's window (machine driver proc_wpc): Bride of Pinbot 2.0's at its
@@ -94,7 +96,7 @@ typedef struct {
 /* A stepper motor the board's outputs drive (Dutch Pinball's): a step on each rise of its step input, an aux port data
    line (the program the game runs there) or a driver (a patter); its direction and mode lines are drivers. Where it
    is, in the game's own units (0 to max), sets the switches along its travel, and is mech 16 + its number for a table.
-   It goes a little past either end, where it stops */
+   It goes a little past either end, where it stops; or, one that turns round (a crank), it goes on past max, as 0 */
 #define PROC_STEPPERS 4
 #define PROC_FAR      0x3fffffff   /* a zone's end beyond the travel */
 typedef struct {
@@ -106,6 +108,7 @@ typedef struct {
   int shift;
   int max, start;     /* its travel (0 ends the list) and where it is at power-up */
   struct { int sw, lo, hi; } zones[4];   /* a switch closed while it is within lo-hi; -1 ends (a switch may be in two) */
+  int round;          /* 1: it turns round, max a turn: where it is is 0 to max, on either way */
 } proc_tStepper;
 
 typedef struct {
@@ -138,6 +141,9 @@ typedef struct {
                             101-108, a light on where the data coil was off, as PinMAME's own Bride of Pinbot */
   int fpga;              /* the board's FPGA version, version << 16 | revision, as the cabinet's: its switch events'
                             layout follows it (proc_public.h); 0: 2.6 */
+  const char *python;    /* the game's Python, VPMU's own beside the library (proc_public.h): "3.14"; NULL: 2.7 */
+  const char *display_version; /* the version of the maker's display program the game is made for, which VPMU's
+                            display draws as (proc_public.h): "1.7.1"; NULL: 1.1.3, Hot Wheels' */
 } proc_tGameData;
 
 static const proc_tGameData *proc_game(void) { return (const proc_tGameData *)core_gameData; }
@@ -477,8 +483,14 @@ static void proc_sync_steppers(double now)
       if (shift < 0) shift = 0;
       if (shift > 15) shift = 15;
       pos = locals.stepPos[k] + steps * (double)(1 << shift) * (up ? 1 : -1);
-      if (pos < -slack) pos = -slack;
-      if (pos > m->max + slack) pos = m->max + slack;
+      if (m->round) {
+        pos = fmod(pos, (double)m->max);
+        if (pos < 0) pos += m->max;
+      }
+      else {
+        if (pos < -slack) pos = -slack;
+        if (pos > m->max + slack) pos = m->max + slack;
+      }
       locals.stepPos[k] = pos;
       locals.stepLast[k] = now;
     }
@@ -655,19 +667,21 @@ static core_tLCDLayout proc_lcdd[] = {
   {0}
 };
 
-/* a game with a second window of its own (Houdini's 640x480 marquee): it goes below the first on PinMAME's
-   screen, as display 1 of its own for a table (Score View) */
+/* a game with a second window of its own (Houdini's 640x480 marquee, a 480x480 screen): it goes below the
+   first on PinMAME's screen, at its layout's place and size, as display 1 of its own for a table (Score View) */
 static PINMAME_VIDEO_UPDATE(proc_video2)
 {
   int r = -1;
-  (void)layout; (void)cliprect;
-  if (bitmap->depth == 32 && bitmap->width >= PROC_WIDTH2 && bitmap->height >= PROC_HEIGHT + PROC_HEIGHT2) {
+  const int top = layout ? layout->top : PROC_HEIGHT;
+  const int w = layout && layout->length ? layout->length : PROC_WIDTH2, h = layout && layout->start ? layout->start : PROC_HEIGHT2;
+  (void)cliprect;
+  if (bitmap->depth == 32 && bitmap->width >= w && bitmap->height >= top + h) {
     const int pitch = (int)(((UINT8 *)bitmap->line[1] - (UINT8 *)bitmap->line[0]) / 4);
-    r = proc_pinmame_screen(1, (unsigned int *)bitmap->line[PROC_HEIGHT], pitch, PROC_WIDTH2, PROC_HEIGHT2);
+    r = proc_pinmame_screen(1, (unsigned int *)bitmap->line[top], pitch, w, h);
   }
   if (r > 0) locals.lcdShown2 = 1;
-  else if (!locals.lcdShown2 && bitmap->height >= PROC_HEIGHT + PROC_HEIGHT2) {
-    struct rectangle below = { 0, PROC_WIDTHH - 1, PROC_HEIGHT, PROC_HEIGHT + PROC_HEIGHT2 - 1 };
+  else if (!locals.lcdShown2 && bitmap->height >= top + h) {
+    struct rectangle below = { 0, bitmap->width - 1, top, top + h - 1 };
     fillbitmap(bitmap, 0, &below);
   }
   if (locals.lcdCalled2 && (r == 0 || !locals.lcdShown2)) core_video_unchanged(); /* the screen as before (none new, or still black): hosts skip it */
@@ -677,6 +691,13 @@ static PINMAME_VIDEO_UPDATE(proc_video2)
 static core_tLCDLayout proc_lcd2[] = {
   {0, 0, PROC_HEIGHT, PROC_WIDTHH, CORE_VIDEO, (genf *)proc_video, NULL},
   {PROC_HEIGHT, 0, PROC_HEIGHT2, PROC_WIDTH2, CORE_VIDEO, (genf *)proc_video2, NULL},
+  {0}
+};
+
+/* a wide display with a square window below it (a 1366x512 LCD and a 480x480 screen): machine driver proc_wide2 */
+static core_tLCDLayout proc_lcdw2[] = {
+  {0, 0, PROC_HEIGHTW, PROC_WIDTHW, CORE_VIDEO, (genf *)proc_video, NULL},
+  {PROC_HEIGHTW, 0, PROC_SIDE2, PROC_SIDE2, CORE_VIDEO, (genf *)proc_video2, NULL},
   {0}
 };
 
@@ -766,6 +787,8 @@ static MACHINE_INIT(proc)
   info.wpc = g->wpc;
   info.helmet = g->helmet;
   info.fpga = g->fpga;
+  info.python = g->python;
+  info.display_version = g->display_version;
   if (!proc_pinmame_start(&info, error, sizeof(error))) {
     usrintf_showmessage_secs(30, "P-ROC: %s", error);
     proc_log(error);
@@ -843,6 +866,13 @@ MACHINE_DRIVER_START(proc_wide)
   MDRV_VISIBLE_AREA(0, PROC_WIDTHW - 1, 0, PROC_HEIGHTW - 1)
 MACHINE_DRIVER_END
 
+/* a wide display and a square window below it (proc_lcdw2) */
+MACHINE_DRIVER_START(proc_wide2)
+  MDRV_IMPORT_FROM(proc)
+  MDRV_SCREEN_SIZE(PROC_WIDTHW, PROC_HEIGHTW + PROC_SIDE2)
+  MDRV_VISIBLE_AREA(0, PROC_WIDTHW - 1, 0, PROC_HEIGHTW + PROC_SIDE2 - 1)
+MACHINE_DRIVER_END
+
 /* a P-ROC in a Williams WPC machine (proc_tGameData.wpc): WPC's switch and lamp numbers, and its dot display's window */
 MACHINE_DRIVER_START(proc_wpc)
   MDRV_IMPORT_FROM(proc)
@@ -899,6 +929,11 @@ MACHINE_DRIVER_END
 #define PROC_INIT2(name, boards, flippers, ...) \
   PROC_INPUT_PORTS(name) \
   static proc_tGameData name##GameData = { PROC_CORE(proc_lcd2, boards, flippers), __VA_ARGS__ }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
+/* a wide display and a square window of the game's own: machine driver proc_wide2 */
+#define PROC_INITW2(name, boards, flippers, ...) \
+  PROC_INPUT_PORTS(name) \
+  static proc_tGameData name##GameData = { PROC_CORE(proc_lcdw2, boards, flippers), __VA_ARGS__ }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
 
 /*-------------------------------------------------------------------
@@ -1022,6 +1057,63 @@ ROM_END
 CORE_GAMEDEF(hotwheels, 211024, "Hot Wheels (21.10.24)", 2021, "American Pinball", proc_snd, 0)
 
 /*-------------------------------------------------------------------
+/ Galactic Tank Force (American Pinball, 2023)
+/ A P3-ROC with one PD-16 (board 4: drivers 32-47) and 44 PCA9685 LED boards on its I2C bus (0x40-0x42,
+/ 0x44-0x53, 0x55-0x66, 0x68-0x6A, 0x6C-0x6E and 0x72): 226 LEDs (config/tank.yaml APLEDs), which the game
+/ writes with write_i2c_data(device << 9 | register, byte), as Hot Wheels'. They are lamps 1-704: an LED's
+/ A<chip>-R<r>-G<g>-B<b> is lamps 16 j + r + 1, + g + 1 and + b + 1 (red, green, blue), j the chip's place in
+/ that list (0x40 is 0, 0x72 is 43). Its placeholder lamps L1 and L2 are drivers 1 and 2, which are coils.
+/ Flipper buttons: lower left 0 (main 34, hold 35), lower right 1 (47, 46); EOS left 67, right 70. 22 NC
+/ switches: 63, 72-78 (the trough's seven, trough1-7), 83-86 (the ramp's), 87-89 (the lock's) and the spares
+/ 90-96. At rest the six balls are on 72-77, the coin door shut (9). Start 8, coin 10 (coin1), tilt 7, no
+/ launch button (the autoFire coil 39 plunges; the trough kicker is 38); the service buttons exit 4, down 5,
+/ up 6, enter 3. The direct drivers C1-C15 (PDB numbering: drivers 1-15) are solenoids 51-65: 51 the start
+/ button's light, 52 the backglass, 53 the shaker, 54 the tank topper, 57 the beacon, 59 the knocker, 62 the
+/ lock magnet, 63 and 64 the right and left VUKs, 65 the lock release. C16-C21 drive the two stepper motors,
+/ with a pulse for each step (a patter): the robot in the tank, mech 16 (step C17, direction C16, on up),
+/ which rises from its home (switch 82, made at rest) to the top (switch 81, the game's position 293), and the
+/ saucer's crank, mech 17 (step C21, direction C20), which turns round, its home (switch 80) at 0. Each is
+/ where it is in steps (the game's positions are two steps each). Their drivers' sleep lines (C18, C19) are
+/ left out: the game wakes a motor before it steps it.
+/ The set: the maker's update 26.07.27B (tank-gamecode_26.07.27B.pkg, decrypted with the key the user gives
+/ VPMU's ROM builder, or the maker's .zip of it) as game, the cabinet's /game: the game is in tank and imports
+/ procgame and ApiLib from /game (VPMU_PROC_IMPORT). It runs on Python 3.14, as the cabinet's does (its .pyc
+/ are 3.14's), and starts as the cabinet's launcher.py does, in /game/tank, with its display program reached
+/ at 127.0.0.1:16726 (USING_AVCONTROLLER): run_proc_game(TankGame, .002). VPMU's display program stands in for
+/ the maker's (its 1.7.1: the lines of a text aligned as the text is) and draws its 1920x1080 screen from the
+/ game's assets (src/proc/av). The game reads the
+/ cabinet's own settings, ../local_config/config.yaml, made at the first boot: no desktop, none of procgame's
+/ own display or service modes, no OSC listener
+/-------------------------------------------------------------------*/
+static const int tank_cust[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, -1 };
+static const int tank_leds[] = { 0x40, 0x41, 0x42, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e,
+  0x4f, 0x50, 0x51, 0x52, 0x53, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x60, 0x61, 0x62,
+  0x63, 0x64, 0x65, 0x66, 0x68, 0x69, 0x6a, 0x6c, 0x6d, 0x6e, 0x72, -1 };
+static const proc_tStepper tank_steppers[] = {
+  { -1, 17, 16, 1, -1, { -1, -1, -1 }, 0, 590, 0, { { 82, -PROC_FAR, 3 }, { 81, 585, PROC_FAR }, { -1 } } },
+  { -1, 21, 20, 1, -1, { -1, -1, -1 }, 0, 400, 0, { { 80, -PROC_FAR, 2 }, { 80, 398, PROC_FAR }, { -1 } }, 1 },
+  { 0 }
+};
+PROC_INIT_LEDS(tank, 44, FLIP_SW(FLIP_L) | FLIP_SOL(FLIP_L),
+  0, "USING_AVCONTROLLER=1 VPMU_PROC_IMPORT=. procgame.game.skeletongame:run_proc_game:tank.tank_main.TankGame:0.002",
+  NULL, 16726, 1920, 1080, "local_config",
+  { { 0, 1, 67, 70, -1, -1, -1, -1 }, { 34, 35, 47, 46, -1, -1, -1, -1 }, 10, 8, -1, 7, { 4, 5, 6, 3 } },
+  { 63, 72, 73, 74, 75, 76, 77, 78, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, -1 }, { -1 }, 0, -1,
+  "tank", "1920x1080",
+  "local_config/config.yaml=;use_desktop=false;default_modes.dmd=false;default_modes.osc_input=false;"
+  "default_modes.service_mode=false",
+  tank_cust, tank_leds, NULL, NULL, tank_steppers, 0, 0, 0, "3.14", "1.7.1")
+ROM_START(tank_260727b)
+  ROM_REGION(0x00029000, REGION_USER1, 0)
+    ROM_LOAD("game/tank/config/tank.yaml", 0x00000000, 0x0000cf45, CRC(a733bcec) SHA1(e1f32bdc97a8715f5cdc7ceb61f6f3f941002e2e))
+    ROM_LOAD("game/tank/config/version.txt", 0x0000d000, 0x00000009, CRC(4242ee81) SHA1(8030f37822f08a1abe63691cd5a77f4d3ad78bbc))
+    ROM_LOAD("game/tank/tank_main.py", 0x0000e000, 0x0000880e, CRC(2847c05f) SHA1(5770308facd8c6f3607f837341dad56d1044f44b))
+    ROM_LOAD("game/launcher.py", 0x00017000, 0x0000016b, CRC(d5ee8cd7) SHA1(efce754ce009fb27b90a1da790663300f588aa82))
+    ROM_LOAD("game/procgame/game/skeletongame.py", 0x00018000, 0x00010f9a, CRC(cd11d071) SHA1(cf520b615d85d48604b52fbcfd2a94a95efffc1b))
+ROM_END
+CORE_GAMEDEF(tank, 260727b, "Galactic Tank Force (26.07.27B)", 2023, "American Pinball", proc_snd, 0)
+
+/*-------------------------------------------------------------------
 / Rick and Morty (Spooky Pinball, 2020)
 / A P3-ROC with two PD-16s (board 6: drivers 32-47; board 5: 48-63) and five PD-LED boards (addresses 0-4,
 / config/RM_PROTOTYPE1.yaml PRLEDs, all polarity False: 255 is off): an LED's A<board>-R<r>-G<g>-B<b> is lamps
@@ -1102,7 +1194,7 @@ PROC_INITW(tbl, 2, FLIP_SW(FLIP_L | FLIP_UR) | FLIP_SOL(FLIP_L | FLIP_UR),
   0, "SDL_VIDEODRIVER=dummy VPMU_PROC_FILES=serial VPMU_PROC_STANDINS=aux,pygame,numpy,sqlite,pywin32 "
   "start:__main__:single_processing:os_version:2021-10-14-21", NULL, 0,
   PROC_WIDTHW, PROC_HEIGHTW, "temp",
-  { { 67, 65, -1, -1, -1, 64, -1, -1 }, { 3, 6, 5, 7, -1, -1, 40, 39 }, 74, 68, 66, 69, { 72, 78, 77, 76 } },
+  { { 67, 65, -1, -1, -1, 64, -1, -1 }, { 3, 6, 5, 7, -1, -1, 40, 39 }, 74, 68, 66, 69, { 72, 77, 78, 76 } },
   /* the game reads a switch with polarity True inverted, and its NC switches all have it: the board sees
      the other playfield switches inverted */
   { 1, 6, 7, 8, 9, 10, 11, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,

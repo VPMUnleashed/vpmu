@@ -178,7 +178,7 @@ jobs:
           set -- -DBUILD_STATIC=OFF -DPINMAME_VPMU=ON -DPINMAME_SPIKE2=ON -DPINMAME_CGC=ON \
                  -DSPIKE2_DYNARMIC_DIR="$deps/dynarmic" -DCGC_DYNARMIC_DIR="$deps/dynarmic"
           if [ "$RUNNER_OS" = Windows ]; then
-            cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON -DPINMAME_FAST=ON "$@"
+            cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON -DPINMAME_FAST=ON -DPINMAME_PB=ON "$@"
           elif [ "${{ matrix.arch }}" = aarch64 ]; then
             # ARM64: GCC 14's aarch64 cross compiler (glibc 2.39, as Ubuntu 24.04 has it)
             sudo apt-get update -q
@@ -226,7 +226,7 @@ jobs:
       - name: App (VPMU.exe, vpmu; src/vpmu-app)
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
-            cmake -S src/vpmu-app -B build-app -G "Visual Studio 18 2026" -A x64 -DVPMU_ROMBUILD_TESTS=ON
+            cmake -S src/vpmu-app -B build-app -G "Visual Studio 18 2026" -A x64 -DVPMU_ROMBUILD_TESTS=ON -DVPMU_APP_FAST=ON
             cmake --build build-app --config Release -- -m
             build-app/Release/VPMU.exe --version
             exit
@@ -291,7 +291,9 @@ jobs:
           # what starts Spooky Pinball's, American Pinball's and Dutch Pinball's games (Windows, Linux x64); ftd2xx32.dll:
           # the 32-bit ftd2xx.dll that Add a game puts beside a maker's 32-bit PinMAME (Bride of Pinbot 2.0's 1991 game);
           # vpmu_fast_gd.dll: the Godot extension a Godot game loads
-          if [ "$RUNNER_OS" = Windows ]; then files="$files spooky_host.exe proc_host.py ftd2xx.dll ftd2xx32.dll pinproc.pyd pinproc.pyd.LICENSE.txt vpmu_fast_gd.dll"; fi
+          # pinproc.cp314-win_amd64.pyd: the same board module for a Python 3.14 game (American Pinball's Galactic Tank Force)
+          # elf_host.exe: runs a game's Linux programs (Pinball Brothers' Alien)
+          if [ "$RUNNER_OS" = Windows ]; then files="$files spooky_host.exe proc_host.py ftd2xx.dll ftd2xx32.dll pinproc.pyd pinproc.pyd.LICENSE.txt pinproc.cp314-win_amd64.pyd pinproc.cp314-win_amd64.pyd.LICENSE.txt vpmu_fast_gd.dll elf_host.exe"; fi
           if [ "$RUNNER_OS" = Linux ] && [ "${{ matrix.arch }}" = x64 ]; then files="$files libspooky_host.so proc_host.py pinproc.so pinproc.so.LICENSE.txt libvpmu_video.so"; fi
           for f in $files; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
           if [ "$RUNNER_OS" = Windows ]; then

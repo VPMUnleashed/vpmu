@@ -236,15 +236,18 @@ bool spooky_is_package(const std::string& name);   // a Spooky game's package, b
 extern const std::span<const FastGame> spooky_godot_games;
 bool spooky_is_godot_update(const std::string& name);   // a Spooky game on Godot's update (.looney), by its name
 
-// P-ROC games (src/wpc/proc.c), Spooky Pinball's and American Pinball's: the game is Python 2.7 on procgame; Alice
-// Cooper's display is a Unity app, the others draw their own. The set is the game's update - the maker's .pkg, a
-// zip the cabinet's update program decrypts with a key VPMU does not have: the user types it (package.h); or that zip
-// already decrypted - under game/<folder>/, each file as the cabinet holds it in /game/<folder> (Alice Cooper's code,
-// the others' the game's own: houdini). A Unity display runs on Windows on Unity's player for Windows, once
+// P-ROC games (src/wpc/proc.c), Spooky Pinball's and American Pinball's: the game is Python 2.7 on procgame (or 3.14:
+// Galactic Tank Force); Alice Cooper's display is a Unity app, the others draw their own. The set is the game's update
+// - the maker's .pkg, a zip the cabinet's update program decrypts with a key VPMU does not have: the user types it
+// (package.h); or that zip already decrypted - under game/<folder>/, each file as the cabinet holds it in
+// /game/<folder> (Alice Cooper's code, the others' the game's own: houdini), or under game/ when the update is the
+// cabinet's /game itself (Galactic Tank Force's). A Unity display runs on Windows on Unity's player for Windows, once
 // beside VPMU, as for spooky_games; on Linux on the display's own Linux player, in the update.
 // The game runs on Python 2.7 with the packages it imports, made of their makers' own files (KitPart). On Windows that
-// is VPMU's own, installed once in VPMU's folder (python/, Builder::python_dir) for every such game, in no set. On
-// Linux it is in the set, under player/linux/python/, for every such game, and a Mac makes none yet
+// is VPMU's own, installed once in VPMU's folder (python/, Builder::python_dir) for every such game, in no set; a game
+// made for Python 3.14 (ProcGame::python) has VPMU's Python 3.14 the same way, in python3.14/ beside it, on Windows
+// only: elsewhere the builder refuses such a game. On Linux Python 2.7 is in the set, under player/linux/python/, for
+// every such game, and a Mac makes none yet
 //
 // A file VPMU's Python is made of, as its maker publishes it: given beside the update or fetched from its maker,
 // and taken only when its SHA-256 is this one. What VPMU's Python takes from it, by kind (Linux's site-packages are
@@ -255,12 +258,14 @@ bool spooky_is_godot_update(const std::string& name);   // a Spooky game on Godo
 //  - sdist: `take` (a folder or a file below the package's top folder), into Lib/site-packages, but tests; and
 //    `licence`, into Lib/site-packages/licences
 //  - sdl: the DLLs at the zip's top, into sdl2/, its text files into sdl2/licences
+//  - python_embed: python.org's embeddable Python for Windows (Python 3): every file, as the zip holds it
 struct KitPart
 {
-   // python_msi: python.org's installer (Windows); python_zip: VPMU's own build of Python, its folder (Linux);
+   // python_msi: python.org's installer (Windows); python_embed: python.org's embeddable zip (Windows, Python 3);
+   // python_zip: VPMU's own build of Python, its folder (Linux);
    // wheel; sdist: a source package's folder `take`; sdl: libsdl-org's zip of DLLs (Windows); sdl_wheel: pysdl2-dll's
    // wheel of SDL2's libraries (Linux), each under the name PySDL2 or the other libraries load it by
-   enum Kind { python_msi, wheel, sdist, sdl, python_zip, sdl_wheel };
+   enum Kind { python_msi, wheel, sdist, sdl, python_zip, sdl_wheel, python_embed };
    const char* file;
    const char* maker;   // who publishes it, for the question
    const char* url;
@@ -269,6 +274,21 @@ struct KitPart
    Kind kind;
    const char* take = nullptr;
    const char* licence = nullptr;
+};
+
+// A P-ROC game whose cabinet runs a Linux program of its own (under VPMU's ELF
+// host): the set holds the machine's root file system as the maker's installer image puts it on the
+// machine, the update over it. The image (a USB stick's, a file or the largest file of a zip or .7z) holds the root
+// file system as a partition backup (partclone's, packed with Zstandard: partclone.h), which the build reads where
+// it lies. The set takes folders whole and files under the names the game opens them by, their links followed, each
+// under game/<folder> at its path on the machine
+struct ProcImage
+{
+   const char* version;   // the game's version the image installs ("1.00")
+   const char* backup;    // the root file system's backup, its path on the image's Linux partition
+   std::span<const char* const> trees;   // folders the set takes, all their files ("/opt")
+   std::span<const char* const> files;   // files the set takes: the program's libraries, by the names it opens
+   const char* update_to;                // the folder the update's files go in ("/opt")
 };
 
 struct ProcGame
@@ -283,7 +303,7 @@ struct ProcGame
    const char* changeset;   // and Unity's changeset for it
    std::span<const KnownFile> roms;   // the driver's ROMs, by their paths in the set
    std::span<const KitPart> kit;      // what its Python is made of
-   const char* folder = "code";               // the cabinet's folder below /game the update goes in
+   const char* folder = "code";               // the cabinet's folder below /game the update goes in; "": /game itself
    const char* maker = "Spooky Pinball";
    std::span<const KitPart> more_kit = {};    // what its Python takes besides kit (Houdini's on Windows: SDL2_mixer, for its sound)
    // Dutch Pinball's: the update's files are in a folder of its zip, its version ("1.15"); its program is a PyInstaller
@@ -302,9 +322,36 @@ struct ProcGame
    // the maker's own PinMAME, which the game's menu runs for the original game (Bride of Pinbot 2.0's 1991 one): its
    // path in the version folder, one of `roms` ("pinmame/pinmamep.exe"). Installed beside VPMU (Builder::pinmame_dir)
    const char* maker_pinmame = nullptr;
+   // the Python the game is made for, VPMU's own in python<version>/ beside VPMU ("3.14": Galactic Tank Force's .pyc are
+   // 3.14's), as the game's entry in src/wpc/proc.c says; nullptr: Python 2.7, in python/
+   const char* python = nullptr;
+   // a game whose set is the root file system of the maker's installer image with the update over it (ProcImage),
+   // which runs under VPMU's ELF host and needs neither Python nor Unity: its image; nullptr: none
+   const ProcImage* image = nullptr;
 };
 extern const ProcGame proc_games[];
 extern const size_t proc_game_count;
+
+// Pinball Brothers' games (src/wpc/pb.c): a PC in the backbox runs two Linux programs, pinprog (the game, its sound)
+// and vidprog (both screens), which VPMU runs under its ELF host, Windows only for now (VPMU_SPOOKY_PROC). The set is
+// what they read, out of the machine's root file system on the maker's restore image, a Clonezilla Live .iso: its
+// root partition's backup is a raw image packed with gzip (Clonezilla's dd mode). The folders and the files the game
+// says (`trees`, `files`: the libraries by the names the programs open, their links followed), each under game/root/
+// at its path on the machine. Not /etc: it holds the machine's password hashes, and neither program reads it
+struct PbGame
+{
+   const char* name;     // "Alien"
+   const char* set;
+   const char* title;
+   const char* version;  // the game's, as the image installs it ("4.0")
+   const char* image;    // the maker's name for its restore image
+   const char* backup;   // the root partition's backup on it
+   std::span<const char* const> trees;
+   std::span<const char* const> files;
+   std::span<const KnownFile> roms;   // the driver's ROMs and the files that tell the version, by their paths in the set
+};
+extern const PbGame pb_games[];
+extern const size_t pb_game_count;
 bool spooky_is_pkg(const std::string& name);   // a P-ROC game's encrypted update (.pkg: Spooky's, American Pinball's), by its name
 
 // What a name ends with / starts with, ASCII letter case ignored

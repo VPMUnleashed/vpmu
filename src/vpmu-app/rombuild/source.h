@@ -8,6 +8,7 @@
 #include "common.h"   // u8(), path_u8(): paths to and from UTF-8
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -124,6 +125,9 @@ class ImageSource
 {
 public:
    explicit ImageSource(const fs::path& path);
+   // An image that is made as it is read (a partition's backup, unpacked a pass at a time): its name, its length and
+   // what opens it
+   ImageSource(std::string name, int64_t size, std::function<std::unique_ptr<Stream>()> open);
    std::unique_ptr<ForwardReader> open() const;
    const fs::path& file_path() const { return m_path; }
    int64_t length = 0;
@@ -135,6 +139,7 @@ private:
    int64_t m_data_at = 0;   // where the zip entry's data starts
    int m_method = 0;        // the zip entry's: 0 stored, 8 Deflate, 9 Deflate64
    SevenZipEntry m_7z_entry;
+   std::function<std::unique_ptr<Stream>()> m_open;
 };
 
 uint32_t crc32_update(uint32_t crc, const uint8_t* b, size_t n);

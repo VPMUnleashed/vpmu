@@ -589,8 +589,16 @@ ImageSource::ImageSource(const fs::path& path) : m_path(path)
    length = best_size;
 }
 
+ImageSource::ImageSource(std::string name, int64_t size, std::function<std::unique_ptr<Stream>()> open) : m_open(std::move(open))
+{
+   length = size;
+   entry_name = std::move(name);
+}
+
 std::unique_ptr<ForwardReader> ImageSource::open() const
 {
+   if (m_open)
+      return std::make_unique<ForwardReader>(m_open());
    if (m_7z)
    {
       if (!m_7z_entry.unsupported.empty())

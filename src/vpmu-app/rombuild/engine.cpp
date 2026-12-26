@@ -1652,7 +1652,7 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
       }
       else if (ends_with_any(name, { ".iso", ".img", ".bin", ".raw" }))
       {
-         if (has_partition_table(path))
+         if (has_partition_table(path) || pb_game_of_image(path))
             found.push_back(path);
       }
    }
@@ -1668,8 +1668,8 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
 // (a whole card or eMMC image, not a partition image or a game's own image.bin); a .7z whose largest file is such an
 // image (or that can not be listed: its build says why); each Pedretti kit's files once for a folder, the build finding
 // the others beside the one given; a Spooky Pinball game's package (its build takes Unity's installer from beside
-// it, when it is there); a Barrels of Fun game's update (VPMU_FAST; its build takes Godot's export templates from
-// beside it). Links to other folders and the system's hidden folders are not followed
+// it, when it is there); a Pinball Brothers game's restore image (.iso); a Barrels of Fun game's update (VPMU_FAST; its
+// build takes Godot's export templates from beside it). Links to other folders and the system's hidden folders are not followed
 std::vector<fs::path> Builder::find_software(const fs::path& folder)
 {
    std::vector<fs::path> found;
@@ -1975,6 +1975,9 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
    refuse_zipped_package(input);
    if (spike2_is_download(u8(input)))
       return build_spike2(input, out_dir);
+   // A Pinball Brothers game: the maker's restore image, by the backup in it
+   if (const PbGame* pb = pb_game_of_image(input))
+      return build_pb(*pb, input, out_dir);
    // A Chicago Gaming game by its name: the file's, or for a .7z or a .zip the card image's inside it
    std::vector<std::string> names { name_of(input) };
    if (ends_with_i(names[0], ".7z"))

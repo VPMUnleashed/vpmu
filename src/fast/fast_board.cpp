@@ -208,6 +208,11 @@ void board::fire(int n, double now_ms, bool by_switch)
 		case 0x12: ms = d.p[0] + d.p[2] + d.p[4]; break;                   // pulse + kick
 		case 0x18: ms = d.p[0]; hold = by_switch; break;                   // pulse + hold, while the switch
 		case 0x20: ms = d.p[1]; hold = by_switch; break;                   // pulse + hold, until the off switch
+		// Barrels of Fun's flippers (no page in the protocol's docs): 56 the power winding (param 1 its EOS
+		// switch, then the full-power ms), 5D the hold winding. Both stay on while the button is in; the EOS
+		// closing lets the power winding go (off_sw)
+		case 0x56: ms = d.p[1] ? d.p[1] : kBareTapMs; hold = by_switch; break;
+		case 0x5D: hold = by_switch; break;
 		case 0x30: delay_ms = double(d.p[0]) * 10; ms = d.p[1] + d.p[2]; break; // delayed pulse
 		case 0x70: ms = d.p[0] + double(d.p[2]) * 100; break;              // long pulse
 		case 0x75: ms = d.p[1] + double(d.p[2]) * 100; break;              // pulse with cancel
@@ -337,7 +342,7 @@ void board::net_line(const std::string &line, double now_ms)
 			d = driver();
 			d.ruled = true; d.trigger = uint8_t(b); d.sw = int(sw); d.mode = mode; d.pulses = pulses;
 			for (size_t k = 0; k < 5 && 4 + k < f.size(); k++) hex_number(f[4 + k], d.p[k]);
-			if (mode == 0x20 || mode == 0x75) d.off_sw = int(d.p[0]);
+			if (mode == 0x20 || mode == 0x75 || mode == 0x56) d.off_sw = int(d.p[0]);
 			say_net("DL:P");
 			if (!(b & 0x01) || (b & 0x80)) return;   // disabled, or deaf to its switch
 			if (b & 0x08) fire(int(a), now_ms, false);
@@ -350,11 +355,24 @@ void board::net_line(const std::string &line, double now_ms)
 			driver &d = m_drv[a];
 			uint32_t sw = 0;
 			if (f.size() >= 3 && hex_number(f[2], sw)) d.sw = int(sw);
+			// the control rewrites the rule's trigger bits (tl.md): 0 clears MANUAL (6) and DISABLE_SW (7), so a
+			// rule set up deaf (trigger 81, as MPF and Barrels of Fun's games send) starts to follow its switch;
+			// 2 sets DISABLE_SW and clears MANUAL; 3 sets both
 			switch (b) {
-			case 0: d.control = 0; break;
+			case 0: {
+				const bool was_deaf = (d.trigger & 0x80) != 0;
+				d.trigger = uint8_t(d.trigger & ~0xC0);
+				d.control = 0;
+				// a flipper's button already in when the game arms it: the hold rules take it as the board would
+				const bool holds = d.mode == 0x18 || d.mode == 0x20 || d.mode == 0x56 || d.mode == 0x5D;
+				if (was_deaf && d.ruled && (d.trigger & 0x01) && holds && d.sw >= 0 && d.sw < m_switches
+					&& switch_closed(d.sw) != ((d.trigger & 0x10) != 0))
+					fire(int(a), now_ms, true);
+				break;
+			}
 			case 1: fire(int(a), now_ms, false); break;
-			case 2: d.control = 2; d.held = false; d.from_ms = d.until_ms = 0; break;
-			case 3: d.control = 3; d.pulses++; break;
+			case 2: d.trigger = uint8_t((d.trigger | 0x80) & ~0x40); d.control = 2; d.held = false; d.from_ms = d.until_ms = 0; break;
+			case 3: d.trigger = uint8_t(d.trigger | 0xC0); d.control = 3; d.pulses++; break;
 			default: say_net("TL:F"); return;
 			}
 			say_net("TL:P");

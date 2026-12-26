@@ -73,6 +73,7 @@
 #define GEN_CGC         U64(0x100000000000000)/* Chicago Gaming (a BeagleBone Black) */
 #define GEN_SPOOKY      U64(0x200000000000000)/* Spooky Pinball's PC games on the Warden board */
 #define GEN_PROC        U64(0x400000000000000)/* the PC games on Multimorphic's P-ROC and P3-ROC boards */
+#define GEN_PB          U64(0x800000000000000)/* Pinball Brothers' PC games on their own I/O boards */
 #define GEN_FAST        U64(0x1000000000000000)/* the PC games on FAST Pinball's boards (Neuron) */
 
 #define GEN_ALLWPC      U64(0x00000000000ff) /* All WPC */

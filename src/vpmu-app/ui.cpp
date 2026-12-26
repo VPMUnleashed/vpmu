@@ -961,20 +961,24 @@ const Choice choices[] = {
      on_windows },
    { "American Pinball", "the game's update package (.pkg)", "Houdini, Hot Wheels", on_windows },
 #if defined(_WIN32)
-   { "Dutch Pinball", "the game's set (tbl_115.zip, bop2_121.zip) if you have it; else the newest update (.zip) and a zip of the machine's "
-     "game folder (Bride of Pinbot 2.0: or the full version 1.16's update)", "The Big Lebowski, Bride of Pinbot 2.0", true },
+   { "Dutch Pinball", "the game's set (tbl_115.zip, bop2_121.zip) if you have it; else the newest update (.zip) and a zip of the "
+     "machine's game folder (Bride of Pinbot 2.0: or the full version 1.16's update)", "The Big Lebowski, Bride of Pinbot 2.0", true },
+   { "Pinball Brothers", "the game's set (alien_40.zip) if you have it; else the maker's restore image (clonezilla-live-alien40.iso)",
+     "Alien", true },
 #else
    // Linux: The Big Lebowski as on Windows; Bride of Pinbot 2.0's menu runs the maker's PinMAME, a Windows program
    { "Dutch Pinball", "the game's set (tbl_115.zip) if you have it; else the newest update (.zip) and a zip of the machine's game folder",
      "The Big Lebowski", false },
    { "Dutch Pinball", "the game's set, or the newest update and a zip of the machine's game folder, in VPMU for Windows",
      "Bride of Pinbot 2.0", true },
+   { "Pinball Brothers", "the game's set, or the maker's restore image, in VPMU for Windows", "Alien", true },
 #endif
 #else
    { "Spooky Pinball", "the game's update package, in VPMU for Windows", "Evil Dead, Scooby-Doo, Halloween, Ultraman, Alice Cooper's Nightmare Castle, Rick and Morty", true },
    { "American Pinball", "the game's update package, in VPMU for Windows", "Houdini, Hot Wheels", true },
    { "Dutch Pinball", "the game's set, or the newest update and a zip of the machine's game folder, in VPMU for Windows",
      "The Big Lebowski, Bride of Pinbot 2.0", true },
+   { "Pinball Brothers", "the game's set, or the maker's restore image, in VPMU for Windows", "Alien", true },
 #endif
 #if VPMU_FAST && defined(_WIN32)
    { "Barrels of Fun", "the game's update (.fun)", "Labyrinth", true },
@@ -2042,4 +2046,6 @@ void App::draw_about()
       license_text("zlib", license_zlib, license_zlib_size);
    if (ImGui::CollapsingHeader("LZMA SDK (public domain)"))
       license_text("lzma", license_lzma, license_lzma_size);
+   if (ImGui::CollapsingHeader("zstd's decoder (BSD licence)"))
+      license_text("zstd", license_zstd, license_zstd_size);
 }

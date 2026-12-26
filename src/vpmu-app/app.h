@@ -27,6 +27,8 @@ extern const unsigned char license_zlib[];
 extern const size_t license_zlib_size;
 extern const unsigned char license_lzma[];
 extern const size_t license_lzma_size;
+extern const unsigned char license_zstd[];
+extern const size_t license_zstd_size;
 
 // Something that runs beside the window (a set's build, a repair, the update check): its end is picked up by the
 // next frame. The work touches only what it was given: a job still running when the app quits is left to end alone

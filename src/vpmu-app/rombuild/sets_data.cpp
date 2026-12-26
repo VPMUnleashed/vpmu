@@ -3264,6 +3264,29 @@ static const KnownFile hotwheels_211024_roms[] = {
    { "game/hw/launcher.py", 0x00000124, 0x5bf50ec4 },
 };
 
+// Galactic Tank Force 26.07.27B: its update is the cabinet's /game itself (launcher.py, procgame, ApiLib, the game in
+// tank). It is made for Python 3.14 (its .pyc are 3.14's), which VPMU installs in python3.14/ beside itself: python314_kit
+static const KnownFile tank_260727b_roms[] = {
+   { "game/tank/config/tank.yaml", 0x0000cf45, 0xa733bcec },
+   { "game/tank/config/version.txt", 0x00000009, 0x4242ee81 },
+   { "game/tank/tank_main.py", 0x0000880e, 0x2847c05f },
+   { "game/launcher.py", 0x0000016b, 0xd5ee8cd7 },
+   { "game/procgame/game/skeletongame.py", 0x00010f9a, 0xcd11d071 },
+};
+
+// VPMU's Python 3.14 for Windows: python.org's embeddable build, with what Galactic Tank Force imports (PyYAML, oscpy;
+// pinproc's build for it is beside the library, as pinproc.cp314-win_amd64.pyd)
+static const KitPart python314_kit[] = {
+   { "python-3.14.11-embed-amd64.zip", "python.org", "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip", 12663205,
+      "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964", KitPart::python_embed },
+   { "pyyaml-6.0.3-cp314-cp314-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/23/20/bb6982b26a40bb43951265ba29d4c246ef0ff59c9fdcdf0ed04e0687de4d/pyyaml-6.0.3-cp314-cp314-win_amd64.whl",
+      156429, "4a2e8cebe2ff6ab7d1050ecd59c25d4c8bd7e6f400f5f82b96557ac0abafd0ac", KitPart::wheel },
+   { "oscpy-0.6.0-py2.py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/d9/97/84e4e1054ce4e4ce95511e4f74a5de4e61802faaeaa55638393f0116b66b/oscpy-0.6.0-py2.py3-none-any.whl",
+      18495, "88de3f67bb21fa094f8b782641158bc763a0b96a74f8d7d26556ada6eb5b363a", KitPart::wheel },
+};
+
 // ---------- Dutch Pinball's P-ROC games (src/wpc/proc.c). The update (TBL-v1.15.zip) is a cabinet's version folder,
 // /game/1.15: a PyInstaller program for Linux, `start`, with its libraries and data. The set holds the program's own
 // Python as files (the game's modules dp and game, and what VPMU's Python lacks of the rest: requests and its
@@ -3320,12 +3343,43 @@ const ProcGame proc_games[] = {
       houdini_211025_roms, VPMU_PYTHON27_KIT, "houdini", "American Pinball", VPMU_AP_PYTHON27_MORE },
    { "Hot Wheels", "hotwheels_211024", "Hot Wheels (21.10.24)", "21.10.24", "hotwheels-gamecode_21.10.24.pkg", nullptr, nullptr, nullptr,
       hotwheels_211024_roms, VPMU_PYTHON27_KIT, "hw", "American Pinball", VPMU_AP_PYTHON27_MORE },
+   { "Galactic Tank Force", "tank_260727b", "Galactic Tank Force (26.07.27B)", "26.07.27B", "tank-gamecode_26.07.27B.pkg", nullptr, nullptr, nullptr,
+      tank_260727b_roms, python314_kit, "", "American Pinball", {}, nullptr, nullptr, {}, false, true, nullptr, nullptr, "3.14" },
    { "The Big Lebowski", "tbl_115", "The Big Lebowski (1.15)", "1.15", "TBL-v1.15.zip", nullptr, nullptr, nullptr,
       tbl_115_roms, VPMU_PYTHON27_KIT, "code", "Dutch Pinball", dp_python27_more, "1.15", "start", tbl_modules, true },
    { "Bride of Pinbot 2.0", "bop2_121", "Bride of Pinbot 2.0 (1.21)", "1.21", "BOP2-v1.21.zip", nullptr, nullptr, nullptr,
       bop2_121_roms, VPMU_PYTHON27_KIT, "code", "Dutch Pinball", dp_python27_more, "1.21", "start.exe", bop2_modules, true, false, "1.16", "pinmame/pinmamep.exe" },
 };
 const size_t proc_game_count = sizeof(proc_games) / sizeof(proc_games[0]);
+
+// ---------- Pinball Brothers (src/wpc/pb.c)
+
+// Alien 4.0 (clonezilla-live-alien40.iso): /game/alien whole, GStreamer's plugins (vidprog plays its videos through
+// them, and GStreamer reads the folder), and the libraries the two programs and the plugins load, by the names they
+// open. Taken from the ELF host's trace of a game (VPMU_ELF_TRACE_PATHS=1): every file of the root they reached
+static const KnownFile alien_40_roms[] = {
+   { "game/root/game/alien/pinprog", 0x000c3bd8, 0x55297e26 },
+   { "game/root/game/alien/vidprog", 0x0006b018, 0x2a680a76 },
+};
+static const char* const alien_trees[] = { "/game/alien", "/usr/lib/gstreamer-1.0" };
+static const char* const alien_files[] = {
+   "/lib/libSDL-1.2.so.0", "/lib/libSDL2-2.0.so.0", "/lib/libSDL2_gfx-1.0.so.0", "/lib/libSDL2_image-2.0.so.0", "/lib/libSDL2_ttf-2.0.so.0",
+   "/lib/libSDL_mixer-1.2.so.0", "/lib/libX11.so.6", "/lib/libXau.so.6", "/lib/libXdamage.so.1", "/lib/libXdmcp.so.6", "/lib/libXext.so.6",
+   "/lib/libXfixes.so.3", "/lib/libXv.so.1", "/lib/libavcodec.so.58", "/lib/libavfilter.so.7", "/lib/libavformat.so.58",
+   "/lib/libavutil.so.56", "/lib/libdrm.so.2", "/lib/libexpat.so.1", "/lib/libffi.so.7", "/lib/libfontconfig.so.1", "/lib/libfreetype.so.6",
+   "/lib/libgcc_s.so.1", "/lib/libglib-2.0.so.0", "/lib/libgmodule-2.0.so.0", "/lib/libgobject-2.0.so.0", "/lib/libgstapp-1.0.so.0",
+   "/lib/libgstaudio-1.0.so.0", "/lib/libgstbase-1.0.so.0", "/lib/libgstcodecparsers-1.0.so.0", "/lib/libgstpbutils-1.0.so.0",
+   "/lib/libgstreamer-1.0.so.0", "/lib/libgstriff-1.0.so.0", "/lib/libgstrtp-1.0.so.0", "/lib/libgsttag-1.0.so.0",
+   "/lib/libgstvideo-1.0.so.0", "/lib/libogg.so.0", "/lib/libopenh264.so.5", "/lib/libpcre.so.1", "/lib/libpng16.so.16", "/lib/libspeex.so.1",
+   "/lib/libstdc++.so.6", "/lib/libswresample.so.3", "/lib/libswscale.so.5", "/lib/libts.so.0", "/lib/libuuid.so.1", "/lib/libvorbis.so.0",
+   "/lib/libvorbisenc.so.2", "/lib/libvorbisfile.so.3", "/lib/libx264.so.157", "/lib/libxcb.so.1", "/lib/libxml2.so.2", "/lib/libz.so.1",
+};
+
+const PbGame pb_games[] = {
+   { "Alien", "alien_40", "Alien (4.0)", "4.0", "clonezilla-live-alien40.iso", "/home/partimag/alien40/sda2.dd-ptcl-img.gz.aa", alien_trees,
+      alien_files, alien_40_roms },
+};
+const size_t pb_game_count = sizeof(pb_games) / sizeof(pb_games[0]);
 
 // ---------- Godot's release builds for Windows (the games made with Godot)
 const GodotEngine godot_engines[] = {

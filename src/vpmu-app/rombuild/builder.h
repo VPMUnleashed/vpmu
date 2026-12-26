@@ -47,6 +47,7 @@ struct MapState;
 struct CgcContext;
 class OutFile;
 struct PlayerFile;
+struct ZipMember;
 
 using Bytes = std::vector<uint8_t>;
 
@@ -196,6 +197,19 @@ private:
    void cgc_take(const std::shared_ptr<CgcContext>& c, const std::shared_ptr<Partition>& p, uint32_t inode, const std::string& guest);
    std::string build_kit(const PedrettiKit& kit, const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_totan(const fs::path& image, const fs::path& out_dir);
+   std::string build_pb(const PbGame& game, const fs::path& image, const fs::path& out_dir);
+   // a machine's root file system out of its partition's backup (Pinball Brothers' Alien's): the set's files from it
+   struct RootFiles
+   {
+      std::map<std::string, std::shared_ptr<FoundFile>> by_name;   // the set's names
+      size_t tree_count = 0;   // of them, the folders' files
+      int input = -1;
+   };
+   RootFiles take_root(const std::string& what, int64_t device, std::function<std::unique_ptr<Stream>()> open,
+      std::span<const char* const> trees, std::span<const char* const> files, const std::string& base, const std::string& whose,
+      const std::string& version);
+   void drop_case_twins(std::map<std::string, std::shared_ptr<FoundFile>>& by_name, const std::string& base,
+      const std::function<bool(const FoundFile&)>& keep);
    std::string build_spooky(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_fast(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_spooky_godot(const std::vector<fs::path>& inputs, const fs::path& out_dir);
@@ -206,12 +220,15 @@ private:
    bool has_godot(const FastGame& game) const;   // Godot's release build of the game's version is beside VPMU
    std::string build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_proc_set(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::string build_proc_image(const ProcGame& game, const fs::path& image, std::function<std::unique_ptr<Stream>()> open_update,
+      const std::vector<ZipMember>& members, const std::string& update_file, const fs::path& out_dir);
    std::vector<PlayerFile> unity_player_of(const std::string& game, const std::string& unity, const std::string& changeset,
       const std::vector<std::string>& managed, fs::path installer, const fs::path& package);
    void add_memory_files(std::vector<PlayerFile>& held, const std::string& prefix, std::map<std::string, std::shared_ptr<FoundFile>>& files_by_name);
    std::vector<PlayerFile> python_kit_of(const std::string& game, const std::vector<KitPart>& kit_parts, const std::vector<fs::path>& given,
-      const fs::path& package);
+      const fs::path& package, const std::string& version = "2.7");
    void install_python(const ProcGame& game, const std::vector<fs::path>& given, const fs::path& package);
+   fs::path python_dir_of(const ProcGame& game) const;
    void install_unity(const std::string& game, const std::string& unity, const std::string& changeset, const std::vector<std::string>& managed,
       const fs::path& installer, const fs::path& package);
    void install_maker_pinmame(const ProcGame& game, const Bytes& program);
@@ -265,6 +282,8 @@ private:
 // A P-ROC game's update already decrypted (the zip in the maker's .pkg, as a .zip): the game whose ROMs its directory
 // lists, else nullptr (machines.cpp)
 const ProcGame* proc_game_of_zip(const fs::path& p);
+// The Pinball Brothers game whose restore image this is: by its backup's path in it (an ISO 9660 image); nullptr for none
+const PbGame* pb_game_of_image(const fs::path& path);
 // A P-ROC game's set made already (a build's, shared or downloaded): the game whose ROMs its directory lists at their
 // paths in the set, sizes and CRCs, else nullptr (machines.cpp)
 const ProcGame* proc_game_of_set(const fs::path& p);

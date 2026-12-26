@@ -54,6 +54,9 @@ enum
 #if defined(PINMAME) && (HAS_PROC)
 	CPU_PROC,
 #endif
+#if defined(PINMAME) && (HAS_PB)
+	CPU_PB,
+#endif
 #if defined(PINMAME) && (HAS_FAST)
 	CPU_FAST,
 #endif

@@ -52,7 +52,7 @@
 #  define CORE_SCREENY 256
 #endif /* VPINMAME */
 /*-- the rows the status display (lamps, switches, solenoids) takes below a machine's displays: a 3 row gap,
-     then its tallest block, the solenoids at 2 rows per 8 up to CORE_MODOUT_SOL_MAX (19 rows). For a driver
+     then its tallest block, the solenoids at 2 rows per 8 up to CORE_MODOUT_SOL_MAX (21 rows). For a driver
      whose displays fill its screen; a 7 segment diagnostic LED would need more */
 #define CORE_STATUSROWS (3 + 2 * (CORE_MODOUT_SOL_MAX / 8) + 1)
 
@@ -423,7 +423,7 @@ INLINE int core_video_key(UINT32 *last, UINT32 key) { if (*last == key + 1) { co
 #define CORE_MODOUT_ENABLE_PHYSOUT_ALL (CORE_MODOUT_ENABLE_PHYSOUT_LAMPS|CORE_MODOUT_ENABLE_PHYSOUT_GI|CORE_MODOUT_ENABLE_PHYSOUT_SOLENOIDS|CORE_MODOUT_ENABLE_PHYSOUT_ALPHASEGS) /* Bitmask for options.usemodsol to enable physics output for solenoids/Lamp/GI/AlphaSegments */
 
 #define CORE_MODOUT_LAMP_MAX                 (CORE_MAXLAMPCOL * 8) /* Maximum number of modulated outputs for lamps */
-#define CORE_MODOUT_SOL_MAX                                     72 /* Maximum number of modulated outputs for solenoids */
+#define CORE_MODOUT_SOL_MAX                                     80 /* Maximum number of modulated outputs for solenoids (custom 51-80: Pinball Brothers' 28 GPIOs reach 78) */
 #define CORE_MODOUT_GI_MAX                                       8 /* Maximum number of modulated outputs for GI */
 #define CORE_MODOUT_SEG_MAX                   (CORE_SEGCOUNT * 16) /* Maximum number of modulated outputs for alphanumeric segments */
 #define CORE_MODOUT_LAMP0                                        0 /* Index of first lamp output */

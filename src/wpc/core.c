@@ -2166,10 +2166,14 @@ static VIDEO_UPDATE(core_status) {
   /* Draw Solenoids and Flashers */
   startRow += 3;
 
-  if (startRow + 16 >= locals.maxSimRows) { startRow = 0; thisCol = nextCol + 5; }
-
   {
-    BMTYPE **line = &lines[locals.firstSimRow + startRow];
+    // 2 rows per 8 solenoids: 16 for up to 64, more for a driver with more (SPIKE, Pinball Brothers: up to 80)
+    const int nSols = (coreGlobals.nSolenoids && (options.usemodsol & (CORE_MODOUT_ENABLE_PHYSOUT_SOLENOIDS | CORE_MODOUT_ENABLE_MODSOL | CORE_MODOUT_FORCE_ON)))
+      ? coreGlobals.nSolenoids : CORE_FIRSTCUSTSOL + core_gameData->hw.custSol;
+    const int solRows = nSols > 64 ? 2 * ((nSols + 7) / 8) : 16;
+    BMTYPE **line;
+    if (startRow + solRows >= locals.maxSimRows) { startRow = 0; thisCol = nextCol + 5; }
+    line = &lines[locals.firstSimRow + startRow];
     if (coreGlobals.nSolenoids && (options.usemodsol & (CORE_MODOUT_ENABLE_PHYSOUT_SOLENOIDS | CORE_MODOUT_ENABLE_MODSOL | CORE_MODOUT_FORCE_ON)))
     {
       float state[CORE_MODOUT_SOL_MAX];
@@ -2186,7 +2190,7 @@ static VIDEO_UPDATE(core_status) {
         allSol >>= 1;
       }
     }
-    startRow += 16; if (thisCol + 16 > nextCol) nextCol = thisCol + 16;
+    startRow += solRows; if (thisCol + 16 > nextCol) nextCol = thisCol + 16;
   }
 
   /*-- draw diagnostic LEDs     --*/
@@ -2541,7 +2545,7 @@ int core_getSol(int solNo) {
         mask = 1<<(solNo - 33 + 4);
       return (coreGlobals.solenoids2 & mask) != 0;
     }
-    else if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC)) // SAM, SPIKE 1, Spike 2, Spooky, P-ROC: fake GameOn solenoid for fast flips
+    else if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC | GEN_PB)) // SAM, SPIKE 1, Spike 2, Spooky, P-ROC, Pinball Brothers: fake GameOn solenoid for fast flips
        return (coreGlobals.solenoids2 & 0x10) != 0;
     else if (core_gameData->gen & GEN_ALLWS) // Whitestar: aux board outputs (magnets, ...), like core_getAllSol
        return coreGlobals.nSolenoids && (options.usemodsol & (CORE_MODOUT_ENABLE_PHYSOUT_SOLENOIDS | CORE_MODOUT_ENABLE_MODSOL)) ? saturatedByte(coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + solNo - 1].value) : ((coreGlobals.solenoids2 & (1<<(solNo - 33 + 4))) != 0);
@@ -2624,7 +2628,7 @@ UINT64 core_getAllSol(void) {
       uFlip |= (uFlip & 0x40)<<1;
     sol |= (((UINT64)uFlip)<<28);
   }
-  else if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC)) // 33 SAM, SPIKE 1, Spike 2, Spooky, P-ROC fake GameOn sol for fast flips
+  else if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC | GEN_PB)) // 33 SAM, SPIKE 1, Spike 2, Spooky, P-ROC, Pinball Brothers fake GameOn sol for fast flips
      sol |= (((UINT64)(coreGlobals.solenoids2 & 0x10)) << 28);
   else if (core_gameData->gen & GEN_ALLWS) // 33..36 various aux board outputs
      sol |= ((UINT64)(coreGlobals.solenoids2 & 0x00f0)) << 28;
@@ -2659,7 +2663,7 @@ UINT64 core_getAllSol(void) {
   return sol;
 }
 
-/* Custom solenoids 65 and up (bit 0 = 65), which don't fit core_getAllSol's 64 bits (Stern SPIKE 1: up to 72) */
+/* Custom solenoids 65 and up (bit 0 = 65), which don't fit core_getAllSol's 64 bits (up to CORE_MODOUT_SOL_MAX, 80) */
 UINT32 core_getAllSolHigh(void) {
   UINT32 sol = 0;
   if (core_gameData->hw.getSol) {
@@ -2696,7 +2700,7 @@ void core_getAllPhysicSols(float* const state)
     state[35] = uFlip & 0x80 ? 1.0f : 0.0f;
   }
   /*-- 33 [SAM, SPIKE 1, Spike 2, Spooky, P-ROC] fake GameOn solenoid for fast flips --*/
-  if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC))
+  if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC | GEN_PB))
     state[32] = coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + 33 - 1].value;
   /*-- 33..36 Whitestar various aux board outputs --*/
   else if (core_gameData->gen & GEN_ALLWS)

@@ -9,7 +9,11 @@
 #  reaches the board through it; it also holds the video decoder for a game
 #  that shows its videos itself), and the game's Python host, proc_host.py.
 #  A game's Unity display runs under Spooky's host (spooky_host.exe:
-#  -DPINMAME_SPOOKY=ON builds it). And pinproc.pyd, libpinproc's Python
+#  -DPINMAME_SPOOKY=ON builds it). A game that is a Linux program of its own
+#  (Pinball Brothers' Alien) runs under the ELF host, elf_host.exe beside the
+#  library (64-bit Windows, MSVC): it loads the program and the libraries
+#  of the machine's own system from the set and stands in for glibc and the
+#  machine's devices (src/proc/elf). And pinproc.pyd, libpinproc's Python
 #  module for the game's Python (Python 2.7, 64-bit): libpinproc and
 #  pypinproc as their makers publish them (MIT; the commits Spooky's games
 #  were made with), built against our ftd2xx.dll and Python 2.7's headers and
@@ -17,7 +21,14 @@
 #  SHA-256 checked, read by proc_msi_files: nothing is installed), or from
 #  PINMAME_PROC_PYTHON27, a Python 2.7 that holds include/ and libs/.
 #  PINMAME_PROC_PYTHON27_MSI: the installer when it is already here. Offline:
-#  FETCHCONTENT_SOURCE_DIR_LIBPINPROC and _PYPINPROC, their sources.
+#  FETCHCONTENT_SOURCE_DIR_LIBPINPROC and _PYPINPROC, their sources. On
+#  Windows the same module for a Python 3 game, pinproc.cp314-win_amd64.pyd
+#  (Python 3.14, which Python 2.7 never loads): pypinproc's source, what it
+#  calls of Python 2's C API named as Python 3 names it (src/proc/pinproc3)
+#  and its types' heads written as Python 3's, against Python 3.14's headers and import library,
+#  out of python.org's dev.msi of 3.14.11 (fetched and checked as the
+#  installer is) or from PINMAME_PROC_PYTHON314; PINMAME_PROC_PYTHON314_MSI:
+#  that dev.msi when it is already here.
 #  On Linux libpinproc calls libftdi1: VPMU's stand-in for it (src/proc/ftdi)
 #  is built into pinproc.so, against PINMAME_PROC_PYTHON27, VPMU's own build of
 #  Python 2.7 (python.org publishes none for Linux; include/python2.7/), and
@@ -41,10 +52,17 @@
 option(PINMAME_PROC "Build the P-ROC subsystem (src/proc)" OFF)
 set(PINMAME_PROC_PYTHON27 "" CACHE PATH "A Python 2.7 (64-bit) for pinproc: Windows, one holding include/ and libs/python27.lib (empty: python.org's installer's); Linux, VPMU's own build holding include/python2.7/ (empty: no pinproc.so)")
 set(PINMAME_PROC_PYTHON27_MSI "" CACHE FILEPATH "python-2.7.18.amd64.msi, already downloaded; empty: fetched from python.org")
+set(PINMAME_PROC_PYTHON314 "" CACHE PATH "A Python 3.14 (64-bit, Windows) holding include/ and libs/python314.lib, for a Python 3 game's pinproc (empty: python.org's dev.msi's)")
+set(PINMAME_PROC_PYTHON314_MSI "" CACHE FILEPATH "Python 3.14.11's dev.msi (amd64), already downloaded; empty: fetched from python.org")
 
 set(PINMAME_PROC_FFMPEG_TARBALL "" CACHE FILEPATH "Linux: ffmpeg-7.1.5.tar.xz, already downloaded (libavformat's headers, for the video decoder); empty: fetched from ffmpeg.org")
 
 set(_PINMAME_PROC_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
+# the ELF host's calls between the Linux program and Windows (src/proc/elf/elf_abi.asm); a language is enabled at
+# file scope
+if(PINMAME_PROC AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+   enable_language(ASM_MASM)
+endif()
 
 set(_PINMAME_PROC_SOURCES
    src/proc/av/av_audio.cpp
@@ -113,6 +131,27 @@ function(_pinmame_proc_add_libraries reference_target)
             BUILD_BYPRODUCTS ${CMAKE_BINARY_DIR}/$<CONFIG>/ftd2xx32.dll)
       elseif(NOT TARGET proc_ftd2xx_x86)
          message(STATUS "P-ROC: no 32-bit ftd2xx.dll (it needs Visual Studio's generator): a maker's 32-bit program finds no board")
+      endif()
+      # the ELF host: a game's Linux program, run here with its machine's own libraries (src/proc/elf)
+      if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+         set(_elf ${_PINMAME_PROC_LIST_DIR}/../src/proc/elf)
+         add_executable(proc_elf_host ${_elf}/elf_main.cpp ${_elf}/elf_loader.cpp ${_elf}/elf_thunk.cpp ${_elf}/elf_abi.asm
+            ${_elf}/elf_libc_core.cpp ${_elf}/elf_libc_math.cpp ${_elf}/elf_libc_thread.cpp ${_elf}/elf_files.cpp
+            ${_elf}/elf_stdio.cpp ${_elf}/elf_ftdi.cpp ${_elf}/elf_sdl.cpp ${_elf}/elf_dsp.cpp
+            ${_elf}/elf_libc_more.cpp ${_elf}/elf_pthsem.cpp ${_elf}/elf_pth_time.asm ${_elf}/elf_profile.cpp
+            ${_elf}/elf_sdl_blit.cpp)
+         set_target_properties(proc_elf_host PROPERTIES
+            OUTPUT_NAME elf_host
+            CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
+            # no runtime to install beside it
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+         )
+         target_compile_options(proc_elf_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc /W4 /wd4100 /Zc:__cplusplus /utf-8>)
+         target_compile_definitions(proc_elf_host PRIVATE _CRT_SECURE_NO_WARNINGS)
+         # its own thread is small: the program runs on one with a Linux-sized stack
+         target_link_options(proc_elf_host PRIVATE /STACK:1048576,1048576)
+         target_link_libraries(proc_elf_host PRIVATE ws2_32 bcrypt synchronization winmm)
       endif()
    elseif(UNIX AND NOT APPLE)
       # the USB chip's library, as libpinproc on Linux calls it (libftdi1): our own, built into pinproc.so
@@ -272,20 +311,45 @@ function(_pinmame_proc_add_pinproc)
          message(FATAL_ERROR "${_msi} is not python.org's python-2.7.18.amd64.msi (its SHA-256 differs)")
       endif()
       set(_py ${CMAKE_BINARY_DIR}/_deps/python27/files)
-      # the tool: the ROM builder's MSI reader, with zlib's inflate
-      set(_z ${_PINMAME_PROC_LIST_DIR}/../ext/zlib)
-      add_executable(proc_msi_files ${_src}/proc/tools/msi_files.cpp ${_src}/vpmu-app/rombuild/msi.cpp
-         ${_z}/adler32.c ${_z}/crc32.c ${_z}/inffast.c ${_z}/inflate.c ${_z}/inftrees.c ${_z}/zutil.c)
-      target_include_directories(proc_msi_files PRIVATE ${_src}/vpmu-app/rombuild ${_src}/vpmu-app ${_z})
-      set_target_properties(proc_msi_files PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
-         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-      target_compile_definitions(proc_msi_files PRIVATE _CRT_SECURE_NO_WARNINGS)
+      _pinmame_proc_msi_tool()
       add_custom_command(OUTPUT ${_py}/include/Python.h ${_py}/libs/python27.lib
          COMMAND proc_msi_files ${_msi} ${_py} include/ libs/python27.lib LICENSE.txt
          DEPENDS proc_msi_files ${_msi}
          COMMENT "Python 2.7's headers and import library, out of python.org's installer"
          VERBATIM)
       add_custom_target(proc_python27 DEPENDS ${_py}/include/Python.h ${_py}/libs/python27.lib)
+   endif()
+
+   # Python 3.14's headers and import library (Windows), for a Python 3 game's module
+   if(WIN32 AND PINMAME_PROC_PYTHON314)
+      set(_py3 ${PINMAME_PROC_PYTHON314})
+      if(NOT EXISTS ${_py3}/include/Python.h OR NOT EXISTS ${_py3}/libs/python314.lib)
+         message(FATAL_ERROR "PINMAME_PROC_PYTHON314 (${_py3}) has no include/Python.h or libs/python314.lib")
+      endif()
+      add_custom_target(proc_python314)
+   elseif(WIN32)
+      set(_dev_sha256 e5e730ad0fb93fabcfb3fe271afbffd31c924df70dd917ab565c141e9dcdb91b)
+      set(_dev ${PINMAME_PROC_PYTHON314_MSI})
+      if(NOT _dev)
+         set(_dev ${CMAKE_BINARY_DIR}/_deps/python314/dev.msi)
+         if(NOT EXISTS ${_dev})
+            message(STATUS "P-ROC: fetching Python 3.14.11's dev.msi from python.org (pinproc's headers for Python 3)")
+            file(DOWNLOAD https://www.python.org/ftp/python/3.14.11/amd64/dev.msi ${_dev}
+               EXPECTED_HASH SHA256=${_dev_sha256} TLS_VERIFY ON STATUS _st)
+         endif()
+      endif()
+      file(SHA256 ${_dev} _got)
+      if(NOT _got STREQUAL _dev_sha256)
+         message(FATAL_ERROR "${_dev} is not python.org's dev.msi of Python 3.14.11 (its SHA-256 differs)")
+      endif()
+      set(_py3 ${CMAKE_BINARY_DIR}/_deps/python314/files)
+      _pinmame_proc_msi_tool()
+      add_custom_command(OUTPUT ${_py3}/include/Python.h ${_py3}/libs/python314.lib
+         COMMAND proc_msi_files ${_dev} ${_py3} include/ libs/python314.lib
+         DEPENDS proc_msi_files ${_dev}
+         COMMENT "Python 3.14's headers and import library, out of python.org's dev.msi"
+         VERBATIM)
+      add_custom_target(proc_python314 DEPENDS ${_py3}/include/Python.h ${_py3}/libs/python314.lib)
    endif()
 
    # libpinproc, its FTDI calls to our ftd2xx.dll (Windows) or our libftdi1 stand-in (Linux)
@@ -314,13 +378,55 @@ function(_pinmame_proc_add_pinproc)
       target_compile_options(proc_libpinproc PRIVATE -Wno-write-strings -Wno-unused-result)
       target_compile_options(proc_pinproc PRIVATE -Wno-write-strings -Wno-unused-result -fno-strict-aliasing)
    endif()
+   if(WIN32)
+      # the same module for a Python 3 game: pypinproc's source, with pinproc3.h before each of its C++ files and
+      # pinproc3.cpp's start. Python 3 looks for pinproc.cp314-win_amd64.pyd before pinproc.pyd
+      # Its two C++ files are copied here with what no name can stand in for written as Python 3 writes it: a
+      # type's head (PyVarObject_HEAD_INIT, where Python 2's PyObject_HEAD_INIT is followed by ob_size) and an
+      # object's type (Py_TYPE). Each change is where it was, or the build stops
+      set(_pp3 ${CMAKE_BINARY_DIR}/_deps/pinproc3)
+      foreach(_f pypinproc.cpp dmdutil.cpp)
+         file(READ ${_pp}/${_f} _c)
+         string(REGEX MATCHALL "PyObject_HEAD_INIT\\(NULL\\)[ \t\r\n]*0," _heads "${_c}")
+         string(REGEX MATCHALL "self->ob_type->tp_free" _types "${_c}")
+         list(LENGTH _heads _nh)
+         list(LENGTH _types _nt)
+         if(NOT _nh EQUAL 1 OR NOT _nt EQUAL 1)
+            message(FATAL_ERROR "pypinproc's ${_f} is not as it was (${_nh} type heads, ${_nt} type lookups): check pinproc3")
+         endif()
+         string(REGEX REPLACE "PyObject_HEAD_INIT\\(NULL\\)[ \t\r\n]*0," "PyVarObject_HEAD_INIT(NULL, 0)" _c "${_c}")
+         string(REPLACE "self->ob_type->tp_free" "Py_TYPE(self)->tp_free" _c "${_c}")
+         set(_old "")
+         if(EXISTS ${_pp3}/${_f})
+            file(READ ${_pp3}/${_f} _old)
+         endif()
+         if(NOT _old STREQUAL _c)
+            file(WRITE ${_pp3}/${_f} "${_c}")
+         endif()
+      endforeach()
+      add_library(proc_pinproc314 MODULE ${_pp3}/pypinproc.cpp ${_pp3}/dmdutil.cpp ${_pp}/dmd.c ${_src}/proc/pinproc3/pinproc3.cpp)
+      add_dependencies(proc_pinproc314 proc_python314)
+      target_include_directories(proc_pinproc314 PRIVATE ${_py3}/include ${_src}/proc/pinproc3 ${_pp})
+      target_link_directories(proc_pinproc314 PRIVATE ${_py3}/libs)   # pyconfig.h asks for python314.lib
+      target_link_libraries(proc_pinproc314 PRIVATE proc_libpinproc proc_ftd2xx)
+      target_compile_options(proc_pinproc314 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/FI${_src}/proc/pinproc3/pinproc3.h>)
+      set_target_properties(proc_pinproc314 PROPERTIES
+         OUTPUT_NAME pinproc PREFIX "" SUFFIX .cp314-win_amd64.pyd ARCHIVE_OUTPUT_NAME pinproc314 PDB_NAME pinproc314
+         LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
+         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
+      )
+   endif()
    string(REPLACE "pinproc" "" _suffix ${_module})
    set_target_properties(proc_pinproc PROPERTIES
       OUTPUT_NAME pinproc PREFIX "" SUFFIX ${_suffix}
       LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
       RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
    )
-   foreach(_t proc_libpinproc proc_pinproc)
+   set(_targets proc_libpinproc proc_pinproc)
+   if(WIN32)
+      list(APPEND _targets proc_pinproc314)
+   endif()
+   foreach(_t ${_targets})
       # no runtime to install beside it, and never Python's debug build (_DEBUG would ask for python27_d). Their
       # code is C++ of 2009 (string literals as char *): C++14, not strict
       set_target_properties(${_t} PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded CXX_STANDARD 14 CXX_STANDARD_REQUIRED ON)
@@ -349,6 +455,32 @@ function(_pinmame_proc_add_pinproc)
    add_custom_command(TARGET proc_pinproc POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/_deps/${_module}.LICENSE.txt $<TARGET_FILE_DIR:proc_pinproc>
       VERBATIM)
+   if(WIN32)
+      file(WRITE ${CMAKE_BINARY_DIR}/_deps/pinproc.cp314-win_amd64.pyd.LICENSE.txt
+         "pinproc.cp314-win_amd64.pyd is libpinproc (https://github.com/preble/libpinproc, bd0046c) and pypinproc\n"
+         "(https://github.com/preble/pypinproc, 9f6c0d7), built for Python 3: VPMU's src/proc/pinproc3 names the Python 2\n"
+         "calls pypinproc makes as Python 3 names them, and its types' heads are written as Python 3 writes them.\n\nlibpinproc:\n\n${_lp_notice}\n\npypinproc:\n\n${_pp_notice}")
+      add_custom_command(TARGET proc_pinproc314 POST_BUILD
+         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/_deps/pinproc.cp314-win_amd64.pyd.LICENSE.txt
+            $<TARGET_FILE_DIR:proc_pinproc314>
+         VERBATIM)
+   endif()
+endfunction()
+
+# the ROM builder's MSI reader, with zlib's inflate: Python's headers and import libraries out of python.org's
+# packages, at build time (made once)
+function(_pinmame_proc_msi_tool)
+   if(TARGET proc_msi_files)
+      return()
+   endif()
+   set(_src ${_PINMAME_PROC_LIST_DIR}/../src)
+   set(_z ${_PINMAME_PROC_LIST_DIR}/../ext/zlib)
+   add_executable(proc_msi_files ${_src}/proc/tools/msi_files.cpp ${_src}/vpmu-app/rombuild/msi.cpp
+      ${_z}/adler32.c ${_z}/crc32.c ${_z}/inffast.c ${_z}/inflate.c ${_z}/inftrees.c ${_z}/zutil.c)
+   target_include_directories(proc_msi_files PRIVATE ${_src}/vpmu-app/rombuild ${_src}/vpmu-app ${_z})
+   set_target_properties(proc_msi_files PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+   target_compile_definitions(proc_msi_files PRIVATE _CRT_SECURE_NO_WARNINGS)
 endfunction()
 
 function(pinmame_enable_proc target)
@@ -386,6 +518,12 @@ function(pinmame_enable_proc target)
       endif()
       if(TARGET proc_pinproc)
          add_dependencies(${target} proc_pinproc)
+      endif()
+      if(TARGET proc_elf_host)
+         add_dependencies(${target} proc_elf_host)
+      endif()
+      if(TARGET proc_pinproc314)
+         add_dependencies(${target} proc_pinproc314)
       endif()
       if(NOT PINMAME_SPOOKY)
          message(WARNING "PINMAME_PROC without PINMAME_SPOOKY: no spooky_host.exe, so a P-ROC game's Unity display does not start")

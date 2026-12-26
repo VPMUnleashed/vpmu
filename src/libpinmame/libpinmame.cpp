@@ -2783,8 +2783,8 @@ static void SetupMsgApiGameStates()
       {
          // 33, SAM, SPIKE 1, Spike 2: fake GameOn solenoid for fast flip (SPIKE 1, Spike 2: the flippers' reflexes, their rules, on on the node boards)
          // Note: core_getSol returns it replicated 4 times for 33..36 while core_getAllSol only returns it as 33 (34..36 are unused)
-         if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC))
-            addPhysSol(fmtString("%s Fake GameOn", (core_gameData->gen & GEN_SAM) ? "SAM" : (core_gameData->gen & GEN_SPIKE1) ? "SPIKE 1" : (core_gameData->gen & GEN_SPOOKY) ? "Spooky" : (core_gameData->gen & GEN_PROC) ? "P-ROC" : "Spike 2"), nullptr, nullptr, 33, GetSolenoid2State, GetSolenoid2VPMState, 0x00000010, 32);
+         if (core_gameData->gen & (GEN_SAM | GEN_SPIKE1 | GEN_SPIKE2 | GEN_SPOOKY | GEN_PROC | GEN_PB))
+            addPhysSol(fmtString("%s Fake GameOn", (core_gameData->gen & GEN_SAM) ? "SAM" : (core_gameData->gen & GEN_SPIKE1) ? "SPIKE 1" : (core_gameData->gen & GEN_SPOOKY) ? "Spooky" : (core_gameData->gen & GEN_PROC) ? "P-ROC" : (core_gameData->gen & GEN_PB) ? "Pinball Brothers" : "Spike 2"), nullptr, nullptr, 33, GetSolenoid2State, GetSolenoid2VPMState, 0x00000010, 32);
          // 33..36: Whitestar various extension boards (stored in 0x00F0 of solenoids2, which is upper flipper for other hardwares)
          else if (core_gameData->gen & GEN_ALLWS)
          {

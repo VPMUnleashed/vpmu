@@ -86,15 +86,16 @@ endif()
 set(_vpmu_embedded "${CMAKE_CURRENT_BINARY_DIR}/embedded.cpp")
 add_custom_command(OUTPUT "${_vpmu_embedded}"
    COMMAND ${CMAKE_COMMAND} -DOUT=${_vpmu_embedded}
-      "-DFILES=font_noto_sans=${_vpmu_font}|license_imgui=${VPMU_ROOT}/ext/imgui/LICENSE.txt|license_sdl3=${sdl3_SOURCE_DIR}/LICENSE.txt|license_noto_sans=${CMAKE_CURRENT_SOURCE_DIR}/licenses/NotoSans-OFL.txt|license_zlib=${VPMU_ROOT}/ext/zlib/LICENSE|license_lzma=${CMAKE_CURRENT_SOURCE_DIR}/licenses/LZMA-SDK.txt"
+      "-DFILES=font_noto_sans=${_vpmu_font}|license_imgui=${VPMU_ROOT}/ext/imgui/LICENSE.txt|license_sdl3=${sdl3_SOURCE_DIR}/LICENSE.txt|license_noto_sans=${CMAKE_CURRENT_SOURCE_DIR}/licenses/NotoSans-OFL.txt|license_zlib=${VPMU_ROOT}/ext/zlib/LICENSE|license_lzma=${CMAKE_CURRENT_SOURCE_DIR}/licenses/LZMA-SDK.txt|license_zstd=${VPMU_ROOT}/ext/zstd/LICENSE"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake"
    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake" "${_vpmu_font}" "${VPMU_ROOT}/ext/imgui/LICENSE.txt"
       "${sdl3_SOURCE_DIR}/LICENSE.txt" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/NotoSans-OFL.txt"
-      "${VPMU_ROOT}/ext/zlib/LICENSE" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/LZMA-SDK.txt"
+      "${VPMU_ROOT}/ext/zlib/LICENSE" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/LZMA-SDK.txt" "${VPMU_ROOT}/ext/zstd/LICENSE"
    VERBATIM)
 
-# --- the ROM builder's decoders: zlib's inflate (Deflate, gzip) with its Deflate64 decoder (contrib/infback9), and
-# the LZMA SDK's 7z reader (LZMA, LZMA2), all in the repository (ext/zlib, ext/infback9, ext/lzma)
+# --- the ROM builder's decoders: zlib's inflate (Deflate, gzip) with its Deflate64 decoder (contrib/infback9), the
+# LZMA SDK's 7z reader (LZMA, LZMA2) and zstd's decoder (Zstandard), all in the repository (ext/zlib, ext/infback9,
+# ext/lzma, ext/zstd)
 set(_zlib "${VPMU_ROOT}/ext/zlib")
 set(_infback9 "${VPMU_ROOT}/ext/infback9")
 add_library(vpmu_zlib STATIC
@@ -107,13 +108,22 @@ add_library(vpmu_lzma STATIC
    ${_lzma}/Alloc.c ${_lzma}/Bcj2.c ${_lzma}/Bra.c ${_lzma}/Bra86.c ${_lzma}/BraIA64.c ${_lzma}/CpuArch.c
    ${_lzma}/Delta.c ${_lzma}/Lzma2Dec.c ${_lzma}/LzmaDec.c)
 target_include_directories(vpmu_lzma PUBLIC ${_lzma})
+set(_zstd "${VPMU_ROOT}/ext/zstd")
+add_library(vpmu_zstd STATIC
+   ${_zstd}/common/debug.c ${_zstd}/common/entropy_common.c ${_zstd}/common/error_private.c ${_zstd}/common/fse_decompress.c
+   ${_zstd}/common/xxhash.c ${_zstd}/common/zstd_common.c ${_zstd}/decompress/huf_decompress.c ${_zstd}/decompress/zstd_ddict.c
+   ${_zstd}/decompress/zstd_decompress.c ${_zstd}/decompress/zstd_decompress_block.c)
+target_include_directories(vpmu_zstd PUBLIC ${_zstd})
+target_compile_definitions(vpmu_zstd PRIVATE ZSTD_DISABLE_ASM ZSTD_LEGACY_SUPPORT=0)
 if(MSVC)
    target_compile_options(vpmu_zlib PRIVATE /W0)
    target_compile_options(vpmu_lzma PRIVATE /W0)
+   target_compile_options(vpmu_zstd PRIVATE /W0)
    target_compile_definitions(vpmu_zlib PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
    target_compile_options(vpmu_zlib PRIVATE -w)
    target_compile_options(vpmu_lzma PRIVATE -w)
+   target_compile_options(vpmu_zstd PRIVATE -w)
 endif()
 
 # --- Dear ImGui, with the SDL3 backends
@@ -133,7 +143,7 @@ set(_vpmu_sources
    rombuild/builder.h rombuild/internal.h rombuild/engine.cpp rombuild/machines.cpp rombuild/sets.h rombuild/sets.cpp
    rombuild/sets_data.cpp rombuild/source.h rombuild/source.cpp rombuild/inflate64.cpp rombuild/unity.h rombuild/unity.cpp
    rombuild/aes.h rombuild/aes.cpp rombuild/msi.h rombuild/msi.cpp rombuild/package.h rombuild/package.cpp
-   rombuild/pyinstaller.h rombuild/pyinstaller.cpp)
+   rombuild/pyinstaller.h rombuild/pyinstaller.cpp rombuild/partclone.h rombuild/partclone.cpp)
 if(WIN32)
    list(APPEND _vpmu_sources platform_win.cpp app.manifest)
 else()
@@ -164,7 +174,7 @@ if(VPMU_APP_FAST)
    target_compile_definitions(vpmu_app PRIVATE VPMU_FAST=1)
 endif()
 target_compile_features(vpmu_app PRIVATE cxx_std_20)
-target_link_libraries(vpmu_app PRIVATE vpmu_imgui vpmu_zlib vpmu_lzma SDL3::SDL3-static Threads::Threads)
+target_link_libraries(vpmu_app PRIVATE vpmu_imgui vpmu_zlib vpmu_lzma vpmu_zstd SDL3::SDL3-static Threads::Threads)
 set_target_properties(vpmu_app PROPERTIES
    CXX_STANDARD 20
    CXX_STANDARD_REQUIRED ON
@@ -251,7 +261,7 @@ if(VPMU_ROMBUILD_TESTS)
       target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_FAST=1)
    endif()
    target_compile_features(vpmu_rombuild_tests PRIVATE cxx_std_20)
-   target_link_libraries(vpmu_rombuild_tests PRIVATE vpmu_zlib vpmu_lzma Threads::Threads)
+   target_link_libraries(vpmu_rombuild_tests PRIVATE vpmu_zlib vpmu_lzma vpmu_zstd Threads::Threads)
    set_target_properties(vpmu_rombuild_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>)
    if(MSVC)
       target_compile_options(vpmu_rombuild_tests PRIVATE /utf-8 /W3)

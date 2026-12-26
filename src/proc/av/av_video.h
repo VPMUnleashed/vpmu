@@ -3,8 +3,10 @@
 // VPMU's P-ROC subsystem: a video's decoder, for the display of an American Pinball game and for a game that shows
 // its videos itself (host_video.cpp). A thread of its own decodes a few frames ahead from the file's bytes (the
 // set's zip, mapped), as 0xFFRRGGBB, top row first, or as I420 planes at a size asked for; looping, it starts
-// over at the end with no gap. Windows: Media Foundation (H.264 in MP4, AVI). Linux: FFmpeg 7, its libraries looked
-// up when the first video plays (av_video_ffmpeg.cpp). Elsewhere none.
+// over at the end with no gap. Windows: Media Foundation (H.264 in MP4, AVI; VP8/VP9 in WebM). A WebM's
+// transparency (AlphaMode 1: a picture of it a frame, which Windows' WebM reader leaves out) is read from the file
+// and decoded too: its RGB frames are then premultiplied ARGB. Linux: FFmpeg 7, its libraries looked up when the
+// first video plays (av_video_ffmpeg.cpp); a WebM's transparency is not decoded there yet. Elsewhere none.
 
 #ifndef VPMU_PROC_AV_VIDEO_H
 #define VPMU_PROC_AV_VIDEO_H
@@ -35,6 +37,8 @@ public:
 	// the next frame: 1 one (pass_start: it starts a pass after the first), 0 none ready yet, -1 the end (or the
 	// file cannot be decoded: error says why). wait_ms: the longest it waits for one
 	virtual int next(std::shared_ptr<const av_bitmap> &frame, bool &pass_start, std::string &error, int wait_ms = 0) = 0;
+	// what it shows otherwise than the file has it, and why (its transparency not decoded); empty: nothing
+	virtual std::string note() const { return std::string(); }
 };
 
 } // namespace vpmu_proc

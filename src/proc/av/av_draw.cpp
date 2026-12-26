@@ -261,9 +261,11 @@ struct av_draw::impl {
 	std::map<std::string, std::unique_ptr<font_t>> fonts;
 	std::unordered_map<std::string, std::shared_ptr<text_ent>> texts;
 	std::list<std::string> text_lru;
-	uint64_t texts_made = 0, videos_started = 0, video_frames = 0;
+	uint64_t texts_made = 0, videos_started = 0, video_frames = 0, video_frames_seethrough = 0;
 
-	impl(av_scene &s, av_files &f) : sc(s), files(f) {}
+	const bool align_lines;
+
+	impl(av_scene &s, av_files &f, bool a) : sc(s), files(f), align_lines(a) {}
 
 	obj_rt &rt(av_obj *o)
 	{
@@ -428,25 +430,32 @@ struct av_draw::impl {
 		return f->glyphs.emplace(key, std::move(g)).first->second;
 	}
 
-	// the text's coverage, a byte a pixel: lines of the font's height, left-aligned (as the maker's display has it)
-	bool text_mask(font_t *f, int size, const std::string &txt, std::vector<uint8_t> &mask, int &w, int &h)
+	// the text's coverage, a byte a pixel: lines of the font's height, each from the left (as the maker's display
+	// program 1.1.3 has them); line_align 1: each centred on the widest, 2: each to its right (SDL_ttf's wrapped
+	// alignment, which the maker's 1.7.1 sets)
+	bool text_mask(font_t *f, int size, const std::string &txt, std::vector<uint8_t> &mask, int &w, int &h, int line_align = 0)
 	{
 		const float scale = stbtt_ScaleForMappingEmToPixels(&f->info, float(size));
 		int asc = 0, desc = 0, gap = 0;
 		stbtt_GetFontVMetrics(&f->info, &asc, &desc, &gap);
 		const int ascent = int(std::ceil(asc * scale)), height = int(std::ceil((asc - desc) * scale));
 		const int skip = int(std::ceil((asc - desc + gap) * scale));
+		// a line ends at \n, and at \r as SDL_ttf's wrapped text (the maker's display) has it: Galactic Tank Force's
+		// "Shoot Flashing Lane\ror Mission Start" is two lines; \r\n is one break
 		std::vector<std::vector<uint32_t>> lines(1);
-		for (uint32_t cp : code_points(txt)) {
-			if (cp == '\n') lines.emplace_back();
-			else if (cp != '\r') lines.back().push_back(cp);
+		const auto cps = code_points(txt);
+		for (size_t i = 0; i < cps.size(); i++) {
+			const uint32_t cp = cps[i];
+			if (cp == '\r' && i + 1 < cps.size() && cps[i + 1] == '\n') continue;
+			if (cp == '\n' || cp == '\r') lines.emplace_back();
+			else lines.back().push_back(cp);
 		}
 		struct placed {
 			const glyph *g;
 			int x;
 		};
 		std::vector<std::vector<placed>> pos(lines.size());
-		int minx = 0, maxx = 0;
+		std::vector<int> width(lines.size(), 0);   // each line's advance
 		for (size_t l = 0; l < lines.size(); l++) {
 			float pen = 0;
 			int prev = 0;
@@ -455,15 +464,23 @@ struct av_draw::impl {
 				if (prev) pen += stbtt_GetGlyphKernAdvance(&f->info, prev, index) * scale;
 				prev = index;
 				const glyph &g = glyph_of(f, size, index);
-				const int x = int(std::floor(pen + 0.5f));
-				pos[l].push_back(placed { &g, x });
-				if (g.w) {
-					minx = std::min(minx, x + g.xoff);
-					maxx = std::max(maxx, x + g.xoff + g.w);
-				}
+				pos[l].push_back(placed { &g, int(std::floor(pen + 0.5f)) });
 				pen += g.adv;
-				maxx = std::max(maxx, int(std::ceil(pen)));
 			}
+			width[l] = int(std::ceil(pen));
+		}
+		const int widest = width.empty() ? 0 : *std::max_element(width.begin(), width.end());
+		int minx = 0, maxx = 0;
+		for (size_t l = 0; l < lines.size(); l++) {
+			const int dx = line_align == 1 ? (widest - width[l]) / 2 : line_align == 2 ? widest - width[l] : 0;
+			for (placed &p : pos[l]) {
+				p.x += dx;
+				if (p.g->w) {
+					minx = std::min(minx, p.x + p.g->xoff);
+					maxx = std::max(maxx, p.x + p.g->xoff + p.g->w);
+				}
+			}
+			maxx = std::max(maxx, dx + width[l]);
 		}
 		w = maxx - minx;
 		h = lines.size() > 1 ? skip * int(lines.size() - 1) + height : height;
@@ -677,8 +694,8 @@ struct av_draw::impl {
 		return cache_text(key, e);
 	}
 
-	// the text's picture; shadow: the same glyphs (and outline) in one colour
-	std::shared_ptr<text_ent> text_picture(av_obj *o, const rgba *shadow)
+	// the text's picture; shadow: the same glyphs (and outline) in one colour; line_align as text_mask's
+	std::shared_ptr<text_ent> text_picture(av_obj *o, const rgba *shadow, int line_align = 0)
 	{
 		const std::string txt = text_lines(o);
 		if (txt.find_first_not_of(" \t\r\n") == std::string::npos) return nullptr;
@@ -694,7 +711,7 @@ struct av_draw::impl {
 		const std::string path = fobj ? sc.str(fobj, "pathname", "fonts/Impact.ttf") : std::string("fonts/Impact.ttf");
 		const int size = std::max(1, int(fobj ? sc.num(fobj, "pointSize", 36) : 36));
 		char ck[96];
-		snprintf(ck, sizeof ck, "\x1f%d,%d,%d,%d\x1f%d\x1f%d,%d,%d,%d", fill.r, fill.g, fill.b, fill.a, bw, bc.r, bc.g, bc.b, bc.a);
+		snprintf(ck, sizeof ck, "\x1f%d,%d,%d,%d\x1f%d\x1f%d,%d,%d,%d\x1f%d", fill.r, fill.g, fill.b, fill.a, bw, bc.r, bc.g, bc.b, bc.a, line_align);
 		const std::string key = path + "\x1f" + std::to_string(size) + "\x1f" + txt + ck;
 		auto it = texts.find(key);
 		if (it != texts.end()) return it->second;
@@ -702,7 +719,7 @@ struct av_draw::impl {
 		if (!f) return nullptr;
 		std::vector<uint8_t> mask;
 		int w = 0, h = 0;
-		if (!text_mask(f, size, txt, mask, w, h)) return nullptr;
+		if (!text_mask(f, size, txt, mask, w, h, line_align)) return nullptr;
 		auto e = std::make_shared<text_ent>();
 		if (bw <= 0) {
 			e->bm.w = w;
@@ -816,6 +833,11 @@ struct av_draw::impl {
 			r.shown++;
 			r.frame = f;
 			video_frames++;
+			if (f && !f->opaque) video_frames_seethrough++;   // a WebM's, with its transparency
+			if (r.shown == 0) {
+				const std::string n = r.dec->note();
+				if (!n.empty()) sc.warn_once("vidnote:" + n, "display: video " + sc.str(o, "pathname") + ": " + n);
+			}
 			if (pass) {
 				video_end(o, r);   // a looping video's pass ended
 				r.in_pass = -1;
@@ -1102,17 +1124,29 @@ struct av_draw::impl {
 			std::shared_ptr<text_ent> e = text_picture(o, nullptr);
 			if (!e) return;
 			// the box is the parent's width unless "width" says otherwise, its height the text's unless given
-			const double tw = e->bm.w, th = e->bm.h;
 			const json bw_box = sc.get(o, "width"), bh_box = sc.get(o, "height");
-			const double boxw = dim(bw_box, pw, pw), boxh = dim(bh_box, ph, th);
-			double ts = 1.0;
-			if (!bw_box.is_null() && tw > boxw && boxw > 0 && sc.flag(o, "autoscale", true)) ts = boxw / tw;
-			const double dw = tw * ts, dh = th * ts;
-			const box b = place(o, pw, ph, boxw, !bh_box.is_null() ? boxh : dh);
+			const double boxw = dim(bw_box, pw, pw);
 			const json ha = sc.get(o, "halign");
 			const std::string hs = ha.is_string() ? ha.get<std::string>() : std::string("left");
 			json hj = sc.get(o, "hjustify");
 			if (hj.is_null()) hj = (hs == "left" || hs == "center" || hs == "middle" || hs == "right") ? json(hs) : json("left");
+			// the maker's 1.7.1: a text narrower than its box has its lines centred or to the right as it is justified
+			// (SDL_ttf's wrapped alignment); a wider one, each from the left
+			int line_align = 0;
+			if (align_lines && hj.is_string() && e->bm.w < boxw) {
+				const std::string j = lower_trim(hj.get<std::string>());
+				line_align = j == "center" || j == "middle" || j == "centre" ? 1 : j == "right" ? 2 : 0;
+				if (line_align) {
+					std::shared_ptr<text_ent> aligned = text_picture(o, nullptr, line_align);
+					if (aligned) e = aligned;
+				}
+			}
+			const double tw = e->bm.w, th = e->bm.h;
+			const double boxh = dim(bh_box, ph, th);
+			double ts = 1.0;
+			if (!bw_box.is_null() && tw > boxw && boxw > 0 && sc.flag(o, "autoscale", true)) ts = boxw / tw;
+			const double dw = tw * ts, dh = th * ts;
+			const box b = place(o, pw, ph, boxw, !bh_box.is_null() ? boxh : dh);
 			json vj = sc.get(o, "vjustify");
 			if (vj.is_null()) vj = "top";
 			const box t = scaled(o, box { b.X + justify(hj, b.w, dw), b.Y + justify(vj, b.h, dh), dw, dh });
@@ -1120,7 +1154,7 @@ struct av_draw::impl {
 			if (sox || soy) {
 				rgba scol { 0, 0, 0, 128 };
 				color(sc.get(o, "shadowColor"), scol);
-				std::shared_ptr<text_ent> se = text_picture(o, &scol);
+				std::shared_ptr<text_ent> se = text_picture(o, &scol, line_align);
 				if (se) {
 					const double k2 = dw ? t.w / dw : 1.0;
 					const box sb = to_abs(f, box { t.X + sox * k2, t.Y + soy * k2, t.w, t.h });
@@ -1133,7 +1167,7 @@ struct av_draw::impl {
 	}
 };
 
-av_draw::av_draw(av_scene &scene, av_files &files) : m(new impl(scene, files)) {}
+av_draw::av_draw(av_scene &scene, av_files &files, bool align_lines) : m(new impl(scene, files, align_lines)) {}
 av_draw::~av_draw() {}
 
 void av_draw::shown(av_obj *o)
@@ -1165,10 +1199,11 @@ void av_draw::draw(uint32_t *dst, int width, int height)
 
 std::string av_draw::describe() const
 {
-	char b[220];
-	snprintf(b, sizeof b, "images %llu decoded (%llu not), %zu MB kept; %llu texts drawn; %llu videos started, %llu frames",
+	char b[260];
+	snprintf(b, sizeof b, "images %llu decoded (%llu not), %zu MB kept; %llu texts drawn; %llu videos started, %llu frames (%llu see-through)",
 		(unsigned long long)m->images_loaded, (unsigned long long)m->images_failed, m->image_bytes >> 20,
-		(unsigned long long)m->texts_made, (unsigned long long)m->videos_started, (unsigned long long)m->video_frames);
+		(unsigned long long)m->texts_made, (unsigned long long)m->videos_started, (unsigned long long)m->video_frames,
+		(unsigned long long)m->video_frames_seethrough);
 	return b;
 }
 

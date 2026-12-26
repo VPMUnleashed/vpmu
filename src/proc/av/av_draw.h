@@ -42,7 +42,9 @@ struct av_bitmap {
 class av_draw {
 public:
 	using log_fn = void (*)(void *, const std::string &);
-	av_draw(av_scene &scene, av_files &files);
+	// align_lines: a text's lines aligned as the text is justified (the maker's display program 1.7.1 on); false:
+	// each from the text's left (1.1.3)
+	av_draw(av_scene &scene, av_files &files, bool align_lines = false);
 	~av_draw();
 	av_draw(const av_draw &) = delete;
 	av_draw &operator=(const av_draw &) = delete;

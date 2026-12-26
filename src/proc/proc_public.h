@@ -60,6 +60,11 @@ typedef struct {
 	int helmet;           /* 1 (a WPC machine): Bride of Pinbot's helmet, a shift register on C25 (data) and C26 (clock) */
 	int fpga;             /* the board's FPGA version, version << 16 | revision, as the cabinet's (its switch events'
 	                         layout follows it); 0: 2.6 */
+	const char *python;   /* the game's Python, VPMU's own beside the library: "3.14" in python3.14/ (Windows); NULL:
+	                         Python 2.7 in python/ */
+	const char *display_version; /* the version of the maker's display program the game is made for: VPMU's display greets
+	                         the game with it and draws as it does ("1.7.1": a text's lines aligned as the text is);
+	                         NULL: 1.1.3, Hot Wheels' (every line from the text's left) */
 } proc_start_info;
 
 void proc_pinmame_set_log(proc_log_fn log);

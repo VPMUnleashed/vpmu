@@ -142,6 +142,8 @@ int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
 		s.screens = info->screens ? info->screens : "";
 		s.config = info->config ? info->config : "";
 		s.unity = info->unity ? info->unity : "";
+		s.python = info->python ? info->python : "";
+		s.display_version = info->display_version ? info->display_version : "";
 		s.link = g_link.address();
 		g_game.reset(new vpmu_proc::game([](const std::string &line) { logf("%s", line.c_str()); }));
 		if (!g_game->start(s, why)) {
@@ -297,17 +299,21 @@ void proc_pinmame_counters(char *buffer, int size)
 	if (!g_board) { copy("stopped", buffer, size); return; }
 	const vpmu_proc::link::stats l = g_link.get_stats();
 	const vpmu_proc::board_counts &c = g_board->counts();
-	char s[1024];
+	// the PD-LED boards the game has written to, by their addresses
+	std::string boards;
+	for (unsigned a = 0; a + 1 < vpmu_proc::k_pdb_boards; a++)
+		if (g_board->pdled_used(a)) boards += (boards.empty() ? " at " : " ") + std::to_string(a);
+	char s[1200];
 	snprintf(s, sizeof s,
 		"%s; link %s (%llu connects, %llu refused), %llu bytes in, %llu out; %llu words, %llu requests, %llu events; "
-		"drivers %llu writes, %llu ended; rules %llu writes, %llu fired, %llu held; PDB %llu words (%llu PD-LED, %llu unknown); "
+		"drivers %llu writes, %llu ended; rules %llu writes, %llu fired, %llu held; PDB %llu words (%llu PD-LED%s, %llu unknown); "
 		"I2C %llu writes, %llu reads; aux %llu; watchdog %llu tickles, %llu run out%s; %llu unknown words; host events %s",
 		g_game ? g_game->describe().c_str() : "no game", l.up ? "up" : "down", (unsigned long long)l.connects, (unsigned long long)l.refused,
 		(unsigned long long)l.bytes_in, (unsigned long long)l.bytes_out,
 		(unsigned long long)c.words, (unsigned long long)c.requests, (unsigned long long)c.events,
 		(unsigned long long)c.driver_writes, (unsigned long long)c.drivers_ended,
 		(unsigned long long)c.rule_writes, (unsigned long long)c.rules_fired, (unsigned long long)c.reload_held,
-		(unsigned long long)c.pdb_words, (unsigned long long)c.pdled_writes, (unsigned long long)c.pdb_unknown,
+		(unsigned long long)c.pdb_words, (unsigned long long)c.pdled_writes, boards.c_str(), (unsigned long long)c.pdb_unknown,
 		(unsigned long long)c.i2c_writes, (unsigned long long)c.i2c_reads, (unsigned long long)c.aux_words,
 		(unsigned long long)c.watchdog, (unsigned long long)c.watchdog_expired, g_board->watchdog_expired() ? " (now)" : "",
 		(unsigned long long)c.unknown_words, g_board->host_events() ? "on" : "off");

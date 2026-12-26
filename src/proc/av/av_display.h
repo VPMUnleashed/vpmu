@@ -31,6 +31,9 @@ public:
 	// empty); the thread starts, loading the definitions first
 	// sound_log: a file for a line per sound the game asks for (empty: none)
 	bool start(const std::string &zip, const std::string &inside, const std::string &folder, const std::string &sound_log, send_fn send, frame_fn frame, std::string &error);
+	// the version of the maker's display program the game is made for ("1.1.3", "1.7.1"), before start: the
+	// screen is drawn as that one draws it
+	void maker_version(const std::string &version);
 	void stop();
 	// a message from the game (from the link's thread); an empty one: the game connected again, the scene starts over
 	void message(const std::string &line);

@@ -22,6 +22,7 @@
 #include "rombuild/aes.h"
 #include "rombuild/builder.h"
 #include "rombuild/package.h"
+#include "rombuild/partclone.h"
 #include "rombuild/pyinstaller.h"
 #include "rombuild/sets.h"
 #include "rombuild/source.h"
@@ -1569,6 +1570,55 @@ void test_ready_set_bop2(const fs::path& dir)
 #endif
 }
 
+// Galactic Tank Force's set made already (tank_260727b.zip): known by its files, and made for Python 3.14
+// (ProcGame::python), which VPMU has for Windows only: off Windows it is refused before anything is written, as Bride of
+// Pinbot 2.0's is (test_ready_set_bop2)
+void test_ready_set_gtf(const fs::path& dir)
+{
+   const rombuild::ProcGame* gtf = nullptr;
+   for (size_t i = 0; i < rombuild::proc_game_count; i++)
+      if (std::string(rombuild::proc_games[i].set) == "tank_260727b")
+         gtf = &rombuild::proc_games[i];
+   check(gtf != nullptr && gtf->python && std::string(gtf->python) == "3.14", "Galactic Tank Force's set is known, made for Python 3.14");
+   if (!gtf)
+      return;
+   std::vector<std::pair<std::string, Bytes>> entries;
+   uint32_t seed = 1100;
+   for (const auto& rom : gtf->roms)
+   {
+      entries.emplace_back(rom.name, with_crc(static_cast<size_t>(rom.size), rom.crc, seed++));
+      if (crc_of(entries.back().second) != rom.crc)
+         check(false, std::string("a file made up to ") + rom.name + "'s CRC");
+   }
+   entries.emplace_back("game/tank/assets/video/radar_VP9.webm", noise(2000, 6));
+   std::sort(entries.begin(), entries.end());
+   const fs::path in = dir / "ready-gtf", out = dir / "ready-gtf-out";
+   fs::create_directories(in);
+   fs::create_directories(out);
+   const fs::path given = in / "tank_260727b (1).zip";
+   save(given, stored_zip_of(entries));
+   check(rombuild::proc_game_of_set(given) == gtf && !rombuild::proc_game_of_zip(given),
+      "Galactic Tank Force's set made already, by its files: not an update");
+#ifndef _WIN32
+   Log log;
+   rombuild::Builder b;
+   b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+   std::string r;
+   try
+   {
+      r = std::string("built ") + b.build({ given }, out);
+   }
+   catch (const std::exception& x)
+   {
+      r = x.what();
+   }
+   std::error_code ec;
+   check(r.find("Windows only for now") != std::string::npos && !fs::exists(out / "tank_260727b.zip", ec)
+         && !fs::exists(out / "tank_260727b.zip.partial", ec),
+      "Galactic Tank Force's set made already off Windows: refused, nothing written: " + r);
+#endif
+}
+
 // A PyInstaller program's Python (rombuild/pyinstaller.h), made up here as PyInstaller writes one: a script as its
 // source (PyInstaller 2: a NUL at its end, cut) and one compiled (3 on: a code object, kept as it is, its last 0
 // too), and its PYZ archive's module table as a program built on Windows writes it, the places and lengths as Python 2
@@ -1713,6 +1763,319 @@ void test_pyinstaller()
    check(files.size() == 3 && st && *st == Bytes(script.begin(), script.end()) && gm && *gm == pyc_game,
       "a PyInstaller program built on Windows: its script's source and the package asked for, the other module left out");
    check(run && *run == compiled, "a PyInstaller program: a script kept compiled comes as it is, its last 0 too");
+}
+
+// ---------- a partition's backup: partclone's image format 0002, packed with Zstandard (rombuild/partclone.h)
+
+// Zstandard frames that hold their data as it is (raw blocks, at most 128 KB each): what the decoder reads, made
+// without an encoder
+Bytes zstd_raw_frame(const Bytes& data)
+{
+   Bytes f;
+   put32(f, 0xFD2FB528);
+   f.push_back(0xA0);   // a single segment, the content size in 4 bytes, no checksum, no dictionary
+   put32(f, static_cast<uint32_t>(data.size()));
+   size_t at = 0;
+   do
+   {
+      const size_t n = std::min<size_t>(data.size() - at, 128 << 10);
+      const uint32_t last = at + n == data.size() ? 1 : 0;
+      const uint32_t header = last | 0 << 1 | static_cast<uint32_t>(n) << 3;
+      f.push_back(static_cast<uint8_t>(header));
+      f.push_back(static_cast<uint8_t>(header >> 8));
+      f.push_back(static_cast<uint8_t>(header >> 16));
+      f.insert(f.end(), data.begin() + static_cast<std::ptrdiff_t>(at), data.begin() + static_cast<std::ptrdiff_t>(at + n));
+      at += n;
+   } while (at < data.size());
+   return f;
+}
+
+uint32_t ptcl_crc(uint32_t state, const Bytes& b, size_t at, size_t n)
+{
+   return rombuild::crc32_update(state ^ 0xFFFFFFFFu, b.data() + at, n) ^ 0xFFFFFFFFu;
+}
+
+// A partclone image of a device of `total` blocks, those `used` says holding `device`'s bytes: its CRC32 after each
+// `per` blocks and after the last ones, each run's CRC started anew (reseed)
+Bytes partclone_image(const Bytes& device, int bs, const std::vector<bool>& used, uint32_t per)
+{
+   Bytes h;
+   put(h, std::string("partclone-image", 15));
+   h.push_back(0);
+   put(h, std::string("0.3.36", 6));
+   h.resize(30, 0);
+   put(h, std::string("0002"));
+   put16(h, 0xC0DE);
+   put(h, std::string("EXTFS"));
+   h.resize(52, 0);
+   const uint64_t total = used.size();
+   uint64_t count = 0;
+   for (bool u : used)
+      count += u;
+   put64(h, device.size());
+   put64(h, total);
+   put64(h, count);
+   put64(h, count);
+   put32(h, static_cast<uint32_t>(bs));
+   put32(h, 0);    // the feature fields' size
+   put16(h, 2);    // the image's version
+   put16(h, 64);   // the CPU's bits
+   put16(h, 0x20); // CRC32
+   put16(h, 4);
+   put32(h, per);
+   h.push_back(1);   // each run's CRC anew
+   h.push_back(1);   // a bit per block
+   put32(h, ptcl_crc(0xFFFFFFFFu, h, 0, 106));
+   Bytes bitmap((total + 7) / 8, 0);
+   for (uint64_t i = 0; i < total; i++)
+      if (used[i])
+         bitmap[i >> 3] |= static_cast<uint8_t>(1u << (i & 7));
+   put(h, bitmap);
+   put32(h, ptcl_crc(0xFFFFFFFFu, bitmap, 0, bitmap.size()));
+   uint32_t state = 0xFFFFFFFFu, in_run = 0;
+   for (uint64_t i = 0; i < total; i++)
+   {
+      if (!used[i])
+         continue;
+      const size_t at = static_cast<size_t>(i) * static_cast<size_t>(bs);
+      h.insert(h.end(), device.begin() + static_cast<std::ptrdiff_t>(at), device.begin() + static_cast<std::ptrdiff_t>(at + bs));
+      state = ptcl_crc(state, device, at, static_cast<size_t>(bs));
+      if (++in_run == per)
+      {
+         put32(h, state);
+         state = 0xFFFFFFFFu;
+         in_run = 0;
+      }
+   }
+   if (in_run)
+      put32(h, state);
+   return h;
+}
+
+class BytesStream : public rombuild::Stream
+{
+public:
+   explicit BytesStream(Bytes b, size_t step = SIZE_MAX) : m_b(std::move(b)), m_step(step) {}
+   size_t read(uint8_t* out, size_t n) override
+   {
+      n = std::min({ n, m_b.size() - m_at, m_step });
+      std::memcpy(out, m_b.data() + m_at, n);
+      m_at += n;
+      return n;
+   }
+
+private:
+   Bytes m_b;
+   size_t m_at = 0, m_step;
+};
+
+// Reads `s` to its end, in pieces of `step` bytes
+Bytes read_all(rombuild::Stream& s, size_t step)
+{
+   Bytes out, piece(step);
+   for (size_t n; (n = s.read(piece.data(), piece.size())) > 0;)
+      out.insert(out.end(), piece.begin(), piece.begin() + static_cast<std::ptrdiff_t>(n));
+   return out;
+}
+
+void test_backup(const fs::path& dir)
+{
+   // a device of 300 blocks of 4 KB: some used (in runs, alone, the first and the last), the others zeros
+   const int bs = 4096;
+   const size_t total = 300;
+   std::vector<bool> used(total, false);
+   for (size_t i : { 0, 1, 2, 3, 4, 9, 10, 11, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 100, 150, 151, 152, 153, 154, 155, 299 })
+      used[i] = true;
+   Bytes device = noise(total * bs, 77);
+   for (size_t i = 0; i < total; i++)
+      if (!used[i])
+         std::fill(device.begin() + static_cast<std::ptrdiff_t>(i * bs), device.begin() + static_cast<std::ptrdiff_t>((i + 1) * bs), 0);
+   const Bytes ptcl = partclone_image(device, bs, used, 4);
+   // two frames, one after the other, as a multi-threaded encoder writes them
+   const size_t half = ptcl.size() / 2;
+   Bytes zst = zstd_raw_frame(Bytes(ptcl.begin(), ptcl.begin() + static_cast<std::ptrdiff_t>(half)));
+   put(zst, zstd_raw_frame(Bytes(ptcl.begin() + static_cast<std::ptrdiff_t>(half), ptcl.end())));
+   try
+   {
+      for (size_t step : { size_t(1) << 20, size_t(4096), size_t(1000), size_t(7) })
+      {
+         rombuild::PartcloneStream s(rombuild::open_zstd(std::make_unique<BytesStream>(zst, 5000), "the backup"), "the backup");
+         check(s.length() == static_cast<int64_t>(device.size()) && s.file_system() == "EXTFS" && s.used_blocks() == 27 && s.block_size() == bs,
+            "a partition's backup: its header");
+         check(read_all(s, step) == device, "a partition's backup: the partition, read in pieces of " + std::to_string(step) + " bytes");
+      }
+   }
+   catch (const std::exception& x)
+   {
+      check(false, std::string("a partition's backup: ") + x.what());
+   }
+   // a block changed: its run's CRC says so
+   {
+      Bytes bad = ptcl;
+      bad[bad.size() - 4 - 2 * bs + 100] ^= 0x40;   // in block 155, in the last run (154, 155, 299)
+      bool refused = false;
+      try
+      {
+         rombuild::PartcloneStream s(rombuild::open_zstd(std::make_unique<BytesStream>(zstd_raw_frame(bad)), "the backup"), "the backup");
+         read_all(s, 1 << 16);
+      }
+      catch (const rombuild::InvalidData& x)
+      {
+         refused = std::string(x.what()).find("do not match their CRC") != std::string::npos;
+      }
+      catch (const std::exception&)
+      {
+      }
+      check(refused, "a partition's backup: a damaged block refused");
+   }
+   // cut short: said
+   {
+      bool refused = false;
+      try
+      {
+         Bytes cut = zstd_raw_frame(ptcl);
+         cut.resize(cut.size() - 3000);
+         rombuild::PartcloneStream s(rombuild::open_zstd(std::make_unique<BytesStream>(cut), "the backup"), "the backup");
+         read_all(s, 1 << 16);
+      }
+      catch (const rombuild::EndOfStream&)
+      {
+         refused = true;
+      }
+      catch (const std::exception&)
+      {
+      }
+      check(refused, "a partition's backup: one cut short refused");
+   }
+   // the backup as a file on an image, in three runs out of order, a hole between them: open_runs reads it
+   {
+      const size_t a = zst.size() / 3, b = 2 * zst.size() / 3;
+      Bytes image = noise(50000, 5);
+      const int64_t run3 = static_cast<int64_t>(image.size());
+      image.insert(image.end(), zst.begin() + static_cast<std::ptrdiff_t>(b), zst.end());
+      put(image, noise(3000, 6));
+      const int64_t run1 = static_cast<int64_t>(image.size());
+      image.insert(image.end(), zst.begin(), zst.begin() + static_cast<std::ptrdiff_t>(a));
+      put(image, noise(1234, 7));
+      const int64_t run2 = static_cast<int64_t>(image.size());
+      image.insert(image.end(), zst.begin() + static_cast<std::ptrdiff_t>(a), zst.begin() + static_cast<std::ptrdiff_t>(b));
+      const fs::path file = dir / "backup-on-image.img";
+      check(save(file, image), "backup-on-image.img written");
+      try
+      {
+         const std::vector<std::array<int64_t, 3>> runs = { { static_cast<int64_t>(b), run3, static_cast<int64_t>(zst.size() - b) },
+            { 0, run1, static_cast<int64_t>(a) }, { static_cast<int64_t>(a), run2, static_cast<int64_t>(b - a) } };
+         auto open = [file] { return std::make_unique<rombuild::ForwardReader>(rombuild::open_file_stream(file)); };
+         check(read_all(*rombuild::open_runs(open, runs, static_cast<int64_t>(zst.size())), 777) == zst, "a file of an image, by its runs");
+         rombuild::PartcloneStream s(rombuild::open_zstd(rombuild::open_runs(open, runs, static_cast<int64_t>(zst.size())), "the backup"), "the backup");
+         check(read_all(s, 1 << 16) == device, "a partition's backup on an image, by its runs");
+         // a hole in the file reads as zeros
+         const std::vector<std::array<int64_t, 3>> holed = { { 100, run1, 50 } };
+         const Bytes got = read_all(*rombuild::open_runs(open, holed, 200), 64);
+         check(got.size() == 200 && std::all_of(got.begin(), got.begin() + 100, [](uint8_t c) { return c == 0; })
+               && Bytes(got.begin() + 100, got.begin() + 150) == Bytes(zst.begin(), zst.begin() + 50)
+               && std::all_of(got.begin() + 150, got.end(), [](uint8_t c) { return c == 0; }),
+            "a file of an image: its holes read as zeros");
+      }
+      catch (const std::exception& x)
+      {
+         check(false, std::string("a partition's backup on an image: ") + x.what());
+      }
+   }
+}
+
+// ---------- a Clonezilla Live image's backup: a file of an ISO 9660 image by its Joliet path, an ext file system's
+// length (rombuild/partclone.h)
+
+// A directory record: its data's sector and length, its flags (2: a directory), its name (Joliet: UCS-2 big-endian;
+// "\0" and "\1" are "." and "..")
+Bytes iso_record(uint32_t sector, uint32_t length, uint8_t flags, const std::string& name)
+{
+   Bytes n;
+   if (name == std::string(1, '\0') || name == std::string(1, '\1'))
+      n.push_back(static_cast<uint8_t>(name[0]));
+   else
+      for (char c : name)
+      {
+         n.push_back(0);
+         n.push_back(static_cast<uint8_t>(c));
+      }
+   Bytes r(33, 0);
+   r[0] = static_cast<uint8_t>(33 + n.size() + (n.size() % 2 == 0 ? 1 : 0));
+   for (int i = 0; i < 4; i++)
+   {
+      r[2 + i] = static_cast<uint8_t>(sector >> 8 * i);
+      r[9 - i] = static_cast<uint8_t>(sector >> 8 * i);
+      r[10 + i] = static_cast<uint8_t>(length >> 8 * i);
+      r[17 - i] = static_cast<uint8_t>(length >> 8 * i);
+   }
+   r[25] = flags;
+   r[32] = static_cast<uint8_t>(n.size());
+   r.insert(r.end(), n.begin(), n.end());
+   r.resize(r[0], 0);
+   return r;
+}
+
+void test_iso(const fs::path& dir)
+{
+   constexpr size_t sector = 2048;
+   Bytes iso(26 * sector, 0);
+   auto at = [&iso](size_t s) { return iso.data() + s * sector; };
+   auto descriptor = [&](size_t s, uint8_t type) {
+      at(s)[0] = type;
+      std::memcpy(at(s) + 1, "CD001", 5);
+      at(s)[6] = 1;
+   };
+   descriptor(16, 1);   // the primary volume: not the one read
+   descriptor(17, 2);   // Joliet's
+   std::memcpy(at(17) + 88, "%/E", 3);
+   const Bytes root = iso_record(20, sector, 2, std::string(1, '\0'));
+   std::memcpy(at(17) + 156, root.data(), root.size());
+   descriptor(18, 255);
+   auto directory = [&](size_t s, std::vector<Bytes> records, size_t second_from = 99) {
+      size_t off = 0;
+      for (size_t i = 0; i < records.size(); i++)
+      {
+         if (i == second_from)
+            off = sector;   // the rest of the first sector is padding: a record never crosses one
+         std::memcpy(at(s) + off, records[i].data(), records[i].size());
+         off += records[i].size();
+      }
+   };
+   directory(20, { iso_record(20, sector, 2, std::string(1, '\0')), iso_record(20, sector, 2, std::string(1, '\1')),
+                    iso_record(24, 10, 0, "home;1"), iso_record(21, sector, 2, "home") });
+   directory(21, { iso_record(21, sector, 2, std::string(1, '\0')), iso_record(20, sector, 2, std::string(1, '\1')),
+                    iso_record(22, sector, 2, "partimag") });
+   directory(22, { iso_record(22, sector, 2, std::string(1, '\0')), iso_record(21, sector, 2, std::string(1, '\1')),
+                    iso_record(23, 2 * sector, 2, "Alien40") });
+   directory(23, { iso_record(23, 2 * sector, 2, std::string(1, '\0')), iso_record(22, sector, 2, std::string(1, '\1')),
+                    iso_record(25, 5, 0, "parts;1"), iso_record(24, 3000, 0, "sda2.dd-ptcl-img.gz.aa;1") }, 3);
+   const fs::path file = dir / "clonezilla.iso";
+   check(save(file, iso), "clonezilla.iso written");
+   const auto found = rombuild::iso_find(file, "/home/partimag/alien40/sda2.dd-ptcl-img.gz.aa");
+   check(found.at == static_cast<int64_t>(24 * sector) && found.length == 3000,
+      "an ISO image's file by its Joliet path: letter case aside, past a sector's padding, a file named as a folder skipped");
+   check(rombuild::iso_find(file, "/home/partimag/alien40/sda1.dd-ptcl-img.gz.aa").at < 0, "an ISO image: a file it has not");
+   check(rombuild::iso_find(file, "/home/partimag/alien40/parts/x").at < 0, "an ISO image: a file taken for a folder");
+   check(rombuild::iso_find(file, "/home/partimag").at < 0, "an ISO image: a folder taken for a file");
+   std::memcpy(at(17) + 88, "\0\0\0", 3);
+   const fs::path plain = dir / "plain.iso";
+   check(save(plain, iso), "plain.iso written");
+   check(rombuild::iso_find(plain, "/home/partimag/alien40/sda2.dd-ptcl-img.gz.aa").at < 0, "an ISO image without Joliet names");
+
+   Bytes head(2048, 0);
+   head[1024 + 0x38] = 0x53;
+   head[1024 + 0x39] = 0xEF;
+   head[1024 + 4] = 0xE8;   // 1000 blocks
+   head[1024 + 5] = 0x03;
+   head[1024 + 0x18] = 2;   // of 4096 bytes
+   check(rombuild::ext_length(head.data(), head.size()) == 1000 * 4096, "an ext file system's length");
+   head[1024 + 0x60] = 0x80;   // 64-bit: the count's high half
+   head[1024 + 0x150] = 1;
+   check(rombuild::ext_length(head.data(), head.size()) == ((int64_t(1) << 32) + 1000) * 4096, "an ext file system's length, 64-bit");
+   head[1024 + 0x38] = 0;
+   check(rombuild::ext_length(head.data(), head.size()) == 0 && rombuild::ext_length(head.data(), 1500) == 0,
+      "no ext file system: no length");
 }
 
 // ---------- Barrels of Fun's games: Godot
@@ -2274,7 +2637,10 @@ int main()
    test_openpgp(dir);
    test_ready_set(dir);
    test_ready_set_bop2(dir);
+   test_ready_set_gtf(dir);
    test_pyinstaller();
+   test_backup(dir);
+   test_iso(dir);
    test_signed(dir);
    test_fast(dir);
    test_spooky_godot(dir);

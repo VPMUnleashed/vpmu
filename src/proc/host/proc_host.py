@@ -31,6 +31,8 @@
 #     data and delay given, no extra data, no enables, no mux enables (VPMU_PROC_STANDINS aux).
 #   - os.fdatasync where the OS has none (Windows): the game's saves call it.
 #   - The cabinet's locale names (en_US.UTF-8) as Windows names them, when Windows does not take them.
+#   - locale.format, which Python 3.12 took out (Galactic Tank Force's high scores call it): locale.format_string, the
+#     same call.
 #   - Its time formats ('%-M:%S') and times before 1970, which Windows' C library refuses.
 #   - The cabinet's own settings file, which the game reads before its update's, made once as a new cabinet has
 #     it, from one of the update's with a few keys changed (VPMU_PROC_CONFIG).
@@ -70,6 +72,13 @@
 #                     argument module.name is that module's; more: the call's other arguments, Python literals; or
 #                     module:__main__[:word...], the module run as __main__ with those words its command line
 #   VPMU_PROC_PATH    folders put first on sys.path (pinproc's), separated by os.pathsep
+#   VPMU_PROC_IMPORT  folders below /game, by commas, '.' for /game itself (set by the game's own VPMU_PROC_START),
+#                     that hold the game's code beside its code folder: the cabinet's start-up script and the framework
+#                     it imports (Galactic Tank Force's /game/launcher.py, /game/procgame, /game/ApiLib, which run the
+#                     game in /game/tank). They go on sys.path after the code folder, and their files are read from the
+#                     set as the code folder's are: what the game writes there goes in the state folder, read back
+#                     from there. A Python of VPMU's own that keeps its packages beside it (Lib\site-packages, where
+#                     Python's embeddable build does not look) has them on sys.path too
 #   VPMU_PROC_LOG     this host's log
 #   VPMU_PROC_LINK    the board's link, for VPMU's stand-in for the USB chip's library (not read here)
 #   VPMU_PROC_CONFIG  <file below /game>=<file below the code folder, or none>;<key.path>=<YAML value>;... (an
@@ -115,6 +124,7 @@ WINDOWS = os.name == 'nt'
 PY2 = sys.version_info[0] == 2
 TRACE = os.environ.get('VPMU_PROC_TRACE') == '1'
 STANDINS = set()   # VPMU_PROC_STANDINS, filled by main() once the start's words have set the environment
+SHARED = []        # VPMU_PROC_IMPORT's folders of the set's game folder, filled by main() as STANDINS is
 
 # the functions as Python has them, before they are wrapped
 _open, _io_open, _os_open = builtins.open, io.open, os.open
@@ -332,8 +342,15 @@ def cabinet(p):
     if WINDOWS: return os.path.join(ROOT, *parts)
     return p   # this computer's own path too: own_copy() and for_write() keep its files as they are
 
+def _rooted(p):
+    """a cabinet's absolute path (/tmp/x) on Windows, where it has no drive: Python 3.13 on no longer calls it absolute
+    there (os.path.isabs), and its abspath puts the drive of the working folder before it"""
+    return WINDOWS and isinstance(p, _text) and p[:1] in ('/', '\\') and p[1:2] not in ('/', '\\')
+
 def _abs(p):
-    """an absolute path; with the set as one file, a relative one from the game's working folder (CWD)"""
+    """an absolute path; with the set as one file, a relative one from the game's working folder (CWD). A cabinet's
+    absolute path stays one (\\tmp\\x), as Python 2 has it: open() and the rest take it to where it is here"""
+    if _rooted(p): return os.path.normpath(p)
     if SET is None: return _abspath(p)
     return os.path.normpath(p if os.path.isabs(p) else os.path.join(CWD[0], p))
 
@@ -368,8 +385,15 @@ def where(p):
     rel = code_part(a)
     if rel is None and _key(STATE) != _key(GAME):
         g = game_part(a)    # beside the code folder (../local_config): the cabinet's /game, the state folder
-        if g is not None: a = os.path.join(STATE, g) if g else STATE
+        if g is not None:
+            mine = os.path.join(STATE, g) if g else STATE
+            if any(inside(a, f) for f in SHARED): return a, mine   # the game's code beside it: as the code folder's
+            a = mine
     return a, (os.path.join(OVERLAY, rel) if rel else (OVERLAY if rel == '' else None))
+
+def of_set(p):
+    """a path of the set's code: the code folder's, or a folder's of VPMU_PROC_IMPORT"""
+    return code_part(p) is not None or any(inside(p, f) for f in SHARED)
 
 def for_read(p):
     a, o = where(p)
@@ -516,7 +540,7 @@ def remove(p):
 def rename(src, dst):
     s = for_read(src)
     d = for_write(dst)
-    if (code_part(s) is not None and code_part(d) is None) or own_copy(s) is not None:
+    if (of_set(s) and not of_set(d)) or own_copy(s) is not None:
         shutil.copy2(s, d)    # a file of the set or of this computer: copied, the original kept as it is
         return
     if WINDOWS and _lexists(d) and _key(s) != _key(d): _remove(d)   # POSIX rename replaces; Windows' does not
@@ -685,6 +709,38 @@ class SetImporter(object):
     def find_module(self, fullname, path=None):
         return self if self._find(fullname)[0] else None
 
+    # Python 3.4 on: the import system asks for the module's spec (3.12 for nothing else), then runs exec_module
+    def find_spec(self, fullname, target=None):
+        stem, package = self._find(fullname)
+        if stem is None: return None
+        import importlib.util
+        origin = stem + ('.py' if SET.entry(stem + '.py') is not None else '.pyc')
+        spec = importlib.util.spec_from_loader(fullname, self, origin=origin, is_package=package)
+        if package: spec.submodule_search_locations = [os.path.dirname(stem)]
+        spec.has_location = True
+        return spec
+
+    def create_module(self, spec):
+        return None     # Python makes the module
+
+    def exec_module(self, mod):
+        stem, package = self._find(mod.__name__)
+        if stem is None: raise ImportError(mod.__name__)
+        code, filename = self._code(stem)
+        mod.__file__ = filename
+        exec(code, mod.__dict__)
+        traced('import', filename)
+
+    def _code(self, stem):
+        source = SET.entry(stem + '.py')      # the source when the set has it, as Python takes a newer .py
+        if source is not None:
+            filename = stem + '.py'
+            return compile(SET.read(source).replace(b'\r\n', b'\n'), filename, 'exec', 0, True), filename
+        filename = stem + '.pyc'
+        data = SET.read(SET.entry(filename))
+        if data[:4] != _magic(): raise ImportError("%s is not this Python's .pyc" % filename)
+        return marshal.loads(data[8 if PY2 else (16 if sys.version_info >= (3, 7) else 12):]), filename
+
     def get_data(self, path):
         i = SET.entry(_abs(path))
         if i is None: raise IOError(errno.ENOENT, 'not in the set', path)
@@ -701,15 +757,7 @@ class SetImporter(object):
     def load_module(self, fullname):
         stem, package = self._find(fullname)
         if stem is None: raise ImportError(fullname)
-        source = SET.entry(stem + '.py')      # the source when the set has it, as Python takes a newer .py
-        if source is not None:
-            filename = stem + '.py'
-            code = compile(SET.read(source).replace(b'\r\n', b'\n'), filename, 'exec', 0, True)
-        else:
-            filename = stem + '.pyc'
-            data = SET.read(SET.entry(filename))
-            if data[:4] != _magic(): raise ImportError("%s is not this Python's .pyc" % filename)
-            code = marshal.loads(data[8 if PY2 else (16 if sys.version_info >= (3, 7) else 12):])
+        code, filename = self._code(stem)
         mod = sys.modules.get(fullname)
         new = mod is None
         if new: mod = sys.modules[fullname] = types.ModuleType(fullname)
@@ -1852,6 +1900,7 @@ def setlocale(category, loc=None):
                 pass
         raise
 locale.setlocale = setlocale
+if not hasattr(locale, 'format'): locale.format = locale.format_string
 
 
 # --- the cabinet's own settings file (VPMU_PROC_CONFIG), made once as a new cabinet has it
@@ -2321,7 +2370,11 @@ def main():
     more = [] if as_main else [ast.literal_eval(x) for x in fields[3:]]
     extra = [p for p in os.environ.get('VPMU_PROC_PATH', '').split(os.pathsep) if p]
     note('start: %s in %s, state %s, Python %s' % (START, CODE, STATE, sys.version.split()[0]))
-    sys.path[0:0] = extra + [CODE]
+    SHARED[:] = [os.path.normpath(os.path.join(GAME, *x.strip().replace('\\', '/').split('/')))
+                 for x in os.environ.get('VPMU_PROC_IMPORT', '').split(',') if x.strip()]
+    sys.path[0:0] = extra + [CODE] + SHARED
+    packages = os.path.join(os.path.dirname(sys.executable), 'Lib', 'site-packages')
+    if _isdir(packages) and _key(packages) not in [_key(x) for x in sys.path if isinstance(x, _text)]: sys.path.append(packages)
     if SET is not None:
         sys.path_hooks.insert(0, SetImporter)
         sys.path_importer_cache.clear()

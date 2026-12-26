@@ -3743,11 +3743,15 @@ DRIVER(ultraman,119)    //Spooky:   2021    Ultraman: Kaiju Rumble! (v1.19)
 DRIVER(acnc,1105)       //P-ROC:    2018    Alice Cooper's Nightmare Castle (1.1.0.5)
 DRIVER(houdini,211025)  //P-ROC:    2017    Houdini (21.10.25)
 DRIVER(hotwheels,211024) //P-ROC:   2021    Hot Wheels (21.10.24)
+DRIVER(tank,260727b)    //P-ROC:    2023    Galactic Tank Force (26.07.27B)
 DRIVER(rickmorty,230322) //P-ROC:   2020    Rick and Morty (2023.03.22)
 DRIVER(tbl,115)         //P-ROC:    2019    The Big Lebowski (1.15)
 DRIVER(bop2,121)        //P-ROC:    2014    Bride of Pinbot 2.0 (1.21)
 #endif
 
+#if HAS_PB
+DRIVER(alien,40)        //Pinball Brothers: 2023 Alien (4.0)
+#endif
 #if HAS_FAST
 DRIVER(labyrinth,260130) //FAST:    2025    Labyrinth (2026.01.30)
 #endif

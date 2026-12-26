@@ -28,7 +28,7 @@
     solenoids 1-32          the coils by their Driver Reference number (an older version whose
                             program has no table of them takes its parent's, by name:
                             spike2_coilNumbers)
-    solenoids 51-72         a coil numbered 0 or above 32, in the order of the game's coil table
+    solenoids 51-80         a coil numbered 0 or above 32, in the order of the game's coil table
     solenoids 46, 48        the flipper outputs: the coils the game names RIGHT FLIPPER and LEFT
                             FLIPPER, which the node board fires on its own when the button closes
     solenoid 33             GAME ON, as SAM's and Spike 1's: on while the flippers' rules are on -

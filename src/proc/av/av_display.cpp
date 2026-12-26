@@ -36,6 +36,7 @@ struct av_display::impl {
 	std::mutex audio_mu;              // the sound, which PinMAME's sound thread mixes
 	std::unique_ptr<av_audio> audio;
 	std::string sound_log;
+	bool align_lines = false;   // the maker's display program aligns a text's lines (1.7.1 on)
 	std::thread thread;
 	std::atomic<bool> quit { false };
 	mutable std::mutex mu;   // the inbox, the counts
@@ -73,7 +74,7 @@ struct av_display::impl {
 			}
 			if (send) send(j.dump());
 		};
-		draw.reset(new av_draw(*scene, files));
+		draw.reset(new av_draw(*scene, files, align_lines));
 		scene->on_show = [this](av_obj *o) { draw->shown(o); };
 		scene->on_hide = [this](av_obj *o) { draw->hidden(o); };
 		const double t = now_s();
@@ -205,6 +206,15 @@ bool av_display::start(const std::string &zip, const std::string &inside, const 
 	m->started = now_s();
 	m->thread = std::thread([this] { m->run(); });
 	return true;
+}
+
+void av_display::maker_version(const std::string &version)
+{
+	// 1.7.1 (Galactic Tank Force's) aligns a text's lines with SDL_ttf as the text is justified, 1.1.3 (Hot Wheels')
+	// starts each at the left; versions between them are not known
+	int major = 0, minor = 0, patch = 0;
+	sscanf(version.c_str(), "%d.%d.%d", &major, &minor, &patch);
+	m->align_lines = major > 1 || (major == 1 && (minor > 7 || (minor == 7 && patch >= 1)));
 }
 
 void av_display::stop()

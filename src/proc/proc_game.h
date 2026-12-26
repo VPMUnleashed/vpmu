@@ -41,6 +41,13 @@ struct game_setup {
 	std::string config;     // the cabinet's settings file the host makes at the first boot (VPMU_PROC_CONFIG)
 	std::string unity;      // the display's Unity version: with it the display runs from the set's zip, too
 	std::string link;       // the board's link address (VPMU_PROC_LINK)
+	bool sound = false;     // a Linux program's /dev/dsp into PinMAME's sound (game::sound; VPMU_PROC_SOUND,
+	                        // proc_sound_ring.h), not this computer's sound out: its machine must read game::sound
+	bool respawn = false;   // a Linux program that ends starts again a second later, as its cabinet's init has it
+	                        // (Pinball Brothers' S02pinprog and S11vidprog: while true; do ./pinprog; sleep 1; done).
+	                        // The game ends itself so (leaving its service menu): it is not the end. Windows only
+	std::string python;     // the game's Python beside the library: "3.14" (python3.14\python.exe); empty: 2.7 (python\python.exe)
+	std::string display_version;   // the maker's display program the game is made for, as VPMU's display draws: "1.7.1"; empty: 1.1.3
 };
 
 class game {
@@ -61,8 +68,9 @@ public:
 	// the display's newest frame scaled into dst (spooky_frames.h's read_newest): 1 new, 0 none new, -1 none.
 	// screen: which of the game's own windows (game_setup::screens), 0 the first
 	int frame(uint32_t *dst, int dst_pitch, int width, int height, int screen = 0);
-	// the game's sound when VPMU plays it (Hot Wheels' display program's), from PinMAME's sound thread: frames
-	// frames of 44.1 kHz stereo; false when none plays (left and right untouched)
+	// the game's sound when VPMU plays it (Hot Wheels' display program's, or a Linux program's with
+	// game_setup::sound), from PinMAME's sound thread: frames frames of 44.1 kHz stereo; false when none plays
+	// (left and right untouched)
 	bool sound(int16_t *left, int16_t *right, int frames);
 	// a line: what runs, frames written and shown, pauses
 	std::string describe() const;

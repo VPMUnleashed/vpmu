@@ -24,6 +24,9 @@ such a binary on must pass on these notices with it.
   "N" edition of Windows needs Microsoft's Media Feature Pack) or, on Linux and macOS, FFmpeg's libavcodec, opened at
   run time (the copy that comes with VPX first, else the system's; on macOS, Homebrew's). Neither is part of this
   repository or of a build.
+- **The system's VP8 and VP9 decoders** (Windows): Galactic Tank Force's videos are WebM, VP9 with transparency. The
+  library reads the WebM itself and decodes with Windows' own decoders (Media Foundation's; Microsoft's VP9 Video
+  Extensions where Windows lacks them). No VP8 or VP9 decoder is compiled in, linked or shipped.
 - **ANGLE** (`libEGL.dll`, `libGLESv2.dll`; BSD-3-Clause, Google and others): the Spike 2 library loads it at run
   time on Windows to draw the games' OpenGL ES screens. It is not part of this repository or compiled into the
   library. The VPMU workflow's Windows package ships its DLLs, built from ANGLE's sources with vcpkg's `angle` port,
@@ -38,7 +41,9 @@ such a binary on must pass on these notices with it.
   MIT, Omar Cornut), SDL3 (zlib licence, Sam Lantinga; downloaded when the app is configured, checked by its SHA-512),
   the Noto Sans font (SIL Open Font License 1.1, the Noto Project Authors), and for its ROM builder zlib's inflate
   with its Deflate64 decoder, `contrib/infback9` (`ext/zlib`, `ext/infback9`; zlib licence, Jean-loup Gailly and Mark
-  Adler), and the LZMA SDK's 7z reader (`ext/lzma`; public domain, Igor Pavlov). Their licences are below and on the
+  Adler), the LZMA SDK's 7z reader (`ext/lzma`; public domain, Igor Pavlov) and zstd's decoder (`ext/zstd`, zstd
+  1.5.6; BSD-3-Clause, Meta Platforms, Inc. and affiliates; offered under it or GPLv2, taken under the BSD licence).
+  Their licences are below and on the
   app's About page.
 - **Spooky Pinball's, American Pinball's and Dutch Pinball's games** (Windows, Linux x64): beside the library, the VPMU workflow's package holds
   programs and libraries of this repository (Windows: `spooky_host.exe`; `ftd2xx.dll`, VPMU's own stand-in for the USB
@@ -46,11 +51,15 @@ such a binary on must pass on these notices with it.
   `libvpmu_video.so`) and `pinproc.pyd` (Linux: `pinproc.so`): libpinproc
   (https://github.com/preble/libpinproc, `bd0046c`) and pypinproc (https://github.com/preble/pypinproc, `9f6c0d7`),
   MIT, Adam Preble and Gerry Stellenberg, built unchanged with Python 2.7's headers, with their notices beside it in
-  `pinproc.pyd.LICENSE.txt` (`pinproc.so.LICENSE.txt`). The build downloads their sources. The library itself compiles in, to draw and play an
+  `pinproc.pyd.LICENSE.txt` (`pinproc.so.LICENSE.txt`). On Windows, `pinproc.cp314-win_amd64.pyd` is the same two
+  sources built with Python 3.14's headers (from python.org's Python 3.14.11 dev package, checked by its SHA-256) and
+  a small layer of this repository's (`src/proc/pinproc3`), for a Python 3 game (Galactic Tank Force), with the same
+  notices in `pinproc.cp314-win_amd64.pyd.LICENSE.txt`. The build downloads their sources. The library itself compiles in, to draw and play an
   American Pinball game's display, stb_image (`ext/stb`) and stb_truetype (`ext/imgui`), stb_vorbis and miniaudio
   (`ext/miniaudio`), each public domain or MIT, and JSON for Modern C++ (`ext/nlohmann`; MIT). Their licences are below.
 - **What the ROM builder downloads**: when a game needs them, the VPMU app fetches Unity's player from Unity, Python
-  2.7.18 and the packages a game imports from python.org, PyPI and libsdl-org (on Linux, VPMU's own build of Python
+  2.7.18 and the packages a game imports from python.org, PyPI and libsdl-org (for Galactic Tank Force on Windows,
+  python.org's embeddable Python 3.14.11, with PyYAML and oscpy from PyPI; on Linux, VPMU's own build of Python
   2.7.18 from this project's releases, its licences inside its zip), and a Godot game's Godot release build from
   Godot's GitHub releases, after asking. None of it is in this repository or in a VPMU package.
 - **FFmpeg 7** (LGPL-2.1-or-later; on Linux, for Rick and Morty's and Hot Wheels' videos): `libvpmu_video.so` opens the
@@ -558,6 +567,41 @@ Copyright notice:
 
   Jean-loup Gailly        Mark Adler
   jloup@gzip.org          madler@alumni.caltech.edu
+```
+
+## zstd (BSD-3-Clause), in the VPMU app
+
+```
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## LZMA SDK (public domain), in the VPMU app
