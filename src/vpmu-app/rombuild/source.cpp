@@ -734,7 +734,8 @@ std::vector<ClonezillaImage> clonezilla_images(const fs::path& iso)
    const IsoEntry* home = iso_find(root, "home");
    if (!home || !home->dir)
       return images;
-   const IsoEntry* partimag = iso_find(iso_list(f, block, home->extent, home->size), "partimag");
+   const std::vector<IsoEntry> in_home = iso_list(f, block, home->extent, home->size);   // iso_find points into it
+   const IsoEntry* partimag = iso_find(in_home, "partimag");
    if (!partimag || !partimag->dir)
       return images;
    for (const IsoEntry& folder : iso_list(f, block, partimag->extent, partimag->size))

@@ -16,7 +16,7 @@
 
 namespace fast_frames {
 
-struct rect { int x, y, width, height; };   // top left 0,0
+struct rect { int x, y, width, height; bool mirrored = false; };   // top left 0,0; mirrored: read from its right edge to its left
 
 // The newest picture's rect, scaled (nearest pixel) to width x height, top row first, as 32-bit pixels (0x00RRGGBB,
 // PinMAME's 32-bit colour), rows dst_pitch pixels apart. The rect is in the pixels of a base_width x base_height
@@ -54,7 +54,8 @@ inline int read_rect(spooky_frames::Header *h, uint32_t &seen, rect r, int base_
 		if (flags & spooky_frames::kBottomUp) sy = sh - 1 - sy;
 		const uint32_t *row = reinterpret_cast<const uint32_t *>(src + size_t(sy) * stride) + r.x;
 		uint32_t *out = dst + size_t(y) * size_t(dst_pitch);
-		if (r.width == width) memcpy(out, row, size_t(width) * 4);
+		if (r.mirrored) for (int x = 0; x < width; x++) out[x] = row[uint32_t(r.width) - 1 - uint32_t(uint64_t(x) * uint32_t(r.width) / uint32_t(width))];
+		else if (r.width == width) memcpy(out, row, size_t(width) * 4);
 		else for (int x = 0; x < width; x++) out[x] = row[uint64_t(x) * uint32_t(r.width) / uint32_t(width)];
 	}
 	std::atomic_thread_fence(std::memory_order_acquire);

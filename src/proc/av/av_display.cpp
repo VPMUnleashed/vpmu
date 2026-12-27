@@ -42,6 +42,7 @@ struct av_display::impl {
 	mutable std::mutex mu;   // the inbox, the counts
 	std::vector<std::string> inbox;
 	uint64_t connections = 0, messages = 0, bad = 0, frames = 0, ticks = 0, callbacks = 0, slow = 0;
+	bool told_gpu = false;
 	int told_slow = 0;   // slow frames noted, with what they did (the first few)
 	double started = 0;
 	double draw_total = 0, draw_max = 0;
@@ -151,9 +152,16 @@ struct av_display::impl {
 			const double d0 = now_s();
 			const bool watch = told_slow < 12;
 			const std::string before = watch ? draw->describe() : std::string();
-			draw->draw(canvas.data(), W, H);
+			const bool fresh = draw->draw(canvas.data(), W, H);
 			const double d1 = now_s();
-			if (frame) frame(canvas.data(), W, H);
+			if (frame && fresh) frame(canvas.data(), W, H);   // the same picture again is not handed over: hosts skip it
+			if (!told_gpu) {
+				const std::string g = av_video::gpu();
+				if (!g.empty()) {
+					told_gpu = true;
+					note("display: the videos' graphics card: " + g);
+				}
+			}
 			const double took = now_s() - d0;
 			if (watch && (took > 0.15 || d0 - l0 > 0.15)) {
 				told_slow++;

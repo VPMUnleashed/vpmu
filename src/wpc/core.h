@@ -356,7 +356,7 @@ INLINE int core_video_key(UINT32 *last, UINT32 key) { if (*last == key + 1) { co
 #define CORE_FLIPPERSWCOL                11 /* internal array number */
 #define CORE_STDSWCOLS                   12 /* Base number of switch matrix columns */
 #define CORE_CUSTSWCOL       CORE_STDSWCOLS /* first custom (game specific) switch column */
-#define CORE_MAXLAMPCOL                 128 /* lamp column (0-7=std lamp matrix 8- custom); 1024 lamps: Stern Spike 2 numbers its LEDs to 688 (Godzilla's speaker lights) */
+#define CORE_MAXLAMPCOL                 288 /* lamp column (0-7=std lamp matrix 8- custom); 2304 lamps: Dune's and Winchester's six LED boards (fast.c) */
 #define CORE_STDLAMPCOLS                  8 /* Base number of lamp matrix columns */
 #define CORE_CUSTLAMPCOL   CORE_STDLAMPCOLS /* first custom lamp column */
 #define CORE_MAXPORTS                     8 /* Maximum input ports */

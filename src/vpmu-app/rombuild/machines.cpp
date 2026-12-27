@@ -891,7 +891,8 @@ Bytes hex_image(const Bytes& text)
 
 // A tar's regular files, read front to back from what `open` gives (a gzipped file, or a tar in memory)
 static std::vector<TarEntry> list_tar_of(const std::function<std::unique_ptr<ForwardReader>()>& open, const std::string& file,
-   const std::function<void()>& check, const std::function<void(const std::string&)>& stage, const std::string& kind)
+   const std::function<void()>& check, const std::function<void(const std::string&)>& stage, const std::string& kind,
+   const std::function<void(const TarEntry&, ForwardReader&)>& each = {})   // given each file as it goes by, at its start
 {
    std::vector<TarEntry> list;
    stage("Reading " + file);
@@ -973,7 +974,10 @@ static std::vector<TarEntry> list_tar_of(const std::function<std::unique_ptr<For
             continue;   // links, devices, directories: no data
          if (type == '0' || type == '\0' || type == '7')
             list.push_back({ name, size, r->position });
-         r->skip_to(r->position + (size + 511) / 512 * 512);
+         const int64_t next = r->position + (size + 511) / 512 * 512;
+         if (each && !list.empty() && list.back().at == r->position)
+            each(list.back(), *r);
+         r->skip_to(next);
       }
    }
    catch (const InvalidData&)
@@ -1420,14 +1424,51 @@ std::function<std::unique_ptr<ForwardReader>()> Builder::open_with_passphrase(co
    return opened;
 }
 
+// The key of a game's locked pack: asked for as the passphrase is, checked against the pack's own directory
+GodotUnlocked Builder::unlock_pack(const Bytes& header, const Bytes& directory, const std::string& game)
+{
+   if (!ask_key)
+      throw BuildError(game + " is locked with a key VPMU does not have: build the set in VPMU's window, which asks for it, or with VPMU --build, "
+         "which reads it.");
+   KeyRequest ask;
+   ask.question = game + " is locked with a second key. Type or paste it: the one the cabinet's own program opens the game with. VPMU does not have "
+      "it: you obtain it yourself. It is used for this build only and kept nowhere.";
+   ask.format = godot_pack_key_format;
+   while (true)
+   {
+      std::string typed = ask_key(ask);
+      check();
+      if (typed.empty())
+         throw BuildError(ask.wrong.empty() ? std::string("No key was given: the set is not built.") : ask.wrong);
+      std::array<uint8_t, 32> key {};
+      try
+      {
+         key = godot_pack_key(typed);
+         std::fill(typed.begin(), typed.end(), '\0');
+         GodotUnlocked u = godot_unlock(header, directory, key);
+         key.fill(0);
+         return u;
+      }
+      catch (const WrongKey& x)
+      {
+         ask.wrong = x.what();
+         say(ask.wrong);
+      }
+      std::fill(typed.begin(), typed.end(), '\0');
+      key.fill(0);
+   }
+}
+
 // ---------- Barrels of Fun's games
 
 // The set (FastGame, sets.h): the files the row names of the update - the gzipped tar in it, which the passphrase the
 // user types opens - each under its path in the tar, stored, the zip's comment a pack trailer: Godot opens the set itself
 // as the game's pack, which is at the end of the game's program. The update's other files are left out (the cabinet's
-// updater: one holds the passphrase). What runs it on Windows: Godot's release build of the game's version, installed
+// updater). What runs it on Windows: Godot's release build of the game's version, installed
 // once beside VPMU (install_godot), in no set. Which set: the one whose program the update holds at its size; the
-// files' CRCs are checked in the zip, and the pack must be of the game's Godot version and open where it lies
+// files' CRCs are checked in the zip, and the pack must be of the game's Godot version and open where it lies. A locked
+// pack (GodotLock, sets.h) is the set's file by itself: its header and directory are read as the update is listed, the key
+// asked for then, and the pack unlocked in the zip, where its CRC is taken
 std::string Builder::build_fast(const std::vector<fs::path>& inputs, const fs::path& out_dir)
 {
    fs::path update, templates;
@@ -1476,8 +1517,26 @@ std::string Builder::build_fast(const std::vector<fs::path>& inputs, const fs::p
          games += std::string(games.empty() ? "" : " or ") + g.name + "'s";
    say("Update: " + file + " (" + mb_of(u8(update)) + " MB, encrypted)");
    const auto open_update = open_with_passphrase(update, games);
+   Bytes pack_header, pack_directory;   // a locked pack's
    const std::vector<TarEntry> members = list_tar_of(open_update, file, [this] { check(); }, [this](const std::string& s) { stage(s, -1); },
-      "a Barrels of Fun game's update (a gzipped tar)");
+      "a Barrels of Fun game's update (a gzipped tar)", [this, &pack_header, &pack_directory](const TarEntry& m, ForwardReader& r) {
+         for (const FastGame& g : fast_rows)
+         {
+            if (g.lock.pack_at < 0 || m.size != g.program.size || package_path(m.name) != g.program.name)
+               continue;
+            const int64_t pack = r.position + g.lock.pack_at, end = r.position + m.size;
+            const auto read = [&r, end](int64_t at, size_t n) {
+               if (at < r.position || at + static_cast<int64_t>(n) > end)
+                  throw BuildError("The game's pack is damaged: its directory is nowhere in it.");
+               return r.read_at(at, n);
+            };
+            pack_header = read(pack, godot_locked_header);
+            pack_directory = read(pack + godot_locked_directory(pack_header), 44);
+            const Bytes rest = read(r.position, godot_locked_size(pack_directory) - pack_directory.size());
+            pack_directory.insert(pack_directory.end(), rest.begin(), rest.end());
+            return;
+         }
+      });
    std::map<std::string, const TarEntry*> held;
    for (const TarEntry& m : members)
    {
@@ -1507,11 +1566,16 @@ std::string Builder::build_fast(const std::vector<fs::path>& inputs, const fs::p
       throw BuildError(why);
    }
    say(std::string(game->name) + " " + game->code + ": " + std::to_string(held.size()) + " files in the update, made with Godot " + game->godot);
+   const bool locked = game->lock.pack_at >= 0;
+   GodotUnlocked unlocked;
+   if (locked)
+      unlocked = unlock_pack(pack_header, pack_directory, game->name);
 
    // What it runs on, beside VPMU
    install_godot(*game, templates, update);
 
    // The set's files: those of the update the row names (a file it names that is not there: the zip's check says so)
+   const KnownFile& set_file = locked ? game->lock.pack : game->program;
    std::set<std::string> taken { game->program.name };
    for (const KnownFile& rom : game->roms)
       taken.insert(rom.name);
@@ -1527,18 +1591,46 @@ std::string Builder::build_fast(const std::vector<fs::path>& inputs, const fs::p
       f->size = member->size;
       f->source = member->at;
       f->input = update_input;
+      if (locked && path == game->program.name)   // the pack in it, which its last 12 bytes follow
+      {
+         f->name = set_file.name;
+         f->size = set_file.size;
+         f->source += game->lock.pack_at;
+         if (game->lock.pack_at + set_file.size + 12 != member->size)
+            throw BuildError("The game's pack is not where the set has it.");
+      }
       files_by_name[f->name] = f;
    }
    std::vector<std::shared_ptr<FoundFile>> files;
    for (const auto& entry : files_by_name)   // the paths in ordinal order
       files.push_back(entry.second);
-   const std::shared_ptr<FoundFile> program = files_by_name[game->program.name];
+   const std::shared_ptr<FoundFile> program = files_by_name[set_file.name];
    say(std::string("Set: ") + game->set + " - " + game->title);
 
    int64_t pack_at = -1;
-   const std::string target = write_zip(out_dir, game->set, files, [this, game, &files_by_name, &program, &pack_at](OutFile& out) -> std::string {
+   const std::string target = write_zip(out_dir, game->set, files, [this, game, locked, &set_file, &unlocked, &files_by_name, &program, &pack_at](OutFile& out) -> std::string {
+      const ReadAt read = [&out, &program](int64_t at, size_t n) {
+         std::vector<uint8_t> b(n);
+         if (out.read_at(program->data_offset + at, b.data(), n) != n)
+            throw EndOfStream("The zip ends early");
+         return b;
+      };
+      if (locked)   // unlocked where it lies, its CRC taken anew
+      {
+         out.write_at(program->data_offset, unlocked.header.data(), unlocked.header.size());
+         out.write_at(program->data_offset + unlocked.directory_at, unlocked.directory.data(), unlocked.directory.size());
+         program->crc = 0;
+         for (int64_t done = 0; done < program->size;)
+         {
+            check();
+            const Bytes part = read(done, static_cast<size_t>(std::min<int64_t>(1 << 20, program->size - done)));
+            program->crc = crc32_update(program->crc, part.data(), part.size());
+            done += static_cast<int64_t>(part.size());
+            stage("Checking the unlocked game", static_cast<double>(done) / static_cast<double>(program->size));
+         }
+      }
       std::vector<KnownFile> needed(game->roms.begin(), game->roms.end());
-      needed.push_back(game->program);
+      needed.push_back(set_file);
       bool ok = true;
       for (const KnownFile& rom : needed)
       {
@@ -1556,17 +1648,12 @@ std::string Builder::build_fast(const std::vector<fs::path>& inputs, const fs::p
       }
       if (!ok)
          return std::string("The files do not match the set. PinMAME's ") + game->set + " is " + game->code + ".";
-      // the game's pack, at its program's end
-      const GodotPack pack = godot_pack_at_end([&out, &program](int64_t at, size_t n) {
-         std::vector<uint8_t> b(n);
-         if (out.read_at(program->data_offset + at, b.data(), n) != n)
-            throw EndOfStream("The zip ends early");
-         return b;
-      }, program->size);
+      // the game's pack: at its program's end, or the set's file itself
+      const GodotPack pack = locked ? godot_pack_at(read, 0) : godot_pack_at_end(read, program->size);
       if (const std::string why = godot_pack_problem(pack, game->godot); !why.empty())
          return std::string("The update's program is not as the set needs it: ") + why + ".";
       pack_at = program->data_offset + pack.at;
-      say("The game's pack: Godot " + pack.version + "'s, " + mb(program->size - pack.at) + " MB at the end of its program");
+      say("The game's pack: Godot " + pack.version + "'s, " + mb(program->size - pack.at) + " MB" + (locked ? ", unlocked" : " at the end of its program"));
       return "";
    }, [&pack_at](OutFile&, int64_t comment_at) { return godot_pack_trailer(pack_at, comment_at); });
    say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + (files.size() == 1 ? " file" : " files")

@@ -3392,6 +3392,10 @@ const GodotEngine godot_engines[] = {
      "https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz", 1206040900,
      "templates/windows_release_x86_64.exe", 1172888988, 33148232, 8, 97520128, 0xd7dead3f,
      "b493c1d53fb915f7805f360cfe42d1c3126e720dfc234a4b0f2feb99200f9a4b" },
+   { "4.5.2", "Godot_v4.5.2-stable_export_templates.tpz",
+     "https://github.com/godotengine/godot/releases/download/4.5.2-stable/Godot_v4.5.2-stable_export_templates.tpz", 1353063159,
+     "templates/windows_release_x86_64.exe", 1319423787, 33635600, 8, 96484352, 0x045afe9a,
+     "9a31dd7da135283b27d47a6d747550b0e9e1a47a02ea00c79b25c81632ebdfb6" },
 };
 const size_t godot_engine_count = sizeof(godot_engines) / sizeof(godot_engines[0]);
 
@@ -3409,10 +3413,15 @@ const std::span<const FastGame> spooky_godot_games { spooky_godot_game_rows };
 
 // ---------- Barrels of Fun's games (src/wpc/fast.c)
 // The set is the program alone: the update's update/ folder is the cabinet's updater (its .bash_profile, main, update.sh,
-// updatecode.sh), of no use off the cabinet, and updatecode.sh holds the update's passphrase as it is
+// updatecode.sh), of no use off the cabinet. From Dune on the
+// set is the program's pack, unlocked (GodotLock): the update's other files are firmware for the cabinet's boards
 const FastGame fast_games[] = {
    { "Labyrinth", "labyrinth_260130", "Labyrinth (2026.01.30)", "2026.01.30", "4.4.1", "lab",
      { "GDCraze_linux_20260130.x86_64", 0xfe961108, 0x99ecb91c }, {} },
+   { "Dune", "dune_261117", "Dune (2026.11.17)", "2026.11.17", "4.5.2", "dune",
+     { "GDHarvest_20261117.x86_64", 2944302490, 0x34d89b1b }, {}, { 1485962728, { "dune.pck", 1458339750, 0xa0f22457 } } },
+   { "Winchester Mystery House", "winchester_261112", "Winchester Mystery House (2026.11.12)", "2026.11.12", "4.5.2", "winchester",
+     { "GDHarvest_not_harvest_20261112.x86_64", 3031414016, 0x9b67cdb2 }, {}, { 1485962728, { "winchester.pck", 1545451276, 0x6ad9fa62 } } },
 };
 const size_t fast_game_count = sizeof(fast_games) / sizeof(fast_games[0]);
 

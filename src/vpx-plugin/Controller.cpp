@@ -193,7 +193,8 @@ void Controller::Run(int32_t hParentWnd, int nMinVersion)
       game->Release();
    }
 
-   // Apply after PinmameSetConfig: it clears the whole options struct
+   // Apply after PinmameSetConfig: it clears the whole options struct, with it the device mode the table's script set (SolMask(2))
+   PinmameSetSolenoidMask(2, m_deviceMode);
    PinmameSetCheat(m_cheat);
 
    // Search and load a memory map with its platform if provided (see https://github.com/tomlogic/pinmame-nvram-maps)

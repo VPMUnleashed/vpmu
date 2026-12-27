@@ -22,12 +22,12 @@ extern "C" {
 
 typedef void (*fast_log_fn)(const char *line);
 
-typedef struct { int x, y, width, height; } fast_rect;
+typedef struct { int x, y, width, height; int mirrored; } fast_rect;   /* mirrored: drawn so by the game, shown the right way round */
 
 #define FAST_MAX_SCREENS 4
 
 typedef struct {
-	const char *machine;   /* the game's boards: "labyrinth", "fathom" (fast_board.h) */
+	const char *machine;   /* the game's boards: "labyrinth", "fathom", "dune", "winchester" (fast_board.h) */
 	const char *pack;      /* a Godot game: what Godot opens as its main pack, the set's zip (which the ROM builder ends
 	                          with a pack trailer, so the engine finds the game's pack inside it) or a .pck. An MPF game:
 	                          the set's zip (its machine folder, stored), which it runs from as it is, or a machine folder
@@ -66,6 +66,13 @@ int fast_pinmame_exp_leds(int board);
 unsigned fast_pinmame_led(int board, int index);
 int fast_pinmame_exp_motors(int board);
 int fast_pinmame_motor(int board, int index);
+/* the mech board's (Barrels of Fun's Dune and Winchester): its steppers, where each was last sent in the game's own units;
+   its coils, magnets and flashers (kind 'C', 'M', 'F') by its own ids: on now, fired since the last call. None on a
+   machine without one. Its switches have the game's numbers, as the I/O loop's (fast_pinmame_set_switch) */
+int fast_pinmame_mech_steppers(void);
+double fast_pinmame_mech_position(int stepper);
+int fast_pinmame_mech_on(char kind, int id, double now_ms);
+unsigned fast_pinmame_mech_fires(char kind, int id);
 /* the legacy RGB port's LEDs (MPF's rgb: bus, an FP-EXP-0800), 0xRRGGBB; none on a machine without one */
 int fast_pinmame_rgb_leds(void);
 unsigned fast_pinmame_rgb_led(int index);

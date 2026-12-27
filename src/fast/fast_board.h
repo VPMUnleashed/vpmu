@@ -9,7 +9,8 @@
 //        image, DL: driver rules, TL: driver control; the board reports switches as -L:xx (active) and /L:xx
 //   EXP  the expansion processors: the Neuron's own (address 48) and expansion boards (FP-EXP-0071 ...), each
 //        addressed as XX@<address>:. ID@ identity; LEDs RD (binary), RL (binary, fading), RS, RA, RF; motors and
-//        servos EM, MP. Only ID@ answers
+//        servos EM, MP. A breakout board on one has its own three-digit address (841: board 84's breakout 1; 840 is the
+//        board itself). LM groups LEDs under an index of 80 on: a write to it is a write to each. ID@ and ER: answer
 //
 // Written from FAST's own documents (fastpinball.com/fast-serial-protocol); the driver rules follow
 // docs/net/dl.md, tl.md and driver-mode.md as Chicago Gaming's FunHouse 2.0 model (src/cgc/cgc_fh2.cpp) keeps
@@ -41,10 +42,11 @@ struct io_board {
 };
 
 struct exp_board {
-	std::string address;   // two hex digits as the game writes them, e.g. "48", "b4" (case is not significant)
-	std::string model;     // e.g. "FP-EXP-0071"
+	std::string address;   // two hex digits as the game writes them, e.g. "48", "b4" (case is not significant); a
+	                       // breakout board's three, e.g. "841"
+	std::string model;     // e.g. "FP-EXP-0071"; empty: it does not answer ID@ (a breakout no game asks)
 	std::string firmware;
-	int leds;              // LED indexes 0..leds-1 kept
+	int leds;              // LED indexes 0..leds-1 kept (128 at most: 80 on are LM:'s groups)
 	int motors;
 };
 
@@ -79,6 +81,54 @@ struct seg_digit {
 	uint32_t colour = 0;   // 0xRRGGBB
 };
 
+// Barrels of Fun's mech board (Dune's worm controller, Winchester's Haunt Handler): an Arduino on a serial port of its
+// own (USB 2341), not a FAST board. Text lines from the game end '\r'; its own end "\r\n" (the game drops any other).
+//
+//   ID:                       identity: "ID:<type>,<board>,...,v<major>.<minor>.<patch>" (a game wants its own type and
+//                             at least its firmware, else it runs its flasher to update the board)
+//   HOME:STEPPER[?]           home the steppers (or are they?): "HOME:STEPPER ACK"; HOME:STEPPER ALL (Dune):
+//                             "HOME:STEPPER ALL,ACK"; HOME:FAST <m> (Dune): "HOME:FAST <m>,ACK"; HOME:STEPPER:FAST
+//                             (Winchester): "HOME:STEPPER:FAST ACK"; HOME:EDGES[?] (Dune): "HOME:EDGES ACK";
+//                             HOME:BALLSEARCH: "HOME:BALLSEARCH ACK"
+//   MOVE:ENABLE ON|OFF, MOVE:STEPPER <m|ALL>,<to>[,...], MOVE:SERVO ...   answered with the line and ",ACK"
+//                             <to> is a number or one of the stepper's named places, HOME, DOWN, FLUSH, UP; ALL,<place>
+//                             sends them all there, ALL,<a>,<b> each its own
+//   POSITION:STEPPER? <m>     "POSITION:STEPPER <m>,<where it was sent>" (never HOME_INVALID: that forces a home)
+//   SET:OFFSETS? <m>          "SET:OFFSETS <m>,<home>,<down>,<flush>,<up>", where its named places are (the game compares
+//                             them with POSITION:'s as text: both have two decimals); SET:OFFSET <m>,<place>: that place is
+//                             where the stepper is now, the line and " ACK"; SET:DEFAULTS <m>: the places as they shipped
+//   SET:SWITCH? <n>           the line and ",0" (Winchester's watchdog: the answer must hold "SWITCH? 6")
+//   FIRE:COIL|MAGNET|FLASHER <id>[,<delay ms>]   fires it: the line and ",ACK" (Dune's watchdog fires flasher 3 and
+//                             wants "...3,ACK"). A coil or magnet is on for SET:COIL|MAGNET <id>,FIRE,TIME,<ms>, then
+//                             held for its HOLD,TIME,<ms>; a flasher blinks as SET:FLASHER <id>,<ms>,<Hz>,<duty %> says.
+//                             Ids are digits, or letters from A (Dune's magnets), which are 0 on here
+//   ARM:COIL|MAGNET <id>,<switch>,R|F,<delay ms>,<times>   the board fires it by itself at the edges of one of its own
+//                             switches (R the line rising, F falling), so many times (0: disarmed)
+//   STOP:COIL|MAGNET <id>     off
+//   -L:<n> / /L:<n>           from the board: its switch n's line fell (closed, a lit opto) or rose
+//   SET:SWITCH|PROFILE|DEFAULTS|DEMO, SYS:ERR?, FLASH?, RESET?   not answered
+//
+// Written from the games' own scripts (the words they send and the answers they look for); the answers are the
+// ones the games were seen to boot on.
+struct mech_switch {
+	int number;      // the board's own number, as -L: says it
+	int id;          // the game's switch number (some lie past the I/O loop's, some within it, where the loop's is not wired)
+	bool opto;       // active (a ball in the beam) is the line up: /L
+};
+
+struct mech_stepper {
+	std::string name;                      // the game's: Dune WORM, MOUTH; Winchester HALL
+	double place[4];                       // where HOME, DOWN, FLUSH and UP are, as the board ships (the games' defaults)
+};
+
+struct mech_board {
+	std::vector<mech_switch> switches;
+	std::string id;                        // what ID: answers after "ID:"; empty: the machine has no mech board
+	std::vector<mech_stepper> steppers;
+	std::string after_id;                  // a line the board says once, after_id_ms after its first ID: answer
+	double after_id_ms = 0;
+};
+
 struct machine {
 	std::string controller = "FP-CPU-2000";
 	std::string firmware;          // the NET firmware ID: reports
@@ -86,6 +136,7 @@ struct machine {
 	std::vector<exp_board> exp;    // the Neuron's own (48) first
 	rgb_board rgb;
 	seg_board seg;
+	mech_board mech;
 };
 
 class board {
@@ -101,15 +152,18 @@ public:
 	void exp_write(const uint8_t *data, size_t size, double now_ms);
 	void rgb_write(const uint8_t *data, size_t size, double now_ms);
 	void seg_write(const uint8_t *data, size_t size, double now_ms);
+	void mech_write(const uint8_t *data, size_t size, double now_ms);
 	std::string net_take();   // everything the board has said on NET since the last call
 	std::string exp_take();
 	std::string rgb_take();
 	std::string seg_take();
+	std::string mech_take(double now_ms);   // and a line due by now (mech_board::after_id)
 	bool has_rgb() const { return !m_machine.rgb.model.empty(); }
 	bool has_seg() const { return !m_machine.seg.model.empty(); }
+	bool has_mech() const { return !m_machine.mech.id.empty(); }
 
 	// ---- the playfield
-	int switches() const { return m_switches; }
+	int switches() const { return m_switches; }   // the I/O loop's (the mech board's have the game's numbers too)
 	int drivers() const { return m_drivers; }
 	// a switch's physical state (closed = current flows; an opto's beam reaching its receiver). The board
 	// reports it after its SL: mode (2 = inverted) and fires the rules that name it
@@ -119,7 +173,7 @@ public:
 	// so when the game sets the mode (an opto the game inverts is closed while no ball is on it). Once set so, a
 	// switch stays the game's way round until set_switch sets it again
 	void set_active(int id, bool active, double now_ms);
-	bool switch_active(int id) const { return id >= 0 && id < m_switches && active(id); }
+	bool switch_active(int id) const;
 	int switch_mode(int id) const { return id >= 0 && id < MAX_SWITCHES ? m_sw[id].mode : -1; }
 	// a driver: on now (held, or a pulse not over); pulses since the last call
 	bool driver_on(int n, double now_ms) const;
@@ -140,6 +194,13 @@ public:
 	int seg_digits(int display) const { return display >= 0 && display < seg_displays() ? int(m_seg[size_t(display)].size()) : 0; }
 	seg_digit seg(int display, int digit) const;
 	uint64_t seg_changes() const { return m_seg_changes; }   // PA:/PC: taken, all displays
+	// the mech board: its steppers, in mech_board::steppers order, where each was last sent, in the game's own units (a
+	// named place is where the board has it; its home until the game sends it anywhere); its coils, magnets and flashers
+	// by the board's own ids (kind 'C', 'M', 'F'; a letter A on is 0 on): on now, fired since the last call
+	int mech_steppers() const { return int(m_mech_pos.size()); }
+	double mech_position(int stepper) const;
+	bool mech_on(char kind, int id, double now_ms) const;
+	uint32_t mech_take_fires(char kind, int id);
 
 	// ---- telemetry
 	std::function<void (const std::string &)> log;
@@ -148,6 +209,7 @@ public:
 	const std::map<std::string, uint64_t> &exp_verbs() const { return m_exp_verbs; }
 	const std::map<std::string, uint64_t> &rgb_verbs() const { return m_rgb_verbs; }
 	const std::map<std::string, uint64_t> &seg_verbs() const { return m_seg_verbs; }
+	const std::map<std::string, uint64_t> &mech_verbs() const { return m_mech_verbs; }
 
 private:
 	struct sw_state {
@@ -175,13 +237,16 @@ private:
 		exp_board info;
 		std::vector<uint32_t> led;
 		std::vector<int> motor;
+		std::map<unsigned, std::vector<unsigned>> group;   // LM: an index of 80 on, its LEDs
 		uint32_t fade_ms = 0;
+		void set_led(unsigned index, uint32_t rgb);
 	};
 
 	void net_line(const std::string &line, double now_ms);
 	void exp_command(const std::string &verb, const std::string &address, const std::string &args, double now_ms);
 	void rgb_line(const std::string &line);
 	void seg_line(const std::string &line);
+	void mech_line(const std::string &line, double now_ms);
 	void fire(int n, double now_ms, bool by_switch);
 	void change(int id, bool closed, double now_ms);   // a switch's line, its report and the rules it fires
 	void report(int id);
@@ -190,6 +255,7 @@ private:
 	void say_exp(const std::string &s) { m_exp_out += s; m_exp_out += '\r'; }
 	void say_rgb(const std::string &s) { m_rgb_out += s; m_rgb_out += '\r'; }
 	void say_seg(const std::string &s) { m_seg_out += s; m_seg_out += '\r'; }
+	void say_mech(const std::string &s) { m_mech_out += s; m_mech_out += "\r\n"; }
 
 	machine m_machine;
 	int m_switches = 0, m_drivers = 0;
@@ -203,6 +269,26 @@ private:
 	std::vector<uint32_t> m_rgb_led;
 	std::vector<std::vector<seg_digit>> m_seg;
 	uint64_t m_seg_changes = 0;
+	// the mech board's state: lines, steppers, its switches' lines, and a coil, magnet or flasher's times and last firing
+	struct mech_out {
+		double fire_ms = 0, hold_ms = 0, from_ms = 0, until_ms = 0;
+		double hz = 0, duty = 1;           // a flasher's
+		int arm_switch = -1, arm_times = 0;   // ARM:'s (times < 0: every time)
+		bool arm_rise = false;
+		double arm_delay_ms = 0;
+		uint32_t fires = 0;
+	};
+	void mech_fire(mech_out &o, double now_ms, double delay_ms);
+	int mech_switch_index(int id) const;
+	bool loop_closed(int id) const { return id >= 0 && id < m_switches && m_sw[id].closed; }   // the I/O loop's own line
+	void mech_change(size_t i, bool closed, double now_ms);
+	std::vector<char> m_mech_closed;   // in mech_board::switches order
+	std::string m_mech_line, m_mech_out;
+	std::vector<double> m_mech_pos;
+	std::vector<mech_stepper> m_mech_steppers;   // their places as they are now (SET:OFFSET), kept over reset()
+	std::map<std::pair<char, int>, mech_out> m_mech_outs;
+	double m_mech_after_at = -1;     // when after_id is due (-1: not yet asked, or said)
+	bool m_mech_after_done = false;
 
 	bool m_configured = false;       // CH: accepted
 	uint32_t m_platform = 0, m_ch_flags = 0;
@@ -210,7 +296,7 @@ private:
 	double m_wd_until = 0;
 	std::string m_active_exp;        // EA: (a command without @ goes there)
 
-	std::map<std::string, uint64_t> m_net_verbs, m_exp_verbs, m_rgb_verbs, m_seg_verbs;
+	std::map<std::string, uint64_t> m_net_verbs, m_exp_verbs, m_rgb_verbs, m_seg_verbs, m_mech_verbs;
 	uint64_t m_unknown = 0;
 };
 
@@ -226,6 +312,16 @@ machine labyrinth_machine(bool topper = true);
 // 02.05, and the segment display board FP-DSP-0007 0.10 with five displays (four of 7 digits, one of 6). No EXP
 // boards: the game's config names no exp: port
 machine fathom_machine();
+
+// Barrels of Fun's Dune (2026-11-17) and Winchester Mystery House (2026-11-12), Godot 4.5.2 games, as their own
+// scripts ask: Neuron firmware 2.26; the loop in the games' own order (Dune 0024, 3208, 1616, 3208 = 104 switches;
+// Winchester 0024, 3208, 3208, 0804 = 96); EXP 48 and three LED/servo boards, b4, 84, 86 (Winchester's at 0.44, its
+// 84 at 0.48), 84 and 86 each with a breakout board (841, 861), 128 LEDs each; the mech board (Dune's worm
+// controller: WORM and MOUTH steppers, four switches the game numbers 49-52; Winchester's Haunt Handler: the HALL
+// turntable, seven switches the game numbers 96-102 and one it does not use; it tells the game its power is on once it
+// has answered)
+machine dune_machine();
+machine winchester_machine();
 
 } // namespace fast
 

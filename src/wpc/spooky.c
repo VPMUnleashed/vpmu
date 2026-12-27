@@ -26,7 +26,8 @@
     switches 0-95     the board's switch inputs. The Warden's are logical: active is what the game
                       calls active (a ball on the trough's optos, a button pressed); the board
                       inverts the raw lines as the game tells it, so a table sets them already the
-                      right way round. The PinHeck's are its raw inputs, as wired: the game inverts
+                      right way round, also while the game turns one round in play (Scooby-Doo's
+                      Snow Ghost). The PinHeck's are its raw inputs, as wired: the game inverts
                       those it wires the other way round itself (each title's comment lists those
                       closed at rest). The flipper buttons and EOS switches (each title's own, spooky_tGameData)
                       sit in PinMAME's flipper column, so the flipper keys reach them

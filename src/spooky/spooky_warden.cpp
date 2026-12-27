@@ -106,6 +106,8 @@ spooky_warden::spooky_warden()
 void spooky_warden::reset()
 {
 	std::memset(m_inverted, 0, sizeof(m_inverted));
+	std::memset(m_wired, 0, sizeof(m_wired));
+	std::memset(m_inversion_known, 0, sizeof(m_inversion_known));
 	std::memset(m_debounce, 0, sizeof(m_debounce));
 	std::memset(m_configured, 0, sizeof(m_configured));
 	for (output &o : m_out) o = output();
@@ -252,10 +254,16 @@ void spooky_warden::command(const uint8_t *c, size_t n, double now)
 	case 0x98:
 		if (p[0] < SWITCHES) {
 			m_configured[p[0]] = 1;
-			send({ 0x98, p[0], uint8_t(m_switch[p[0]] ? 1 : 0) });
+			send({ 0x98, p[0], uint8_t(active(p[0]) ? 1 : 0) });
 		}
 		break;
-	case 0xA1: if (p[0] < SWITCHES) { m_inverted[p[0]] = p[1] ? 1 : 0; m_configured[p[0]] = 1; } break;
+	case 0xA1: // the board only notes it: it reports nothing and moves no coil until the switch does (its firmware)
+		if (p[0] < SWITCHES) {
+			m_inverted[p[0]] = p[1] ? 1 : 0;
+			if (!m_inversion_known[p[0]]) m_wired[p[0]] = m_inverted[p[0]];
+			m_inversion_known[p[0]] = m_configured[p[0]] = 1;
+		}
+		break;
 	case 0xA5: if (p[0] < SWITCHES) { m_debounce[p[0]] = p[1]; m_configured[p[0]] = 1; } break;
 	case 0xBD: break; // a switch line driven as an output: nothing a table sees
 
@@ -312,6 +320,7 @@ void spooky_warden::command(const uint8_t *c, size_t n, double now)
 		if (f.button >= 0 && (f.engaged || f.holding)) { off(f.high); off(f.low); }
 		f = flipper();
 		f.button = button < SWITCHES ? button : -1;
+		f.pressed = f.button >= 0 && active(f.button);
 		f.high = high < OUTPUTS ? high : -1;
 		f.low = low < OUTPUTS ? low : -1;
 		f.eos = eos < SWITCHES ? eos : -1;
@@ -413,15 +422,22 @@ void spooky_warden::command(const uint8_t *c, size_t n, double now)
 	}
 }
 
-void spooky_warden::set_switch(int number, bool active, double now)
+void spooky_warden::set_switch(int number, bool level, double now)
 {
 	if (number < 0 || number >= SWITCHES) return;
 	tick(now);
-	if (bool(m_switch[number]) == active) return;
-	m_switch[number] = active ? 1 : 0;
-	send({ uint8_t(active ? 0x01 : 0x00), uint8_t(number) });
+	if (bool(m_switch[number]) == level) return;
+	m_switch[number] = level ? 1 : 0;
+	const bool on = active(number);
+	send({ uint8_t(on ? 0x01 : 0x00), uint8_t(number) });
 	m_stats.switch_events++;
-	if (active)
+	for (flipper &f : m_flip)
+		if (f.button == number) {
+			f.pressed = on;
+			// a new stroke, also of a flipper already up: its button was turned round while it was held
+			if (on) f.engaged = f.holding = false;
+		}
+	if (on)
 		for (autoaction &a : m_auto)
 			if (a.sw == number && a.coil >= 0) {
 				if (a.delay) a.due = now + a.delay;
@@ -434,7 +450,7 @@ void spooky_warden::run_flippers(double now)
 {
 	for (flipper &f : m_flip) {
 		if (f.button < 0) continue;
-		const bool pressed = m_switch[f.button] != 0;
+		const bool pressed = f.pressed;
 		if (pressed && !f.engaged && !f.holding) {
 			// the power winding up to the high time or the end-of-stroke switch, the hold winding with it
 			f.engaged = true;
@@ -443,7 +459,7 @@ void spooky_warden::run_flippers(double now)
 			if (f.low >= 0) steady(f.low, m_out[f.low].pulse_pwm ? m_out[f.low].pulse_pwm : 255);
 		}
 		if (pressed && f.engaged) {
-			const bool eos = f.eos >= 0 && m_switch[f.eos];
+			const bool eos = f.eos >= 0 && active(f.eos);
 			if (eos || now - f.since >= m_flip_high_ms) {
 				f.engaged = false;
 				f.holding = true;

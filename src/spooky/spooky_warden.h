@@ -15,7 +15,10 @@
 //
 // Switches are logical: a table sets a switch the way the game names it (a ball on an opto, a
 // button pressed, a target hit = active). The board on the machine turns the raw lines into that
-// (the game sends each switch's inversion at start-up); here the table already gives it.
+// (the game sends each switch's inversion at start-up); here the table already gives it. So the
+// inversion a game gives a switch first is how it is wired, and changes nothing; a later one that
+// differs turns the switch round for the game and for the board's own rules, until the game puts it
+// back (Scooby-Doo's Snow Ghost: the flippers are up until their buttons are pressed).
 
 #pragma once
 
@@ -54,8 +57,8 @@ public:
 	// the board's own time passing: pulses end, flippers drop to hold, LEDs blink, the stepper moves
 	void tick(double now_ms) override;
 
-	// a switch's logical level from the table; a change goes to the game at once
-	void set_switch(int number, bool active, double now_ms) override;
+	// a switch's logical level from the table, as the game wired it; a change goes to the game at once
+	void set_switch(int number, bool level, double now_ms) override;
 	bool get_switch(int number) const override { return number >= 0 && number < SWITCHES && m_switch[number]; }
 
 	// outputs
@@ -94,6 +97,7 @@ private:
 	};
 	struct flipper {
 		int button = -1, high = -1, low = -1, eos = -1;
+		bool pressed = false;     // the button was active when it last moved, or when the rule came
 		bool engaged = false, holding = false;
 		double since = 0;
 	};
@@ -114,14 +118,18 @@ private:
 	void pulse(int n, unsigned ms, uint8_t pwm, bool then_hold, double hold_ms, double now);
 	void steady(int n, uint8_t pwm);
 	void off(int n);
+	// a switch as the game sees it now: the table's level, turned round while its inversion is not the first one
+	bool active(int n) const { return m_switch[n] != (m_inverted[n] ^ m_wired[n]); }
 	void set_leds(bool overlay, int index, int count, led_state::mode_t mode, const uint8_t rgb[3], const uint8_t *rgb2 = nullptr, uint8_t speed = 0);
 	void run_flippers(double now);
 	void run_stepper(double now);
 	static void unpack(uint8_t packed, uint8_t rgb[3]);
 	static void palette(uint8_t index, uint8_t rgb[3]);
 
-	uint8_t m_switch[SWITCHES];
-	uint8_t m_inverted[SWITCHES];
+	uint8_t m_switch[SWITCHES];     // as the table has them
+	uint8_t m_inverted[SWITCHES];   // the inversion the game gave it last,
+	uint8_t m_wired[SWITCHES];      // and first
+	uint8_t m_inversion_known[SWITCHES];
 	uint8_t m_debounce[SWITCHES];
 	uint8_t m_configured[SWITCHES]; // the game has asked about it or set it up (for the log)
 	output m_out[OUTPUTS];

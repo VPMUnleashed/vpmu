@@ -205,6 +205,12 @@ static const char fixture_gpg[] =
    "jA0ECQMI8kGwt0zWtylg0oEBQKYwAbEY1J7rdLgs4gzAVzvTwRzfm+RBdNSZtQhuoaW7EKRD/z0knj+OLdqQgLwZJ20C6fACLegJAfbMuvZ/UD/Yrzn7"
    "ynkOYhLZIXQjyZhmpAHevWNmO9mF3gH1JV4YtSDlgKtasUSvupoWgS2JxGzeOC4xbMkoI68VJRYy1Xc=";
 
+// The same kind as fixture_gpg, its key made with SHA-512: GnuPG 2.4.7
+// (gpg --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 --s2k-mode 3 -z 0)
+static const char fixture_gpg_sha512[] =
+   "jA0ECQMKWM0AI43i4Orz0oIBl3bTtqdrhEF+wuyqlEB79piTt1j3BYjF+L2+X39DvKglSWNAbw6eYuub0r8K09s48HTj6Q9PbFQb3XUBXW7rNs9y"
+   "3BW8V7/3FcKlR6fQkW3L4gwq841gQQtcJwQCEpFV4Fk+hZZEIFVBhg2KY7BvfOIIdzBD9bhHX18ehLKM1dLI";
+
 // The same kind as fixture_gpg, its key made with SHA-1 at the highest count, as other makers' files are: GnuPG 2.4.7
 // (gpg --symmetric --cipher-algo AES256 --s2k-digest-algo SHA1 --s2k-mode 3 --s2k-count 65011712 --compress-algo none)
 static const char fixture_gpg_sha1[] =

@@ -37,8 +37,8 @@ bool spooky_pkg_is_gzip(const fs::path& p);
 // ---------- Files encrypted with a passphrase (OpenPGP)
 
 // A file gpg encrypted with a passphrase alone: an OpenPGP message (RFC 4880) that holds one file, encrypted with
-// AES-256 in OpenPGP's CFB mode under a key the iterated and salted S2K makes of the passphrase with SHA-256 or SHA-1,
-// with its integrity packet (SEIPD). Spooky Pinball's PinHeck games' updates (.pkg, a gzipped tar inside) are such files. The
+// AES-256 in OpenPGP's CFB mode under a key the iterated and salted S2K makes of the passphrase with SHA-256, SHA-512
+// or SHA-1, with its integrity packet (SEIPD). Spooky Pinball's PinHeck games' updates (.pkg, a gzipped tar inside) are such files. The
 // passphrase is the user's: VPMU has none; the build uses it and keeps it nowhere. The file's 2-byte check tells a
 // wrong passphrase; the SHA-1 at its end is not read: what the file holds is checked as it is read (a gzip's CRC).
 //
@@ -108,6 +108,31 @@ struct GodotPack
 GodotPack godot_pack_at_end(const ReadAt& read, int64_t length);
 // Why Godot of `version` does not open the pack where it lies in another file (a set); empty: it does
 std::string godot_pack_problem(const GodotPack& pack, const std::string& version);
+// The pack at a place known beforehand, whatever ends the file; `at` stays -1 when there is none
+GodotPack godot_pack_at(const ReadAt& read, int64_t at);
+
+// A pack only its maker's own build of Godot opens (Barrels of Fun's, from Dune on): "GBOF" where Godot writes "GDPC", and
+// its directory encrypted as Godot encrypts one - the count of files, then the directory's MD5, length and IV, and the
+// directory, AES-256 in CFB mode, to a whole block. The files themselves are as they are. The key is the user's: VPMU has
+// none; the build uses it and keeps it nowhere. Unlocked: the header as Godot writes it for a directory that is not
+// encrypted, and the directory so, in as many bytes: every file stays where it is
+struct GodotUnlocked
+{
+   int64_t directory_at = 0;   // from the pack's start (the header goes there)
+   std::vector<uint8_t> header, directory;
+};
+constexpr size_t godot_locked_header = 40;   // the bytes of the pack's header this needs
+// How far from the pack's start the directory is, by its header. Throws BuildError when it is not such a pack (format 3,
+// its files' places counted from its start)
+int64_t godot_locked_directory(const std::vector<uint8_t>& header);
+// The bytes the directory takes there, by its first 44. Throws BuildError when they are not such a directory's
+size_t godot_locked_size(const std::vector<uint8_t>& start);
+// Unlocked with the key: throws WrongKey when it does not open the directory
+GodotUnlocked godot_unlock(const std::vector<uint8_t>& header, const std::vector<uint8_t>& directory, const std::array<uint8_t, 32>& key);
+// The key as the user typed or pasted it: 64 hex digits (spaces, commas and 0x between them allowed). Throws WrongKey
+extern const char* const godot_pack_key_format;
+std::array<uint8_t, 32> godot_pack_key(const std::string& typed);
+
 // The 12 bytes that end a file in which such a pack starts at `pack_at`, they themselves at `trailer_at`: Godot opens the
 // file as its pack by them (its pack's size, and "GDPC")
 std::vector<uint8_t> godot_pack_trailer(int64_t pack_at, int64_t trailer_at);

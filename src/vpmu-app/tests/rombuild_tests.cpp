@@ -1198,6 +1198,18 @@ void test_openpgp(const fs::path& dir)
       why = x.what();
    }
    check(why.find("does not open sha1.gpg") != std::string::npos, "GnuPG's file with a key made with SHA-1: another passphrase does not open it");
+   const fs::path sha512 = in / "sha512.gpg";
+   save(sha512, unbase64(fixture_gpg_sha512));
+   try
+   {
+      check(rombuild::openpgp_unreadable(sha512).empty()
+            && text(opened(sha512)) == "VPMU's OpenPGP reader test: a key made of the passphrase with SHA-512.\n",
+         "GnuPG's file with a key made with SHA-512: opened");
+   }
+   catch (const std::exception& x)
+   {
+      check(false, std::string("GnuPG's file with a key made with SHA-512: ") + x.what());
+   }
    save(in / "houdini.pkg", unbase64(fixture_pkg));
    check(!rombuild::openpgp_is_passphrase_file(in / "houdini.pkg") && !rombuild::openpgp_is_passphrase_file(dir / "vpmutest.spk"),
       "a P-ROC update and a Spike 1 package are not such files");
@@ -1237,10 +1249,10 @@ void test_openpgp(const fs::path& dir)
    check(rombuild::openpgp_unreadable(in / "aes128.gpg").find("not AES-256") != std::string::npos
          && rombuild::openpgp_unreadable(in / "old.gpg").find("no integrity check") != std::string::npos,
       "another cipher, the old kind without the integrity packet: refused before a passphrase");
-   PgpMade sha512;
-   sha512.hash = 10;
-   save(in / "sha512.gpg", pgp_message(Bytes(100, 'x'), passphrase, sha512));
-   check(rombuild::openpgp_unreadable(in / "sha512.gpg").find("SHA-256 or SHA-1") != std::string::npos,
+   PgpMade sha384;
+   sha384.hash = 9;
+   save(in / "sha384.gpg", pgp_message(Bytes(100, 'x'), passphrase, sha384));
+   check(rombuild::openpgp_unreadable(in / "sha384.gpg").find("SHA-256, SHA-512 or SHA-1") != std::string::npos,
       "a key made with another hash: refused before a passphrase");
    PgpMade compressed;
    compressed.inner_tag = 8;
@@ -2105,6 +2117,70 @@ Bytes godot_program(size_t engine, const std::string& version, uint32_t flags, u
    return b;
 }
 
+// The same program as Barrels of Fun makes one from Dune on, and its pack as the set holds it: of format 3, its files first,
+// its directory after them, "GBOF" and the directory encrypted (Godot's way: the count, the MD5 - here zeros, which VPMU
+// does not read - the length, the IV, AES-256 in CFB mode to a whole block) or "GDPC" and the directory in plain, zeros
+// after it in the room it leaves
+struct LockedProgram
+{
+   Bytes locked, unlocked;
+};
+LockedProgram locked_godot_program(size_t engine, const std::string& version, const std::array<uint8_t, 32>& key, uint32_t seed, uint32_t file_flags = 0)
+{
+   unsigned v[3] = {};
+   std::sscanf(version.c_str(), "%u.%u.%u", &v[0], &v[1], &v[2]);
+   const Bytes files = noise(5000, seed + 1), iv = noise(16, seed + 2);
+   Bytes d;   // the directory: two files' entries
+   for (const std::string path : { std::string("res://project.binary\0\0\0\0", 24), std::string("res://made/up/path.gdc\0\0", 24) })
+   {
+      put32(d, static_cast<uint32_t>(path.size()));
+      put(d, path);
+      put64(d, 0); put64(d, 2500);
+      put(d, Bytes(16, 7));
+      put32(d, file_flags);
+   }
+   const size_t dir_at = 112 + files.size(), padded = (d.size() + 15) / 16 * 16;
+   const auto made = [&](bool lock) {
+      Bytes pack;
+      put32(pack, lock ? 0x464F4247 : 0x43504447); put32(pack, 3);
+      put32(pack, v[0]); put32(pack, v[1]); put32(pack, v[2]); put32(pack, lock ? 3 : 2);
+      put64(pack, 112); put64(pack, dir_at);
+      put(pack, Bytes(112 - pack.size(), 0));
+      put(pack, files);
+      put32(pack, 2);
+      if (lock)
+      {
+         put(pack, Bytes(16, 0));
+         put64(pack, d.size());
+         put(pack, iv);
+         const rombuild::Aes256Encrypt aes(key.data());
+         Bytes text = d, before = iv;
+         text.resize(padded, 0);
+         for (size_t at = 0; at < padded; at += 16)
+         {
+            uint8_t pad[16];
+            aes.encrypt_block(before.data(), pad);
+            for (size_t i = 0; i < 16; i++)
+               text[at + i] ^= pad[i];
+            before.assign(text.begin() + static_cast<std::ptrdiff_t>(at), text.begin() + static_cast<std::ptrdiff_t>(at + 16));
+         }
+         put(pack, text);
+      }
+      else
+      {
+         put(pack, d);
+         put(pack, Bytes(16 + 8 + 16 + padded - d.size(), 0));
+      }
+      return pack;
+   };
+   Bytes b = noise(engine, seed);
+   const Bytes pack = made(true);
+   put(b, pack);
+   put64(b, pack.size());
+   put32(b, 0x464F4247);
+   return { b, made(false) };
+}
+
 rombuild::ReadAt read_of(const Bytes& b)
 {
    return [&b](int64_t at, size_t n) {
@@ -2331,6 +2407,83 @@ void test_fast(const fs::path& dir)
       check(why.find("Agree to fetch it from GitHub") != std::string::npos && !fs::exists(dir / "fast-alone-out" / "vpmu_fasttest.zip"),
          "Godot's release build not given and not to be fetched: the build says how to give it");
    }
+   // A game whose pack is locked: its key asked for after the passphrase, the set's file the update's pack alone,
+   // unlocked; the key in no set and no log
+   std::array<uint8_t, 32> key {};
+   std::string key_text;
+   for (size_t i = 0; i < 32; i++)
+   {
+      key[i] = static_cast<uint8_t>(i * 7 + 3);   // made up
+      char two[3];
+      std::snprintf(two, sizeof(two), "%02x", key[i]);
+      key_text += two;
+   }
+   const LockedProgram two_programs = locked_godot_program(30000, "9.9.1", key, 61), one_by_one = locked_godot_program(30000, "9.9.1", key, 61, 1);
+   const fs::path locked_update = updates / "lockedtest.fun";
+   const auto save_locked = [&](const Bytes& p) {
+      save(locked_update, pgp_message(tar_gz_files({ { "update/updatecode.sh", updater_file }, { "Test_linux.x86_64", p }, { "update/main", main_file } }), passphrase));
+   };
+   save_locked(two_programs.locked);
+   const rombuild::FastGame locked_game { "Lockedgame", "vpmu_lockedtest", "Lockedgame (a test)", "1.0", "9.9.1", "lockedtest",
+      { "Test_linux.x86_64", static_cast<int64_t>(two_programs.locked.size()), crc_of(two_programs.locked) }, {},
+      { 30000, { "lockedgame.pck", static_cast<int64_t>(two_programs.unlocked.size()), crc_of(two_programs.unlocked) } } };
+   const auto no_key = [&](const Bytes& z, const Log& log) {
+      return std::search(z.begin(), z.end(), key.begin(), key.end()) == z.end() && std::search(z.begin(), z.end(), key_text.begin(), key_text.end()) == z.end()
+         && std::none_of(log.lines.begin(), log.lines.end(), [&](const std::string& l) { return l.find(key_text) != std::string::npos; });
+   };
+   {
+      Log log;
+      rombuild::Builder b;
+      b.godot_dir = godot;
+      std::string other = key_text;
+      other[10] = other[10] == '0' ? '1' : '0';
+      answers = { passphrase, "not a key", other, " " + key_text + "\r\n" };
+      const fs::path to = dir / "fast-locked";
+      fs::create_directories(to);
+      const std::string why = build(locked_update, to, log, b, locked_game);
+      check(why.empty() && asked.size() == 4 && asked[1].question.find("Lockedgame is locked with a second key") != std::string::npos && asked[1].wrong.empty()
+            && asked[2].wrong.find("not such a key") != std::string::npos && asked[3].wrong.find("does not open the game") != std::string::npos,
+         "a locked Godot game's set: its key asked for after the passphrase, again when it is no key, again when it is another");
+      const Bytes z = load(to / "vpmu_lockedtest.zip");
+      std::vector<Entry> in_set;
+      bool z64 = true;
+      check(list_zip(z, in_set, z64) && in_set.size() == 1 && in_set[0].name == "lockedgame.pck" && in_set[0].crc == crc_of(two_programs.unlocked) && entry_data(z, in_set[0]) == two_programs.unlocked,
+         "a locked Godot game's set: its pack alone, unlocked, every other byte as it was");
+      const rombuild::GodotPack in_zip = rombuild::godot_pack_at_end(read_of(z), static_cast<int64_t>(z.size()));
+      check(in_zip.at > 0 && in_zip.at < 200 && in_zip.format == 3 && in_zip.version == "9.9.1" && in_zip.flags == 2, "a locked Godot game's set: Godot opens the zip as the game's pack");
+      check(no_key(z, log) && no_passphrase(log), "a locked Godot game's set: neither key in it, nor in the log");
+      if (!why.empty())
+      {
+         std::printf("     | %s\n", why.c_str());
+         log.show();
+      }
+   }
+   const auto locked_refused = [&](const rombuild::FastGame& r, const std::string& folder, const std::string& expect, const std::string& what) {
+      fs::create_directories(dir / folder);
+      Log log;
+      rombuild::Builder b;
+      b.godot_dir = godot;
+      const std::string why = build(locked_update, dir / folder, log, b, r);
+      const bool ok = why.find(expect) != std::string::npos && !fs::exists(dir / folder / "vpmu_lockedtest.zip");
+      check(ok, what);
+      if (!ok)
+         std::printf("     | %s\n", why.c_str());
+   };
+   answers = { passphrase };
+   locked_refused(locked_game, "fast-locked-none", "No key was given", "a locked Godot game, no key: the build stops");
+   answers = { passphrase, key_text };
+   rombuild::FastGame off = locked_game;
+   off.lock.pack.crc ^= 1;
+   locked_refused(off, "fast-locked-crc", "The files do not match the set", "a locked Godot game that unlocks to another program: no set");
+   off = locked_game;
+   off.lock.pack_at += 4;
+   off.lock.pack.size -= 4;
+   locked_refused(off, "fast-locked-at", "not locked the way VPMU knows", "a locked Godot game whose pack is elsewhere: no set");
+   save_locked(one_by_one.locked);
+   off = locked_game;
+   off.program.crc = crc_of(one_by_one.locked);
+   locked_refused(off, "fast-locked-files", "locked one by one", "a locked Godot game whose files are locked too: no set");
+   fs::remove(locked_update);
 #elif VPMU_FAST
    {
       Log log;

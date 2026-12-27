@@ -2,8 +2,8 @@
 
 // PinMAME FAST subsystem - the board, its links to the game, and the game's process (see fast_public.h)
 //
-// The game opens the FAST Neuron's serial ports: a Godot game NET and EXP, through the SerialPort class our
-// GDExtension (gd/fast_serial_gd.cpp) gives the engine; an MPF game NET and, on Fathom's boards, the legacy RGB and
+// The game opens the FAST Neuron's serial ports: a Godot game NET and EXP (and, on Dune and Winchester, the mech
+// board's port, MECH), through the SerialPort class our GDExtension (gd/fast_serial_gd.cpp) gives the engine; an MPF game NET and, on Fathom's boards, the legacy RGB and
 // SEG ports, through pySerial's vpmu://<bus> URLs (mpf/vpmu_fast_link). Each port is a TCP connection to 127.0.0.1,
 // where this library listens on a port of the system's choosing for each bus the machine has. The game's side proves
 // it is ours with the token it was started with, "<token> <bus>" as its first line, so nothing else on the machine
@@ -114,8 +114,8 @@ std::string narrow(const std::wstring &w)
 
 // ---------------------------------------------------------------------------------------------------- the links
 // one a bus the machine has, each its own listener: what the game writes on it, kept for the machine's thread
-enum { k_net, k_exp, k_rgb, k_seg, k_buses };
-const char *const k_bus_name[k_buses] = { "NET", "EXP", "RGB", "SEG" };
+enum { k_net, k_exp, k_rgb, k_seg, k_mech, k_buses };
+const char *const k_bus_name[k_buses] = { "NET", "EXP", "RGB", "SEG", "MECH" };
 
 struct bus_state {
 	bool used = false;                // the machine has it: listened on (set before the link's thread starts)
@@ -712,6 +712,8 @@ int fast_pinmame_start(const fast_start_info *info, char *error, int error_size)
 	static const known machines[] = {
 		{ "labyrinth", [] { return fast::labyrinth_machine(); } },
 		{ "fathom", [] { return fast::fathom_machine(); } },
+		{ "dune", [] { return fast::dune_machine(); } },
+		{ "winchester", [] { return fast::winchester_machine(); } },
 	};
 	const known *m = nullptr;
 	for (const known &k : machines)
@@ -725,12 +727,13 @@ int fast_pinmame_start(const fast_start_info *info, char *error, int error_size)
 	g_pictures.screens = std::min(std::max(info->screens, 0), FAST_MAX_SCREENS);
 	for (int i = 0; i < g_pictures.screens; i++) {
 		g_pictures.screen[i] = screen_state();
-		g_pictures.screen[i].r = { info->screen[i].x, info->screen[i].y, info->screen[i].width, info->screen[i].height };
+		g_pictures.screen[i].r = { info->screen[i].x, info->screen[i].y, info->screen[i].width, info->screen[i].height, info->screen[i].mirrored != 0 };
 	}
 #ifdef _WIN32
 	std::string why;
-	// the buses the machine has: the Neuron's NET; EXP for its expansion boards; Fathom's legacy RGB and SEG ports
-	const bool used[k_buses] = { true, g_board->exp_boards() > 0, g_board->has_rgb(), g_board->has_seg() };
+	// the buses the machine has: the Neuron's NET; EXP for its expansion boards; Fathom's legacy RGB and SEG ports;
+	// Barrels of Fun's mech board (Dune, Winchester: never Labyrinth, which takes any port it is offered as NET)
+	const bool used[k_buses] = { true, g_board->exp_boards() > 0, g_board->has_rgb(), g_board->has_seg(), g_board->has_mech() };
 	if (!link_open(used, why)) {
 		link_close();
 		snprintf(error, size_t(error_size), "%s", why.c_str());
@@ -791,7 +794,9 @@ void fast_pinmame_pump(double now_ms)
 	if (!in[k_exp].empty()) g_board->exp_write(in[k_exp].data(), in[k_exp].size(), now_ms);
 	if (!in[k_rgb].empty()) g_board->rgb_write(in[k_rgb].data(), in[k_rgb].size(), now_ms);
 	if (!in[k_seg].empty()) g_board->seg_write(in[k_seg].data(), in[k_seg].size(), now_ms);
-	const std::string say[k_buses] = { g_board->net_take(), g_board->exp_take(), g_board->rgb_take(), g_board->seg_take() };
+	if (!in[k_mech].empty()) g_board->mech_write(in[k_mech].data(), in[k_mech].size(), now_ms);
+	const std::string say[k_buses] = { g_board->net_take(), g_board->exp_take(), g_board->rgb_take(), g_board->seg_take(),
+		g_board->mech_take(now_ms) };
 	std::lock_guard<std::mutex> lk(g_link.mu);
 	for (int b = 0; b < k_buses; b++) {
 		const SOCKET s = g_link.bus[b].client;
@@ -820,6 +825,10 @@ int fast_pinmame_exp_leds(int board) { return g_board ? g_board->exp_leds(board)
 unsigned fast_pinmame_led(int board, int index) { return g_board ? g_board->led(board, index) : 0; }
 int fast_pinmame_exp_motors(int board) { return g_board ? g_board->exp_motors(board) : 0; }
 int fast_pinmame_motor(int board, int index) { return g_board ? g_board->motor(board, index) : -1; }
+int fast_pinmame_mech_steppers(void) { return g_board ? g_board->mech_steppers() : 0; }
+double fast_pinmame_mech_position(int stepper) { return g_board ? g_board->mech_position(stepper) : 0; }
+int fast_pinmame_mech_on(char kind, int id, double now_ms) { return g_board && g_board->mech_on(kind, id, now_ms) ? 1 : 0; }
+unsigned fast_pinmame_mech_fires(char kind, int id) { return g_board ? g_board->mech_take_fires(kind, id) : 0; }
 int fast_pinmame_rgb_leds(void) { return g_board ? g_board->rgb_leds() : 0; }
 unsigned fast_pinmame_rgb_led(int index) { return g_board ? g_board->rgb_led(index) : 0; }
 int fast_pinmame_seg_displays(void) { return g_board ? g_board->seg_displays() : 0; }

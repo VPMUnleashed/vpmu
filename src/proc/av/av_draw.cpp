@@ -14,6 +14,10 @@
 #include <map>
 #include <unordered_map>
 
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -196,6 +200,87 @@ inline uint32_t mix(uint32_t a, uint32_t b, uint32_t t)
 	return (rb & 0x00FF00FFu) | (ag & 0xFF00FF00u);
 }
 
+#if defined(_M_X64) || defined(__SSE2__)
+#define VPMU_AV_SSE2 1
+// over() and mix() four and two pixels at a time, their results exactly
+inline __m128i over4(__m128i d, __m128i s, __m128i k, bool weigh)
+{
+	const __m128i zero = _mm_setzero_si128(), half = _mm_set1_epi16(128), rgb = _mm_set1_epi32(0x00FFFFFF);
+	if (weigh) {
+		const __m128i lo = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(s, zero), k), half), 8);
+		const __m128i hi = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(s, zero), k), half), 8);
+		s = _mm_packus_epi16(lo, hi);
+	}
+	const __m128i sa = _mm_srli_epi32(s, 24);
+	const __m128i none = _mm_cmpeq_epi32(sa, zero);   // clear: the screen stays
+	__m128i inv = _mm_sub_epi32(_mm_set1_epi32(255), sa);
+	inv = _mm_or_si128(inv, _mm_slli_epi32(inv, 16));
+	const __m128i dl = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(d, zero), _mm_unpacklo_epi32(inv, inv)), half), 8);
+	const __m128i dh = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(d, zero), _mm_unpackhi_epi32(inv, inv)), half), 8);
+	const __m128i r = _mm_and_si128(_mm_add_epi8(_mm_packus_epi16(dl, dh), s), rgb);
+	return _mm_or_si128(_mm_and_si128(none, d), _mm_andnot_si128(none, r));
+}
+#endif
+
+// n premultiplied pixels over the screen's, weighed k/255
+void over_row(uint32_t *d, const uint32_t *s, int n, uint32_t k)
+{
+	int x = 0;
+#ifdef VPMU_AV_SSE2
+	const __m128i kk = _mm_set1_epi16(short(k));
+	for (; x + 4 <= n; x += 4) {
+		const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(s + x));
+		__m128i *to = reinterpret_cast<__m128i *>(d + x);
+		_mm_storeu_si128(to, over4(_mm_loadu_si128(to), p, kk, k != 255));
+	}
+#endif
+	for (; x < n; x++) d[x] = over(d[x], s[x], k);
+}
+
+// n pixels between two rows of a picture, each at its column u[x] (and the next), weights wu[x] and wv of 256
+void mix_row(uint32_t *out, const uint32_t *top, const uint32_t *bottom, const int *u, const uint32_t *wu, uint32_t wv, int n)
+{
+	int x = 0;
+#ifdef VPMU_AV_SSE2
+	const __m128i zero = _mm_setzero_si128(), v1 = _mm_set1_epi16(short(wv)), v0 = _mm_set1_epi16(short(256 - wv));
+	for (; x < n; x++) {
+		const __m128i t = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(top + u[x])), b = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(bottom + u[x]));
+		const __m128i w1 = _mm_set1_epi16(short(wu[x])), w0 = _mm_set1_epi16(short(256 - wu[x]));
+		// the two left pixels, the two right: across first, then down, cut off after each as mix() does
+		const __m128i l = _mm_unpacklo_epi8(_mm_unpacklo_epi32(t, b), zero), r = _mm_unpackhi_epi8(_mm_unpacklo_epi32(t, b), zero);
+		const __m128i h = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(l, w0), _mm_mullo_epi16(r, w1)), 8);
+		const __m128i p = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(h, v0), _mm_mullo_epi16(_mm_unpackhi_epi64(h, h), v1)), 8);
+		out[x] = uint32_t(_mm_cvtsi128_si32(_mm_packus_epi16(p, zero)));
+	}
+#endif
+	for (; x < n; x++) {
+		const uint32_t *a = top + u[x], *b = bottom + u[x];
+		out[x] = mix(mix(a[0], a[1], wu[x]), mix(b[0], b[1], wu[x]), wv);
+	}
+}
+
+// a picture scaled for the screen, kept while it is shown there at the same size
+struct scaled_t {
+	std::shared_ptr<const av_bitmap> src;
+	int sx = 0, sy = 0, sw = 0, sh = 0, dw = 0, dh = 0, flip = 0;
+	std::vector<uint32_t> px;   // empty: this size was drawn once, and is kept when it comes again
+};
+
+// a thing to draw: a rectangle in a colour (no bm), or a picture
+struct op_t {
+	std::shared_ptr<const av_bitmap> bm;
+	double X = 0, Y = 0, w = 0, h = 0, alpha = 0, angle = 0;
+	rgba c {};
+	int flip = 0, sx = 0, sy = 0, sw = 0, sh = 0;
+	std::shared_ptr<scaled_t> kept;
+
+	bool same(const op_t &o) const
+	{
+		return bm == o.bm && X == o.X && Y == o.Y && w == o.w && h == o.h && alpha == o.alpha && angle == o.angle && c.r == o.c.r && c.g == o.c.g
+			&& c.b == o.c.b && c.a == o.c.a && flip == o.flip && sx == o.sx && sy == o.sy && sw == o.sw && sh == o.sh;
+	}
+};
+
 // the frame a child is drawn in: its parent's top-left on the screen, the scale so far, the parent's own size
 struct frame_t {
 	double ox, oy, s, pw, ph;
@@ -210,8 +295,11 @@ struct obj_rt : av_media {
 	std::shared_ptr<const av_bitmap> frame;
 	av_callbacks cbs;
 	long long shown = -1, in_pass = -1;   // frames taken: in all (the clock's), in this pass (the callbacks')
-	bool ended = false, loop = false;
+	bool ended = false, loop = false, on_gpu = false;
 	double t0 = 0, pause_t = -1;
+	int want_w = 0, want_h = 0, want_n = 0;   // the size it was drawn at last, and for how many frames
+	// its picture as scaled for the screen (a text's shadow: the second)
+	std::shared_ptr<scaled_t> kept[2];
 };
 
 struct glyph {
@@ -261,7 +349,11 @@ struct av_draw::impl {
 	std::map<std::string, std::unique_ptr<font_t>> fonts;
 	std::unordered_map<std::string, std::shared_ptr<text_ent>> texts;
 	std::list<std::string> text_lru;
-	uint64_t texts_made = 0, videos_started = 0, video_frames = 0, video_frames_seethrough = 0;
+	uint64_t texts_made = 0, videos_started = 0, video_frames = 0, video_frames_seethrough = 0, video_frames_gpu = 0;
+	uint64_t drawn = 0, unchanged = 0;
+	std::vector<op_t> ops, last_ops;   // this frame's things to draw, and those of the one on the screen
+	const uint32_t *last_dst = nullptr;
+	int last_W = 0, last_H = 0;
 
 	const bool align_lines;
 
@@ -785,6 +877,8 @@ struct av_draw::impl {
 		r.cbs = av_scene::parse_callbacks(cb);
 		r.t0 = now;
 		r.pause_t = -1;
+		r.want_n = r.want_w = r.want_h = 0;
+		r.on_gpu = false;
 		videos_started++;
 	}
 
@@ -834,7 +928,10 @@ struct av_draw::impl {
 			r.frame = f;
 			video_frames++;
 			if (f && !f->opaque) video_frames_seethrough++;   // a WebM's, with its transparency
-			if (r.shown == 0) {
+			const bool was_gpu = r.on_gpu;
+			r.on_gpu = r.dec->on_gpu();
+			if (r.on_gpu) video_frames_gpu++;
+			if (r.shown == 0 || (was_gpu && !r.on_gpu)) {   // also when the graphics card stops on the way
 				const std::string n = r.dec->note();
 				if (!n.empty()) sc.warn_once("vidnote:" + n, "display: video " + sc.str(o, "pathname") + ": " + n);
 			}
@@ -849,7 +946,78 @@ struct av_draw::impl {
 	}
 
 	// ------------------------------------------------------------ drawing
+	// each drawing first makes the list of what it draws, bottom up (fill_rect, blit); draw_ops() then draws it
 	void fill_rect(double X, double Y, double w, double h, const rgba &c, double alpha)
+	{
+		if (c.a == 0 || int(c.a * alpha) <= 0) return;
+		op_t o;
+		o.X = X;
+		o.Y = Y;
+		o.w = w;
+		o.h = h;
+		o.c = c;
+		o.alpha = alpha;
+		ops.push_back(std::move(o));
+	}
+	void blit(const std::shared_ptr<const av_bitmap> &bm, double X, double Y, double w, double h, double alpha, double angle, int flip,
+		int sx, int sy, int sw, int sh, std::shared_ptr<scaled_t> &kept)
+	{
+		if (int(255 * alpha) <= 0 || bm->w <= 0 || bm->h <= 0) return;
+		if (!kept) kept = std::make_shared<scaled_t>();
+		op_t o;
+		o.bm = bm;
+		o.X = X;
+		o.Y = Y;
+		o.w = w;
+		o.h = h;
+		o.alpha = alpha;
+		o.angle = angle;
+		o.flip = flip;
+		o.sx = sx;
+		o.sy = sy;
+		o.sw = sw;
+		o.sh = sh;
+		o.kept = kept;
+		ops.push_back(std::move(o));
+	}
+
+	static bool turned(double angle) { return std::fmod(std::fabs(angle), 360.0) > 1e-6; }
+
+	// it hides all below it: opaque, over the whole screen
+	bool hides(const op_t &o) const
+	{
+		if (o.bm ? !o.bm->opaque || int(255 * o.alpha) < 255 || turned(o.angle) : int(o.c.a * o.alpha) < 255) return false;
+		const int x = int(std::lround(o.X)), y = int(std::lround(o.Y));
+		return x <= 0 && y <= 0 && x + int(std::lround(o.w)) >= W && y + int(std::lround(o.h)) >= H;
+	}
+
+	// the list drawn; false: the screen has it already
+	bool draw_ops()
+	{
+		const bool same = dst == last_dst && W == last_W && H == last_H && ops.size() == last_ops.size()
+			&& std::equal(ops.begin(), ops.end(), last_ops.begin(), [](const op_t &a, const op_t &b) { return a.same(b); });
+		if (same) {
+			unchanged++;
+			return false;
+		}
+		size_t from = ops.size();
+		while (from > 0 && !hides(ops[from - 1])) from--;
+		if (from == 0) std::fill(dst, dst + size_t(W) * size_t(H), 0u);
+		else from--;
+		for (size_t i = from; i < ops.size(); i++) {
+			const op_t &o = ops[i];
+			if (o.bm) draw_picture(*o.bm, o.X, o.Y, o.w, o.h, o.alpha, o.angle, o.flip, o.sx, o.sy, o.sw, o.sh, o);
+			else draw_rect(o.X, o.Y, o.w, o.h, o.c, o.alpha);
+		}
+		last_ops.swap(ops);
+		last_dst = dst;
+		last_W = W;
+		last_H = H;
+		drawn++;
+		return true;
+	}
+
+	void draw_rect(double X, double Y, double w, double h, const rgba &c, double alpha)
 	{
 		if (c.a == 0) return;
 		const int a = int(c.a * alpha);
@@ -862,10 +1030,11 @@ struct av_draw::impl {
 		y1 = std::min(y1, H);
 		if (x0 >= x1 || y0 >= y1) return;
 		const uint32_t s = premul(uint32_t(c.r), uint32_t(c.g), uint32_t(c.b), uint32_t(std::min(a, 255)));
+		std::vector<uint32_t> line((s >> 24) == 255 ? 0 : size_t(x1 - x0), s);
 		for (int y = y0; y < y1; y++) {
 			uint32_t *row = dst + size_t(y) * size_t(W);
 			if ((s >> 24) == 255) std::fill(row + x0, row + x1, s & 0x00FFFFFFu);
-			else for (int x = x0; x < x1; x++) row[x] = over(row[x], s, 255);
+			else over_row(row + x0, line.data(), x1 - x0, 255);
 		}
 	}
 
@@ -878,10 +1047,16 @@ struct av_draw::impl {
 		fill_rect(X + w - bw, Y + bw, bw, h - 2 * bw, c, alpha);
 	}
 
+	static void put_row(uint32_t *row, const uint32_t *px, int n, bool copy, uint32_t k)
+	{
+		if (copy) for (int x = 0; x < n; x++) row[x] = px[x] & 0x00FFFFFFu;
+		else over_row(row, px, n, k);
+	}
+
 	// a picture (its part sx,sy,sw,sh) into the rectangle X,Y,w,h: scaled (bilinear), turned angle degrees
 	// clockwise about the rectangle's centre, flipped (1 across, 2 up and down)
-	void blit(const av_bitmap &bm, double X, double Y, double w, double h, double alpha, double angle, int flip,
-		int sx, int sy, int sw, int sh)
+	void draw_picture(const av_bitmap &bm, double X, double Y, double w, double h, double alpha, double angle, int flip,
+		int sx, int sy, int sw, int sh, const op_t &op)
 	{
 		const int k = int(255 * alpha);
 		if (k <= 0 || bm.w <= 0 || bm.h <= 0) return;
@@ -893,7 +1068,7 @@ struct av_draw::impl {
 		const int dx = int(std::lround(X)), dy = int(std::lround(Y));
 		const int dw = int(std::lround(w)), dh = int(std::lround(h));
 		if (dw <= 0 || dh <= 0) return;
-		const bool turned = std::fmod(std::fabs(angle), 360.0) > 1e-6;
+		const bool turned = impl::turned(angle);
 		const bool copy = bm.opaque && kk == 255;
 		if (!turned && !flip && dw == sw && dh == sh) {
 			const int x0 = std::max(dx, 0), x1 = std::min(dx + dw, W);
@@ -902,7 +1077,7 @@ struct av_draw::impl {
 				const uint32_t *src = &bm.px[size_t(sy + y - dy) * size_t(bm.w) + size_t(sx + x0 - dx)];
 				uint32_t *row = dst + size_t(y) * size_t(W);
 				if (copy) for (int x = x0; x < x1; x++) row[x] = src[x - x0] & 0x00FFFFFFu;
-				else for (int x = x0; x < x1; x++) row[x] = over(row[x], src[x - x0], kk);
+				else over_row(row + x0, src, x1 - x0, kk);
 			}
 			return;
 		}
@@ -913,12 +1088,32 @@ struct av_draw::impl {
 		};
 		const double kx = double(sw) / dw, ky = double(sh) / dh;
 		if (!turned) {
-			// scaled and flipped: each column's and row's source worked out once
+			// scaled and flipped: each column's and row's source worked out once. A size that comes again is kept
+			// scaled: a video's picture is shown for two frames or more, others for as long as they stay
 			const int x0 = std::max(dx, 0), x1 = std::min(dx + dw, W);
 			const int y0 = std::max(dy, 0), y1 = std::min(dy + dh, H);
 			if (x0 >= x1 || y0 >= y1) return;
-			std::vector<int> cu(size_t(x1 - x0));
-			std::vector<uint32_t> cw(size_t(x1 - x0));
+			scaled_t &kept = *op.kept;
+			const bool again = kept.sx == sx && kept.sy == sy && kept.sw == sw && kept.sh == sh && kept.dw == dw && kept.dh == dh && kept.flip == flip;
+			const bool whole = x1 - x0 == dw && y1 - y0 == dh;   // the part on the screen is all of it
+			const bool keep = again && whole;
+			if (keep && kept.src == op.bm && !kept.px.empty()) {
+				for (int y = y0; y < y1; y++) put_row(dst + size_t(y) * size_t(W) + size_t(x0), &kept.px[size_t(y - y0) * size_t(dw)], dw, copy, kk);
+				return;
+			}
+			kept.src = keep ? op.bm : nullptr;
+			kept.sx = sx;
+			kept.sy = sy;
+			kept.sw = sw;
+			kept.sh = sh;
+			kept.dw = dw;
+			kept.dh = dh;
+			kept.flip = flip;
+			if (keep) kept.px.resize(size_t(dw) * size_t(dh));
+			else std::vector<uint32_t>().swap(kept.px);
+			const int n = x1 - x0;
+			std::vector<int> cu(static_cast<size_t>(n));
+			std::vector<uint32_t> cw(static_cast<size_t>(n)), line(keep ? size_t(0) : size_t(n));
 			for (int x = x0; x < x1; x++) {
 				double u = x + 0.5 - dx;
 				if (flip & 1) u = dw - u;
@@ -927,19 +1122,28 @@ struct av_draw::impl {
 				cu[size_t(x - x0)] = iu;
 				cw[size_t(x - x0)] = uint32_t((fu - iu) * 256);
 			}
+			// the columns with both neighbours in the picture, together; those at its edges, one by one
+			const auto inside = [&](int i) { return cu[size_t(i)] >= 0 && cu[size_t(i)] + 1 < sw; };
+			int i0 = 0, i1 = n;
+			while (i0 < n && !inside(i0)) i0++;
+			while (i1 > i0 && !inside(i1 - 1)) i1--;
 			for (int y = y0; y < y1; y++) {
 				double v = y + 0.5 - dy;
 				if (flip & 2) v = dh - v;
 				const double fv = v * ky - 0.5;
 				const int iv = int(std::floor(fv));
 				const uint32_t wv = uint32_t((fv - iv) * 256);
-				uint32_t *row = dst + size_t(y) * size_t(W);
-				for (int x = x0; x < x1; x++) {
-					const int iu = cu[size_t(x - x0)];
-					const uint32_t wu = cw[size_t(x - x0)];
-					const uint32_t p = mix(mix(at(iu, iv), at(iu + 1, iv), wu), mix(at(iu, iv + 1), at(iu + 1, iv + 1), wu), wv);
-					row[x] = copy ? p & 0x00FFFFFFu : over(row[x], p, kk);
-				}
+				const auto edge = [&](int i) {
+					const int iu = cu[size_t(i)];
+					return mix(mix(at(iu, iv), at(iu + 1, iv), cw[size_t(i)]), mix(at(iu, iv + 1), at(iu + 1, iv + 1), cw[size_t(i)]), wv);
+				};
+				uint32_t *out = keep ? &kept.px[size_t(y - y0) * size_t(dw)] : line.data();
+				for (int i = 0; i < i0; i++) out[i] = edge(i);
+				for (int i = i1; i < n; i++) out[i] = edge(i);
+				const uint32_t *top = &bm.px[size_t(sy + std::max(0, std::min(iv, sh - 1))) * size_t(bm.w) + size_t(sx)];
+				const uint32_t *bottom = &bm.px[size_t(sy + std::max(0, std::min(iv + 1, sh - 1))) * size_t(bm.w) + size_t(sx)];
+				mix_row(out + i0, top, bottom, cu.data() + i0, cw.data() + i0, wv, i1 - i0);
+				put_row(dst + size_t(y) * size_t(W) + size_t(x0), out, n, copy, kk);
 			}
 			return;
 		}
@@ -1100,25 +1304,47 @@ struct av_draw::impl {
 				th = ph;
 			}
 			const box b = to_abs(f, scaled(o, place(o, pw, ph, tw, th)));
-			blit(*bm, b.X, b.Y, b.w, b.h, a, angle, flip_of(o), sx, sy, sw, sh);
+			blit(bm, b.X, b.Y, b.w, b.h, a, angle, flip_of(o), sx, sy, sw, sh, rt(o).kept[0]);
 		} else if (k == "Video") {
 			video_advance(o);
 			obj_rt &r = rt(o);
 			if (!r.frame) return;   // an ended video keeps showing its last frame
 			const av_bitmap &bm = *r.frame;
-			double vw = bm.w, vh = bm.h;
+			// the video's own size places it, also when its decoder scaled the frame already
+			const int own_w = bm.own_w ? bm.own_w : bm.w, own_h = bm.own_h ? bm.own_h : bm.h;
+			double vw = own_w, vh = own_h;
 			if (sc.flag(o, "autoscale", false) && sc.get(o, "width").is_null()) {
 				vw = pw;
 				vh = ph;
 			}
 			int sx, sy, sw, sh;
 			double nw, nh;
-			if (source_rect(o, bm.w, bm.h, pw, ph, sx, sy, sw, sh, nw, nh)) {
+			const bool part = source_rect(o, own_w, own_h, pw, ph, sx, sy, sw, sh, nw, nh);
+			if (part) {
 				vw = nw;
 				vh = nh;
 			}
 			const box b = to_abs(f, scaled(o, place(o, pw, ph, vw, vh)));
-			blit(bm, b.X, b.Y, b.w, b.h, a, angle, flip_of(o), sx, sy, sw, sh);
+			if (bm.own_w) {   // the same part of the scaled frame
+				const double kx = double(bm.w) / own_w, ky = double(bm.h) / own_h;
+				sx = int(std::lround(sx * kx));
+				sy = int(std::lround(sy * ky));
+				sw = std::max(1, int(std::lround(sw * kx)));
+				sh = std::max(1, int(std::lround(sh * ky)));
+			}
+			if (r.dec) {
+				// shown whole at one size for a few frames: its decoder may scale the next ones there. While the size
+				// changes, or only a part shows, they come at their own
+				const int ww = int(std::lround(b.w)), wh = int(std::lround(b.h));
+				const bool fits = !part && ww > 0 && wh > 0 && ww <= 2 * W && wh <= 2 * H;
+				if (fits && ww == r.want_w && wh == r.want_h) r.want_n = std::min(r.want_n + 1, 1000);
+				else r.want_n = 0;
+				r.want_w = ww;
+				r.want_h = wh;
+				if (r.want_n == 2) r.dec->want(ww, wh);
+				else if (r.want_n == 0) r.dec->want(0, 0);
+			}
+			blit(r.frame, b.X, b.Y, b.w, b.h, a, angle, flip_of(o), sx, sy, sw, sh, r.kept[0]);
 		} else if (k == "Text") {
 			o->dirty = false;
 			std::shared_ptr<text_ent> e = text_picture(o, nullptr);
@@ -1158,11 +1384,11 @@ struct av_draw::impl {
 				if (se) {
 					const double k2 = dw ? t.w / dw : 1.0;
 					const box sb = to_abs(f, box { t.X + sox * k2, t.Y + soy * k2, t.w, t.h });
-					blit(se->bm, sb.X, sb.Y, sb.w, sb.h, a * scol.a / 255.0, angle, 0, 0, 0, se->bm.w, se->bm.h);
+					blit(std::shared_ptr<const av_bitmap>(se, &se->bm), sb.X, sb.Y, sb.w, sb.h, a * scol.a / 255.0, angle, 0, 0, 0, se->bm.w, se->bm.h, rt(o).kept[1]);
 				}
 			}
 			const box tb = to_abs(f, t);
-			blit(e->bm, tb.X, tb.Y, tb.w, tb.h, a * e->fa / 255.0, angle, 0, 0, 0, e->bm.w, e->bm.h);
+			blit(std::shared_ptr<const av_bitmap>(e, &e->bm), tb.X, tb.Y, tb.w, tb.h, a * e->fa / 255.0, angle, 0, 0, 0, e->bm.w, e->bm.h, rt(o).kept[0]);
 		}
 	}
 };
@@ -1184,26 +1410,31 @@ void av_draw::shown(av_obj *o)
 
 void av_draw::hidden(av_obj *o)
 {
-	if (o->kind == "Video" && o->media) m->rt(o).dec.reset();
+	if (!o->media) return;
+	obj_rt &r = m->rt(o);
+	if (o->kind == "Video") r.dec.reset();
+	for (std::shared_ptr<scaled_t> &k : r.kept) k.reset();
 }
 
-void av_draw::draw(uint32_t *dst, int width, int height)
+bool av_draw::draw(uint32_t *dst, int width, int height)
 {
 	m->dst = dst;
 	m->W = width;
 	m->H = height;
 	m->now = now_s();
-	std::fill(dst, dst + size_t(width) * size_t(height), 0u);
+	m->ops.clear();
 	m->draw_children(m->sc.root(), frame_t { 0.0, 0.0, 1.0, double(width), double(height) }, 1.0);
+	return m->draw_ops();
 }
 
 std::string av_draw::describe() const
 {
-	char b[260];
-	snprintf(b, sizeof b, "images %llu decoded (%llu not), %zu MB kept; %llu texts drawn; %llu videos started, %llu frames (%llu see-through)",
+	char b[400];
+	snprintf(b, sizeof b, "images %llu decoded (%llu not), %zu MB kept; %llu texts drawn; %llu videos started, %llu frames (%llu see-through, %llu from the graphics card); "
+		"%llu pictures drawn, %llu the same as before",
 		(unsigned long long)m->images_loaded, (unsigned long long)m->images_failed, m->image_bytes >> 20,
 		(unsigned long long)m->texts_made, (unsigned long long)m->videos_started, (unsigned long long)m->video_frames,
-		(unsigned long long)m->video_frames_seethrough);
+		(unsigned long long)m->video_frames_seethrough, (unsigned long long)m->video_frames_gpu, (unsigned long long)m->drawn, (unsigned long long)m->unchanged);
 	return b;
 }
 

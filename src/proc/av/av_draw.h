@@ -37,6 +37,7 @@ struct av_bitmap {
 	bool opaque = false;   // every pixel's alpha is 255
 	std::vector<uint8_t> yuv;   // a video's frame as I420 planes instead (av_video::open): Y, then U and V at half size
 	double at = 0;              // and its time in the video, in seconds
+	int own_w = 0, own_h = 0;   // a video's frame its decoder scaled already: the video's own size (0: w and h are)
 };
 
 class av_draw {
@@ -52,8 +53,8 @@ public:
 	// the scene's show and hide (videos start and stop, sequences and text lines count from there)
 	void shown(av_obj *o);
 	void hidden(av_obj *o);
-	// a frame: width x height, 0x00RRGGBB
-	void draw(uint32_t *dst, int width, int height);
+	// a frame: width x height, 0x00RRGGBB; false: the same as the last one, which dst still has
+	bool draw(uint32_t *dst, int width, int height);
 	// a line for the log: images, texts, videos
 	std::string describe() const;
 

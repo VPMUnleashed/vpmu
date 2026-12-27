@@ -13,6 +13,9 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mftransform.h>
+#if defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -73,6 +76,16 @@ private:
 		return f != nullptr;
 	}
 };
+
+} // namespace
+
+} // namespace vpmu_proc
+
+#include "av_video_gpu.h"
+
+namespace vpmu_proc {
+
+namespace {
 
 // a read-only stream over bytes kept elsewhere (an entry of the set's mapped zip): Media Foundation reads the
 // video from there, nothing copied
@@ -498,7 +511,26 @@ public:
 			a = m_scaled.data();
 		}
 		bool opaque = true;
-		for (size_t p = 0; p < bm.px.size(); p++) {
+		size_t p = 0;
+#if defined(_M_X64)
+		// four at a time, the plain code's results exactly: n / 255 is (n + 1 + (n >> 8)) >> 8 for any n here
+		const __m128i zero = _mm_setzero_si128(), n127 = _mm_set1_epi16(127), one = _mm_set1_epi16(1), rgb = _mm_set1_epi32(0x00FFFFFF);
+		for (; p + 4 <= bm.px.size(); p += 4) {
+			int four;
+			memcpy(&four, a + p, 4);
+			if (four == -1) continue;
+			opaque = false;
+			const __m128i a16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(four), zero), aa = _mm_unpacklo_epi16(a16, a16);
+			const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&bm.px[p]));
+			__m128i lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(c, zero), _mm_unpacklo_epi32(aa, aa)), n127);
+			__m128i hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(c, zero), _mm_unpackhi_epi32(aa, aa)), n127);
+			lo = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(lo, one), _mm_srli_epi16(lo, 8)), 8);
+			hi = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(hi, one), _mm_srli_epi16(hi, 8)), 8);
+			const __m128i out = _mm_or_si128(_mm_and_si128(_mm_packus_epi16(lo, hi), rgb), _mm_slli_epi32(_mm_unpacklo_epi16(a16, zero), 24));
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(&bm.px[p]), out);
+		}
+#endif
+		for (; p < bm.px.size(); p++) {
 			const uint32_t al = a[p];
 			if (al == 255) continue;
 			opaque = false;
@@ -720,6 +752,34 @@ private:
 	std::vector<uint8_t> m_plane, m_scaled;
 };
 
+// a video's frames, their memory used again: a new 4 or 8 MB block a frame costs more than filling it
+class frame_pool {
+public:
+	static std::shared_ptr<av_bitmap> take(const std::shared_ptr<frame_pool> &pool, size_t pixels)
+	{
+		std::unique_ptr<av_bitmap> bm(new av_bitmap);
+		{
+			std::lock_guard<std::mutex> lk(pool->m_mu);
+			if (!pool->m_free.empty()) {
+				bm->px = std::move(pool->m_free.back());
+				pool->m_free.pop_back();
+			}
+		}
+		bm->px.resize(pixels);
+		return std::shared_ptr<av_bitmap>(bm.release(), [pool](av_bitmap *b) {
+			{
+				std::lock_guard<std::mutex> lk(pool->m_mu);
+				if (pool->m_free.size() < 3) pool->m_free.push_back(std::move(b->px));
+			}
+			delete b;
+		});
+	}
+
+private:
+	std::mutex m_mu;
+	std::vector<std::vector<uint32_t>> m_free;
+};
+
 class mf_decoder {
 public:
 	mf_decoder(const av_blob &file, const std::string &ext, bool loop, int yuv_w, int yuv_h)
@@ -774,6 +834,8 @@ public:
 		std::lock_guard<std::mutex> lk(m_mu);
 		return m_note;
 	}
+	void want(int w, int h) { m_want = w > 0 && h > 0 ? (uint64_t(uint32_t(w)) << 32) | uint32_t(h) : 0; }
+	bool on_gpu() const { return m_on_gpu; }
 
 private:
 	void set_note(const std::string &n)
@@ -829,6 +891,9 @@ private:
 			m_aw = std::min<int>(area.Area.cx, m_w - m_ax);
 			m_ah = std::min<int>(area.Area.cy, m_h - m_ay);
 		}
+		UINT32 matrix = 0, range = 0;
+		m_bt709 = SUCCEEDED(t->GetUINT32(MF_MT_YUV_MATRIX, &matrix)) && matrix ? matrix != MFVideoTransferMatrix_BT601 : m_ah > 576;
+		m_full = SUCCEEDED(t->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &range)) && range == MFNominalRange_0_255;
 		UINT32 num = 0, den = 0;
 		if (m_file_fps > 0) m_fps = m_file_fps;   // a WebM's own
 		else if (SUCCEEDED(MFGetAttributeRatio(t, MF_MT_FRAME_RATE, &num, &den)) && num && den) m_fps = double(num) / den;
@@ -842,12 +907,11 @@ private:
 	{
 		IMFMediaBuffer *buf = nullptr;
 		if (FAILED(s->ConvertToContiguousBuffer(&buf))) return nullptr;
-		auto bm = std::make_shared<av_bitmap>();
+		auto bm = m_yw ? std::make_shared<av_bitmap>() : frame_pool::take(m_pool, size_t(m_aw) * size_t(m_ah));
 		bm->w = m_yw ? m_yw : m_aw;
 		bm->h = m_yw ? m_yh : m_ah;
 		bm->opaque = true;
 		if (m_yw) bm->yuv.resize(size_t(m_yw) * size_t(m_yh) * 3 / 2);
-		else bm->px.resize(size_t(m_aw) * size_t(m_ah));
 		BYTE *scan0 = nullptr;
 		LONG pitch = 0;
 		IMF2DBuffer *b2 = nullptr;
@@ -883,17 +947,31 @@ private:
 		return scan0 ? bm : nullptr;
 	}
 
-	std::string decode(const mf_api &api)
+	// a frame sent to the graphics card, at the size it is shown at (a see-through one at its own: its transparency
+	// goes on it first), its pixels to come (gpu_reader::take); null: why says what the card does not do
+	std::shared_ptr<av_bitmap> send_frame(gpu_reader &gpu, IMFSample *s, bool own_size, std::string &why)
+	{
+		const uint64_t want = own_size ? 0 : m_want.load();
+		const int w = want ? int(want >> 32) : m_aw, h = want ? int(want & 0xFFFFFFFFu) : m_ah;
+		auto bm = frame_pool::take(m_pool, size_t(w) * size_t(h));
+		bm->w = w;
+		bm->h = h;
+		if (bm->w != m_aw || bm->h != m_ah) {
+			bm->own_w = m_aw;
+			bm->own_h = m_ah;
+		}
+		bm->opaque = true;
+		const RECT part { m_ax, m_ay, m_ax + m_aw, m_ay + m_ah };
+		why = gpu.send(s, part, bm->w, bm->h, m_bt709, m_full);
+		return why.empty() ? bm : nullptr;
+	}
+
+	// the file's reader, on the graphics card's device when there is one; empty: open
+	std::string open_reader(const mf_api &api, gpu_device *gpu, IMFSourceReader *&r)
 	{
 		IMFByteStream *bs = nullptr;
 		IMFAttributes *a = nullptr, *ba = nullptr;
-		IMFSourceReader *r = nullptr;
 		IMFMediaType *t = nullptr;
-		std::string error;
-		// a WebM's video track: its frame rate (read_type), its transparency
-		webm_track wt;
-		const bool webm = (m_ext == "webm" || m_ext == "mkv") && read_webm_alpha(m_file.data, m_file.size, wt);
-		if (webm && wt.frame_ns >= 1000000 && wt.frame_ns <= 1000000000) m_file_fps = 1e9 / double(wt.frame_ns);
 		mem_stream *s = new mem_stream(m_file);
 		HRESULT hr = api.create_byte_stream(s, &bs);
 		s->Release();
@@ -903,7 +981,8 @@ private:
 			release(ba);
 		}
 		api.create_attributes(&a, 3);
-		if (a) a->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+		if (a && gpu) a->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, gpu->manager);
+		else if (a) a->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
 		// a game that asks for planes keeps up to 24 videos open ahead of their turn: Windows' decoder takes a set of
 		// frames for each processor's thread, 100 MB a video on a large PC; without them it is 23 MB, and still 300
 		// frames a second
@@ -916,21 +995,49 @@ private:
 		r->SetStreamSelection(DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
 		hr = api.create_media_type(&t);
 		if (FAILED(hr)) {
-			r->Release();
+			release(r);
 			return hr_text("no output format for the video", hr);
 		}
+		const bool planes = m_yw || gpu;
 		t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-		t->SetGUID(MF_MT_SUBTYPE, m_yw ? MFVideoFormat_NV12 : MFVideoFormat_RGB32);
+		t->SetGUID(MF_MT_SUBTYPE, planes ? MFVideoFormat_NV12 : MFVideoFormat_RGB32);
 		hr = r->SetCurrentMediaType(DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, t);
 		release(t);
 		if (FAILED(hr) || !read_type(r)) {
-			r->Release();
-			return hr_text(m_yw ? "the video does not decode to planes" : "the video does not decode to RGB", hr);
+			release(r);
+			return hr_text(planes ? "the video does not decode to planes" : "the video does not decode to RGB", hr);
 		}
 		PROPVARIANT dur;
 		PropVariantInit(&dur);
 		if (SUCCEEDED(r->GetPresentationAttribute(DWORD(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &dur)) && dur.vt == VT_UI8)
 			m_duration = double(dur.uhVal.QuadPart) / 1e7;
+		return std::string();
+	}
+
+	std::string decode(const mf_api &api)
+	{
+		std::string error;
+		// a WebM's video track: its frame rate (read_type), its transparency
+		webm_track wt;
+		const bool webm = (m_ext == "webm" || m_ext == "mkv") && read_webm_alpha(m_file.data, m_file.size, wt);
+		if (webm && wt.frame_ns >= 1000000 && wt.frame_ns <= 1000000000) m_file_fps = 1e9 / double(wt.frame_ns);
+		// the graphics card first, for the display's own frames (a game's planes go to a process of its own); what it
+		// does not take, or stops doing, the processor decodes from there on
+		const uint32_t codec = webm ? 1 : 0;
+		std::unique_ptr<gpu_reader> gpu;
+		if (!m_yw && gpu_codecs::worth_it(codec)) {
+			std::shared_ptr<gpu_device> dev = gpu_device::get();
+			if (dev) gpu.reset(new gpu_reader(dev));
+		}
+		IMFSourceReader *r = nullptr;
+		if (gpu && !open_reader(api, gpu->device().get(), r).empty()) {
+			gpu.reset();
+			gpu_codecs::result(codec, false);
+		}
+		if (!r) {
+			error = open_reader(api, nullptr, r);
+			if (!error.empty()) return error;
+		}
 		// a WebM's transparency (RGB only: the planes a game asks for have no alpha)
 		std::unique_ptr<alpha_decoder> alpha;
 		if (!m_yw && webm && wt.alpha) {
@@ -941,59 +1048,111 @@ private:
 				alpha.reset();
 			}
 		}
-		bool pass_start = false;
-		uint64_t in_pass = 0, sample_no = 0;   // sample_no: the pass's samples, a frame of the file each
+		bool pass_start = false, ended = false;   // ended: the pass's last sample is read
+		uint64_t in_pass = 0, sample_no = 0;       // sample_no: the pass's samples given on, a frame of the file each
+		uint64_t skip = 0;                         // those the graphics card gave before it stopped
 		double last = 0;
+		struct sent_t {
+			std::shared_ptr<av_bitmap> f;
+			LONGLONG ts;
+		};
+		std::deque<sent_t> sent;   // on the graphics card, in order
+		// the card stops: the processor goes on from the first frame it has not given
+		const auto to_processor = [&](const std::string &why) {
+			release(r);
+			sent.clear();
+			gpu_codecs::result(codec, m_on_gpu);
+			if (FAILED(gpu->device()->d->GetDeviceRemovedReason())) gpu_device::lost(gpu->device(), why);
+			gpu.reset();
+			if (m_on_gpu) set_note(why + ": the processor decodes the rest");
+			m_on_gpu = false;
+			skip = sample_no;
+			ended = false;
+			return open_reader(api, nullptr, r);
+		};
+		const auto give = [&](const std::shared_ptr<av_bitmap> &f, LONGLONG ts) {
+			if (f && alpha) {
+				const std::string e = alpha->apply(api, size_t(sample_no), *f);
+				if (!e.empty()) set_note("its transparency stops at frame " + std::to_string(sample_no) + " (" + e + "): opaque after it");
+			}
+			sample_no++;
+			if (!f) return;
+			// without the frames kept back (MF_LOW_LATENCY) the frames come in order, but the first few with each
+			// other's times
+			f->at = double(ts) / 1e7;
+			if (in_pass > 0 && f->at <= last && m_fps > 0) f->at = last + 1 / m_fps;
+			last = f->at;
+			std::lock_guard<std::mutex> lk(m_mu);
+			m_q.push_back(item { f, pass_start });
+			m_cv.notify_all();
+			pass_start = false;
+			in_pass++;
+		};
 		for (;;) {
+			if (ended && sent.empty()) {
+				if (!m_loop || in_pass == 0) break;
+				PROPVARIANT pv;
+				PropVariantInit(&pv);
+				pv.vt = VT_I8;
+				pv.hVal.QuadPart = 0;
+				const HRESULT hr = r->SetCurrentPosition(GUID_NULL, pv);
+				if (FAILED(hr) && !gpu) break;
+				if (alpha) alpha->restart();
+				pass_start = true;
+				ended = false;
+				in_pass = sample_no = skip = 0;
+				if (FAILED(hr)) {
+					error = to_processor(gpu_hr("the card does not start the video again", hr));
+					if (!error.empty()) return error;
+				}
+			}
 			{
 				std::unique_lock<std::mutex> lk(m_mu);
 				m_cv.wait(lk, [this] { return m_quit || m_q.size() < 4; });
 				if (m_quit) break;
 			}
-			DWORD flags = 0;
-			LONGLONG ts = 0;
-			IMFSample *smp = nullptr;
-			hr = r->ReadSample(DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags, &ts, &smp);
-			if (FAILED(hr)) { error = hr_text("the video stops decoding", hr); break; }
-			if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) read_type(r);
-			if (smp) {
-				std::shared_ptr<av_bitmap> f = frame_of(smp);
-				smp->Release();
-				if (f && alpha) {
-					const std::string e = alpha->apply(api, size_t(sample_no), *f);
-					if (!e.empty()) set_note("its transparency stops at frame " + std::to_string(sample_no) + " (" + e + "): opaque after it");
-				}
-				sample_no++;
-				if (f) {
-					// without the frames kept back (MF_LOW_LATENCY) the frames come in order, but the first few with
-					// each other's times
-					f->at = double(ts) / 1e7;
-					if (in_pass > 0 && f->at <= last && m_fps > 0) f->at = last + 1 / m_fps;
-					last = f->at;
-					std::lock_guard<std::mutex> lk(m_mu);
-					m_q.push_back(item { f, pass_start });
-					m_cv.notify_all();
-					pass_start = false;
-					in_pass++;
-				}
-			}
-			if (flags & (MF_SOURCE_READERF_ENDOFSTREAM | MF_SOURCE_READERF_ERROR)) {
-				if (!(flags & MF_SOURCE_READERF_ERROR) && m_loop && in_pass > 0) {
-					PROPVARIANT pv;
-					PropVariantInit(&pv);
-					pv.vt = VT_I8;
-					pv.hVal.QuadPart = 0;
-					hr = r->SetCurrentPosition(GUID_NULL, pv);
-					if (FAILED(hr)) break;
-					if (alpha) alpha->restart();
-					pass_start = true;
-					in_pass = sample_no = 0;
+			std::string stopped;   // the card's own trouble
+			if (!sent.empty()) {
+				bool got = false;
+				stopped = gpu->take(sent.front().f->px.data(), ended || gpu->sent() == gpu_reader::k_most, got);
+				if (got) {
+					if (!m_on_gpu) {
+						m_on_gpu = true;
+						gpu_codecs::result(codec, true);
+					}
+					give(sent.front().f, sent.front().ts);
+					sent.pop_front();
 					continue;
 				}
-				break;
+			}
+			if (stopped.empty()) {
+				DWORD flags = 0;
+				LONGLONG ts = 0;
+				IMFSample *smp = nullptr;
+				const HRESULT hr = r->ReadSample(DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags, &ts, &smp);
+				if (gpu && (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR))) stopped = gpu_hr("the card stops decoding", hr);
+				else if (FAILED(hr)) { error = hr_text("the video stops decoding", hr); break; }
+				else {
+					if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) read_type(r);
+					if (smp && gpu) {
+						std::shared_ptr<av_bitmap> f = send_frame(*gpu, smp, alpha != nullptr, stopped);
+						if (f) sent.push_back(sent_t { f, ts });
+					} else if (smp && skip) skip--;
+					else if (smp) give(frame_of(smp), ts);
+					if (flags & MF_SOURCE_READERF_ERROR) {
+						release(smp);
+						break;
+					}
+					ended = (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0;
+				}
+				release(smp);
+			}
+			if (!stopped.empty()) {
+				error = to_processor(stopped);
+				if (!error.empty()) return error;
 			}
 		}
-		r->Release();
+		release(r);
 		return error;
 	}
 
@@ -1008,6 +1167,10 @@ private:
 	std::string m_error, m_note;
 	std::atomic<double> m_fps { 0.0 }, m_duration { 0.0 };
 	double m_file_fps = 0;   // a WebM's DefaultDuration's (0: Windows' reader's rate)
+	std::atomic<uint64_t> m_want { 0 };   // the size its frames are shown at, w << 32 | h (0: its own)
+	std::atomic<bool> m_on_gpu { false };
+	std::shared_ptr<frame_pool> m_pool = std::make_shared<frame_pool>();
+	bool m_bt709 = false, m_full = false;   // its colours' matrix and range
 	std::atomic<int> m_pw { 0 }, m_ph { 0 };
 	int m_w = 0, m_h = 0, m_ax = 0, m_ay = 0, m_aw = 0, m_ah = 0;
 	LONG m_stride = 0;
@@ -1021,6 +1184,8 @@ public:
 	double duration() const override { return m_d->duration(); }
 	void size(int &w, int &h) const override { m_d->size(w, h); }
 	std::string note() const override { return m_d->note(); }
+	void want(int w, int h) override { m_d->want(w, h); }
+	bool on_gpu() const override { return m_d->on_gpu(); }
 	int next(std::shared_ptr<const av_bitmap> &frame, bool &pass_start, std::string &error, int wait_ms) override
 	{
 		return m_d->next(frame, pass_start, error, wait_ms);
@@ -1043,8 +1208,12 @@ std::unique_ptr<av_video> av_video::open(const av_blob &file, const std::string 
 bool av_video::wait_all(int ms)
 {
 	std::unique_lock<std::mutex> lk(g_live_mu);
-	return g_live_cv.wait_for(lk, std::chrono::milliseconds(ms), [] { return g_live == 0; });
+	const bool none = g_live_cv.wait_for(lk, std::chrono::milliseconds(ms), [] { return g_live == 0; });
+	if (none) gpu_device::put_away();
+	return none;
 }
+
+std::string av_video::gpu() { return gpu_device::name(); }
 
 } // namespace vpmu_proc
 
@@ -1058,6 +1227,8 @@ std::unique_ptr<av_video> av_video::open(const av_blob &, const std::string &, b
 {
 	return nullptr;
 }
+
+std::string av_video::gpu() { return std::string(); }
 
 bool av_video::wait_all(int)
 {

@@ -11,7 +11,7 @@
 //
 // Official Godot loads it from the extension list in the folder it is started in (--path), so nothing in the
 // game's pack changes. The library writes that folder. Environment, from the library:
-//   VPMU_FAST_LINKS   "NET=127.0.0.1:<port>;EXP=127.0.0.1:<port>": the buses (the game's two, NET and EXP)
+//   VPMU_FAST_LINKS   "NET=127.0.0.1:<port>;EXP=127.0.0.1:<port>[;MECH=...]": the buses (NET, EXP; the mech board's)
 //   VPMU_FAST_TOKEN   the line to send first on each, so the library knows its own child
 //   VPMU_FAST_GD_LOG  a file for this library's own lines (optional)
 //   VPMU_FAST_FRAMES  the name of the library's frame block (spooky_frames.h): the game's picture goes there (optional)
@@ -261,11 +261,15 @@ std::vector<link_spec> links()
 	return out;
 }
 
-// the port names the game is given and which bus each is: the Neuron's USB interfaces, as Windows names them
+// the port names the game is given and which bus each is: the Neuron's USB interfaces, as Windows names them, and
+// Barrels of Fun's mech board (an Arduino, USB 2341), given only when the library has its link (Dune, Winchester).
+// Its hw_id is both forms the games look for: Dune's "PID=2341:" and Winchester's Windows one, VID_2341 ending MI_00
+// (Labyrinth takes any port ending MI_00 as NET: it never has the MECH link)
 struct port_name { const char *port, *bus, *desc, *hw_id; };
 const port_name kPorts[] = {
 	{ "COM5", "NET", "FAST Neuron NET (VPMU)", "USB\\VID_2E8A&PID_103B&MI_00" },
 	{ "COM6", "EXP", "FAST Neuron EXP (VPMU)", "USB\\VID_2E8A&PID_103B&MI_02" },
+	{ "COM7", "MECH", "Mech board (VPMU)", "USB VID:PID=2341:0043 USB\\VID_2341&PID_0043&MI_00" },
 };
 
 // a port the game may open: the link it is, the line the link starts with, the rate it is paced at (0: none)

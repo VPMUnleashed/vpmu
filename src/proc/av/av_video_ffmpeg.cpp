@@ -502,6 +502,8 @@ std::unique_ptr<av_video> av_video::open(const av_blob &file, const std::string 
 	return std::unique_ptr<av_video>(new ff_video(d));
 }
 
+std::string av_video::gpu() { return std::string(); }
+
 bool av_video::wait_all(int ms)
 {
 	std::unique_lock<std::mutex> lk(g_live_mu);

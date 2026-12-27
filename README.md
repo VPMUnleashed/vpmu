@@ -42,7 +42,7 @@ The plugin folder:
 | the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` | `plugin-vpmu.dylib` |
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` | `plugin.cfg` |
 | what starts Spooky Pinball's, American Pinball's and Dutch Pinball's games | `spooky_host.exe`, `proc_host.py`, `ftd2xx.dll` (VPMU's own stand-in for the board's USB library), `pinproc.pyd` and `pinproc.cp314-win_amd64.pyd` (for Galactic Tank Force's Python 3.14) and their licences | x64: `libspooky_host.so`, `proc_host.py`, `pinproc.so` and its licence, `libvpmu_video.so` (the P-ROC games' video decoder); ARM64: not yet | not yet |
-| what starts Barrels of Fun's, Pinball Brothers' and Haggis Pinball's games | `vpmu_fast_gd.dll` (the Godot extension Labyrinth's program loads), `elf_host.exe` (runs Alien's Linux programs), the `mpf` folder (starts Fathom Revisited on MPF) | not yet | not yet |
+| what starts Barrels of Fun's, Pinball Brothers' and Haggis Pinball's games | `vpmu_fast_gd.dll` (the Godot extension Barrels of Fun's games load), `elf_host.exe` (runs Alien's Linux programs), the `mpf` folder (starts Fathom Revisited on MPF) | not yet | not yet |
 | ANGLE, which draws the SPIKE 2 games' screens, and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` (OpenGL ES on Direct3D 11) | none: the system's EGL and OpenGL ES | `libEGL.dylib`, `libGLESv2.dylib`, `ANGLE-NOTICES.txt` (OpenGL ES on Metal) |
 
 It needs Visual Pinball X 10.9 or newer. Tested
@@ -232,16 +232,19 @@ rug toy may home late then, so the first START is missed; the game homes it agai
 
 ### Barrels of Fun
 
-Barrels of Fun's Labyrinth is a Godot game on a PC, with FAST Pinball's Neuron controller and its boards, which VPMU emulates
-(its I/O boards' switches and drivers, the LED boards, the servos). VPMU runs the game's own program, as its maker ships it,
-on Godot's official release build of the same version, with an extension of VPMU's own (`vpmu_fast_gd.dll`) in place of
+Barrels of Fun's Labyrinth, Dune and Winchester Mystery House are Godot games on a PC, with FAST Pinball's Neuron controller
+and its boards, which VPMU emulates (their I/O boards' switches and drivers, the LED boards, the servos; for Dune and
+Winchester also the maker's own board, with the worm's and the hall's motors). VPMU runs the game's own Godot project on
+Godot's official release build of the same version, with an extension of VPMU's own (`vpmu_fast_gd.dll`) in place of
 the serial link. The game draws one picture: VPMU cuts it into the backbox screen and the playfield screen.
 Windows only for now. Its switches, coils, LEDs and servos: the notes at the top of
 [src/wpc/fast.c](src/wpc/fast.c).
 
 | Machine | Set |
 |---|---|
+| Dune (2026.11.17) | `dune_261117` |
 | Labyrinth (2026.01.30) | `labyrinth_260130` |
+| Winchester Mystery House (2026.11.12) | `winchester_261112` |
 
 ### Pinball Brothers
 
@@ -278,8 +281,9 @@ set is made, and puts it in `wwe_135h.txt` beside the set.
 
 Spooky Pinball's, American Pinball's, Dutch Pinball's, Barrels of Fun's and Haggis Pinball's games need parts VPMU does not ship. Add a game says what it would fetch, from
 where and how much, and asks first: Unity's player from Unity's own server, Godot's release build from Godot's own releases, and Python's parts from their makers, each
-checked by its SHA-256. They go once in VPMU's plugin folder (`unity`, `python`, `python3.14`, `godot` and `mpf`), and in no set. Eight of the updates are encrypted: Add a game asks for the key, which you obtain yourself.
-It is 32 characters, or the same key as 64 hex digits (for Halloween, Ultraman and Labyrinth, a passphrase): paste it in the window that opens when Add a game reaches the update.
+checked by its SHA-256. They go once in VPMU's plugin folder (`unity`, `python`, `python3.14`, `godot` and `mpf`), and in no set. Ten of the updates are encrypted: Add a game asks for the key, which you obtain yourself.
+It is 32 characters, or the same key as 64 hex digits (for Halloween, Ultraman and Barrels of Fun's games, a passphrase): paste it in the window that opens when Add a game reaches the update.
+Dune and Winchester Mystery House are locked a second time: after the passphrase, Add a game asks for that key too (64 hex digits), which you also obtain yourself.
 VPMU has none, uses the one you type for that build only and keeps it nowhere.
 
 | Game | The update you give | Key | Fetched once, after you agree |
@@ -299,6 +303,8 @@ VPMU has none, uses the one you type for that build only and keeps it nowhere.
 | The Big Lebowski | `TBL-v1.15.zip` and a zip of the machine's game folder (an update holds only the files that changed) | no | Python 2.7 and its packages, numpy too (43 MB; 12 MB if a set above is made already) |
 | Bride of Pinbot 2.0 | `BOP2-v1.21.zip` | no | Python 2.7 and its packages, as The Big Lebowski's |
 | Labyrinth | `lab.fun` (the 2026.01.30 update) | a passphrase | Godot 4.4.1's release build for Windows (33 MB of Godot's templates, from Godot's GitHub release) |
+| Dune | `dune.fun` (the 2026.11.17 update; unzip `BOF_DUNE_20261117.zip` first) | a passphrase, then a key | Godot 4.5.2's release build for Windows (34 MB of Godot's templates, from Godot's GitHub release) |
+| Winchester Mystery House | `winchester.fun` (the 2026.11.12 update; unzip `BOF_WMH_20261112.zip` first) | a passphrase, then a key | Godot 4.5.2's release build for Windows (Dune's: nothing if that set is made already) |
 | Alien | the maker's 4.0 disc image (`.iso`) | no | nothing |
 | Fathom Revisited | the machine's update (`.iso`) | no | Python 3.10.11, MPF 0.57.1 and MPF-MC with the packages they import (258 MB, about 730 MB on the disk; from python.org and PyPI) |
 
@@ -478,7 +484,7 @@ coils, lamps and mechs, and
   themselves (below) and read `ChangedLamps`, `ChangedSolenoids` and `GetMech` from a timer. A table that also loads
   `core.vbs` for its other parts sets `UseSolenoids = 0` and `UseLamps = 0`.
 - Numbers are the game's own: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c) (Evil Dead, Scooby-Doo) and
-  [src/wpc/proc.c](src/wpc/proc.c) (the other P-ROC games), [src/wpc/fast.c](src/wpc/fast.c) (Labyrinth, Fathom Revisited) and
+  [src/wpc/proc.c](src/wpc/proc.c) (the other P-ROC games), [src/wpc/fast.c](src/wpc/fast.c) (Barrels of Fun's games, Fathom Revisited) and
   [src/wpc/pb.c](src/wpc/pb.c) (Alien) list switches, coils, lamps and servos, game by game. An RGB LED is
   three lamps. GAME ON is solenoid 33. The servos are mechs.
 - Switches are logical: True is a ball there or a button pressed, optos too. After `Run`, set each trough switch a

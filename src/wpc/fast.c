@@ -1,10 +1,10 @@
 // license:BSD-3-Clause
 
 /************************************************************************************************
-  The PC games on FAST Pinball's boards: Barrels of Fun's (Labyrinth first), and Haggis Pinball's MPF game
-  (Fathom Revisited)
+  The PC games on FAST Pinball's boards: Barrels of Fun's (Labyrinth, Dune, Winchester Mystery House), and Haggis
+  Pinball's MPF game (Fathom Revisited)
 
-  A Godot game (Labyrinth): the game is a Godot program for Linux on a PC in the cabinet; it drives the
+  A Godot game (Barrels of Fun's): the game is a Godot program for Linux on a PC in the cabinet; it drives the
   playfield through a FAST Neuron controller (its NET bus: the I/O loop, switches and drivers; its EXP bus: LEDs
   and servos) and draws its own screens and plays its own sound. src/fast runs it as its maker ships it: its
   Godot pack on the official Godot of the game's version for Windows, which VPMU's ROM builder puts once
@@ -19,7 +19,7 @@
   it, stored, which the ROM builder ends with a pack trailer so that Godot opens the zip itself as the game's pack.
   Nothing is unpacked. The program (the game's engine for Linux, its pack at its end) is too large to load as a
   ROM, so the driver checks it by its entry in the zip's directory: its name, size and CRC. (The update's other
-  files, the cabinet's updater, are in no set: one holds the update's passphrase.)
+  files, the cabinet's updater, are in no set.) Dune's and Winchester's: the pack alone, without the maker's engine.
 
   An MPF game (Fathom Revisited): the game is MPF and MPF-MC (Python) in the game's machine folder, as its maker
   ships it; src/fast runs it on the MPF of the game's version from VPMU's kit beside this library (mpf/<version>/),
@@ -35,19 +35,26 @@
   screen shows them below the segment displays.
 
   PinMAME numbers are the game's own (FAST's: its switch, driver and servo numbers):
-    switches 0-95     the I/O loop's switches, as the game sees them: active is a ball on it, a button in, an
+    switches 0-103    the I/O loop's switches, as the game sees them: active is a ball on it, a button in, an
                       opto's beam broken (the board keeps the line the way round the game sets it, so a
                       table sets them as the game names them). The title's flipper buttons and EOS switches
-                      sit in PinMAME's flipper column, so the flipper keys reach them
+                      sit in PinMAME's flipper column, so the flipper keys reach them. The mech board's own switches
+                      (Dune's 49-52, Winchester's 96-102) are among them, by the game's numbers too
     solenoids 1-32    drivers 0-31, as driver + 1
     solenoids 51-72   drivers 32-53
+    solenoids 73-80   the mech board's magnets, coils and flashers, as each game's list below has them
     lamps 1-960       the RGB LEDs' channels, by board: LED k on the Neuron's own (EXP 48, k 0-63) is lamps
                       3k+1, 3k+2, 3k+3 (red, green, blue); LED k on the second board (b4, k 0-127) is lamps
                       193+3k, 194+3k, 195+3k; LED k on the topper's (b5, k 0-127) is lamps 577+3k, 578+3k,
-                      579+3k. Up to 1024 lamps (CORE_MAXLAMPCOL 128). A machine with the legacy RGB bus
+                      579+3k. That is Labyrinth's. A machine with the legacy RGB bus
                       (Fathom) has its LEDs instead: LED k (k 0-255) is lamps 3k+1, 3k+2, 3k+3
+    lamps 1-2304      Dune's and Winchester's six LED boards, 128 LEDs (384 lamps) each: 48 from lamp 1, b4 from
+                      385, 84 from 769, its breakout 841 from 1153, 86 from 1537, its breakout 861 from 1921: LED k
+                      is the board's first + 3k, 3k+1, 3k+2. The game's groups of LEDs light the LEDs they hold
     mech 0-7          the second board's servos (b4), 8-15 the topper's: their position, 0-255; -1 before
                       the game set one
+    mech 16-17        the mech board's steppers (Dune: 16 the worm's body, 17 its mouth; Winchester: 16 the hall's
+                      turntable): where the game last sent it, in tenths of its own units (degrees)
     segments          the SEG bus's displays, as FAST numbers their digits: display d's digit k (from the left) is
                       digit 7d+k, 7 segments and a comma (a point the game sets lights the comma)
   Drivers and LEDs are levels: modulated outputs hold them as 0-1, the solenoid and lamp bits say whether
@@ -69,16 +76,17 @@
 
 #define FAST_CPU_HZ       1000000
 #define FAST_IO_HZ        1000      /* the board's I/O every millisecond */
-#define FAST_SWITCHES     96
+#define FAST_SWITCHES     104       /* 96 on: PinMAME's first custom column */
 #define FAST_DRIVERS      54        /* 0-31 solenoids 1-32, 32-53 the custom ones 51-72 */
 #define FAST_FIRSTCUSTSOL CORE_FIRSTCUSTSOL
 #define FAST_NCUSTSOLS    (FAST_DRIVERS - 32)
+#define FAST_MECHOUTS     8         /* the mech board's coils, magnets and flashers: solenoids 73-80 */
+#define FAST_OUTPUTS      (FAST_DRIVERS + FAST_MECHOUTS)   /* output n: driver n, then the mech board's */
 #define FAST_COILSHOW_MS  40.0      /* the least time a pulse shows to a table (fast_sync_coils) */
-#define FAST_LEDS0        64        /* the Neuron's own LEDs that are lamps */
-#define FAST_LEDS1        128       /* the second board's */
-#define FAST_LEDS2        128       /* the topper's */
-#define FAST_LAMPS        (3 * (FAST_LEDS0 + FAST_LEDS1 + FAST_LEDS2))
-#define FAST_MECHS        16
+#define FAST_LAMPS        (3 * (64 + 128 + 128))   /* Labyrinth's: the Neuron's own LEDs, the playfield's board, the topper's */
+#define FAST_LAMPS6       (3 * 6 * 128)            /* Dune's and Winchester's six boards */
+#define FAST_SERVOS       16        /* mechs 0-15 */
+#define FAST_MECHS        18        /* and the mech board's two steppers */
 #define FAST_SEGDIGITS    7         /* a SEG display's digits at most: display d's digits are 7d on (FAST's own numbers) */
 #define FAST_WIDTH        1280      /* Labyrinth: PinMAME's screen holds its two screens, one below the other */
 #define FAST_HEIGHT0      720       /* its score screen (ScoreView's) */
@@ -105,10 +113,13 @@ typedef struct {
   int screens;
   fast_rect screen[2];   /* its screens: rectangles of its window (the layout's CORE_VIDEO entries: where PinMAME shows them) */
   fast_tSwitches sw;
-  int flipCoil[3][2];    /* the lower left, lower right and upper right flippers' drivers: main, hold (-1: none) */
+  int flipCoil[4][2];    /* the lower left, lower right, upper right and upper left flippers' drivers: main, hold (-1: none) */
   const char *rest;      /* switches the machine starts active, space-separated: those active at rest (a table may change them) */
   struct { const char *name; UINT32 size, crc; } program;   /* the game's program in the set, its pack at its end; an MPF
                                                                game's file in its machine folder that tells its version */
+  int leds[7];           /* the LEDs of each expansion board that are lamps, in the board model's order (0: no more) */
+  struct { char kind; int id; } mechOut[FAST_MECHOUTS];   /* the mech board's outputs that are solenoids 73 on: 'C' a coil,
+                                                             'M' a magnet, 'F' a flasher, by its own ids (kind 0: none) */
 } fast_tGameData;
 
 static const fast_tGameData *fast_game(void) { return (const fast_tGameData *)core_gameData; }
@@ -119,10 +130,10 @@ static struct {
   UINT32 swSeen[FAST_SWITCHES];
   UINT8 swAgain[FAST_SWITCHES];
   int mech[FAST_MECHS];
-  UINT32 coilPulses[FAST_DRIVERS];
-  UINT8 coilWasOn[FAST_DRIVERS];
-  UINT8 coilLevel[FAST_DRIVERS];     /* the level PinMAME shows: the board's, a pulse held on */
-  double coilShowUntil[FAST_DRIVERS];
+  UINT32 coilPulses[FAST_OUTPUTS];
+  UINT8 coilWasOn[FAST_OUTPUTS];
+  UINT8 coilLevel[FAST_OUTPUTS];     /* the level PinMAME shows: the board's, a pulse held on */
+  double coilShowUntil[FAST_OUTPUTS];
   unsigned frames;
   int shown[2];                      /* the screens have had a picture of the game's */
 } locals;
@@ -183,9 +194,9 @@ static MEMORY_WRITE32_START(fast_writemem)
 MEMORY_END
 
 /*-------------------------------------------------
-/  switch numbers <-> PinMAME's matrix (12 columns of 8)
-/    0-95 matrix entries 0-95, except that the title's flipper switches and the numbers 88-95
-/         trade places: the flipper switches go to column 11, PinMAME's flipper column
+/  switch numbers <-> PinMAME's matrix (12 columns of 8, and the first custom one)
+/    0-103 matrix entries 0-103, except that the title's flipper switches and the numbers 88-95
+/          trade places: the flipper switches go to column 11, PinMAME's flipper column
 /-------------------------------------------------*/
 static int fast_flipSlot(int k)
 {
@@ -281,16 +292,30 @@ static void fast_sync_switches(double now)
    frame goes on and off within one burst, and a table, which reads the coils in real time, would almost
    never see it. So a pulse shows for FAST_COILSHOW_MS of emulated time at least (as Spooky's). The board,
    and so the game, keeps the real timing */
+static int fast_output(int n, double now, int *on)   /* output n: is it on; has it fired since the last look */
+{
+  if (n < FAST_DRIVERS) {
+    *on = fast_pinmame_driver_on(n, now);
+    return fast_pinmame_driver_pulses(n) != 0;
+  } else {
+    const char kind = fast_game()->mechOut[n - FAST_DRIVERS].kind;
+    const int id = fast_game()->mechOut[n - FAST_DRIVERS].id;
+    *on = kind ? fast_pinmame_mech_on(kind, id, now) : 0;
+    return kind ? fast_pinmame_mech_fires(kind, id) != 0 : 0;
+  }
+}
+
 static void fast_sync_coils(double now)
 {
   const int (*flip)[2] = fast_game()->flipCoil;
-  static const UINT32 flipBits[3] = { CORE_LLFLIPSOLBITS, CORE_LRFLIPSOLBITS, CORE_URFLIPSOLBITS };
+  static const UINT32 flipBits[4] = { CORE_LLFLIPSOLBITS, CORE_LRFLIPSOLBITS, CORE_URFLIPSOLBITS, CORE_ULFLIPSOLBITS };
+  const int outputs = 32 + core_gameData->hw.custSol;
   UINT32 sols = 0;
   int i, f;
-  for (i = 0; i < FAST_DRIVERS; i++) {
+  for (i = 0; i < outputs; i++) {
     const int sol = i < 32 ? i + 1 : FAST_FIRSTCUSTSOL + i - 32;
-    const int on = fast_pinmame_driver_on(i, now);
-    if (fast_pinmame_driver_pulses(i) || (on && !locals.coilWasOn[i])) {
+    int on;
+    if (fast_output(i, now, &on) || (on && !locals.coilWasOn[i])) {
       locals.coilPulses[i]++;
       locals.coilShowUntil[i] = now + FAST_COILSHOW_MS;
     }
@@ -301,8 +326,8 @@ static void fast_sync_coils(double now)
     if (locals.coilLevel[i] && sol <= 32) sols |= CORE_SOLBIT(sol);
   }
   coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
-  coreGlobals.solenoids2 &= ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | CORE_URFLIPSOLBITS);
-  for (f = 0; f < 3; f++)
+  coreGlobals.solenoids2 &= ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | CORE_URFLIPSOLBITS | CORE_ULFLIPSOLBITS);
+  for (f = 0; f < 4; f++)
     if ((flip[f][0] >= 0 && locals.coilLevel[flip[f][0]]) || (flip[f][1] >= 0 && locals.coilLevel[flip[f][1]]))
       coreGlobals.solenoids2 |= flipBits[f];
 }
@@ -331,16 +356,15 @@ static void fast_lamp_rgb(int *lamp, unsigned rgb)
 static void fast_sync_lamps(void)
 {
   const int rgb = fast_pinmame_rgb_leds();   /* the legacy RGB bus's LEDs (Fathom): a machine with it has no others */
+  const int *leds = fast_game()->leds;
   int board, i, lamp = 0;
   memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
   if (rgb > 0) {
     for (i = 0; i < rgb && lamp + 3 <= FAST_LAMPS; i++) fast_lamp_rgb(&lamp, fast_pinmame_rgb_led(i));
     return;
   }
-  for (board = 0; board < 3; board++) {
-    const int n = board == 0 ? FAST_LEDS0 : board == 1 ? FAST_LEDS1 : FAST_LEDS2;   /* a board not there: all off */
-    for (i = 0; i < n; i++) fast_lamp_rgb(&lamp, fast_pinmame_led(board, i));
-  }
+  for (board = 0; leds[board]; board++)
+    for (i = 0; i < leds[board] && lamp + 3 <= coreGlobals.nLamps; i++) fast_lamp_rgb(&lamp, fast_pinmame_led(board, i));
 }
 
 /*-------------------------------------------------
@@ -386,7 +410,11 @@ static INTERRUPT_GEN(fast_vblank)
   if (locals.running) {
     fast_sync_lamps();
     fast_sync_segments();
-    for (i = 0; i < FAST_MECHS; i++) locals.mech[i] = fast_pinmame_motor(1 + i / 8, i % 8);
+    for (i = 0; i < FAST_SERVOS; i++) locals.mech[i] = fast_pinmame_motor(1 + i / 8, i % 8);
+    for (i = 0; i < FAST_MECHS - FAST_SERVOS && i < fast_pinmame_mech_steppers(); i++) {
+      const double tenths = 10 * fast_pinmame_mech_position(i);
+      locals.mech[FAST_SERVOS + i] = (int)(tenths < 0 ? tenths - 0.5 : tenths + 0.5);
+    }
     /* the log: how the first minute goes, then once a minute */
     locals.frames++;
     if (locals.frames == 60 || locals.frames == 300 || locals.frames == 900 || locals.frames == 1800 || locals.frames % 3600 == 0) {
@@ -396,9 +424,10 @@ static INTERRUPT_GEN(fast_vblank)
       snprintf(line, sizeof(line), "%u frames run: %s", locals.frames, counters);
       fast_log(line);
       tally[0] = 0;
-      for (k = 0; k < FAST_DRIVERS && at < (int)sizeof(tally) - 16; k++)
+      for (k = 0; k < FAST_OUTPUTS && at < (int)sizeof(tally) - 24; k++)
         if (locals.coilPulses[k]) {
-          at += snprintf(tally + at, sizeof(tally) - at, "%s%dx%u", at ? " " : "", k, (unsigned)locals.coilPulses[k]);
+          at += snprintf(tally + at, sizeof(tally) - at, "%s%s%dx%u", at ? " " : "", k < FAST_DRIVERS ? "" : "mech board's ",
+            k < FAST_DRIVERS ? k : k - FAST_DRIVERS, (unsigned)locals.coilPulses[k]);
           locals.coilPulses[k] = 0;
         }
       snprintf(line, sizeof(line), "drivers on since the last line (driver x times): %s", at ? tally : "none");
@@ -419,10 +448,10 @@ static int fast_getMech(int mechNo)
   return mechNo >= 0 && mechNo < FAST_MECHS ? locals.mech[mechNo] : 0;
 }
 
-/* the solenoids PinMAME numbers 51 on: drivers 32 on */
+/* the solenoids PinMAME numbers 51 on: drivers 32 on, then the mech board's outputs */
 static int fast_getSol(int solNo)
 {
-  if (solNo < FAST_FIRSTCUSTSOL || solNo >= FAST_FIRSTCUSTSOL + FAST_NCUSTSOLS) return 0;
+  if (solNo < FAST_FIRSTCUSTSOL || solNo >= FAST_FIRSTCUSTSOL + core_gameData->hw.custSol) return 0;
   return locals.coilLevel[32 + solNo - FAST_FIRSTCUSTSOL]; /* as fast_sync_coils shows it */
 }
 
@@ -536,7 +565,7 @@ static MACHINE_INIT(fast)
   int i, path = 0;
 
   memset(&locals, 0, sizeof(locals));
-  for (i = 0; i < FAST_MECHS; i++) locals.mech[i] = -1;
+  for (i = 0; i < FAST_SERVOS; i++) locals.mech[i] = -1;
   fast_pinmame_set_log(fast_log);
   if (fast_game()->mpf && fast_find_folder(set, sizeof(set))) {
     fast_log(set);
@@ -563,7 +592,7 @@ static MACHINE_INIT(fast)
   if (osd_get_full_path(FILETYPE_NVRAM, 0, Machine->gamedrv->name, state, sizeof(state))) state[0] = 0;
   /* the core counts lamps in whole columns */
   coreGlobals.nLamps = 8 * (CORE_CUSTLAMPCOL + core_gameData->hw.lampCol);
-  coreGlobals.nSolenoids = FAST_FIRSTCUSTSOL - 1 + FAST_NCUSTSOLS;
+  coreGlobals.nSolenoids = FAST_FIRSTCUSTSOL - 1 + core_gameData->hw.custSol;
   coreGlobals.nGI = 0;
   /* the board only reports levels, which the I/O writes as the outputs' values: no integrator */
   core_set_pwm_output_driver_value(CORE_MODOUT_LAMP0, coreGlobals.nLamps);
@@ -652,13 +681,20 @@ MACHINE_DRIVER_END
   INPUT_PORTS_END
 
 /* lamps: the LEDs' three channels each, in whole columns past the 8 standard ones */
-#define FAST_LAMPCOLS ((FAST_LAMPS + 7) / 8 - CORE_CUSTLAMPCOL)
-#if CORE_CUSTLAMPCOL + FAST_LAMPCOLS > CORE_MAXLAMPCOL
-#error "the FAST games' lamps need CORE_MAXLAMPCOL 120 or more (src/wpc/core.h)"
+#define FAST_LAMPCOLS(lamps) (((lamps) + 7) / 8 - CORE_CUSTLAMPCOL)
+#if (FAST_LAMPS6 + 7) / 8 > CORE_MAXLAMPCOL
+#error "the FAST games' lamps need CORE_MAXLAMPCOL 288 or more (src/wpc/core.h)"
 #endif
-#define FAST_CORE(disp) \
+#if FAST_NCUSTSOLS + FAST_MECHOUTS > CORE_MODOUT_SOL_MAX - 50
+#error "the FAST games' solenoids need CORE_MODOUT_SOL_MAX 80 or more (src/wpc/core.h)"
+#endif
+#define FAST_CORE_OF(disp, flips, swcols, lamps, custsols) \
   { GEN_FAST, disp, \
-    { FLIP_SW(FLIP_L | FLIP_UR) | FLIP_SOL(FLIP_L | FLIP_UR), 0, FAST_LAMPCOLS, FAST_NCUSTSOLS, 0, 0, 0, 0, fast_getSol, NULL, fast_getMech } }
+    { FLIP_SW(flips) | FLIP_SOL(flips), swcols, FAST_LAMPCOLS(lamps), custsols, 0, 0, 0, 0, fast_getSol, NULL, fast_getMech } }
+#define FAST_CORE(disp) FAST_CORE_OF(disp, FLIP_L | FLIP_UR, 0, FAST_LAMPS, FAST_NCUSTSOLS)
+/* Dune's and Winchester's: a 13th switch column, six LED boards, the mech board's outputs */
+#define FAST_CORE_BOF(disp, flips) FAST_CORE_OF(disp, flips, 1, FAST_LAMPS6, FAST_NCUSTSOLS + FAST_MECHOUTS)
+#define FAST_LEDS6 { 128, 128, 128, 128, 128, 128, 0 }
 
 /*-------------------------------------------------------------------
 / Labyrinth (Barrels of Fun, 2025)
@@ -682,15 +718,107 @@ FAST_INPUT_PORTS(labyrinth)
 static fast_tGameData labyrinthGameData = {
   FAST_CORE(fast_lcd), "labyrinth", "4.4.1", NULL, 1280, 1110, 2, { { 0, 0, 1280, 720 }, { 0, 720, 1280, 390 } },
   { { 15, 22, 59, 60, -1, 23, -1, 43 }, 0, 14, 20, 13, { 5, 6, 7, 4 } },
-  { { 14, 15 }, { 12, 13 }, { 25, 26 } },
+  { { 14, 15 }, { 12, 13 }, { 25, 26 }, { -1, -1 } },
   "12 32 33 34 35 36",
-  { "GDCraze_linux_20260130.x86_64", 0xfe961108, 0x99ecb91c }   /* SHA-1 58e98b75805c3a3dbefd86369d18f6e7662ed752 */
+  { "GDCraze_linux_20260130.x86_64", 0xfe961108, 0x99ecb91c },  /* SHA-1 58e98b75805c3a3dbefd86369d18f6e7662ed752 */
+  { 64, 128, 128, 0 }
 };
 static void init_labyrinth(void) { core_gameData = &labyrinthGameData.core; }
 ROM_START(labyrinth_260130)
   ROM_REGION(0x00001000, REGION_USER1, 0)
 ROM_END
 CORE_GAMEDEF(labyrinth, 260130, "Labyrinth (2026.01.30)", 2025, "Barrels of Fun", fast, 0)
+
+/*-------------------------------------------------------------------
+/ Dune (Barrels of Fun)
+/ A Godot 4.5.2 project on a FAST Neuron with four I/O boards in its loop (FP-I/O-0024, 3208, 1616, 3208: 104 switches,
+/ 40 drivers), its own LEDs and three boards of LEDs and servos (b4, 84, 86, two with a breakout board: 841, 861), and the
+/ worm's controller, a board of its own on another port: two steppers, four magnets, two flashers, four switches. One
+/ 1280x1110 window, as Labyrinth's: its 1280x720 score screen on top (display 0), the playfield's 1280x390 below it (display 1).
+/ Switches (the game's): coins 0-2 and 21 (the bill validator), the service buttons 4-7 (enter, exit, down, up), 10 the
+/ action button, 12 the coin door's interlock (active while closed), 13 tilt, 14 start, 19 a placebo, 20 a
+/ launch button the game does not use: the plunger is the player's, the autoplunger for the balls the game launches itself
+/ (and for the action button or a double flip, when the operator sets it so). The flipper
+/ buttons 8 (lower left), 9 (upper left), 22 (lower right), their EOS 63, 66, 103. The trough's six optos 72-77, 78 its jam,
+/ 79 the shooter lane; six balls: at rest on 72-77. 49-52 are the worm controller's: 49 and 50 the worm's opto ladder, 51 a
+/ ball entering, 52 in its mouth.
+/ Drivers (the game's, solenoid = driver + 1 to 32, driver + 19 from 32 on): 22 + 23 the lower left flipper (main, hold),
+/ 28 + 29 the upper left one's, 36 + 37 the lower right one's; 39 the trough's eject, 38 the autoplunger; 19 and 35 the
+/ slingshots; 16 the pop bumper; 7 the knocker, 2 the shaker.
+/ The worm controller's: solenoid 73 the worm's mouth magnet, 74 the left orbit's, 75 the top orbit's, 76 the power field's;
+/ 77 the left orbit's flasher, 78 the sand trap's. Its flasher 3 is none: the game fires it to hear the board answer.
+/ Servos (mech 0, 1): the pain box, the harvester. Steppers (mech 16, 17, tenths): the worm's body 0 (down) to 870 (up), its
+/ mouth 0 to 1250
+/-------------------------------------------------------------------*/
+FAST_INPUT_PORTS(dune)
+static fast_tGameData duneGameData = {
+  FAST_CORE_BOF(fast_lcd, FLIP_L | FLIP_UL), "dune", "4.5.2", NULL, 1280, 1110, 2, { { 0, 0, 1280, 720 }, { 0, 720, 1280, 390 } },
+  { { 8, 22, 63, 103, 9, -1, 66, -1 }, 0, 14, 20, 13, { 5, 6, 7, 4 } },
+  { { 22, 23 }, { 36, 37 }, { -1, -1 }, { 28, 29 } },
+  "12 72 73 74 75 76 77",
+  { "dune.pck", 1458339750u, 0xa0f22457 },
+  FAST_LEDS6,
+  { { 'M', 0 }, { 'M', 1 }, { 'M', 2 }, { 'M', 3 }, { 'F', 2 }, { 'F', 1 } }
+};
+static void init_dune(void) { core_gameData = &duneGameData.core; }
+ROM_START(dune_261117)
+  ROM_REGION(0x00001000, REGION_USER1, 0)
+ROM_END
+CORE_GAMEDEF(dune, 261117, "Dune (2026.11.17)", 2025, "Barrels of Fun", fast, 0)
+
+/*-------------------------------------------------------------------
+/ Winchester Mystery House (Barrels of Fun)
+/ A Godot 4.5.2 project on a FAST Neuron with four I/O boards in its loop (FP-I/O-0024, 3208, 3208, 0804: 96 switches,
+/ 28 drivers), its own LEDs and three boards of LEDs and servos (b4, 84, 86, two with a breakout board: 841, 861), and a
+/ controller of its own on another port: the hall's turntable, six coils and magnets, a flasher, seven switches. One 3286x768
+/ window: its 1366x768 score screen at the left (display 0), the playfield's 1920x720 one at the right (display 1), which the
+/ game draws mirrored (left to right), for a player who sees it reflected: display 1 has it the right way round.
+/ Switches (the game's): coins 0-2 and 23 (the bill validator), the service buttons 4-7 (enter, exit, down, up), 10 the
+/ action button, 12 the coin door's interlock (active while closed), 13 tilt, 14 start, 19 a placebo, 20 a
+/ launch button the game does not use: the plunger is the player's, the autoplunger for the balls the game launches itself
+/ (and for the action button or a double flip, when the operator sets it so). The flipper
+/ buttons 8 (lower left), 9 (upper left), 21 (lower right), 22 (upper right), their EOS 53, 84, 51, 42. The trough's six optos
+/ 56-61, 62 its jam, 63 the shooter lane; six balls: at rest on 56-61. 96-102 are the controller's: 96 the turntable's home,
+/ 97 and 100 the side ramp entered and made, 99 and 102 the right ramp entered, the left one made, 98 the stairs, 101 the web.
+/ Drivers (the game's, solenoid = driver + 1): 14 + 15 the lower left flipper (main, hold), 11 + 12 the lower right one's,
+/ 22 + 23 the upper left one's, 20 + 21 the upper right one's; 9 the trough's eject, 8 the autoplunger; 13 and 10 the
+/ slingshots; 7 the knocker, 2 the shaker.
+/ The controller's: solenoid 73 the left orbit's post, 74 the stairs' magnet, 75 the door's peg, 76 the seance table's post,
+/ 77 the web's magnet, 78 the right ramp's diverter, 79 the flasher.
+/ Servo (mech 0): the tower. Stepper (mech 16, tenths of a degree): the hall's turntable
+/-------------------------------------------------------------------*/
+#define FAST_WMHW0  1366      /* its score screen */
+#define FAST_WMHH0  768
+#define FAST_WMHW1  1920      /* the playfield's */
+#define FAST_WMHH1  720       /* its window's last 48 rows there are empty */
+static core_tLCDLayout winchester_disp[] = {
+  { 0,           0, FAST_WMHH0, FAST_WMHW0, CORE_VIDEO, (genf *)fast_video0, NULL },
+  { 0, FAST_WMHW0, FAST_WMHH1, FAST_WMHW1, CORE_VIDEO, (genf *)fast_video1, NULL },
+  {0}
+};
+MACHINE_DRIVER_START(fastwinchester)
+  MDRV_IMPORT_FROM(fastcore)
+  MDRV_SCREEN_SIZE(FAST_WMHW0 + FAST_WMHW1, FAST_WMHH0)
+  MDRV_VISIBLE_AREA(0, FAST_WMHW0 + FAST_WMHW1 - 1, 0, FAST_WMHH0 - 1)
+  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN)
+MACHINE_DRIVER_END
+
+FAST_INPUT_PORTS(winchester)
+static fast_tGameData winchesterGameData = {
+  FAST_CORE_BOF(winchester_disp, FLIP_L | FLIP_U), "winchester", "4.5.2", NULL, FAST_WMHW0 + FAST_WMHW1, FAST_WMHH0, 2,
+  { { 0, 0, FAST_WMHW0, FAST_WMHH0 }, { FAST_WMHW0, 0, FAST_WMHW1, FAST_WMHH1, 1 } },
+  { { 8, 21, 53, 51, 9, 22, 84, 42 }, 0, 14, 20, 13, { 5, 6, 7, 4 } },
+  { { 14, 15 }, { 11, 12 }, { 20, 21 }, { 22, 23 } },
+  "12 56 57 58 59 60 61",
+  { "winchester.pck", 1545451276u, 0x6ad9fa62 },
+  FAST_LEDS6,
+  { { 'C', 0 }, { 'C', 1 }, { 'C', 2 }, { 'C', 3 }, { 'C', 4 }, { 'C', 5 }, { 'F', 0 } }
+};
+static void init_winchester(void) { core_gameData = &winchesterGameData.core; }
+ROM_START(winchester_261112)
+  ROM_REGION(0x00001000, REGION_USER1, 0)
+ROM_END
+CORE_GAMEDEF(winchester, 261112, "Winchester Mystery House (2026.11.12)", 2025, "Barrels of Fun", fastwinchester, 0)
 
 /*-------------------------------------------------------------------
 / Fathom Revisited (Haggis Pinball)
@@ -722,7 +850,7 @@ FAST_INPUT_PORTS(fathomr)
 static fast_tGameData fathomGameData = {
   FAST_CORE(fathom_disp), "fathom", NULL, "0.57.1", 2560, 480, 2, { { 0, 0, 1280, 480 }, { 1280, 0, 1280, 480 } },
   { { 8, 9, -1, -1, -1, 10, -1, -1 }, 0, 3, -1, 11, { 4, 5, 6, 7 } },
-  { { 27, -1 }, { 26, -1 }, { 20, -1 } },
+  { { 27, -1 }, { 26, -1 }, { 20, -1 }, { -1, -1 } },
   "57 58 59 60",
   { "config/variables.yaml", 26163, 0x8eef70ff }   /* SHA-1 fbc4974b9ab68fbbba70179118f82fc89cc947c5 */
 };

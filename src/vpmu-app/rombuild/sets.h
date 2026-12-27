@@ -176,9 +176,17 @@ bool godot_is_templates(const std::string& name);   // Godot's export templates 
 // update as its maker ships it - a gzipped tar, encrypted with a passphrase the user types (OpenPGP, package.h): the
 // files of it the row names, under their paths in the tar, stored, in a zip whose comment is a pack trailer: the game's
 // program ends with its Godot pack, and the trailer says where that pack is in the zip, so that Godot opens the set
-// itself as the game's pack. The update's other files are left out: the cabinet's own updater, which holds the update's
-// passphrase as it is (no set holds it). It runs on Godot's release build for Windows of the game's version
-// (GodotEngine). Windows only for now (not_on_this_system)
+// itself as the game's pack. The update's other files are left out: the cabinet's own updater, of no use here. It runs on
+// Godot's release build for Windows of the game's version (GodotEngine). Windows only for now (not_on_this_system).
+//
+// From Dune on the pack opens in its maker's own build of Godot alone, its directory encrypted (GodotUnlocked, package.h):
+// the build asks the user for that key too, after the passphrase, and the set holds the pack alone, unlocked - its header
+// and directory in plain, every other byte the update's - and nothing of the maker's build of Godot before it
+struct GodotLock
+{
+   int64_t pack_at = -1;   // where the pack starts in the program, to its last 12 bytes; -1: it is not locked
+   KnownFile pack = {};    // the set's file: the pack unlocked (the program's own CRC is then not looked at)
+};
 struct FastGame
 {
    const char* name;        // "Labyrinth"
@@ -191,6 +199,7 @@ struct FastGame
    KnownFile program;       // the game's program in the update, by its path there: its pack is at its end
    std::span<const KnownFile> roms;   // the update's other files the set takes, by their paths: the driver's ROMs (none:
                                       // the program alone)
+   GodotLock lock = {};
 };
 extern const FastGame fast_games[];
 extern const size_t fast_game_count;

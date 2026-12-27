@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -98,6 +99,63 @@ machine fathom_machine()
 	return m;
 }
 
+machine dune_machine()
+{
+	machine m;
+	m.firmware = "2.26";
+	// the games' node_boards order: the cabinet board first, then "3208-A", "1616-", "3208-B" (the game tells the
+	// two 3208s apart by their place in the loop)
+	m.loop = {
+		{ "FP-I/O-0024-1", 24, 8, "01.10" },
+		{ "FP-I/O-3208-3", 32, 8, "01.10" },
+		{ "FP-I/O-1616-2", 16, 16, "01.10" },
+		{ "FP-I/O-3208-3", 32, 8, "01.10" },
+	};
+	m.exp = {
+		{ "48", "FP-EXP-2000", "0.44", 128, 0 },
+		{ "b4", "FP-EXP-0071", "0.44", 128, 8 },
+		{ "84", "FP-EXP-0071", "0.44", 128, 8 },
+		{ "841", "", "", 128, 0 },
+		{ "86", "FP-EXP-0071", "0.44", 128, 8 },
+		{ "861", "", "", 128, 0 },
+	};
+	m.mech.id = "Shai-Crab,Barrel_of_Interactive_Control_Systems_(BICS),WORM_WRANGLER,v1.1.0";
+	m.mech.steppers = { { "WORM", { 5, 0, 3.5, 87 } }, { "MOUTH", { -5, 0, 42.5, 125 } } };
+	m.mech.switches = { { 0, 49, true }, { 1, 50, true }, { 2, 51, true }, { 3, 52, true } };
+	return m;
+}
+
+machine winchester_machine()
+{
+	machine m;
+	m.firmware = "2.26";
+	m.loop = {
+		{ "FP-I/O-0024-1", 24, 8, "01.10" },
+		{ "FP-I/O-3208-3", 32, 8, "01.10" },
+		{ "FP-I/O-3208-3", 32, 8, "01.10" },
+		{ "FP-I/O-0804-1", 8, 4, "01.10" },
+	};
+	m.exp = {
+		{ "48", "FP-EXP-2000", "0.44", 128, 0 },
+		{ "b4", "FP-EXP-0081", "0.44", 128, 8 },
+		{ "84", "FP-EXP-0081", "0.48", 128, 8 },
+		{ "841", "", "", 128, 0 },
+		{ "86", "FP-EXP-0081", "0.44", 128, 8 },
+		{ "861", "", "", 128, 0 },
+	};
+	// the game's ID: check wants its own type in the answer and firmware 0.7.1 or later
+	m.mech.id = "Ghost-Crab,Barrel_of_Interactive_Control_Systems_(BICS),HAUNT_HANDLER,v0.7.1";
+	m.mech.steppers = { { "HALL", { 0, 0, 0, 0 } } };   // a turntable: it is sent degrees only
+	// its switch 6 is wired to one the game has no use for (its placebo, 19), which it asks as its watchdog
+	m.mech.switches = { { 0, 98, true }, { 1, 97, true }, { 2, 99, true }, { 3, 100, false }, { 4, 101, true }, { 5, 102, true },
+		{ 7, 96, true } };
+	// the board can answer before the game has its power state from NET; it then waits for the board to say the
+	// power is on before it homes the turntable
+	m.mech.after_id = "ERROR:HIGHPOWER ON";
+	m.mech.after_id_ms = 1500;
+	return m;
+}
+
 board::board(const machine &m) : m_machine(m)
 {
 	for (const io_board &b : m.loop) { m_switches += b.switches; m_drivers += b.drivers; }
@@ -111,6 +169,9 @@ board::board(const machine &m) : m_machine(m)
 		m_exp.push_back(s);
 	}
 	if (has_rgb()) m_rgb_led.assign(size_t(std::max(m.rgb.leds, 0)), 0);
+	m_mech_steppers = m.mech.steppers;
+	m_mech_pos.assign(m_mech_steppers.size(), 0.0);
+	for (const mech_switch &w : m.mech.switches) m_mech_closed.push_back(w.opto ? 1 : 0);   // at rest: a lit beam, an open leaf
 	if (has_seg())
 		for (int n : m.seg.digits) m_seg.push_back(std::vector<seg_digit>(size_t(std::max(n, 0))));
 	reset();
@@ -132,11 +193,19 @@ void board::reset()
 		s.closed = l >= 0 ? l != 0 : c;   // power-on mode: closed is active
 	}
 	for (driver &d : m_drv) d = driver();
-	for (exp_state &e : m_exp) { std::fill(e.led.begin(), e.led.end(), 0u); std::fill(e.motor.begin(), e.motor.end(), -1); e.fade_ms = 0; }
+	for (exp_state &e : m_exp) {
+		std::fill(e.led.begin(), e.led.end(), 0u);
+		std::fill(e.motor.begin(), e.motor.end(), -1);
+		e.group.clear();
+		e.fade_ms = 0;
+	}
 	m_net_line.clear(); m_net_out.clear(); m_exp_out.clear(); m_exp_in.clear();
 	m_rgb_line.clear(); m_rgb_out.clear(); m_seg_line.clear(); m_seg_out.clear();
 	std::fill(m_rgb_led.begin(), m_rgb_led.end(), 0u);
 	for (std::vector<seg_digit> &d : m_seg) std::fill(d.begin(), d.end(), seg_digit());
+	m_mech_line.clear(); m_mech_out.clear(); m_mech_outs.clear();
+	for (size_t i = 0; i < m_mech_steppers.size(); i++) m_mech_pos[i] = m_mech_steppers[i].place[0];
+	m_mech_after_at = -1; m_mech_after_done = false;
 	m_configured = false; m_platform = 0; m_ch_flags = 0;
 	m_wd_disabled = true; m_wd_until = 0;
 	m_active_exp.clear();
@@ -147,7 +216,18 @@ int board::exp_index(const std::string &address) const
 	const std::string a = upper(address);
 	for (size_t i = 0; i < m_exp.size(); i++)
 		if (upper(m_exp[i].info.address) == a) return int(i);
+	// breakout 0 is the board itself (ra.md: "breakout 0 (address 880)")
+	if (a.size() == 3 && a[2] == '0') return exp_index(a.substr(0, 2));
 	return -1;
+}
+
+// an LED, or every LED of a group (lm.md: LM:'s groups have the indexes from 80 on)
+void board::exp_state::set_led(unsigned index, uint32_t rgb)
+{
+	if (index < led.size()) { led[index] = rgb; return; }
+	const auto g = group.find(index);
+	if (g == group.end()) return;
+	for (unsigned k : g->second) if (k < led.size()) led[k] = rgb;
 }
 
 uint32_t board::led(int b, int index) const
@@ -167,6 +247,17 @@ std::string board::exp_take() { std::string s; s.swap(m_exp_out); return s; }
 std::string board::rgb_take() { std::string s; s.swap(m_rgb_out); return s; }
 std::string board::seg_take() { std::string s; s.swap(m_seg_out); return s; }
 
+std::string board::mech_take(double now_ms)
+{
+	if (m_mech_after_at >= 0 && now_ms >= m_mech_after_at) {
+		m_mech_after_at = -1;
+		say_mech(m_machine.mech.after_id);
+	}
+	std::string s;
+	s.swap(m_mech_out);
+	return s;
+}
+
 bool board::watchdog_running(double now_ms) const { return m_configured && !m_wd_disabled && now_ms < m_wd_until; }
 
 // ---------------------------------------------------------------------------------------------------- switches
@@ -178,8 +269,17 @@ void board::report(int id)
 	say_net(std::string(active(id) ? "-L:" : "/L:") + hex2(unsigned(id)));
 }
 
+int board::mech_switch_index(int id) const
+{
+	for (size_t i = 0; i < m_machine.mech.switches.size(); i++)
+		if (m_machine.mech.switches[i].id == id) return int(i);
+	return -1;
+}
+
 void board::set_switch(int id, bool closed, double now_ms)
 {
+	const int m = mech_switch_index(id);
+	if (m >= 0) { mech_change(size_t(m), closed, now_ms); return; }
 	if (id < 0 || id >= m_switches) return;
 	m_sw[id].logical = -1;
 	change(id, closed, now_ms);
@@ -204,10 +304,23 @@ void board::change(int id, bool closed, double now_ms)
 	}
 }
 
-bool board::switch_closed(int id) const { return id >= 0 && id < m_switches && m_sw[id].closed; }
+bool board::switch_closed(int id) const
+{
+	const int m = mech_switch_index(id);
+	return m >= 0 ? m_mech_closed[size_t(m)] != 0 : loop_closed(id);
+}
+
+bool board::switch_active(int id) const
+{
+	const int m = mech_switch_index(id);
+	if (m >= 0) return (m_mech_closed[size_t(m)] != 0) != m_machine.mech.switches[size_t(m)].opto;
+	return id >= 0 && id < m_switches && active(id);
+}
 
 void board::set_active(int id, bool active_now, double now_ms)
 {
+	const int m = mech_switch_index(id);
+	if (m >= 0) { mech_change(size_t(m), active_now != m_machine.mech.switches[size_t(m)].opto, now_ms); return; }
 	if (id < 0 || id >= m_switches) return;
 	m_sw[id].logical = active_now ? 1 : 0;   // kept for the next SL:
 	change(id, active_now != (m_sw[id].mode == 2), now_ms);
@@ -338,7 +451,7 @@ void board::net_line(const std::string &line, double now_ms)
 		std::string r = "SA:0E,";   // a Neuron's 14 bytes (112 switches), each LSB first
 		for (int byte = 0; byte < 14; byte++) {
 			unsigned v = 0;
-			for (int bit = 0; bit < 8; bit++) if (switch_closed(byte * 8 + bit)) v |= 1u << bit;
+			for (int bit = 0; bit < 8; bit++) if (loop_closed(byte * 8 + bit)) v |= 1u << bit;
 			r += hex2(v);
 		}
 		say_net(r);
@@ -393,7 +506,7 @@ void board::net_line(const std::string &line, double now_ms)
 			if (int(a) >= m_drivers) return;          // no driver there
 			if (!(b & 0x01) || (b & 0x80)) return;   // disabled, or deaf to its switch
 			if (b & 0x08) fire(int(a), now_ms, false);
-			else if (d.sw < m_switches && switch_closed(d.sw) != ((b & 0x10) != 0)) fire(int(a), now_ms, true);
+			else if (d.sw < m_switches && loop_closed(d.sw) != ((b & 0x10) != 0)) fire(int(a), now_ms, true);
 		} else say_net("DL:F");
 		return;
 	}
@@ -413,7 +526,7 @@ void board::net_line(const std::string &line, double now_ms)
 				// a flipper's button already in when the game arms it: the hold rules take it as the board would
 				const bool holds = d.mode == 0x18 || d.mode == 0x20 || d.mode == 0x56 || d.mode == 0x5D;
 				if (was_deaf && d.ruled && (d.trigger & 0x01) && holds && d.sw >= 0 && d.sw < m_switches
-					&& switch_closed(d.sw) != ((d.trigger & 0x10) != 0))
+					&& loop_closed(d.sw) != ((d.trigger & 0x10) != 0))
 					fire(int(a), now_ms, true);
 				break;
 			}
@@ -470,7 +583,7 @@ void board::exp_write(const uint8_t *data, size_t size, double now_ms)
 				exp_state &e = m_exp[size_t(bi)];
 				for (size_t k = 0; k < count; k++) {
 					const uint8_t *p = &m_exp_in[colon + 2 + k * stride];
-					if (p[0] < e.led.size()) e.led[p[0]] = (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+					e.set_led(p[0], (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3]);
 				}
 			}
 			pos = end;
@@ -493,7 +606,7 @@ void board::exp_command(const std::string &verb, const std::string &address, con
 	uint32_t a = 0, b = 0;
 	if (verb == "ID") {
 		// exp/id.md: a board that is there answers; one that is not says nothing (the game times out on it)
-		if (bi >= 0) say_exp("ID:EXP " + m_exp[size_t(bi)].info.model + "  " + m_exp[size_t(bi)].info.firmware);
+		if (bi >= 0 && !m_exp[size_t(bi)].info.model.empty()) say_exp("ID:EXP " + m_exp[size_t(bi)].info.model + "  " + m_exp[size_t(bi)].info.firmware);
 		return;
 	}
 	if (verb == "EA") { m_active_exp = args; return; }
@@ -502,7 +615,20 @@ void board::exp_command(const std::string &verb, const std::string &address, con
 	if (verb == "RA") { if (hex_number(args, b)) std::fill(e.led.begin(), e.led.end(), b & 0xffffff); return; }
 	if (verb == "RS") {
 		for (const std::string &item : fields(args))
-			if (item.size() == 8 && hex_number(item.substr(0, 2), a) && hex_number(item.substr(2), b) && a < e.led.size()) e.led[a] = b;
+			if (item.size() == 8 && hex_number(item.substr(0, 2), a) && hex_number(item.substr(2), b)) e.set_led(a, b);
+		return;
+	}
+	if (verb == "LM") {
+		// a group of LEDs (lm.md): its index, then its LEDs. The games write the index as the LED commands do, 80 on
+		std::vector<unsigned> leds;
+		const std::vector<std::string> f = fields(args);
+		if (f.empty() || !hex_number(f[0], a)) return;
+		for (size_t k = 1; k < f.size(); k++) if (hex_number(f[k], b)) leds.push_back(b);
+		e.group[a | 0x80] = leds;
+		return;
+	}
+	if (verb == "ER") {   // an LED port's kind of LED, first index and count (er.md); every index is kept whatever they are
+		say_exp("ER:P");
 		return;
 	}
 	if (verb == "RF") { if (hex_number(args, b)) e.fade_ms = b; return; }
@@ -617,6 +743,239 @@ void board::seg_line(const std::string &line)
 	if (m_unknown++ < 40 && log) log("fast: SEG line not modelled: \"" + line + "\"");
 }
 
+// ---------------------------------------------------------------------------------------------------- the mech board
+
+void board::mech_write(const uint8_t *data, size_t size, double now_ms)
+{
+	if (!has_mech()) return;
+	for (size_t i = 0; i < size; i++) {
+		const char c = char(data[i]);
+		if (c == '\r') { mech_line(m_mech_line, now_ms); m_mech_line.clear(); }
+		else if (c != '\n' && c != '\0') m_mech_line += c;
+	}
+}
+
+namespace {
+
+// a coil, magnet or flasher's id: "3" -> 3, "B" -> 1; -1 for neither
+int mech_id(const std::string &s)
+{
+	if (s.empty()) return -1;
+	const unsigned char c = static_cast<unsigned char>(s[0]);
+	if (std::isdigit(c)) return std::atoi(s.c_str());
+	return s.size() == 1 && std::isalpha(c) ? std::toupper(c) - 'A' : -1;
+}
+
+// what follows the first space: "COIL 3,250" -> "3", "250"
+std::vector<std::string> operands(const std::string &s)
+{
+	size_t a = s.find(' ');
+	if (a == std::string::npos) return {};
+	while (a < s.size() && s[a] == ' ') a++;
+	return a < s.size() ? fields(s.substr(a)) : std::vector<std::string>();
+}
+
+// a stepper's named place, its index in mech_stepper::place; -1 for none of them
+int mech_place_index(const std::string &s)
+{
+	static const char *const names[] = { "HOME", "DOWN", "FLUSH", "UP" };
+	for (int i = 0; i < 4; i++) if (upper(s) == names[i]) return i;
+	return -1;
+}
+
+bool number(const std::string &s, double &v)
+{
+	if (s.empty()) return false;
+	char *end = nullptr;
+	v = std::strtod(s.c_str(), &end);
+	return end && *end == '\0';
+}
+
+} // namespace
+
+void board::mech_line(const std::string &raw, double now_ms)
+{
+	std::string line = raw;
+	while (!line.empty() && line.back() == ' ') line.pop_back();
+	if (line.empty()) return;
+	const size_t colon = line.find(':');
+	const std::string verb = upper(line.substr(0, colon));
+	const std::string rest = colon == std::string::npos ? std::string() : line.substr(colon + 1);
+	const std::string what = upper(rest.substr(0, rest.find_first_of(" ,?:")));
+	m_mech_verbs[verb + (what.empty() ? "" : ":" + what)]++;
+	const auto stepper = [&](const std::string &name) {
+		for (size_t i = 0; i < m_mech_steppers.size(); i++)
+			if (upper(m_mech_steppers[i].name) == upper(name)) return int(i);
+		return -1;
+	};
+	const auto where = [](double v) { char s[32]; std::snprintf(s, sizeof(s), "%.2f", v); return std::string(s); };
+	if (verb == "ID") {
+		say_mech("ID:" + m_machine.mech.id);
+		if (!m_machine.mech.after_id.empty() && !m_mech_after_done) {
+			m_mech_after_done = true;
+			m_mech_after_at = now_ms + m_machine.mech.after_id_ms;
+		}
+		return;
+	}
+	if (verb == "HOME") {
+		if (what == "EDGES") { say_mech("HOME:EDGES ACK"); return; }
+		if (what == "BALLSEARCH") { say_mech("HOME:BALLSEARCH ACK"); return; }
+		// HOME:STEPPER, HOME:STEPPER?, HOME:STEPPER ALL, HOME:STEPPER:FAST, HOME:FAST <m>
+		const size_t sp = rest.find(' ');
+		const int one = what == "FAST" && sp != std::string::npos ? stepper(rest.substr(sp + 1)) : -1;
+		if (rest.find('?') == std::string::npos)
+			for (int i = 0; i < mech_steppers(); i++)
+				if (one < 0 || i == one) m_mech_pos[size_t(i)] = m_mech_steppers[size_t(i)].place[0];
+		// each game looks for its own words back: Dune "HOME:STEPPER ALL,ACK" and "HOME:FAST <m>,ACK" (which take it on to
+		// the next step of its start), Winchester "HOME:STEPPER:FAST ACK"
+		if (upper(rest) == "STEPPER ALL" || what == "FAST") say_mech("HOME:" + rest + ",ACK");
+		else if (upper(rest) == "STEPPER:FAST") say_mech("HOME:STEPPER:FAST ACK");
+		else say_mech("HOME:STEPPER ACK");
+		return;
+	}
+	if (verb == "MOVE") {
+		// MOVE:STEPPER <m|ALL>,<to>[,...]: where it goes is a number or a place (UP, DOWN, FLUSH)
+		// (ALL,<place>: all of them there; ALL,<first's>,<second's>[,...]: each its own; a board of one stepper is sent
+		// just <to>)
+		if (what == "STEPPER") {
+			const size_t sp = rest.find(' ');
+			const std::vector<std::string> f = fields(sp == std::string::npos ? std::string() : rest.substr(sp + 1));
+			const auto put = [&](int i, const std::string &to) {
+				double v = 0;
+				if (number(to, v)) m_mech_pos[size_t(i)] = v;
+				else if (mech_place_index(to) >= 0) m_mech_pos[size_t(i)] = m_mech_steppers[size_t(i)].place[mech_place_index(to)];
+			};
+			if (!f.empty()) {
+				const int one = stepper(f[0]);
+				if (upper(f[0]) == "ALL") {
+					const bool all = f.size() >= 2 && mech_place_index(f[1]) >= 0 && (f.size() == 2 || (f.size() == 3 && mech_place_index(f[2]) < 0));
+					for (int i = 0; i < mech_steppers() && size_t(i) + 1 < f.size(); i++) put(i, f[all ? 1 : size_t(i) + 1]);
+				}
+				else if (one >= 0) { if (f.size() >= 2) put(one, f[1]); }
+				else if (mech_steppers() == 1) put(0, f[0]);
+			}
+		}
+		say_mech(line + ",ACK");
+		return;
+	}
+	if (verb == "POSITION") {
+		// POSITION:STEPPER? <m>: "POSITION:STEPPER <m>,<where>"
+		std::string head = line.substr(0, line.find('?'));
+		std::string name = line.find('?') == std::string::npos ? std::string() : line.substr(line.find('?') + 1);
+		while (!name.empty() && name.front() == ' ') name.erase(0, 1);
+		const int i = stepper(name);
+		say_mech(head + " " + name + "," + where(i >= 0 ? m_mech_pos[size_t(i)] : 0.0));
+		return;
+	}
+	const char kind = what == "COIL" ? 'C' : what == "MAGNET" ? 'M' : what == "FLASHER" ? 'F' : 0;
+	const std::vector<std::string> ops = operands(rest);
+	const int id = ops.empty() ? -1 : mech_id(ops[0]);
+	double ms = 0;
+	if (verb == "FIRE") {
+		if (kind && id >= 0) mech_fire(m_mech_outs[{ kind, id }], now_ms, ops.size() > 1 && number(ops[1], ms) && ms > 0 ? ms : 0);
+		say_mech(line + ",ACK");
+		return;
+	}
+	if (verb == "STOP") {
+		const auto it = m_mech_outs.find({ kind, id });
+		if (it != m_mech_outs.end()) it->second.until_ms = 0;
+		return;
+	}
+	if (verb == "ARM") {
+		// ARM:COIL <id>,<switch>,R|F,<delay ms>,<times>: the board fires it itself, so many times (0: disarmed)
+		if (kind && id >= 0 && ops.size() >= 5) {
+			mech_out &o = m_mech_outs[{ kind, id }];
+			o.arm_switch = std::atoi(ops[1].c_str());
+			o.arm_rise = upper(ops[2]) != "F";
+			o.arm_delay_ms = number(ops[3], ms) && ms > 0 ? ms : 0;
+			o.arm_times = std::atoi(ops[4].c_str());
+		}
+		return;
+	}
+	if (verb == "SET") {
+		if (what == "OFFSETS" && rest.find('?') != std::string::npos) {
+			std::string name = rest.substr(rest.find('?') + 1);
+			while (!name.empty() && name.front() == ' ') name.erase(0, 1);
+			const int i = stepper(name);
+			std::string said = "SET:OFFSETS " + name;
+			for (int k = 0; k < 4; k++) said += "," + where(i >= 0 ? m_mech_steppers[size_t(i)].place[k] : 0.0);
+			say_mech(said);
+			return;
+		}
+		if (what == "OFFSET") {
+			const int i = ops.empty() ? -1 : stepper(ops[0]), k = ops.size() < 2 ? -1 : mech_place_index(ops[1]);
+			if (i >= 0 && k >= 0) m_mech_steppers[size_t(i)].place[k] = m_mech_pos[size_t(i)];
+			say_mech(line + " ACK");
+			return;
+		}
+		if (what == "DEFAULTS")
+			for (size_t i = 0; i < m_mech_steppers.size(); i++)
+				if (ops.empty() || upper(ops[0]) == "ALL" || stepper(ops[0]) == int(i)) m_mech_steppers[i] = m_machine.mech.steppers[i];
+		if (what == "SWITCH" && rest.find('?') != std::string::npos) { say_mech(line + ",0"); return; }
+		if ((kind == 'C' || kind == 'M') && id >= 0 && ops.size() == 4 && upper(ops[2]) == "TIME" && number(ops[3], ms) && ms >= 0 && ms < 60000) {
+			// SET:COIL <id>,FIRE|HOLD,TIME,<ms>: how long FIRE: has it on, then holds it (DUTY: its power, not kept)
+			mech_out &o = m_mech_outs[{ kind, id }];
+			if (upper(ops[1]) == "FIRE") o.fire_ms = ms;
+			else if (upper(ops[1]) == "HOLD") o.hold_ms = ms;
+		}
+		if (kind == 'F' && id >= 0 && ops.size() >= 4) {
+			// SET:FLASHER <id>,<ms>,<Hz>,<duty %>
+			mech_out &o = m_mech_outs[{ kind, id }];
+			if (number(ops[1], ms) && ms >= 0 && ms < 60000) o.fire_ms = ms;
+			if (number(ops[2], ms) && ms >= 0) o.hz = ms;
+			if (number(ops[3], ms)) o.duty = std::min(std::max(ms / 100.0, 0.0), 1.0);
+		}
+		return;   // SET:FLASHER, SWITCH, PROFILE, DEFAULTS, DEMO: kept quiet, as the board is
+	}
+	if (verb == "SYS" || verb == "FLASH?" || verb == "FLASH" || verb == "RESET?" || verb == "RESET") return;
+	if (m_unknown++ < 40 && log) log("fast: mech board line not modelled: \"" + line + "\"");
+}
+
+void board::mech_fire(mech_out &o, double now_ms, double delay_ms)
+{
+	const double ms = o.fire_ms + o.hold_ms;
+	o.from_ms = now_ms + delay_ms;
+	o.until_ms = o.from_ms + (ms > 0 ? ms : kBareTapMs);
+	o.fires++;
+}
+
+// one of the mech board's own switches: its line, what the board says of it, and what it fires by itself (ARM:)
+void board::mech_change(size_t i, bool closed, double now_ms)
+{
+	if ((m_mech_closed[i] != 0) == closed) return;
+	m_mech_closed[i] = closed ? 1 : 0;
+	const int n = m_machine.mech.switches[i].number;
+	say_mech((closed ? "-L:" : "/L:") + std::to_string(n));
+	for (auto &e : m_mech_outs) {
+		mech_out &o = e.second;
+		if (o.arm_switch != n || !o.arm_times || o.arm_rise == closed) continue;
+		if (o.arm_times > 0) o.arm_times--;
+		mech_fire(o, now_ms, o.arm_delay_ms);
+	}
+}
+
+double board::mech_position(int i) const { return i >= 0 && i < mech_steppers() ? m_mech_pos[size_t(i)] : 0; }
+
+bool board::mech_on(char kind, int id, double now_ms) const
+{
+	const auto it = m_mech_outs.find({ kind, id });
+	if (it == m_mech_outs.end()) return false;
+	const mech_out &o = it->second;
+	if (now_ms < o.from_ms || now_ms >= o.until_ms) return false;
+	if (o.hz <= 0 || o.duty >= 1) return true;
+	const double period = 1000.0 / o.hz;   // a flasher blinks, lit first
+	return std::fmod(now_ms - o.from_ms, period) < period * o.duty;
+}
+
+uint32_t board::mech_take_fires(char kind, int id)
+{
+	const auto it = m_mech_outs.find({ kind, id });
+	if (it == m_mech_outs.end()) return 0;
+	const uint32_t n = it->second.fires;
+	it->second.fires = 0;
+	return n;
+}
+
 std::string board::summary() const
 {
 	std::string s = "NET";
@@ -625,6 +984,7 @@ std::string board::summary() const
 	for (const auto &v : m_exp_verbs) s += " " + v.first + "=" + std::to_string(v.second);
 	if (has_rgb()) { s += " | RGB"; for (const auto &v : m_rgb_verbs) s += " " + v.first + "=" + std::to_string(v.second); }
 	if (has_seg()) { s += " | SEG"; for (const auto &v : m_seg_verbs) s += " " + v.first + "=" + std::to_string(v.second); }
+	if (has_mech()) { s += " | MECH"; for (const auto &v : m_mech_verbs) s += " " + v.first + "=" + std::to_string(v.second); }
 	s += " | not modelled " + std::to_string(m_unknown);
 	return s;
 }

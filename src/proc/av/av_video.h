@@ -3,7 +3,8 @@
 // VPMU's P-ROC subsystem: a video's decoder, for the display of an American Pinball game and for a game that shows
 // its videos itself (host_video.cpp). A thread of its own decodes a few frames ahead from the file's bytes (the
 // set's zip, mapped), as 0xFFRRGGBB, top row first, or as I420 planes at a size asked for; looping, it starts
-// over at the end with no gap. Windows: Media Foundation (H.264 in MP4, AVI; VP8/VP9 in WebM). A WebM's
+// over at the end with no gap. Windows: Media Foundation (H.264 in MP4, AVI; VP8/VP9 in WebM), RGB frames on the
+// graphics card where it can (av_video_gpu.h), the others and the planes on the processor. A WebM's
 // transparency (AlphaMode 1: a picture of it a frame, which Windows' WebM reader leaves out) is read from the file
 // and decoded too: its RGB frames are then premultiplied ARGB. Linux: FFmpeg 7, its libraries looked up when the
 // first video plays (av_video_ffmpeg.cpp); a WebM's transparency is not decoded there yet. Elsewhere none.
@@ -39,6 +40,14 @@ public:
 	virtual int next(std::shared_ptr<const av_bitmap> &frame, bool &pass_start, std::string &error, int wait_ms = 0) = 0;
 	// what it shows otherwise than the file has it, and why (its transparency not decoded); empty: nothing
 	virtual std::string note() const { return std::string(); }
+	// the size its RGB frames are shown at (0, 0: its own). A decoder on the graphics card then scales them there (a
+	// frame so scaled says its own size in av_bitmap::own_w, own_h); the others, and a few frames already decoded,
+	// come at the video's own size: only a hint
+	virtual void want(int w, int h) { (void)w; (void)h; }
+	// its frames come from the graphics card (known from the first one on)
+	virtual bool on_gpu() const { return false; }
+	// what decodes the RGB videos, for the log: the graphics card's name, or why none does; empty: no video yet
+	static std::string gpu();
 };
 
 } // namespace vpmu_proc

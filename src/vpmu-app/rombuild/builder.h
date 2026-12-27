@@ -48,6 +48,7 @@ struct CgcContext;
 class OutFile;
 struct PlayerFile;
 struct ZipMember;
+struct GodotUnlocked;
 
 using Bytes = std::vector<uint8_t>;
 
@@ -228,6 +229,8 @@ private:
    // A gzipped tar encrypted with a passphrase (OpenPGP): the passphrase asked for until it opens the file, then what
    // reads the tar with it. `whose`: whose update it is, for the question ("Halloween's")
    std::function<std::unique_ptr<ForwardReader>()> open_with_passphrase(const fs::path& package, const std::string& whose);
+   // A game's pack unlocked (package.h), by its header and directory: the key asked for until it opens it, and kept nowhere
+   GodotUnlocked unlock_pack(const Bytes& header, const Bytes& directory, const std::string& game);
    void install_godot(const FastGame& game, fs::path templates, const fs::path& update);
    bool has_godot(const FastGame& game) const;   // Godot's release build of the game's version is beside VPMU
    std::string build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir);

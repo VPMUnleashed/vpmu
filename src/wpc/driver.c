@@ -3754,6 +3754,8 @@ DRIVER(alien,40)        //Pinball Brothers: 2023 Alien (4.0)
 #endif
 #if HAS_FAST
 DRIVER(labyrinth,260130) //FAST:    2025    Labyrinth (2026.01.30)
+DRIVER(dune,261117)     //FAST:    2025    Dune (2026.11.17)
+DRIVER(winchester,261112) //FAST:   2025    Winchester Mystery House (2026.11.12)
 DRIVER(fathomr,240529)  //FAST:    2024    Fathom Revisited (2024.05.29), Haggis Pinball
 #endif
 

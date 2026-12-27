@@ -464,7 +464,12 @@ GodotPack godot_pack_at_end(const ReadAt& read, int64_t length)
    const uint64_t size = le64(t.data());
    if (le32(&t[8]) != k_gdpc || size < 24 || size > static_cast<uint64_t>(length - 12))
       return p;
-   const int64_t at = length - 12 - static_cast<int64_t>(size);
+   return godot_pack_at(read, length - 12 - static_cast<int64_t>(size));
+}
+
+GodotPack godot_pack_at(const ReadAt& read, int64_t at)
+{
+   GodotPack p;
    const std::vector<uint8_t> h = read(at, 24);
    if (h.size() < 24 || le32(h.data()) != k_gdpc)
       return p;
@@ -488,6 +493,90 @@ std::string godot_pack_problem(const GodotPack& pack, const std::string& version
    if (!(pack.flags & 2))
       return "its Godot pack counts its files' places from the program's start: it opens nowhere else";
    return "";
+}
+
+// ---------- Godot packs whose directory their maker encrypts
+
+static constexpr uint32_t k_gbof = 0x464F4247;            // "GBOF"
+static constexpr size_t k_directory = 4 + 16 + 8 + 16;    // the count of files, the MD5, the length, the IV
+
+int64_t godot_locked_directory(const std::vector<uint8_t>& h)
+{
+   if (h.size() < godot_locked_header || le32(h.data()) != k_gbof || le32(&h[4]) != 3 || (le32(&h[20]) & 3) != 3)
+      throw BuildError("The game's pack is not locked the way VPMU knows: it is of a version VPMU does not read.");
+   const uint64_t at = le64(&h[32]);
+   if (at < godot_locked_header || at > (uint64_t(1) << 40))
+      throw BuildError("The game's pack is damaged: its directory is nowhere in it.");
+   return static_cast<int64_t>(at);
+}
+
+size_t godot_locked_size(const std::vector<uint8_t>& d)
+{
+   if (d.size() < k_directory || le32(d.data()) > 1000000 || le64(&d[20]) > (uint64_t(64) << 20))
+      throw BuildError("The game's pack is damaged: its directory is not one VPMU reads.");
+   return k_directory + (static_cast<size_t>(le64(&d[20])) + 15) / 16 * 16;
+}
+
+GodotUnlocked godot_unlock(const std::vector<uint8_t>& header, const std::vector<uint8_t>& d, const std::array<uint8_t, 32>& key)
+{
+   GodotUnlocked u;
+   u.directory_at = godot_locked_directory(header);
+   if (d.size() != godot_locked_size(d))
+      throw BuildError("The game's pack is damaged: its directory ends early.");
+   const uint32_t count = le32(d.data());
+   const size_t length = static_cast<size_t>(le64(&d[20]));
+   // the count, then the directory in plain; what is left of the space it had is zeros
+   u.directory.assign(d.size(), 0);
+   std::copy_n(d.begin(), 4, u.directory.begin());
+   {
+      const Aes256Encrypt aes(key.data());
+      uint8_t before[16], pad[16];
+      std::copy_n(&d[k_directory - 16], 16, before);
+      for (size_t at = 0; at < length; at += 16)
+      {
+         aes.encrypt_block(before, pad);
+         std::copy_n(&d[k_directory + at], 16, before);
+         for (size_t i = 0; i < 16 && at + i < length; i++)
+            u.directory[4 + at + i] = static_cast<uint8_t>(before[i] ^ pad[i]);
+      }
+   }
+   // a key that does not open it gives noise, not Godot's entries: each file's path (its length, padded to 4), its place
+   // and its size, its MD5, its flags - as many as the count says, to the directory's last byte
+   const WrongKey wrong("That key does not open the game. Check it and type it again.");
+   const uint8_t* e = u.directory.data() + 4;
+   size_t left = length;
+   for (uint32_t i = 0; i < count; i++)
+   {
+      const size_t path = left >= 4 ? le32(e) : 0;
+      if (path == 0 || path > 4096 || left < 4 + path + 8 + 8 + 16 + 4)
+         throw wrong;
+      if (le32(e + 4 + path + 32) & 1)
+         throw BuildError("Some of the game's files are locked one by one: it is of a version VPMU does not read.");
+      e += 4 + path + 36;
+      left -= 4 + path + 36;
+   }
+   if (left != 0)
+      throw wrong;
+   u.header.assign(header.begin(), header.begin() + static_cast<std::ptrdiff_t>(godot_locked_header));
+   for (int i = 0; i < 4; i++)
+      u.header[static_cast<size_t>(i)] = static_cast<uint8_t>(k_gdpc >> (8 * i));
+   u.header[20] &= 0xFE;
+   return u;
+}
+
+const char* const godot_pack_key_format = "The key is 64 hex digits (0-9, a-f).";
+
+std::array<uint8_t, 32> godot_pack_key(const std::string& typed)
+{
+   std::string hex = hex_digits(bare_key(typed));
+   if (hex.size() != 64)
+      throw WrongKey(std::string("That is not such a key. ") + godot_pack_key_format);
+   std::array<uint8_t, 32> key {};
+   const auto digit = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+   for (size_t i = 0; i < 32; i++)
+      key[i] = static_cast<uint8_t>(digit(hex[2 * i]) << 4 | digit(hex[2 * i + 1]));
+   std::fill(hex.begin(), hex.end(), '\0');
+   return key;
 }
 
 std::vector<uint8_t> godot_pack_trailer(int64_t pack_at, int64_t trailer_at)
@@ -677,7 +766,7 @@ template <class Next> PgpHeader pgp_header(Next next)
 }
 
 constexpr int k_pgp_skesk = 3, k_pgp_literal = 11, k_pgp_marker = 10, k_pgp_compressed = 8, k_pgp_sed = 9, k_pgp_seipd = 18;
-constexpr uint8_t k_pgp_aes256 = 9, k_pgp_sha1 = 2, k_pgp_sha256 = 8;
+constexpr uint8_t k_pgp_aes256 = 9, k_pgp_sha1 = 2, k_pgp_sha256 = 8, k_pgp_sha512 = 10;
 
 // SHA-1 (FIPS 180-4), only to make a key of a passphrase as OpenPGP files do with it (S2K): nothing here needs it to
 // resist collisions
@@ -756,8 +845,102 @@ struct Sha1
    }
 };
 
+// SHA-512 (FIPS 180-4), for a key made of a passphrase with it
+struct Sha512
+{
+   uint64_t h[8] {
+      0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+      0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179 };
+   uint8_t block[128] {};
+   size_t used = 0;
+   uint64_t total = 0;
+
+   static uint64_t rotr(uint64_t x, int n) { return (x >> n) | (x << (64 - n)); }
+
+   void compress()
+   {
+      static constexpr uint64_t k[80] = {
+         0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+         0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+         0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+         0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+         0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+         0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+         0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+         0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+         0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+         0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+         0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+         0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+         0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+         0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+         0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+         0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+         0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+         0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+         0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+         0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817 };
+      uint64_t w[80] {}, v[8];
+      for (size_t i = 0; i < sizeof(block); i++)
+         w[i / 8] = w[i / 8] << 8 | block[i];
+      for (int i = 16; i < 80; i++)
+         w[i] = w[i - 16] + (rotr(w[i - 15], 1) ^ rotr(w[i - 15], 8) ^ w[i - 15] >> 7) + w[i - 7]
+              + (rotr(w[i - 2], 19) ^ rotr(w[i - 2], 61) ^ w[i - 2] >> 6);
+      std::copy_n(h, 8, v);
+      for (int i = 0; i < 80; i++)
+      {
+         const uint64_t t1 = v[7] + (rotr(v[4], 14) ^ rotr(v[4], 18) ^ rotr(v[4], 41)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + k[i] + w[i];
+         const uint64_t t2 = (rotr(v[0], 28) ^ rotr(v[0], 34) ^ rotr(v[0], 39)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
+         std::copy_backward(v, v + 7, v + 8);
+         v[4] += t1;
+         v[0] = t1 + t2;
+      }
+      for (int i = 0; i < 8; i++)
+         h[i] += v[i];
+      std::memset(w, 0, sizeof(w));
+      std::memset(v, 0, sizeof(v));
+   }
+
+   void update(const uint8_t* p, size_t n)
+   {
+      total += n;
+      while (n > 0)
+      {
+         const size_t take = std::min(n, sizeof(block) - used);
+         std::memcpy(block + used, p, take);
+         used += take;
+         p += take;
+         n -= take;
+         if (used == sizeof(block))
+         {
+            compress();
+            used = 0;
+         }
+      }
+   }
+
+   std::array<uint8_t, 64> digest()
+   {
+      const uint64_t bits = total * 8;   // its 128 bits' upper half stays 0 here
+      const uint8_t one = 0x80, zero = 0;
+      update(&one, 1);
+      while (used != 120)
+         update(&zero, 1);
+      uint8_t length[8];
+      for (int i = 0; i < 8; i++)
+         length[i] = static_cast<uint8_t>(bits >> (56 - 8 * i));
+      update(length, 8);
+      std::array<uint8_t, 64> out;
+      for (size_t i = 0; i < out.size(); i++)
+         out[i] = static_cast<uint8_t>(h[i / 8] >> (56 - 8 * (i % 8)));
+      std::memset(block, 0, sizeof(block));
+      std::memset(h, 0, sizeof(h));
+      return out;
+   }
+};
+
 // The message's passphrase packet: how the key is made of the passphrase (S2K: 0 simple, 1 salted, 3 iterated and
-// salted; with SHA-256 or SHA-1), and where the encrypted data's packet starts
+// salted; with SHA-256, SHA-512 or SHA-1), and where the encrypted data's packet starts
 struct PgpMessage
 {
    uint8_t s2k = 0, hash = 0, salt[8] {}, count = 0;
@@ -796,8 +979,8 @@ PgpMessage pgp_parse(File& f, const std::string& file)
    m.s2k = body[2];
    m.hash = body[3];
    const size_t s2k_size = m.s2k == 0 ? 2 : m.s2k == 1 ? 10 : m.s2k == 3 ? 11 : 0;
-   if (!s2k_size || (body[3] != k_pgp_sha256 && body[3] != k_pgp_sha1))
-      throw BuildError(other + "its key is not made of the passphrase with SHA-256 or SHA-1.");
+   if (!s2k_size || (body[3] != k_pgp_sha256 && body[3] != k_pgp_sha512 && body[3] != k_pgp_sha1))
+      throw BuildError(other + "its key is not made of the passphrase with SHA-256, SHA-512 or SHA-1.");
    if (static_cast<size_t>(h.length) != 2 + s2k_size)
       throw BuildError(other + "its key is a session key of its own, not the passphrase's.");
    if (m.s2k >= 1)
@@ -839,6 +1022,14 @@ std::array<uint8_t, 32> pgp_key(const PgpMessage& m, const std::string& passphra
          d.fill(0);
          at += n;
       }
+   }
+   else if (m.hash == k_pgp_sha512)
+   {
+      Sha512 sha;
+      sha.update(reinterpret_cast<const uint8_t*>(hashed.data()), hashed.size());
+      std::array<uint8_t, 64> d = sha.digest();
+      std::copy_n(d.begin(), key.size(), key.begin());
+      d.fill(0);
    }
    else
    {
