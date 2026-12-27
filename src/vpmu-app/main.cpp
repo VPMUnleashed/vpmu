@@ -46,6 +46,7 @@
 
 #include "platform.h"
 #include "rombuild/builder.h"
+#include "rombuild/choices.h"
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -725,7 +726,8 @@ int window(const Options& o)
          }
          else
          {
-            static const SDL_DialogFileFilter filters[] = { { "The game's software", "zip;7z;iso;spk;bin;img;raw;code" }, { "All files", "*" } };
+            static const std::string software = rombuild::software_extensions();
+            static const SDL_DialogFileFilter filters[] = { { "The game's software", software.c_str() }, { "All files", "*" } };
             SDL_ShowOpenFileDialog(picked, answer, win, filters, 2, nullptr, true);
          }
       });

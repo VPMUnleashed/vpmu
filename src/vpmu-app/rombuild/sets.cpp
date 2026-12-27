@@ -231,6 +231,7 @@ const PedrettiKit* pedretti_kit_with(const std::string& name)
 
 namespace totan
 {
+const char* const name = "Tales of the Arabian Nights";
 const char* const set = "totanr_0992";
 const char* const title = "Tales of the Arabian Nights (Pedretti remake, 0.9.92)";
 const char* const version = "0.9.92";

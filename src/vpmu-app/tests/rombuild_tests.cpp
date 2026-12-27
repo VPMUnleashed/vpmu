@@ -14,6 +14,7 @@
 //  - Godot: a game's pack at its program's end, the trailer that has Godot open a zip as the pack, the release build out
 //    of export templates; with VPMU_FAST, a Barrels of Fun game's set from an update of the tests' own game (their own
 //    rows: Builder::fast_rows, godot_rows) and the engine installed beside it
+//  - Add a game's page and its file dialog: every game the builder has a row for is there (VPMU_TEST_CHOICES=1 prints them)
 // Built with -DVPMU_ROMBUILD_TESTS=ON. It writes only in VPMU_TEST_DIR, which it needs (an empty scratch folder): about
 // 30 MB, and three files of 4 GB that are sparse where the file system keeps holes (NTFS, ext4, APFS).
 //    VPMU_TEST_BIG=0     leaves out the files past 4 GB
@@ -21,6 +22,7 @@
 #include "sha256.h"
 #include "rombuild/aes.h"
 #include "rombuild/builder.h"
+#include "rombuild/choices.h"
 #include "rombuild/package.h"
 #include "rombuild/partclone.h"
 #include "rombuild/pyinstaller.h"
@@ -2615,6 +2617,56 @@ void test_signed(const fs::path& dir)
 
 } // namespace
 
+// Add a game's page and its file dialog: every game the builder has a row for is on the page, once, with its maker, and
+// the dialog shows its software
+void test_choices()
+{
+   using namespace rombuild;
+   const std::vector<Choice> rows = add_game_choices();
+   const std::string shown = ";" + software_extensions() + ";";
+   auto listed = [&](const std::string& maker, const std::string& game, const std::string& software) {
+      int times = 0;
+      for (const Choice& row : rows)
+         if (row.maker == maker && (", " + row.games + ",").find(", " + game + ",") != std::string::npos)
+            times++;
+      check(times == 1, "Add a game's page names " + maker + "'s " + game + " once (" + std::to_string(times) + ")");
+      const size_t dot = software.rfind('.');
+      if (dot != std::string::npos)
+         check(shown.find(";" + software.substr(dot + 1) + ";") != std::string::npos, "the file dialog shows " + game + "'s software, " + software);
+   };
+   for (const CgcGame* g : { &pulp_fiction, &pulp_fiction_104, &cactus_canyon_115, &cactus_canyon_117, &medieval_madness, &attack_from_mars, &monster_bash })
+      listed("Chicago Gaming", g->name, "");
+   for (const PedrettiKit* g : pedretti_kits)
+      for (const std::string& package : g->packages)
+         listed("Pedretti Gaming", g->name, package);
+   listed("Pedretti Gaming", totan::name, "");
+   for (size_t i = 0; i < spooky_game_count; i++)
+      listed("Spooky Pinball", spooky_games[i].name, std::string("1") + spooky_games[i].extension);
+   for (const FastGame& g : spooky_godot_games)
+      listed("Spooky Pinball", g.name, "1.looney");
+   for (size_t i = 0; i < proc_game_count; i++)
+      listed(proc_games[i].maker, proc_games[i].name, proc_games[i].package);
+   for (size_t i = 0; i < pb_game_count; i++)
+      listed("Pinball Brothers", pb_games[i].name, pb_games[i].image);
+#if VPMU_FAST
+   for (size_t i = 0; i < fast_game_count; i++)
+      listed("Barrels of Fun", fast_games[i].name, std::string(fast_games[i].package) + ".fun");
+#endif
+   bool whole = true;
+   for (const Choice& row : rows)
+   {
+#ifdef _WIN32
+      whole = whole && row.choose.find("in VPMU for Windows") == std::string::npos;
+#endif
+      whole = whole && !row.maker.empty() && !row.choose.empty() && row.choose.find("()") == std::string::npos;
+      if (u8(env_path("VPMU_TEST_CHOICES")) == "1")
+         std::printf("   %s%s | %s | %s\n", row.maker.c_str(), row.windows_only ? " (Windows only, for now)" : "", row.choose.c_str(), row.games.c_str());
+   }
+   check(whole, "Add a game's page: every row says what to choose here");
+   if (u8(env_path("VPMU_TEST_CHOICES")) == "1")
+      std::printf("   files: %s\n", shown.c_str());
+}
+
 int main()
 {
    const fs::path dir = env_path("VPMU_TEST_DIR");
@@ -2632,6 +2684,7 @@ int main()
    test_spk(dir);
    test_update_packages(dir);
    test_folder(dir);
+   test_choices();
    test_keys();
    test_pkg(dir);
    test_openpgp(dir);

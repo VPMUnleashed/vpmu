@@ -123,6 +123,7 @@ extern const std::span<const KnownFile> fh2_roms, ww_roms;   // src/wpc/cgcfh2.c
 // files the game loads, out of the root file system of the machine's SD card image
 namespace totan
 {
+extern const char* const name;
 extern const char* const set;
 extern const char* const title;
 extern const char* const version;   // the game's version the set plays

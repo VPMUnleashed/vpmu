@@ -6,6 +6,7 @@
 
 #include "platform.h"
 #include "rombuild/builder.h"
+#include "rombuild/choices.h"
 
 #include "imgui.h"
 
@@ -933,60 +934,9 @@ void App::draw_games()
 namespace
 {
 
-// What to choose for each maker's games: one short row each. The rest is said where it applies: an encrypted update's
-// key in the key's window, Unity's player and Python in the question before their download, a folder's build in
-// Folder...'s tooltip
-struct Choice
-{
-   const char* machine;
-   const char* choose;
-   const char* games;   // nullptr: every game of the system
-   bool windows_only;   // its sets are played on Windows only, for now
-};
-
-#if VPMU_SPOOKY_PROC && defined(_WIN32)
-constexpr bool on_windows = true;
-#elif VPMU_SPOOKY_PROC
-constexpr bool on_windows = false;
-#endif
-
-const Choice choices[] = {
-   { "Stern SPIKE 1", "the SD-card image (.iso.zip, .iso), a card dump (.bin, .img, .raw, .7z) or an update package (.spk)", nullptr, false },
-   { "Stern SPIKE 2", "the SD-card image (.sdcard.raw.zip) or a card dump (.bin, .img, .raw, .7z)", nullptr, false },
-   { "Chicago Gaming", "the game's software, the card image in it, or a dump of the machine's eMMC",
-     "Pulp Fiction, Cactus Canyon, Medieval Madness, Attack From Mars, Monster Bash", false },
-   { "Pedretti Gaming", "any one of the game's files: the others are found beside it", "FunHouse 2.0, Whirlwind: Total Chaos", false },
-#if VPMU_SPOOKY_PROC
-   { "Spooky Pinball", "the game's update package (.ed, .scooby, .pkg)", "Evil Dead, Scooby-Doo, Halloween, Ultraman, Alice Cooper's Nightmare Castle, Rick and Morty",
-     on_windows },
-   { "American Pinball", "the game's update package (.pkg)", "Houdini, Hot Wheels", on_windows },
-#if defined(_WIN32)
-   { "Dutch Pinball", "the game's set (tbl_115.zip, bop2_121.zip) if you have it; else the newest update (.zip) and a zip of the "
-     "machine's game folder (Bride of Pinbot 2.0: or the full version 1.16's update)", "The Big Lebowski, Bride of Pinbot 2.0", true },
-   { "Pinball Brothers", "the game's set (alien_40.zip) if you have it; else the maker's restore image (clonezilla-live-alien40.iso)",
-     "Alien", true },
-#else
-   // Linux: The Big Lebowski as on Windows; Bride of Pinbot 2.0's menu runs the maker's PinMAME, a Windows program
-   { "Dutch Pinball", "the game's set (tbl_115.zip) if you have it; else the newest update (.zip) and a zip of the machine's game folder",
-     "The Big Lebowski", false },
-   { "Dutch Pinball", "the game's set, or the newest update and a zip of the machine's game folder, in VPMU for Windows",
-     "Bride of Pinbot 2.0", true },
-   { "Pinball Brothers", "the game's set, or the maker's restore image, in VPMU for Windows", "Alien", true },
-#endif
-#else
-   { "Spooky Pinball", "the game's update package, in VPMU for Windows", "Evil Dead, Scooby-Doo, Halloween, Ultraman, Alice Cooper's Nightmare Castle, Rick and Morty", true },
-   { "American Pinball", "the game's update package, in VPMU for Windows", "Houdini, Hot Wheels", true },
-   { "Dutch Pinball", "the game's set, or the newest update and a zip of the machine's game folder, in VPMU for Windows",
-     "The Big Lebowski, Bride of Pinbot 2.0", true },
-   { "Pinball Brothers", "the game's set, or the maker's restore image, in VPMU for Windows", "Alien", true },
-#endif
-#if VPMU_FAST && defined(_WIN32)
-   { "Barrels of Fun", "the game's update (.fun)", "Labyrinth", true },
-#elif VPMU_FAST
-   { "Barrels of Fun", "the game's update, in VPMU for Windows", "Labyrinth", true },
-#endif
-};
-
+// What to choose for each maker's games: one short row each (rombuild/choices.h). The rest is said where it applies: an
+// encrypted update's key in the key's window, Unity's player and Python in the question before their download, a folder's
+// build in Folder...'s tooltip
 const char* const add_game_footer = "Nothing in the game's files is changed. Stern SPIKE 1 sets are played by PinMAME, not VPMU: the list of games "
                                     "leaves them out.";
 
@@ -997,17 +947,18 @@ void draw_choices()
       return;
    ImGui::TableSetupColumn("machine", ImGuiTableColumnFlags_WidthFixed);
    ImGui::TableSetupColumn("choose", ImGuiTableColumnFlags_WidthStretch);
-   for (const Choice& c : choices)
+   static const std::vector<rombuild::Choice> choices = rombuild::add_game_choices();
+   for (const rombuild::Choice& c : choices)
    {
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
-      ImGui::TextUnformatted(c.machine);
+      ImGui::TextUnformatted(c.maker.c_str());
       if (c.windows_only)
          ImGui::TextDisabled("Windows only, for now");
       ImGui::TableNextColumn();
-      ImGui::TextWrapped("%s", c.choose);
-      if (c.games)
-         help_text(c.games);
+      ImGui::TextWrapped("%s", c.choose.c_str());
+      if (!c.games.empty())
+         help_text(c.games.c_str());
    }
    ImGui::EndTable();
 }
