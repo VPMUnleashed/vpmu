@@ -1,24 +1,38 @@
 // license:BSD-3-Clause
 
 /************************************************************************************************
-  The PC games on FAST Pinball's boards: Barrels of Fun's (Labyrinth first)
+  The PC games on FAST Pinball's boards: Barrels of Fun's (Labyrinth first), and Haggis Pinball's MPF game
+  (Fathom Revisited)
 
-  The game is a Godot program for Linux on a PC in the cabinet; it drives the playfield through a FAST
-  Neuron controller (its NET bus: the I/O loop, switches and drivers; its EXP bus: LEDs and servos) and draws
-  its own screens and plays its own sound. src/fast runs it as its maker ships it: its Godot pack on the
-  official Godot of the game's version for Windows, which VPMU's ROM builder puts once beside this library
-  (godot/<version>/), with our extension (vpmu_fast_gd.dll, beside this library) for the one class of its
-  engine's own, SerialPort, whose ports are the board's links. The board is src/fast's model of the Neuron and
-  its boards (fast_board.h), which this driver connects to PinMAME. The game draws all its screens in one
-  window, which the extension keeps out of sight and takes each picture of: PinMAME's screen shows them, each
-  of the game's screens a display of its own (fast_video). The game keeps its settings, audits and high
+  A Godot game (Labyrinth): the game is a Godot program for Linux on a PC in the cabinet; it drives the
+  playfield through a FAST Neuron controller (its NET bus: the I/O loop, switches and drivers; its EXP bus: LEDs
+  and servos) and draws its own screens and plays its own sound. src/fast runs it as its maker ships it: its
+  Godot pack on the official Godot of the game's version for Windows, which VPMU's ROM builder puts once
+  beside this library (godot/<version>/), with our extension (vpmu_fast_gd.dll, beside this library) for the
+  one class of its engine's own, SerialPort, whose ports are the board's links. The board is src/fast's model of
+  the Neuron and its boards (fast_board.h), which this driver connects to PinMAME. The game draws all its screens
+  in one window, which the extension keeps out of sight and takes each picture of: PinMAME's screen shows them,
+  each of the game's screens a display of its own (fast_video). The game keeps its settings, audits and high
   scores in its user data, below PinMAME's nvram/<set>/.
 
-  A set is <set>.zip on PinMAME's ROM path: the game's program from its update as its maker ships it, stored,
-  which the ROM builder ends with a pack trailer so that Godot opens the zip itself as the game's pack. Nothing is
-  unpacked. The program (the game's engine for Linux, its pack at its end) is too large to load as a ROM, so the
-  driver checks it by its entry in the zip's directory: its name, size and CRC. (The update's other files, the
-  cabinet's updater, are in no set: one holds the update's passphrase.)
+  A Godot game's set is <set>.zip on PinMAME's ROM path: the game's program from its update as its maker ships
+  it, stored, which the ROM builder ends with a pack trailer so that Godot opens the zip itself as the game's pack.
+  Nothing is unpacked. The program (the game's engine for Linux, its pack at its end) is too large to load as a
+  ROM, so the driver checks it by its entry in the zip's directory: its name, size and CRC. (The update's other
+  files, the cabinet's updater, are in no set: one holds the update's passphrase.)
+
+  An MPF game (Fathom Revisited): the game is MPF and MPF-MC (Python) in the game's machine folder, as its maker
+  ships it; src/fast runs it on the MPF of the game's version from VPMU's kit beside this library (mpf/<version>/),
+  with our serial port handler (mpf/vpmu_fast_link) for the board's links and a config file of ours, read after the
+  game's. Its buses are NET, the legacy RGB bus (its LEDs) and the SEG bus (its segment displays). A set is
+  <set>.zip on PinMAME's ROM path: the game's machine folder as its maker ships it, stored, its folders' entries
+  too. MPF and MPF-MC run from it as it is, nothing unpacked (mpf/vpmu_set_zip.py, mpf/vpmu_mpf_zip.dll). The
+  driver checks it by one file the row names, by its entry in the zip's directory (its name, size and CRC). A
+  folder <set> of the user's own on the ROM path is used in its place, as it is, checked by that file (its size and
+  CRC). The game keeps its audits, settings and high scores below PinMAME's nvram/<set>/vpmu/data/, what it would
+  write in its machine folder in vpmu/zip/ there: never in the set. MPF-MC draws the game's screens in one window,
+  which our launcher keeps out of sight and takes each picture of, as the extension does a Godot game's: PinMAME's
+  screen shows them below the segment displays.
 
   PinMAME numbers are the game's own (FAST's: its switch, driver and servo numbers):
     switches 0-95     the I/O loop's switches, as the game sees them: active is a ball on it, a button in, an
@@ -30,9 +44,12 @@
     lamps 1-960       the RGB LEDs' channels, by board: LED k on the Neuron's own (EXP 48, k 0-63) is lamps
                       3k+1, 3k+2, 3k+3 (red, green, blue); LED k on the second board (b4, k 0-127) is lamps
                       193+3k, 194+3k, 195+3k; LED k on the topper's (b5, k 0-127) is lamps 577+3k, 578+3k,
-                      579+3k. Up to 1024 lamps (CORE_MAXLAMPCOL 128)
+                      579+3k. Up to 1024 lamps (CORE_MAXLAMPCOL 128). A machine with the legacy RGB bus
+                      (Fathom) has its LEDs instead: LED k (k 0-255) is lamps 3k+1, 3k+2, 3k+3
     mech 0-7          the second board's servos (b4), 8-15 the topper's: their position, 0-255; -1 before
                       the game set one
+    segments          the SEG bus's displays, as FAST numbers their digits: display d's digit k (from the left) is
+                      digit 7d+k, 7 segments and a comma (a point the game sets lights the comma)
   Drivers and LEDs are levels: modulated outputs hold them as 0-1, the solenoid and lamp bits say whether
   they are on at all. The board drives nothing until the game feeds its watchdog.
 ************************************************************************************************/
@@ -62,9 +79,15 @@
 #define FAST_LEDS2        128       /* the topper's */
 #define FAST_LAMPS        (3 * (FAST_LEDS0 + FAST_LEDS1 + FAST_LEDS2))
 #define FAST_MECHS        16
-#define FAST_WIDTH        1280      /* PinMAME's screen: the game's screens, one below the other */
-#define FAST_HEIGHT0      720       /* Labyrinth: the score screen (ScoreView's) */
+#define FAST_SEGDIGITS    7         /* a SEG display's digits at most: display d's digits are 7d on (FAST's own numbers) */
+#define FAST_WIDTH        1280      /* Labyrinth: PinMAME's screen holds its two screens, one below the other */
+#define FAST_HEIGHT0      720       /* its score screen (ScoreView's) */
 #define FAST_HEIGHT1      390       /* and the playfield's (the table's) */
+#define FAST_LCDW         1280      /* Fathom: each of the apron's two screens (MPF-MC's window holds both, side by side) */
+#define FAST_LCDH         480
+#define FAST_LCDTOP       112       /* PinMAME's screen shows them below its segment displays (the core draws those in 105 rows) */
+#define FAST_FATHOMW      (2 * FAST_LCDW)
+#define FAST_FATHOMH      (FAST_LCDTOP + FAST_LCDH)
 
 /* A title's switch numbers PinMAME's keys reach and its flippers' drivers */
 typedef struct {
@@ -77,13 +100,15 @@ typedef struct {
   core_tGameData core;
   const char *machine;   /* its boards (fast_public.h) */
   const char *godot;     /* the Godot version the game was made with: its official engine is kept once beside VPMU */
+  const char *mpf;       /* an MPF game instead: its MPF version, whose kit is kept once beside VPMU (NULL: a Godot game) */
   int width, height;     /* the game's window */
   int screens;
-  fast_rect screen[2];   /* its screens: rectangles of its window, shown one below the other */
+  fast_rect screen[2];   /* its screens: rectangles of its window (the layout's CORE_VIDEO entries: where PinMAME shows them) */
   fast_tSwitches sw;
   int flipCoil[3][2];    /* the lower left, lower right and upper right flippers' drivers: main, hold (-1: none) */
   const char *rest;      /* switches the machine starts active, space-separated: those active at rest (a table may change them) */
-  struct { const char *name; UINT32 size, crc; } program;   /* the game's program in the set, its pack at its end */
+  struct { const char *name; UINT32 size, crc; } program;   /* the game's program in the set, its pack at its end; an MPF
+                                                               game's file in its machine folder that tells its version */
 } fast_tGameData;
 
 static const fast_tGameData *fast_game(void) { return (const fast_tGameData *)core_gameData; }
@@ -292,21 +317,66 @@ static INTERRUPT_GEN(fast_io)
   }
 }
 
+/* an LED's three channels as the lamps from *lamp on (red, green, blue) */
+static void fast_lamp_rgb(int *lamp, unsigned rgb)
+{
+  int c;
+  for (c = 0; c < 3; c++, (*lamp)++) {
+    const unsigned v = (rgb >> (16 - 8 * c)) & 0xFF;
+    coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + *lamp].value = v / 255.0f;
+    if (v) coreGlobals.lampMatrix[*lamp / 8] |= 1 << (*lamp % 8);
+  }
+}
+
 static void fast_sync_lamps(void)
 {
-  int board, i, c, lamp = 0;
+  const int rgb = fast_pinmame_rgb_leds();   /* the legacy RGB bus's LEDs (Fathom): a machine with it has no others */
+  int board, i, lamp = 0;
   memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
+  if (rgb > 0) {
+    for (i = 0; i < rgb && lamp + 3 <= FAST_LAMPS; i++) fast_lamp_rgb(&lamp, fast_pinmame_rgb_led(i));
+    return;
+  }
   for (board = 0; board < 3; board++) {
     const int n = board == 0 ? FAST_LEDS0 : board == 1 ? FAST_LEDS1 : FAST_LEDS2;   /* a board not there: all off */
-    for (i = 0; i < n; i++) {
-      const unsigned rgb = fast_pinmame_led(board, i);
-      for (c = 0; c < 3; c++, lamp++) {
-        const unsigned v = (rgb >> (16 - 8 * c)) & 0xFF;
-        coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = v / 255.0f;
-        if (v) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
-      }
-    }
+    for (i = 0; i < n; i++) fast_lamp_rgb(&lamp, fast_pinmame_led(board, i));
   }
+}
+
+/*-------------------------------------------------
+/  the SEG bus's displays: the game sends each its text (a character a digit, a point after one lights that
+/  digit's point), which the board keeps; here as 7 segments and a comma. Fathom's displays are 7 segments
+/  (the 1981 Bally layout), so letters are the 7-segment shapes of them, as near as there are
+/-------------------------------------------------*/
+static UINT16 fast_seg7(char c)
+{
+  /* ' ' to '_'; segments a-g are bits 0-6 */
+  static const UINT8 shape[64] = {
+    /*  !"#$%&' */ 0x00, 0x86, 0x22, 0x00, 0x6d, 0x00, 0x00, 0x20,
+    /* ()*+,-./ */ 0x39, 0x0f, 0x00, 0x00, 0x00, 0x40, 0x00, 0x52,
+    /* 01234567 */ 0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07,
+    /* 89:;<=>? */ 0x7f, 0x6f, 0x00, 0x00, 0x00, 0x48, 0x00, 0x53,
+    /* @ABCDEFG */ 0x5f, 0x77, 0x7c, 0x39, 0x5e, 0x79, 0x71, 0x3d,
+    /* HIJKLMNO */ 0x76, 0x06, 0x1e, 0x76, 0x38, 0x37, 0x54, 0x3f,
+    /* PQRSTUVW */ 0x73, 0x67, 0x50, 0x6d, 0x78, 0x3e, 0x3e, 0x3e,
+    /* XYZ[\]^_ */ 0x76, 0x6e, 0x5b, 0x39, 0x64, 0x0f, 0x23, 0x08,
+  };
+  if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+  return c >= ' ' && c <= '_' ? shape[c - ' '] : 0;   /* '!' lights its point too */
+}
+
+static void fast_sync_segments(void)
+{
+  const int displays = fast_pinmame_seg_displays();
+  int d, k;
+  for (d = 0; d < displays && FAST_SEGDIGITS * (d + 1) <= CORE_SEGCOUNT; d++)
+    for (k = 0; k < FAST_SEGDIGITS; k++) {
+      fast_seg_digit digit;
+      UINT16 w = 0;
+      if (k < fast_pinmame_seg_digits(d) && fast_pinmame_seg(d, k, &digit))
+        w = fast_seg7(digit.c) | (digit.dot || digit.comma ? 0x80 : 0);
+      coreGlobals.segments[FAST_SEGDIGITS * d + k].w = w;
+    }
 }
 
 static INTERRUPT_GEN(fast_vblank)
@@ -315,6 +385,7 @@ static INTERRUPT_GEN(fast_vblank)
   int i;
   if (locals.running) {
     fast_sync_lamps();
+    fast_sync_segments();
     for (i = 0; i < FAST_MECHS; i++) locals.mech[i] = fast_pinmame_motor(1 + i / 8, i % 8);
     /* the log: how the first minute goes, then once a minute */
     locals.frames++;
@@ -356,26 +427,29 @@ static int fast_getSol(int solNo)
 }
 
 /*-------------------------------------------------
-/  PinMAME's screen: the game's screens, one below the other, each a display of its own for a table. The
-/  game draws them in one window; the subsystem cuts each out of its newest picture (fast_pinmame_screen).
+/  PinMAME's screen: each of the game's screens a display of its own for a table, where its layout entry puts it
+/  (CORE_VIDEO: top and left in pixels, start its height, length its width). The game draws them in one window;
+/  the subsystem cuts each out of its newest picture (fast_pinmame_screen).
 /  Black until the first; a picture not new leaves the screen as it is
 /-------------------------------------------------*/
-static void fast_screen(struct mame_bitmap *bitmap, int screen, int top, int height)
+static void fast_screen(struct mame_bitmap *bitmap, int screen, const core_tLCDLayout *layout)
 {
+  const int top = layout->top, left = layout->left, width = layout->length, height = layout->start;
+  const int fits = bitmap->width >= left + width && bitmap->height >= top + height;
   int r = -1;
-  if (bitmap->depth == 32 && bitmap->width >= FAST_WIDTH && bitmap->height >= top + height) {
+  if (bitmap->depth == 32 && fits) {
     const int pitch = (int)(((UINT8 *)bitmap->line[1] - (UINT8 *)bitmap->line[0]) / 4);
-    r = fast_pinmame_screen(screen, (unsigned int *)bitmap->line[top], pitch, FAST_WIDTH, height);
+    r = fast_pinmame_screen(screen, (unsigned int *)bitmap->line[top] + left, pitch, width, height);
   }
   if (r > 0) locals.shown[screen] = 1;
-  else if (!locals.shown[screen] && bitmap->height >= top + height) {
-    struct rectangle own = { 0, FAST_WIDTH - 1, top, top + height - 1 };
+  else if (!locals.shown[screen] && fits) {
+    struct rectangle own = { left, left + width - 1, top, top + height - 1 };
     fillbitmap(bitmap, 0, &own);
   }
 }
 
-static PINMAME_VIDEO_UPDATE(fast_video0) { (void)layout; (void)cliprect; fast_screen(bitmap, 0, 0, FAST_HEIGHT0); }
-static PINMAME_VIDEO_UPDATE(fast_video1) { (void)layout; (void)cliprect; fast_screen(bitmap, 1, FAST_HEIGHT0, FAST_HEIGHT1); }
+static PINMAME_VIDEO_UPDATE(fast_video0) { (void)cliprect; fast_screen(bitmap, 0, layout); }
+static PINMAME_VIDEO_UPDATE(fast_video1) { (void)cliprect; fast_screen(bitmap, 1, layout); }
 
 static core_tLCDLayout fast_lcd[] = {
   {0, 0, FAST_HEIGHT0, FAST_WIDTH, CORE_VIDEO, (genf *)fast_video0, NULL},
@@ -419,9 +493,44 @@ static int fast_set_program(int path)
   return ok;
 }
 
+/* an MPF game's folder of the user's own: <set> on PinMAME's ROM path, the game's machine folder (used in place of the zip) */
+static int fast_find_folder(char *folder, int folder_size)
+{
+  int i, n = osd_get_path_count(FILETYPE_ROM);
+  folder[0] = 0;
+  for (i = 0; i < n && !folder[0]; i++)
+    if (osd_get_path_info(FILETYPE_ROM, i, Machine->gamedrv->name) == PATH_IS_DIRECTORY)
+      if (osd_get_full_path(FILETYPE_ROM, i, Machine->gamedrv->name, folder, folder_size)) folder[0] = 0;
+  return folder[0] != 0;
+}
+
+/* the machine folder is the version the driver plays: the file the row names, by its size and CRC */
+static int fast_folder_program(const char *folder)
+{
+  const fast_tGameData *g = fast_game();
+  char path[1100];
+  UINT8 buf[4096];
+  UINT32 crc = 0xFFFFFFFF, size = 0;
+  size_t n, i;
+  int bit;
+  FILE *f;
+  if (!g->program.name) return 1;
+  snprintf(path, sizeof(path), "%s/%s", folder, g->program.name);
+  if ((f = fopen(path, "rb")) == NULL) return 0;
+  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    size += (UINT32)n;
+    for (i = 0; i < n; i++) {
+      crc ^= buf[i];
+      for (bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ (0xEDB88320 & (0 - (crc & 1)));
+    }
+  }
+  fclose(f);
+  return size == g->program.size && ~crc == g->program.crc;
+}
+
 static MACHINE_INIT(fast)
 {
-  static char zip[1024], state[1024];
+  static char set[1024], state[1024];
   fast_start_info info;
   char error[256];
   int i, path = 0;
@@ -429,16 +538,26 @@ static MACHINE_INIT(fast)
   memset(&locals, 0, sizeof(locals));
   for (i = 0; i < FAST_MECHS; i++) locals.mech[i] = -1;
   fast_pinmame_set_log(fast_log);
-  if (!fast_find_set(zip, sizeof(zip), &path)) {
-    usrintf_showmessage_secs(30, "FAST: the set %s.zip is not on the ROM path", Machine->gamedrv->name);
-    fast_log("the set's zip is not on the ROM path");
-    return;
-  }
-  fast_log(zip);
-  if (!fast_set_program(path)) {
-    usrintf_showmessage_secs(30, "FAST: %s.zip holds another version of the game's program: build the set again", Machine->gamedrv->name);
-    fast_log("the set's program is not the one the driver plays");
-    return;
+  if (fast_game()->mpf && fast_find_folder(set, sizeof(set))) {
+    fast_log(set);
+    fast_log("the set: a folder of the user's own, used as it is in place of the zip");
+    if (!fast_folder_program(set)) {
+      usrintf_showmessage_secs(30, "FAST: the folder %s holds another version of the game: build the set again", Machine->gamedrv->name);
+      fast_log("the set's folder is not the version the driver plays");
+      return;
+    }
+  } else {
+    if (!fast_find_set(set, sizeof(set), &path)) {
+      usrintf_showmessage_secs(30, "FAST: the set %s.zip is not on the ROM path", Machine->gamedrv->name);
+      fast_log("the set's zip is not on the ROM path");
+      return;
+    }
+    fast_log(set);
+    if (!fast_set_program(path)) {
+      usrintf_showmessage_secs(30, "FAST: %s.zip holds another version of the game's program: build the set again", Machine->gamedrv->name);
+      fast_log("the set's program is not the one the driver plays");
+      return;
+    }
   }
   /* what the game writes: a folder of its own in PinMAME's NVRAM folder */
   if (osd_get_full_path(FILETYPE_NVRAM, 0, Machine->gamedrv->name, state, sizeof(state))) state[0] = 0;
@@ -467,9 +586,10 @@ static MACHINE_INIT(fast)
 
   memset(&info, 0, sizeof(info));
   info.machine = fast_game()->machine;
-  info.pack = zip;
+  info.pack = set;
   info.state = state[0] ? state : NULL;
   info.godot = fast_game()->godot;
+  info.mpf = fast_game()->mpf;
   info.width = fast_game()->width;
   info.height = fast_game()->height;
   info.screens = fast_game()->screens;
@@ -493,7 +613,8 @@ static MACHINE_STOP(fast)
   fast_pinmame_stop();
 }
 
-MACHINE_DRIVER_START(fast)
+/* the machine, but for its screen: each game's driver below gives PinMAME's screen the size its displays need */
+MACHINE_DRIVER_START(fastcore)
   MDRV_IMPORT_FROM(PinMAME)
   MDRV_CORE_INIT_RESET_STOP(fast, NULL, fast)
   MDRV_CPU_ADD_TAG("mcpu", FAST, FAST_CPU_HZ)
@@ -503,9 +624,22 @@ MACHINE_DRIVER_START(fast)
   MDRV_SWITCH_UPDATE(fast)
   MDRV_SWITCH_CONV(fast_sw2m, fast_m2sw)
   MDRV_LAMP_CONV(fast_lamp2m, fast_m2lamp)
+MACHINE_DRIVER_END
+
+/* Labyrinth's: its two screens, one below the other */
+MACHINE_DRIVER_START(fast)
+  MDRV_IMPORT_FROM(fastcore)
   MDRV_SCREEN_SIZE(FAST_WIDTH, FAST_HEIGHT0 + FAST_HEIGHT1)
   MDRV_VISIBLE_AREA(0, FAST_WIDTH - 1, 0, FAST_HEIGHT0 + FAST_HEIGHT1 - 1)
   MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN)   /* 32-bit colour, as the game's */
+MACHINE_DRIVER_END
+
+/* Fathom's: its five segment displays, the apron's two screens below them side by side */
+MACHINE_DRIVER_START(fastfathom)
+  MDRV_IMPORT_FROM(fastcore)
+  MDRV_SCREEN_SIZE(FAST_FATHOMW, FAST_FATHOMH)
+  MDRV_VISIBLE_AREA(0, FAST_FATHOMW - 1, 0, FAST_FATHOMH - 1)
+  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN)
 MACHINE_DRIVER_END
 
 /*-------------------------------------------------
@@ -522,8 +656,8 @@ MACHINE_DRIVER_END
 #if CORE_CUSTLAMPCOL + FAST_LAMPCOLS > CORE_MAXLAMPCOL
 #error "the FAST games' lamps need CORE_MAXLAMPCOL 120 or more (src/wpc/core.h)"
 #endif
-#define FAST_CORE \
-  { GEN_FAST, fast_lcd, \
+#define FAST_CORE(disp) \
+  { GEN_FAST, disp, \
     { FLIP_SW(FLIP_L | FLIP_UR) | FLIP_SOL(FLIP_L | FLIP_UR), 0, FAST_LAMPCOLS, FAST_NCUSTSOLS, 0, 0, 0, 0, fast_getSol, NULL, fast_getMech } }
 
 /*-------------------------------------------------------------------
@@ -546,7 +680,7 @@ MACHINE_DRIVER_END
 /-------------------------------------------------------------------*/
 FAST_INPUT_PORTS(labyrinth)
 static fast_tGameData labyrinthGameData = {
-  FAST_CORE, "labyrinth", "4.4.1", 1280, 1110, 2, { { 0, 0, 1280, 720 }, { 0, 720, 1280, 390 } },
+  FAST_CORE(fast_lcd), "labyrinth", "4.4.1", NULL, 1280, 1110, 2, { { 0, 0, 1280, 720 }, { 0, 720, 1280, 390 } },
   { { 15, 22, 59, 60, -1, 23, -1, 43 }, 0, 14, 20, 13, { 5, 6, 7, 4 } },
   { { 14, 15 }, { 12, 13 }, { 25, 26 } },
   "12 32 33 34 35 36",
@@ -557,5 +691,45 @@ ROM_START(labyrinth_260130)
   ROM_REGION(0x00001000, REGION_USER1, 0)
 ROM_END
 CORE_GAMEDEF(labyrinth, 260130, "Labyrinth (2026.01.30)", 2025, "Barrels of Fun", fast, 0)
+
+/*-------------------------------------------------------------------
+/ Fathom Revisited (Haggis Pinball)
+/ The game is MPF 0.57.1 + MPF-MC 0.57.0 on a FAST Neuron (firmware 02.06) with four I/O boards in its loop
+/ (FP-I/O-1604, 0804, 1616, 3208: 72 switches, 32 drivers), the legacy RGB board FP-EXP-0800 (256 LEDs: lamps 1-768)
+/ and the SEG board FP-DSP-0007: five displays in the backbox, the 1981 Bally layout (players 1-4, 7 digits each:
+/ digits 0, 7, 14, 21; then 6 digits for the ball and credits: 28): displays 0-4. Its two 1280x480 screens on the
+/ apron (MPF-MC's displays lcd_left and lcd_right, side by side in its 2560x480 window): displays 5 and 6.
+/ Switches (the game's; 1604 0-15, 0804 16-23, 1616 24-39, 3208 40-71): coins 0-2 (left, right, middle), 3 start, the
+/ service buttons 4-7 (escape, down, up, enter), the flipper buttons 8 (left), 9 (right) and 10 (the right button's
+/ second switch, for the upper right flipper), 11 the tilt bob, 12 the coin door. The trough's four optos 57-60, 56 its
+/ jam; 64 the shooter lane. The game's NC switches (its drop targets, saucers, trough optos and jam, the left leaf): a
+/ table sets them as the game names them (a target down, a ball there), as all. At rest: the trough's four balls.
+/ Drivers (solenoid = driver + 1): 27 the left flipper, 26 the right, 20 the upper right (one coil each, held at 1/8);
+/ 25 the trough's eject, 24 the shooter lane's plunger; 29 and 28 the slingshots (left, right); 8-10 the pop bumpers;
+/ 0 the underwater lighting (a level).
+/ The set: the game's machine folder as the cabinet's disk image of 2024.05.29 holds it (/game/code; its game code
+/ version 88), fathomr_240529.zip on the ROM path. 2024 is that code's year
+/-------------------------------------------------------------------*/
+static core_tLCDLayout fathom_disp[] = {
+  { 0,  0,  0, 7, CORE_SEG8 }, { 0, 18,  7, 7, CORE_SEG8 },
+  { 8,  0, 14, 7, CORE_SEG8 }, { 8, 18, 21, 7, CORE_SEG8 },
+  { 4, 10, 28, 6, CORE_SEG8 },
+  { FAST_LCDTOP,         0, FAST_LCDH, FAST_LCDW, CORE_VIDEO, (genf *)fast_video0, NULL },
+  { FAST_LCDTOP, FAST_LCDW, FAST_LCDH, FAST_LCDW, CORE_VIDEO, (genf *)fast_video1, NULL },
+  {0}
+};
+FAST_INPUT_PORTS(fathomr)
+static fast_tGameData fathomGameData = {
+  FAST_CORE(fathom_disp), "fathom", NULL, "0.57.1", 2560, 480, 2, { { 0, 0, 1280, 480 }, { 1280, 0, 1280, 480 } },
+  { { 8, 9, -1, -1, -1, 10, -1, -1 }, 0, 3, -1, 11, { 4, 5, 6, 7 } },
+  { { 27, -1 }, { 26, -1 }, { 20, -1 } },
+  "57 58 59 60",
+  { "config/variables.yaml", 26163, 0x8eef70ff }   /* SHA-1 fbc4974b9ab68fbbba70179118f82fc89cc947c5 */
+};
+static void init_fathomr(void) { core_gameData = &fathomGameData.core; }
+ROM_START(fathomr_240529)
+  ROM_REGION(0x00001000, REGION_USER1, 0)
+ROM_END
+CORE_GAMEDEF(fathomr, 240529, "Fathom Revisited (2024.05.29)", 2024, "Haggis Pinball", fastfathom, 0)
 
 #endif /* HAS_FAST */

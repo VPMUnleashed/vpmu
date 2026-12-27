@@ -17,7 +17,8 @@
 #
 # Spooky Pinball's, American Pinball's and Dutch Pinball's games: the Windows package carries what starts them too, in
 # the plugin folder (spooky_host.exe; proc_host.py, ftd2xx.dll and pinproc.pyd, with its licence), and vpmu_fast_gd.dll,
-# the Godot extension a Godot game loads; the Linux x64 package carries libspooky_host.so, proc_host.py, pinproc.so
+# the Godot extension a Godot game loads, and the mpf folder, which starts an MPF game (Haggis Pinball's Fathom
+# Revisited; MPF itself is not in the package); the Linux x64 package carries libspooky_host.so, proc_host.py, pinproc.so
 # (with its licence) and libvpmu_video.so (ARM64 has none of them: the games' players are x86-64 programs). pinproc is
 # built from libpinproc and pypinproc with Python 2.7's headers, each downloaded and checked by the SHA-256
 # cmake/proc.cmake pins; on Linux those headers are VPMU's own Python for Linux's, built here by
@@ -297,6 +298,11 @@ jobs:
           if [ "$RUNNER_OS" = Linux ] && [ "${{ matrix.arch }}" = x64 ]; then files="$files libspooky_host.so proc_host.py pinproc.so pinproc.so.LICENSE.txt libvpmu_video.so"; fi
           for f in $files; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
           if [ "$RUNNER_OS" = Windows ]; then
+            # what starts an MPF game (Haggis Pinball's Fathom Revisited); MPF and its Python are fetched by Add a game
+            mkdir -p "$pkg/plugins/vpmu/mpf/vpmu_fast_link"
+            for f in vpmu_mpf.py vpmu_set_zip.py vpmu_mpf_zip.dll vpmu_fast_link/__init__.py vpmu_fast_link/protocol_vpmu.py; do
+              cp "build/Release/mpf/$f" "$pkg/plugins/vpmu/mpf/$f"
+            done
             cp _deps/angle/libEGL.dll _deps/angle/libGLESv2.dll _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"
             # the viewer beside the app (whose Watch starts it with the plugin's library), not in the plugin folder
             cp build-view/Release/vpmu_view.exe "$pkg/"

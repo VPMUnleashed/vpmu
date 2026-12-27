@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -49,6 +50,15 @@ public:
 	void send(const std::vector<uint8_t> &out);
 	stats get_stats();
 
+	// requests answered as they come, on the link's thread, not when the machine next looks (up to a frame later):
+	// fn gets the bytes that wait, adds its answers to out and returns how many of the bytes it took, 0 for any the
+	// machine must do. It is not asked while the machine has bytes it took and has not answered, so the answers keep
+	// their order: the machine calls answered() once it has sent its own (false: it holds part of a frame). Set
+	// before open()
+	using request_fn = std::function<size_t(const uint8_t *in, size_t n, std::vector<uint8_t> &out)>;
+	void set_requests(request_fn fn) { m_requests = std::move(fn); }
+	void answered(bool whole);
+
 private:
 	using socket_t = intptr_t;
 	static constexpr socket_t k_none = -1;
@@ -56,6 +66,8 @@ private:
 	void run();
 	bool check_token(socket_t s);
 	void note(const std::string &line);
+	void send_locked(const std::vector<uint8_t> &out);
+	void do_requests_locked();
 
 	socket_t m_listener = k_none;
 	socket_t m_client = k_none;   // the game's, once it gave the token
@@ -65,6 +77,9 @@ private:
 	std::vector<uint8_t> m_in;
 	std::vector<std::string> m_notes;
 	bool m_fresh = false;
+	bool m_taken = false;          // the machine took bytes and has not answered them all
+	request_fn m_requests;
+	std::vector<uint8_t> m_request_out;
 	stats m_stats;
 	std::atomic<bool> m_run { false };
 	std::thread m_thread;

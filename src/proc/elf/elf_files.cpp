@@ -668,7 +668,7 @@ int l_dup2(int fd, int to)
 	return to;
 }
 int l_dup3(int fd, int to, int) { return to == fd ? fail(L_EINVAL) : l_dup2(fd, to); }
-int64_t l_read(int fd, void *buf, size_t n) { auto e = get_fd(fd); return e ? read_entry(*e, buf, n) : fail(L_EBADF); }
+int64_t l_read(int fd, void *buf, size_t n) { cancel_point(); auto e = get_fd(fd); return e ? read_entry(*e, buf, n) : fail(L_EBADF); }
 int64_t l_write(int fd, const void *buf, size_t n) { auto e = get_fd(fd); return e ? write_entry(*e, buf, n) : fail(L_EBADF); }
 struct liovec { void *base; size_t len; };
 int64_t l_writev(int fd, const liovec *v, int n)
@@ -1547,8 +1547,23 @@ bool writable(fd_entry &e)
 	return e.k != kind::pipe_r;
 }
 struct ltimeval { int64_t sec, usec; };
+// WSAPoll for ms (-1: no limit), in turns short enough that a pthread_cancel is seen
+int wait_socks(WSAPOLLFD *p, ULONG n, int64_t ms)
+{
+	const uint64_t start = now_ns_monotonic();
+	for (int64_t left = ms;;) {
+		const int turn = int(left < 0 ? k_cancel_look_ms : std::min(left, k_cancel_look_ms));
+		const int r = WSAPoll(p, n, turn);
+		if (r) return r;
+		cancel_point();
+		if (ms < 0) continue;
+		left = ms - int64_t(now_ns_monotonic() - start) / 1000000;
+		if (left <= 0) return 0;
+	}
+}
 int l_select(int n, uint64_t *r, uint64_t *w, uint64_t *x, ltimeval *tv)
 {
+	cancel_point();
 	const uint64_t start = now_ns_monotonic();
 	const int64_t limit = tv ? tv->sec * 1000000000 + tv->usec * 1000 : -1;
 	uint64_t ri[16] = {}, wi[16] = {};
@@ -1569,8 +1584,7 @@ int l_select(int n, uint64_t *r, uint64_t *w, uint64_t *x, ltimeval *tv)
 			fds[m++] = fd;
 		}
 		if (socks && m) {
-			const int ms = limit < 0 ? -1 : int(std::min<int64_t>((limit + 999999) / 1000000, INT32_MAX));
-			if (WSAPoll(wp, ULONG(m), ms) == SOCKET_ERROR) return err_wsa();
+			if (wait_socks(wp, ULONG(m), limit < 0 ? -1 : (limit + 999999) / 1000000) == SOCKET_ERROR) return err_wsa();
 			int count = 0;
 			uint64_t ro[16] = {}, wo[16] = {};
 			for (int j = 0; j < m; j++) {
@@ -1599,11 +1613,13 @@ int l_select(int n, uint64_t *r, uint64_t *w, uint64_t *x, ltimeval *tv)
 			return count;
 		}
 		Sleep(1);
+		cancel_point();
 	}
 }
 struct lpollfd { int fd; int16_t events, revents; };
 int l_poll(lpollfd *p, uint64_t n, int timeout)
 {
+	cancel_point();
 	const uint64_t start = now_ns_monotonic();
 	if (n && n <= 64) {
 		// all sockets: one WSAPoll
@@ -1621,7 +1637,7 @@ int l_poll(lpollfd *p, uint64_t n, int timeout)
 			at[m++] = i;
 		}
 		if (socks && m) {
-			if (WSAPoll(wp, m, timeout < 0 ? -1 : timeout) == SOCKET_ERROR) return err_wsa();
+			if (wait_socks(wp, m, timeout < 0 ? -1 : timeout) == SOCKET_ERROR) return err_wsa();
 			int count = 0;
 			for (ULONG j = 0; j < m; j++) {
 				p[at[j]].revents = events_from_win(wp[j].revents, p[at[j]].events);
@@ -1643,6 +1659,7 @@ int l_poll(lpollfd *p, uint64_t n, int timeout)
 		}
 		if (count || timeout == 0 || (timeout > 0 && int64_t(now_ns_monotonic() - start) >= int64_t(timeout) * 1000000)) return count;
 		Sleep(1);
+		cancel_point();
 	}
 }
 

@@ -50,6 +50,9 @@
 //                          spooky.c): until then its frames run at the loading rate, not the slower one it asks for
 //                          (Application.targetFrameRate); 300 s after the start at the latest. None: its own rate
 //   SPOOKY_HOST_LOAD_FPS   the loading rate: 240 frames a second when not given, -1 as many as it can, 0 the game's own
+//   SPOOKY_HOST_SCREEN_HZ  the refresh rate of the game's screen: the cabinet's 60 when not given, 0 the user's screen's.
+//                          A game that follows its screen (QualitySettings.vSyncCount) draws at this rate, or at a half
+//                          or less of it as it asks; one that sets its own rate keeps that. Only with a frame block
 //   SPOOKY_HOST_FPS_LOG=1  a line each second: the frames the game showed in it and the set's files it opened
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -2690,9 +2693,10 @@ decltype(&MoveWindow) real_MoveWindow;
 decltype(&ShowWindow) real_ShowWindow;
 decltype(&SetWindowLongPtrW) real_SetWindowLongPtrW;
 
+using wglGetProcAddress_t = PROC(WINAPI *)(LPCSTR);
+
 void *gl_proc(const char *name) {
     static HMODULE gl = GetModuleHandleW(L"opengl32.dll");
-    using wglGetProcAddress_t = PROC(WINAPI *)(LPCSTR);
     static auto wgl = gl ? reinterpret_cast<wglGetProcAddress_t>(GetProcAddress(gl, "wglGetProcAddress")) : nullptr;
     // GL 1.1's functions are opengl32's own exports; wglGetProcAddress answers the rest (and, on some drivers,
     // 1, 2 or 3 instead of NULL for a name it lacks)
@@ -2700,6 +2704,59 @@ void *gl_proc(const char *name) {
     if (reinterpret_cast<uintptr_t>(p) <= 3 || p == reinterpret_cast<void *>(-1)) p = nullptr;
     if (!p && gl) p = reinterpret_cast<void *>(GetProcAddress(gl, name));
     return p;
+}
+
+// The screen's rate. A game may follow its screen: a picture at each refresh, or at every 2nd (Unity's
+// QualitySettings.vSyncCount). It means the cabinet's screen, 60 Hz. Here its window is parked, and Windows would hold it
+// to the user's screen: at 240 Hz Beetlejuice, which asks for every 2nd refresh, draws 120 pictures a second, not its
+// 30. Unity hands the number to OpenGL (wglSwapIntervalEXT, which it finds by name): the host keeps it, asks OpenGL not
+// to wait, and holds the swaps to the cabinet's screen itself. While a game with a loading rate loads, to that rate.
+int g_screen_hz = 60;                // 0: the user's screen's own
+std::atomic<int> g_every{0};         // a picture every this many refreshes; 0: the game does not follow the screen
+using wglSwapInterval_t = BOOL(WINAPI *)(int);
+wglGetProcAddress_t real_wglGetProcAddress;
+wglSwapInterval_t real_wglSwapInterval;
+
+BOOL WINAPI h_wglSwapInterval(int every) {
+    const int n = every < 0 ? -every : every;   // below 0: the same, but a late picture is not held to the next refresh
+    if (g_every.exchange(n) != n && n)
+        logf("[fps] the game follows its screen, a picture every %d refresh%s: %d Hz, the cabinet's", n, n == 1 ? "" : "es", g_screen_hz);
+    return real_wglSwapInterval(0);
+}
+
+PROC WINAPI h_wglGetProcAddress(LPCSTR name) {
+    PROC f = real_wglGetProcAddress(name);
+    if (f && name && HIWORD(reinterpret_cast<uintptr_t>(name)) && strcmp(name, "wglSwapIntervalEXT") == 0) {
+        real_wglSwapInterval = reinterpret_cast<wglSwapInterval_t>(f);
+        return reinterpret_cast<PROC>(&h_wglSwapInterval);
+    }
+    return f;
+}
+
+// after a swap (the game's render thread): waits for the refresh the picture is due at
+void screen_wait() {
+    const int every = g_every;
+    static LONGLONG due = 0;
+    const double hz = g_loading ? double(g_load_fps) : every ? double(g_screen_hz) / every : 0;
+    if (!every || hz <= 0) { due = 0; return; }
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+    static HANDLE timer = [] {
+        HANDLE h = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        return h ? h : CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);   // before Windows 10 1803
+    }();
+    static const LONGLONG second = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart; }();
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    const LONGLONG one = LONGLONG(double(second) / hz);
+    if (!due || now.QuadPart > due + one) due = now.QuadPart;   // the first, or later than a whole picture: from here on
+    else if (now.QuadPart < due && timer) {
+        LARGE_INTEGER t;
+        t.QuadPart = -std::max<LONGLONG>(1, (due - now.QuadPart) * 10000000 / second);
+        if (SetWaitableTimer(timer, &t, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 1000);
+    }
+    due += one;
 }
 
 // SPOOKY_HOST_FPS_LOG: the frames shown and the set's files opened, each second
@@ -2734,7 +2791,9 @@ BOOL WINAPI h_SwapBuffers(HDC dc) {
             }
         }
     }
-    return real_SwapBuffers(dc);
+    const BOOL ok = real_SwapBuffers(dc);
+    if (g_frames.header()) screen_wait();
+    return ok;
 }
 
 // the parked window's place: left of every monitor, at the top of the desktop
@@ -2795,6 +2854,11 @@ void hook_lcd(HMODULE m) {
     real_SwapBuffers = reinterpret_cast<decltype(real_SwapBuffers)>(GetProcAddress(gdi, "SwapBuffers"));
     if (real_SwapBuffers && !patch_import(m, "SwapBuffers", reinterpret_cast<void*>(&h_SwapBuffers)))
         logf("[lcd] UnityPlayer.dll does not import SwapBuffers: no frames");
+    HMODULE gl = GetModuleHandleW(L"opengl32.dll");
+    real_wglGetProcAddress = gl ? reinterpret_cast<wglGetProcAddress_t>(GetProcAddress(gl, "wglGetProcAddress")) : nullptr;
+    if (g_screen_hz > 0 && real_SwapBuffers
+        && !(real_wglGetProcAddress && patch_import(m, "wglGetProcAddress", reinterpret_cast<void*>(&h_wglGetProcAddress))))
+        logf("[fps] UnityPlayer.dll does not import wglGetProcAddress: a game that follows its screen follows the user's");
     if (!g_park) return;
     real_CreateWindowExW = reinterpret_cast<decltype(real_CreateWindowExW)>(GetProcAddress(user, "CreateWindowExW"));
     real_SetWindowPos = reinterpret_cast<decltype(real_SetWindowPos)>(GetProcAddress(user, "SetWindowPos"));
@@ -2982,6 +3046,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int show) {
         if (!lf.empty()) g_load_fps = _wtoi(lf.c_str());
         g_load_end = u8(env(L"SPOOKY_HOST_LOADED").c_str());
         g_load_fast = g_loading = !g_load_end.empty() && g_load_fps != 0;
+        const std::wstring hz = env(L"SPOOKY_HOST_SCREEN_HZ");
+        if (!hz.empty()) g_screen_hz = _wtoi(hz.c_str());
     }
 
     wchar_t cwd[MAX_PATH];

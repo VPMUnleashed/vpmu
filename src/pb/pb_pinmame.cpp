@@ -77,6 +77,7 @@ int pb_pinmame_start(const pb_start_info *info, char *error, int error_size)
 		logf("coil %u %s%s", coil, on ? "on" : "off", from_rule ? " (the boards, from its switch)" : "");
 	};
 	g_board->on_unknown = [](const uint8_t *f, size_t n) { logf("an opcode the boards do not know: 0x%02x (%zu bytes), acknowledged", f[1], n); };
+	g_acm.set_requests([](const uint8_t *in, size_t n, std::vector<uint8_t> &out) { return g_board->answer_requests(in, n, out); });
 	std::string why;
 	if (!g_acm.open(why) || !g_usb.open(why)) {
 		copy("the boards' links do not open: " + why, error, error_size);
@@ -165,6 +166,7 @@ void pb_pinmame_pump(double now_ms)
 	g_board->tick(now_ms);
 	g_board->take_notices(g_notices);
 	send_out();
+	if (!in.empty() || fresh) g_acm.answered(!g_board->mid_frame());
 }
 
 void pb_pinmame_set_switch(int number, int closed, double now_ms)
@@ -203,10 +205,10 @@ void pb_pinmame_counters(char *buffer, int size)
 	char line[700];
 	int at = snprintf(line, sizeof line,
 		"commands' line %s (%llu in, %llu out, %llu connects), notifications' line %s (%llu out); frames %llu: %llu acknowledged, "
-		"%llu answered with data, %llu notifications; coils fired %llu by the game, %llu by the boards; %llu bytes dropped, %llu unknown",
+		"%llu answered with data (%llu of them as they came), %llu notifications; coils fired %llu by the game, %llu by the boards; %llu bytes dropped, %llu unknown",
 		a.up ? "up" : "down", (unsigned long long)a.bytes_in, (unsigned long long)a.bytes_out, (unsigned long long)a.connects,
 		u.up ? "up" : "down", (unsigned long long)u.bytes_out, (unsigned long long)c.frames, (unsigned long long)c.acks,
-		(unsigned long long)c.data_answers, (unsigned long long)c.notices, (unsigned long long)c.host_fires,
+		(unsigned long long)(c.data_answers + g_board->requests_answered()), (unsigned long long)g_board->requests_answered(), (unsigned long long)c.notices, (unsigned long long)c.host_fires,
 		(unsigned long long)c.rule_fires, (unsigned long long)c.bytes_dropped, (unsigned long long)c.unknown);
 	// the commands the boards acknowledge but do not act on, as the game sent them
 	static const uint8_t kept[] = { 0x13, 0x16, 0x36, 0x37, 0x38, 0x45, 0x46, 0x47, 0x57, 0x58 };

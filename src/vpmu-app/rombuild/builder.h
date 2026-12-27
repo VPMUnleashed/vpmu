@@ -2,9 +2,9 @@
 
 // The ROM builder: a PinMAME ROM set from the game's software for the user's machine (Stern Spike 1 and Spike 2,
 // FunHouse 2.0, Whirlwind: Total Chaos, Tales of the Arabian Nights' remake, Chicago Gaming's Pulp Fiction, Cactus
-// Canyon and WPC remakes, Spooky Pinball's Unity games, Barrels of Fun's Godot games), read where it lies - no
-// temporary copy - in a few forward passes, written as <set>.zip (stored), every file checked against the set's CRCs.
-// Given a folder, a set from each game's software in it and its subfolders, one at a time.
+// Canyon and WPC remakes, Spooky Pinball's Unity games, Barrels of Fun's Godot games, Haggis Pinball's MPF game), read
+// where it lies - no temporary copy - in a few forward passes, written as <set>.zip (stored), every file checked against
+// the set's CRCs. Given a folder, a set from each game's software in it and its subfolders, one at a time.
 #pragma once
 
 #include "sets.h"
@@ -92,13 +92,21 @@ public:
    // godot/, each version's in <version>/ there, where the library looks for it. As unity_dir: installed once, in no
    // set; empty: the build says that it installed none
    fs::path godot_dir;
+   // Where what runs an MPF game goes (Haggis Pinball's: Python, MPF and MPF-MC), on Windows: VPMU's own folder's mpf/,
+   // each MPF version's in <version>/ there, where the library looks for it. As unity_dir: installed once, in no set;
+   // empty: the build says that it installed none
+   fs::path mpf_dir;
    // The Barrels of Fun games the build knows, and the Godot releases they run on: PinMAME's (sets.h). A test gives
    // its own
    std::span<const FastGame> fast_rows { fast_games, fast_game_count };
    std::span<const GodotEngine> godot_rows { godot_engines, godot_engine_count };
+   // The MPF games the build knows (Haggis Pinball's), and what runs them: PinMAME's (sets.h). A test gives its own
+   std::span<const MpfGame> mpf_rows { mpf_games, mpf_game_count };
+   std::span<const MpfKit> mpf_kit_rows { mpf_kits, mpf_kit_count };
    std::span<const FastGame> spooky_godot_rows { spooky_godot_games };
    // Asked before the build reads a part VPMU does not ship from its maker's server (Unity's player, for a Spooky
-   // Pinball game; Python 2.7 and its packages, for a P-ROC game; Godot's release build, for a Barrels of Fun game):
+   // Pinball game; Python 2.7 and its packages, for a P-ROC game; Godot's release build, for a Barrels of Fun game;
+   // MPF with its Python and packages, for an MPF game):
    // the question says what, from where and how much.
    // true: go ahead. Not set, or false: the build stops and says how to give that part instead. Called on the
    // build's thread
@@ -212,6 +220,10 @@ private:
       const std::function<bool(const FoundFile&)>& keep);
    std::string build_spooky(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_fast(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::string build_mpf(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   const MpfKit* mpf_kit_of(const MpfGame& game) const;   // what runs it, nullptr: a version the build does not know
+   bool has_mpf(const MpfGame& game) const;               // it is beside VPMU, whole
+   void install_mpf(const MpfGame& game, const std::vector<fs::path>& given, const fs::path& update);
    std::string build_spooky_godot(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    // A gzipped tar encrypted with a passphrase (OpenPGP): the passphrase asked for until it opens the file, then what
    // reads the tar with it. `whose`: whose update it is, for the question ("Halloween's")
@@ -225,6 +237,13 @@ private:
    std::vector<PlayerFile> unity_player_of(const std::string& game, const std::string& unity, const std::string& changeset,
       const std::vector<std::string>& managed, fs::path installer, const fs::path& package);
    void add_memory_files(std::vector<PlayerFile>& held, const std::string& prefix, std::map<std::string, std::shared_ptr<FoundFile>>& files_by_name);
+   // A kit's files (KitPart): fetched from their makers but for those the user has, each at its SHA-256; and what goes
+   // on the disk out of them, by its path below the kit's folder (`site`: its site-packages)
+   using KitQuestion = std::function<std::string(const std::vector<const KitPart*>& missing, int64_t bytes)>;
+   std::vector<Bytes> kit_files_of(const std::string& what, const std::vector<KitPart>& kit_parts, const std::vector<fs::path>& given,
+      const fs::path& package, const KitQuestion& question, const std::string& refused);
+   std::map<std::string, Bytes> unpack_kit(const std::vector<KitPart>& kit_parts, std::vector<Bytes>& data, const std::string& site,
+      std::vector<std::vector<std::string>>* taken = nullptr);
    std::vector<PlayerFile> python_kit_of(const std::string& game, const std::vector<KitPart>& kit_parts, const std::vector<fs::path>& given,
       const fs::path& package, const std::string& version = "2.7");
    void install_python(const ProcGame& game, const std::vector<fs::path>& given, const fs::path& package);
@@ -284,6 +303,9 @@ private:
 const ProcGame* proc_game_of_zip(const fs::path& p);
 // The Pinball Brothers game whose restore image this is: by its backup's path in it (an ISO 9660 image); nullptr for none
 const PbGame* pb_game_of_image(const fs::path& path);
+// An MPF game's update (sets.h, MpfGame), by what it holds: a Clonezilla Live ISO image whose Clonezilla image saved a
+// partition of a row's name, or that partition's own file ("<partition>.<file system>-ptcl-img.gz.aa") (machines.cpp)
+bool mpf_is_update(const fs::path& p, std::span<const MpfGame> rows = { mpf_games, mpf_game_count });
 // A P-ROC game's set made already (a build's, shared or downloaded): the game whose ROMs its directory lists at their
 // paths in the set, sizes and CRCs, else nullptr (machines.cpp)
 const ProcGame* proc_game_of_set(const fs::path& p);

@@ -199,6 +199,7 @@ void link::run()
 			if (n > 0) {
 				m_in.insert(m_in.end(), buf.begin(), buf.begin() + n);
 				m_stats.bytes_in += unsigned(n);
+				do_requests_locked();
 			}
 			else {
 				close_socket(client);
@@ -215,6 +216,7 @@ void link::take(std::vector<uint8_t> &in, bool &fresh, std::vector<std::string> 
 	std::lock_guard<std::mutex> lk(m_mu);
 	in.swap(m_in);
 	m_in.clear();
+	if (!in.empty()) m_taken = true;
 	notes.swap(m_notes);
 	m_notes.clear();
 	fresh = m_fresh;
@@ -225,7 +227,29 @@ void link::send(const std::vector<uint8_t> &out)
 {
 	if (out.empty()) return;
 	std::lock_guard<std::mutex> lk(m_mu);
-	if (m_client == k_none) return;
+	send_locked(out);
+}
+
+void link::answered(bool whole)
+{
+	std::lock_guard<std::mutex> lk(m_mu);
+	m_taken = !whole;
+	do_requests_locked();   // those that came meanwhile
+}
+
+void link::do_requests_locked()
+{
+	if (!m_requests || m_taken || m_fresh || m_in.empty()) return;
+	m_request_out.clear();
+	const size_t used = m_requests(m_in.data(), m_in.size(), m_request_out);
+	if (!used) return;
+	m_in.erase(m_in.begin(), m_in.begin() + ptrdiff_t(used));
+	send_locked(m_request_out);
+}
+
+void link::send_locked(const std::vector<uint8_t> &out)
+{
+	if (out.empty() || m_client == k_none) return;
 	size_t sent = 0;
 	while (sent < out.size()) {
 		const int n = int(::send(native(m_client), reinterpret_cast<const char *>(out.data() + sent), int(out.size() - sent), k_send_flags));

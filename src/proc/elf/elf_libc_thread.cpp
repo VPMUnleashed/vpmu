@@ -56,8 +56,8 @@ struct lthread {
 	const void *fn = nullptr;
 	void *arg = nullptr;
 	uint64_t result = 0;
-	std::atomic<bool> detached{ false }, finished{ false };
-	bool ours = false;
+	std::atomic<bool> detached{ false }, finished{ false }, cancel{ false };
+	bool ours = false, no_cancel = false;
 };
 
 thread_local lthread *t_self = nullptr;
@@ -170,8 +170,24 @@ int p_detach(uint64_t th)
 }
 uint64_t p_self() { return uint64_t(self()); }
 int p_equal(uint64_t a, uint64_t b) { return a == b; }
-int p_cancel(uint64_t) { log("[elf] pthread_cancel: not done"); return 0; }
-int p_setcancelstate(int, int *old) { if (old) *old = 0; return 0; }
+// pthread_cancel: deferred, as glibc's is by default: the thread ends at its next cancellation point, here its sleeps,
+// select, poll and read (cancel_point). Pinball Brothers' pinprog cancels its io thread, then joins it, whenever it
+// opens its boards again.
+int p_cancel(uint64_t th)
+{
+	lthread *t = reinterpret_cast<lthread *>(th);
+	if (!t) return 3; // ESRCH
+	t->cancel = true;
+	return 0;
+}
+int p_setcancelstate(int state, int *old)
+{
+	if (state != 0 && state != 1) return L_EINVAL;
+	lthread *t = self();
+	if (old) *old = t->no_cancel ? 1 : 0;
+	t->no_cancel = state == 1;
+	return 0;
+}
 int p_setcanceltype(int, int *old) { if (old) *old = 0; return 0; }
 int p_sigmask(int, const void *, void *old) { if (old) memset(old, 0, 128); return 0; }
 int p_getschedparam(uint64_t, int *policy, int *param) { *policy = 0; *param = 0; return 0; }
@@ -199,6 +215,21 @@ int p_setschedparam(uint64_t th, int policy, const int *param)
 	if (t->detached) { CloseHandle(t->h); delete t; }
 	ExitThread(0);
 }
+
+} // namespace
+
+void cancel_point()
+{
+	lthread *t = t_self;
+	if (!t || !t->cancel || t->no_cancel || t->finished) return;
+	t->no_cancel = true; // its destructors' own waits
+	log("[elf] pthread_cancel: thread %lu ends", GetCurrentThreadId());
+	p_exit(reinterpret_cast<void *>(-1)); // PTHREAD_CANCELED
+}
+
+namespace {
+
+void p_testcancel() { cancel_point(); }
 int p_setname_np(uint64_t th, const char *name)
 {
 	lthread *t = reinterpret_cast<lthread *>(th);
@@ -368,10 +399,16 @@ void sleep_ns(int64_t ns)
 	if (ns <= 0) { SwitchToThread(); return; }
 	thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
 	if (!timer) { Sleep(DWORD((ns + 999999) / 1000000)); return; }
-	LARGE_INTEGER due;
-	due.QuadPart = -std::max<int64_t>(ns / 100, 1);
-	SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0);
-	WaitForSingleObject(timer, INFINITE);
+	const int64_t look = k_cancel_look_ms * 1000000, end = int64_t(now_ns_monotonic()) + ns;
+	do {
+		LARGE_INTEGER due;
+		due.QuadPart = -std::max<int64_t>(std::min(ns, look) / 100, 1);
+		SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0);
+		WaitForSingleObject(timer, INFINITE);
+		cancel_point();
+		if (ns <= look) break;
+		ns = end - int64_t(now_ns_monotonic());
+	} while (ns > 0);
 }
 int nanosleep_(const lts *req, lts *rem)
 {
@@ -515,6 +552,7 @@ void register_thread()
 		S("pthread_self", p_self, "i:"),
 		S("pthread_equal", p_equal, "i:ii"),
 		S("pthread_cancel", p_cancel, "i:i"),
+		S("pthread_testcancel", p_testcancel, "v:"),
 		S("pthread_setcancelstate", p_setcancelstate, "i:ip"),
 		S("pthread_setcanceltype", p_setcanceltype, "i:ip"),
 		S("pthread_sigmask", p_sigmask, "i:ipp"),

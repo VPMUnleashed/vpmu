@@ -2,16 +2,29 @@
 
 // PinMAME FAST subsystem - the board, its links to the game, and the game's process (see fast_public.h)
 //
-// The game opens the FAST Neuron's two serial ports, NET and EXP, through the SerialPort class our GDExtension
-// (gd/fast_serial_gd.cpp) gives the engine: each port is a TCP connection to 127.0.0.1, where this library listens
-// on a port of the system's choosing for each bus. The extension proves it is ours with the token it was started
-// with, "<token> <bus>" as its first line, so nothing else on the machine can talk to the board. The game may close
-// a port and open it again: a new connection with the token replaces the old one. The game's process runs in a job
-// object that ends with this library, so it never outlives the machine.
+// The game opens the FAST Neuron's serial ports: a Godot game NET and EXP, through the SerialPort class our
+// GDExtension (gd/fast_serial_gd.cpp) gives the engine; an MPF game NET and, on Fathom's boards, the legacy RGB and
+// SEG ports, through pySerial's vpmu://<bus> URLs (mpf/vpmu_fast_link). Each port is a TCP connection to 127.0.0.1,
+// where this library listens on a port of the system's choosing for each bus the machine has. The game's side proves
+// it is ours with the token it was started with, "<token> <bus>" as its first line, so nothing else on the machine
+// can talk to the board. The game may close a port and open it again: a new connection with the token replaces the
+// old one. The game's processes run in a job object that ends with this library, so they never outlive the machine.
 //
-// The engine is Godot's own, untouched. It starts in a folder of ours (the state folder's vpmu\game\), whose
-// .godot\extension_list.cfg names the extension, and opens the set as its main pack. What the game writes (user://)
-// goes below the state folder, as APPDATA.
+// A Godot game: the engine is Godot's own, untouched. It starts in a folder of ours (the state folder's vpmu\game\),
+// whose .godot\extension_list.cfg names the extension, and opens the set as its main pack. What the game writes
+// (user://) goes below the state folder, as APPDATA.
+//
+// An MPF game: MPF and MPF-MC as their makers ship them, in a Python kept beside VPMU (mpf\<version>\), started by
+// our launcher (mpf\vpmu_mpf.py). The set is the game's machine folder as one file, its zip: the launcher starts in
+// the state folder's vpmu\, names the zip as MPF's machine folder and has MPF and MPF-MC run from it as it is, nothing
+// unpacked (mpf\vpmu_set_zip.py for their Python, mpf\vpmu_mpf_zip.dll for what MPF-MC's media libraries open); what
+// the game would write in its machine folder goes to vpmu\zip\. A folder of the user's own is run in place, as mpf
+// is run in its folder. A config file of ours (the state folder's vpmu\vpmu_mpf.yaml), which MPF reads after the
+// game's, names the ports and puts MPF's data files (audits, high scores) below the state folder; its logs go there
+// too, so nothing is written in the game's set (but the empty logs folder MPF makes in a folder that has none).
+// `mpf both` is two processes, MPF and MPF-MC, both in the job. MPF-MC's window is made out of sight, never takes the
+// focus (so no key reaches the game's keyboard map) and Esc does not end the game; the launcher puts its pictures in
+// the frame block, as the extension does a Godot game's.
 
 #include "fast_public.h"
 #include "fast_board.h"
@@ -19,6 +32,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -99,11 +113,12 @@ std::string narrow(const std::wstring &w)
 }
 
 // ---------------------------------------------------------------------------------------------------- the links
-// one a bus, each its own listener: what the game writes on it, kept for the machine's thread
-enum { k_net, k_exp, k_buses };
-const char *const k_bus_name[k_buses] = { "NET", "EXP" };
+// one a bus the machine has, each its own listener: what the game writes on it, kept for the machine's thread
+enum { k_net, k_exp, k_rgb, k_seg, k_buses };
+const char *const k_bus_name[k_buses] = { "NET", "EXP", "RGB", "SEG" };
 
 struct bus_state {
+	bool used = false;                // the machine has it: listened on (set before the link's thread starts)
 	SOCKET listener = INVALID_SOCKET;
 	SOCKET client = INVALID_SOCKET;   // once it gave the token
 	int port = 0;
@@ -127,16 +142,31 @@ void note(const std::string &line)
 	g_link.notes.push_back(line);
 }
 
-// --- the game's process
+// --- the game's process (an MPF game's MPF; MPF-MC is its child, in the same job)
 struct process_state {
 	HANDLE job = nullptr, process = nullptr;
 	DWORD pid = 0;
+	bool mpf = false;
 } g_proc;
+
+// the game's processes: those in its job, else the one started
+std::vector<DWORD> game_pids()
+{
+	std::vector<DWORD> pids;
+	if (g_proc.job) {
+		std::vector<uint8_t> buf(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 64 * sizeof(ULONG_PTR));
+		auto *list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST *>(buf.data());
+		if (QueryInformationJobObject(g_proc.job, JobObjectBasicProcessIdList, list, DWORD(buf.size()), nullptr))
+			for (DWORD i = 0; i < list->NumberOfProcessIdsInList; i++) pids.push_back(DWORD(list->ProcessIdList[i]));
+	}
+	if (pids.empty() && g_proc.pid) pids.push_back(g_proc.pid);
+	return pids;
+}
 
 // --- the machine's pause: the game stops with it
 // The game keeps its own clock, so stopping PinMAME's machine (VPX's pause, a debugger) does not stop it; its
 // watchdog on the board would run out. Once no pump has run for k_pause_after_ms the machine is paused: the link's
-// thread suspends the game's process, and the next pump resumes it (as Spooky's)
+// thread suspends the game's processes, and the next pump resumes them (as Spooky's)
 constexpr uint64_t k_pause_after_ms = 250;
 struct pause_state {
 	std::mutex mu;
@@ -154,7 +184,15 @@ bool game_suspend(bool on)
 	std::lock_guard<std::mutex> lk(g_pause.mu);
 	if (on == g_pause.suspended || (on && !g_pause.watch) || !g_proc.process) return false;
 	const nt_process_fn fn = on ? suspend : resume;
-	if (!fn || fn(g_proc.process) < 0) return false;
+	if (!fn) return false;
+	int done = 0;
+	for (const DWORD pid : game_pids()) {
+		const HANDLE h = pid == g_proc.pid ? g_proc.process : OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, pid);
+		if (!h) continue;
+		if (fn(h) >= 0) done++;
+		if (h != g_proc.process) CloseHandle(h);
+	}
+	if (!done) return false;
 	g_pause.suspended = on;
 	if (on) g_pause.pauses++;
 	return true;
@@ -175,7 +213,7 @@ int check_token(SOCKET s)
 		if (recv(s, &c, 1, 0) != 1) return -1;
 		if (c == '\n') {
 			for (int b = 0; b < k_buses; b++)
-				if (got == g_link.token + " " + k_bus_name[b]) return b;
+				if (g_link.bus[b].used && got == g_link.token + " " + k_bus_name[b]) return b;
 			return -1;
 		}
 		got += c;
@@ -195,6 +233,7 @@ void link_thread()
 			for (int b = 0; b < k_buses; b++) clients[b] = g_link.bus[b].client;
 		}
 		for (int b = 0; b < k_buses; b++) {
+			if (!g_link.bus[b].used) continue;
 			FD_SET(g_link.bus[b].listener, &rd);
 			if (clients[b] != INVALID_SOCKET) FD_SET(clients[b], &rd);
 		}
@@ -204,6 +243,7 @@ void link_thread()
 		if (last && tick_ms() - last > k_pause_after_ms && game_suspend(true)) note("the machine is paused: the game is suspended with it");
 		if (ready <= 0) continue;
 		for (int b = 0; b < k_buses; b++) {
+			if (!g_link.bus[b].used) continue;
 			if (FD_ISSET(g_link.bus[b].listener, &rd)) {
 				SOCKET s = accept(g_link.bus[b].listener, nullptr, nullptr);
 				if (s == INVALID_SOCKET) continue;
@@ -245,15 +285,19 @@ void link_thread()
 	}
 }
 
-bool link_open(std::string &error)
+// a listener for each bus the machine has
+bool link_open(const bool (&used)[k_buses], std::string &error)
 {
 	if (!g_link.wsa) {
 		WSADATA wsa;
 		if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { error = "Winsock does not start"; return false; }
 		g_link.wsa = true;
 	}
-	for (bus_state &b : g_link.bus) {
+	for (int i = 0; i < k_buses; i++) {
+		bus_state &b = g_link.bus[i];
 		b = bus_state();
+		b.used = used[i];
+		if (!b.used) continue;
 		b.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 		sockaddr_in a{};
 		a.sin_family = AF_INET;
@@ -372,17 +416,111 @@ std::wstring find_engine(const std::string &version)
 	return std::wstring();
 }
 
-BOOL CALLBACK close_windows(HWND w, LPARAM pid)
+// the kit of the game's MPF version, kept once beside VPMU: a Python that holds that MPF and its MPF-MC
+std::wstring find_mpf(const std::string &version)
+{
+	const std::wstring python = library_folder() + L"\\mpf\\" + widen(version) + L"\\python.exe";
+	return is_file(python) ? python : std::wstring();
+}
+
+// what the game is told of its links, "NET=127.0.0.1:<port>;EXP=...": the buses the machine has
+std::string links_env()
+{
+	std::string links;
+	for (int b = 0; b < k_buses; b++) {
+		if (!g_link.bus[b].used) continue;
+		char item[48];
+		snprintf(item, sizeof item, "%s%s=127.0.0.1:%d", links.empty() ? "" : ";", k_bus_name[b], g_link.bus[b].port);
+		links += item;
+	}
+	return links;
+}
+
+// a path as a YAML string for MPF to open: single-quoted, / for \.
+std::string yaml_path(const std::wstring &path)
+{
+	std::string q = "'";
+	for (const char c : narrow(path)) {
+		if (c == '\\') q += '/';
+		else if (c == '\'') q += "''";
+		else q += c;
+	}
+	return q + "'";
+}
+
+// the windows of the game's processes (pids: a std::vector<DWORD>), asked to close
+BOOL CALLBACK close_windows(HWND w, LPARAM pids)
 {
 	DWORD owner = 0;
 	GetWindowThreadProcessId(w, &owner);
-	if (owner == DWORD(pid)) PostMessageW(w, WM_CLOSE, 0, 0);
+	const std::vector<DWORD> &of = *reinterpret_cast<const std::vector<DWORD> *>(pids);
+	if (std::find(of.begin(), of.end(), owner) != of.end()) PostMessageW(w, WM_CLOSE, 0, 0);
 	return TRUE;
 }
 
 // ---------------------------------------------------------------------------------------------------- the game
 
-bool process_start(const fast_start_info &info, std::string &error)
+// the game's process, in a job of ours, its output to log
+bool launch(const std::wstring &exe, std::wstring cmd, const std::wstring &folder, std::vector<wchar_t> &env, const std::wstring &log,
+	std::string &error)
+{
+	SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+	HANDLE out = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	g_proc.job = CreateJobObjectW(nullptr, nullptr);
+	if (g_proc.job) {
+		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+		SetInformationJobObject(g_proc.job, JobObjectExtendedLimitInformation, &li, sizeof li);
+	}
+	STARTUPINFOW si{};
+	si.cb = sizeof si;
+	if (out != INVALID_HANDLE_VALUE) {
+		si.dwFlags = STARTF_USESTDHANDLES;
+		si.hStdInput = nullptr;
+		si.hStdOutput = si.hStdError = out;
+	}
+	PROCESS_INFORMATION pi{};
+	const BOOL started = CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, out != INVALID_HANDLE_VALUE, CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
+		env.data(), folder.c_str(), &si, &pi);
+	if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+	if (!started) {
+		char e[80];
+		snprintf(e, sizeof e, "the game does not start (error %lu)", GetLastError());
+		error = e;
+		if (g_proc.job) CloseHandle(g_proc.job);
+		g_proc.job = nullptr;
+		return false;
+	}
+	if (g_proc.job && !AssignProcessToJobObject(g_proc.job, pi.hProcess))
+		logf("the game's process is in no job of ours (error %lu): it is stopped by hand", GetLastError());
+	ResumeThread(pi.hThread);
+	CloseHandle(pi.hThread);
+	{
+		std::lock_guard<std::mutex> lk(g_pause.mu);
+		g_proc.process = pi.hProcess;
+		g_pause.suspended = false;
+		g_pause.watch = true;
+	}
+	g_proc.pid = pi.dwProcessId;
+	logf("the game runs: process %lu, %s", pi.dwProcessId, narrow(cmd).c_str());
+	return true;
+}
+
+// the block the game's pictures go to: room for its window at half as big again (the system's display scale). Its
+// name, or "" if there is none (the screens stay black)
+std::string pictures_block(const fast_start_info &info)
+{
+	static unsigned made = 0;
+	const std::string block = "vpmu_fast_frames_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(++made);
+	const uint32_t room = uint32_t(std::max(info.width, 640) * 3 / 2) * uint32_t(std::max(info.height, 480) * 3 / 2) * 4;
+	g_pictures.width = info.width;
+	g_pictures.height = info.height;
+	if (g_pictures.block.create(block, room)) return block;
+	logf("no block for the game's pictures: its screens stay black");
+	return std::string();
+}
+
+bool process_start_godot(const fast_start_info &info, std::string &error)
 {
 	if (!info.pack || !*info.pack || !is_file(widen(info.pack))) { error = std::string("the set is not there: ") + (info.pack ? info.pack : "(none)"); return false; }
 	if (!info.state || !*info.state) { error = "the game has no folder for what it writes (PinMAME's NVRAM folder)"; return false; }
@@ -412,22 +550,12 @@ bool process_start(const fast_start_info &info, std::string &error)
 		logf("vpmu_fast_gd.dll in the game's folder is in use: the one there is used");
 	}
 
-	// the frame block: room for the game's window at half as big again (the system's display scale)
-	static unsigned made = 0;
-	const std::string block = "vpmu_fast_frames_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(++made);
-	const uint32_t room = uint32_t(std::max(info.width, 640) * 3 / 2) * uint32_t(std::max(info.height, 480) * 3 / 2) * 4;
-	g_pictures.width = info.width;
-	g_pictures.height = info.height;
-	const bool pictures = g_pictures.block.create(block, room);
-	if (!pictures) logf("no block for the game's pictures: its screens stay black");
-
-	char links[96];
-	snprintf(links, sizeof links, "NET=127.0.0.1:%d;EXP=127.0.0.1:%d", g_link.bus[k_net].port, g_link.bus[k_exp].port);
+	const std::string block = pictures_block(info);
 	std::vector<wchar_t> env = environment({
-		{ L"VPMU_FAST_LINKS", widen(links) },
+		{ L"VPMU_FAST_LINKS", widen(links_env()) },
 		{ L"VPMU_FAST_TOKEN", widen(g_link.token) },
 		{ L"VPMU_FAST_GD_LOG", work + L"\\vpmu_fast_gd.log" },
-		{ L"VPMU_FAST_FRAMES", pictures ? widen(block) : std::wstring() },
+		{ L"VPMU_FAST_FRAMES", widen(block) },
 		// PinMAME shows 60 frames a second: a picture costs the game's render thread ~4 ms, so no more than that
 		{ L"VPMU_FAST_FRAMES_HZ", L"60" },
 		{ L"VPMU_FAST_PARK", L"1" },
@@ -437,49 +565,95 @@ bool process_start(const fast_start_info &info, std::string &error)
 		{ L"TMP", work + L"\\temp" },
 	});
 	DeleteFileW((work + L"\\vpmu_fast_gd.log").c_str());
+	const std::wstring cmd = L"\"" + engine + L"\" --path \"" + game + L"\" --main-pack \"" + pack + L"\"";
+	if (launch(engine, cmd, game, env, work + L"\\godot.log", error)) return true;
+	g_pictures.block.close();
+	return false;
+}
 
-	SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
-	HANDLE out = CreateFileW((work + L"\\godot.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-	g_proc.job = CreateJobObjectW(nullptr, nullptr);
-	if (g_proc.job) {
-		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
-		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-		SetInformationJobObject(g_proc.job, JobObjectExtendedLimitInformation, &li, sizeof li);
-	}
-	std::wstring cmd = L"\"" + engine + L"\" --path \"" + game + L"\" --main-pack \"" + pack + L"\"";
-	STARTUPINFOW si{};
-	si.cb = sizeof si;
-	if (out != INVALID_HANDLE_VALUE) {
-		si.dwFlags = STARTF_USESTDHANDLES;
-		si.hStdInput = nullptr;
-		si.hStdOutput = si.hStdError = out;
-	}
-	PROCESS_INFORMATION pi{};
-	const BOOL started = CreateProcessW(engine.c_str(), &cmd[0], nullptr, nullptr, out != INVALID_HANDLE_VALUE, CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
-		env.data(), game.c_str(), &si, &pi);
-	if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
-	if (!started) {
-		char e[80];
-		snprintf(e, sizeof e, "the game does not start (error %lu)", GetLastError());
-		error = e;
-		if (g_proc.job) CloseHandle(g_proc.job);
-		g_proc.job = nullptr;
-		g_pictures.block.close();
+bool process_start_mpf(const fast_start_info &info, std::string &error)
+{
+	const std::string version = info.mpf;
+	const std::wstring game = info.pack && *info.pack ? widen(info.pack) : std::wstring();
+	// the set's zip, run from as it is; else a folder of the user's own
+	const bool one_file = game.size() > 4 && _wcsicmp(game.c_str() + game.size() - 4, L".zip") == 0 && is_file(game);
+	if (game.empty() || (!one_file && !is_file(game + L"\\config\\config.yaml"))) {
+		error = std::string("the game's set is not there (its zip, or a folder with config\\config.yaml): ") + (info.pack && *info.pack ? info.pack : "(none)");
 		return false;
 	}
-	if (g_proc.job && !AssignProcessToJobObject(g_proc.job, pi.hProcess))
-		logf("the game's process is in no job of ours (error %lu): it is stopped by hand", GetLastError());
-	ResumeThread(pi.hThread);
-	CloseHandle(pi.hThread);
-	{
-		std::lock_guard<std::mutex> lk(g_pause.mu);
-		g_proc.process = pi.hProcess;
-		g_pause.suspended = false;
-		g_pause.watch = true;
+	if (!info.state || !*info.state) { error = "the game has no folder for what it writes (PinMAME's NVRAM folder)"; return false; }
+	const std::wstring python = find_mpf(version);
+	if (python.empty()) { error = "MPF " + version + " is not beside VPMU (mpf\\" + version + "\\python.exe): VPMU's Add a game puts it there when it builds the game's set"; return false; }
+	const std::wstring mpf = library_folder() + L"\\mpf\\", launcher = mpf + L"vpmu_mpf.py";
+	if (!is_file(launcher) || !is_file(mpf + L"vpmu_fast_link\\protocol_vpmu.py")) { error = "vpmu_mpf.py and vpmu_fast_link are not beside the library (mpf\\)"; return false; }
+	if (one_file && (!is_file(mpf + L"vpmu_set_zip.py") || !is_file(mpf + L"vpmu_mpf_zip.dll"))) {
+		error = "vpmu_set_zip.py and vpmu_mpf_zip.dll are not beside the library (mpf\\): the game cannot run from its zip";
+		return false;
 	}
-	g_proc.pid = pi.dwProcessId;
-	logf("the game runs: process %lu, %s", pi.dwProcessId, narrow(cmd).c_str());
+
+	const std::wstring state = widen(info.state), work = state + L"\\vpmu";
+	for (const wchar_t *d : { L"\\data", L"\\temp", L"\\local", L"\\appdata", L"\\kivy", L"\\zip" })
+		if (!make_dirs(work + d)) { error = "the game's state folder cannot be made: " + std::string(info.state); return false; }
+	// MPF splits -c's list at commas (and at spaces outside braces, if it holds a brace)
+	const std::wstring config = work + L"\\vpmu_mpf.yaml";
+	if (config.find_first_of(L",{") != std::wstring::npos) { error = "MPF cannot be given a file in " + narrow(work) + ": its path holds a comma or a brace"; return false; }
+
+	// ours, read after the game's own config: its FAST ports are the links; MPF's four data files are below the
+	// state folder; no crash report goes anywhere (else MPF asks, on a console no one sees)
+	std::string yaml = "#config_version=6\n"
+		"# VPMU's, which MPF reads after the game's own config (vpmu_mpf.py ... -c config.yaml,<this file>): the game's\n"
+		"# FAST ports are VPMU's links to its board, and what it keeps is below PinMAME's NVRAM folder\n"
+		"fast:\n";
+	for (int b = 0; b < k_buses; b++) {
+		if (!g_link.bus[b].used) continue;
+		std::string bus = k_bus_name[b];
+		for (char &c : bus) c = char(std::tolower(static_cast<unsigned char>(c)));
+		yaml += "    " + bus + ":\n        port: vpmu://" + bus + "\n";
+	}
+	yaml += "mpf:\n    report_crashes: never\n    paths:\n";
+	for (const char *f : { "audits", "machine_vars", "high_scores", "earnings" })
+		yaml += std::string("        ") + f + ": " + yaml_path(work + L"\\data\\" + widen(f) + L".yaml") + "\n";
+	// MPF-MC's window: made left of every monitor, where the launcher keeps it (out of sight, never active, so no key
+	// reaches the game's keyboard map); Esc does not end the game (Kivy's own setting, and MPF-MC's over it)
+	const int left = GetSystemMetrics(SM_XVIRTUALSCREEN) - std::max(info.width, 640) - 64, top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+	yaml += "window:\n    left: " + std::to_string(left) + "\n    top: " + std::to_string(top) + "\n    exit_on_escape: false\n"
+		"kivy_config:\n    kivy:\n        exit_on_escape: false\n";
+	if (!write_file(config, yaml)) { error = "the game's state folder cannot be written: " + narrow(work); return false; }
+
+	const std::string block = pictures_block(info);
+	std::vector<wchar_t> env = environment({
+		{ L"VPMU_FAST_LINKS", widen(links_env()) },
+		{ L"VPMU_FAST_TOKEN", widen(g_link.token) },
+		{ L"VPMU_FAST_FRAMES", widen(block) },   // the launcher, in MPF-MC's process: its window's pictures go there
+		{ L"VPMU_FAST_FRAMES_HZ", L"60" },
+		{ L"VPMU_FAST_PARK", L"1" },             // and the window is kept out of sight, never active
+		{ L"SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", L"1" },   // SDL's hint: shown without taking the focus
+		{ L"APPDATA", work + L"\\appdata" },
+		{ L"LOCALAPPDATA", work + L"\\local" },
+		{ L"TEMP", work + L"\\temp" },        // MPF's config cache
+		{ L"TMP", work + L"\\temp" },
+		{ L"KIVY_HOME", work + L"\\kivy" },   // MPF-MC's Kivy: its settings and logs
+		// the set as one file: the launcher has MPF and MPF-MC read the zip as a folder (none for a folder's)
+		{ L"VPMU_MPF_ZIP", one_file ? game : std::wstring() },
+		{ L"VPMU_MPF_ZIP_WRITES", one_file ? work + L"\\zip" : std::wstring() },
+		// the kit's own Python and packages, whatever the user's settings name
+		{ L"PYTHONHOME", L"" },
+		{ L"PYTHONPATH", L"" },
+		{ L"PYTHONSTARTUP", L"" },
+		{ L"PYTHONNOUSERSITE", L"1" },
+		{ L"PYTHONUNBUFFERED", L"1" },        // what it says reaches mpf_console.log before it ends
+	});
+	// the zip: named as the machine folder, the processes in the state folder's vpmu\; a folder: run in it, as mpf is
+	const std::wstring cmd = L"\"" + python + L"\" \"" + launcher + L"\" both " + (one_file ? L"\"" + game + L"\" " : std::wstring())
+		+ L"-t -c \"config.yaml," + config + L"\" -l \"" + work + L"\\mpf.log\" -L \"" + work + L"\\mpf_mc.log\"";
+	if (!launch(python, cmd, one_file ? work : game, env, work + L"\\mpf_console.log", error)) { g_pictures.block.close(); return false; }
+	g_proc.mpf = true;
 	return true;
+}
+
+bool process_start(const fast_start_info &info, std::string &error)
+{
+	return info.mpf && *info.mpf ? process_start_mpf(info, error) : process_start_godot(info, error);
 }
 
 void process_stop()
@@ -491,10 +665,12 @@ void process_stop()
 	}
 	g_pause.last_pump = 0;
 	if (g_proc.process) {
-		// asked first, as closing its window would; then the job ends whatever is left
+		// asked first, as closing its windows would (an MPF game's is MPF-MC's, and MPF stops with it); then the job
+		// ends whatever is left
 		if (WaitForSingleObject(g_proc.process, 0) == WAIT_TIMEOUT) {
-			EnumWindows(close_windows, LPARAM(g_proc.pid));
-			if (WaitForSingleObject(g_proc.process, 3000) == WAIT_TIMEOUT) logf("the game did not close: stopped");
+			const std::vector<DWORD> pids = game_pids();
+			EnumWindows(close_windows, LPARAM(&pids));
+			if (WaitForSingleObject(g_proc.process, g_proc.mpf ? 8000 : 3000) == WAIT_TIMEOUT) logf("the game did not close: stopped");
 		}
 		if (g_proc.job) TerminateJobObject(g_proc.job, 1);
 		else TerminateProcess(g_proc.process, 1);
@@ -506,6 +682,7 @@ void process_stop()
 	if (g_proc.job) CloseHandle(g_proc.job);
 	g_proc.job = nullptr;
 	g_proc.pid = 0;
+	g_proc.mpf = false;
 	g_pictures.block.close();
 }
 
@@ -531,11 +708,19 @@ void fast_pinmame_set_log(fast_log_fn log) { g_log = log; }
 
 int fast_pinmame_start(const fast_start_info *info, char *error, int error_size)
 {
-	if (!info->machine || std::strcmp(info->machine, "labyrinth") != 0) {
+	struct known { const char *name; fast::machine (*make)(); };
+	static const known machines[] = {
+		{ "labyrinth", [] { return fast::labyrinth_machine(); } },
+		{ "fathom", [] { return fast::fathom_machine(); } },
+	};
+	const known *m = nullptr;
+	for (const known &k : machines)
+		if (info->machine && std::strcmp(info->machine, k.name) == 0) m = &k;
+	if (!m) {
 		snprintf(error, size_t(error_size), "the game's boards are ones VPMU does not know: %s", info->machine ? info->machine : "(none)");
 		return 0;
 	}
-	g_board.reset(new fast::board(fast::labyrinth_machine()));
+	g_board.reset(new fast::board(m->make()));
 	g_board->log = [](const std::string &s) { logf("board: %s", s.c_str()); };
 	g_pictures.screens = std::min(std::max(info->screens, 0), FAST_MAX_SCREENS);
 	for (int i = 0; i < g_pictures.screens; i++) {
@@ -544,12 +729,17 @@ int fast_pinmame_start(const fast_start_info *info, char *error, int error_size)
 	}
 #ifdef _WIN32
 	std::string why;
-	if (!link_open(why)) {
+	// the buses the machine has: the Neuron's NET; EXP for its expansion boards; Fathom's legacy RGB and SEG ports
+	const bool used[k_buses] = { true, g_board->exp_boards() > 0, g_board->has_rgb(), g_board->has_seg() };
+	if (!link_open(used, why)) {
 		link_close();
 		snprintf(error, size_t(error_size), "%s", why.c_str());
 		return 0;
 	}
-	logf("the board's links listen on 127.0.0.1: NET %d, EXP %d", g_link.bus[k_net].port, g_link.bus[k_exp].port);
+	std::string listening;
+	for (int b = 0; b < k_buses; b++)
+		if (g_link.bus[b].used) listening += (listening.empty() ? "" : ", ") + std::string(k_bus_name[b]) + " " + std::to_string(g_link.bus[b].port);
+	logf("the board's links listen on 127.0.0.1: %s", listening.c_str());
 	if (process_start(*info, why)) return 1;
 	link_close();
 	snprintf(error, size_t(error_size), "%s", why.c_str());
@@ -587,7 +777,7 @@ void fast_pinmame_pump(double now_ms)
 #ifdef _WIN32
 	// the machine runs: so does the game
 	g_pause.last_pump = tick_ms();
-	if (game_suspend(false)) logf("the machine runs again: the game resumed (pause %llu)", (unsigned long long)g_pause.pauses);
+	const bool resumed = game_suspend(false);
 	std::vector<uint8_t> in[k_buses];
 	std::vector<std::string> notes;
 	{
@@ -595,10 +785,13 @@ void fast_pinmame_pump(double now_ms)
 		for (int b = 0; b < k_buses; b++) in[b].swap(g_link.bus[b].incoming);
 		notes.swap(g_link.notes);
 	}
-	for (const std::string &n : notes) logf("%s", n.c_str());
+	for (const std::string &n : notes) logf("%s", n.c_str());   // the pause's note among them, before its end
+	if (resumed) logf("the machine runs again: the game resumed (pause %llu)", (unsigned long long)g_pause.pauses);
 	if (!in[k_net].empty()) g_board->net_write(in[k_net].data(), in[k_net].size(), now_ms);
 	if (!in[k_exp].empty()) g_board->exp_write(in[k_exp].data(), in[k_exp].size(), now_ms);
-	const std::string say[k_buses] = { g_board->net_take(), g_board->exp_take() };
+	if (!in[k_rgb].empty()) g_board->rgb_write(in[k_rgb].data(), in[k_rgb].size(), now_ms);
+	if (!in[k_seg].empty()) g_board->seg_write(in[k_seg].data(), in[k_seg].size(), now_ms);
+	const std::string say[k_buses] = { g_board->net_take(), g_board->exp_take(), g_board->rgb_take(), g_board->seg_take() };
 	std::lock_guard<std::mutex> lk(g_link.mu);
 	for (int b = 0; b < k_buses; b++) {
 		const SOCKET s = g_link.bus[b].client;
@@ -627,6 +820,21 @@ int fast_pinmame_exp_leds(int board) { return g_board ? g_board->exp_leds(board)
 unsigned fast_pinmame_led(int board, int index) { return g_board ? g_board->led(board, index) : 0; }
 int fast_pinmame_exp_motors(int board) { return g_board ? g_board->exp_motors(board) : 0; }
 int fast_pinmame_motor(int board, int index) { return g_board ? g_board->motor(board, index) : -1; }
+int fast_pinmame_rgb_leds(void) { return g_board ? g_board->rgb_leds() : 0; }
+unsigned fast_pinmame_rgb_led(int index) { return g_board ? g_board->rgb_led(index) : 0; }
+int fast_pinmame_seg_displays(void) { return g_board ? g_board->seg_displays() : 0; }
+int fast_pinmame_seg_digits(int display) { return g_board ? g_board->seg_digits(display) : 0; }
+
+int fast_pinmame_seg(int display, int digit, fast_seg_digit *out)
+{
+	if (!g_board || !out || digit < 0 || digit >= g_board->seg_digits(display)) return 0;
+	const fast::seg_digit d = g_board->seg(display, digit);
+	out->c = d.c;
+	out->dot = d.dot ? 1 : 0;
+	out->comma = d.comma ? 1 : 0;
+	out->colour = d.colour;
+	return 1;
+}
 
 int fast_pinmame_screen(int screen, unsigned int *dst, int dst_pitch, int width, int height)
 {
@@ -646,7 +854,8 @@ void fast_pinmame_counters(char *buffer, int size)
 		std::lock_guard<std::mutex> lk(g_link.mu);
 		for (int b = 0; b < k_buses && n >= 0 && n < size; b++) {
 			const bus_state &s = g_link.bus[b];
-			n += snprintf(buffer + n, size_t(size - n), "%s%s %s (%llu connects), %llu bytes in, %llu out", b ? "; " : "", k_bus_name[b],
+			if (!s.used) continue;
+			n += snprintf(buffer + n, size_t(size - n), "%s%s %s (%llu connects), %llu bytes in, %llu out", n ? "; " : "", k_bus_name[b],
 				s.client != INVALID_SOCKET ? "up" : "down", (unsigned long long)s.connects, (unsigned long long)s.bytes_in,
 				(unsigned long long)s.bytes_out);
 		}

@@ -31,6 +31,8 @@
 //   SPOOKY_HOST_LOG     log file;  SPOOKY_HOST_TRACE=1 also logs every /game path mapped
 //   SPOOKY_HOST_LOADED  a text of the line the game logs once it has loaded (the library's, from spooky.c); none: off
 //   SPOOKY_HOST_LOAD_FPS  the loading rate: 240 frames a second when not given, -1 as many as it can, 0 off
+//   SPOOKY_HOST_SCREEN_HZ  the refresh rate of the game's screen: the cabinet's 60 when not given, 0 the user's screen's
+//                       (a game that follows its screen draws at this rate, or at a half or less of it as it asks)
 //
 //   6. The LCD's frames (SPOOKY_HOST_FRAMES), read at the game's buffer swap as the Windows host does, and the game's
 //      window parked off every monitor (SPOOKY_HOST_WINDOW=show keeps it): section 6.
@@ -876,6 +878,45 @@ static void grab_swap(gl_loader load, int w, int h, const char *api)
 			__atomic_load_n(&g_block->frames, __ATOMIC_ACQUIRE), g_gl_errors);
 }
 
+// The screen's rate, as the Windows host holds it (spooky_host.cpp, screen_wait): a game that follows its screen
+// (Unity's QualitySettings.vSyncCount: a picture at each refresh, or at every 2nd) means the cabinet's, 60 Hz, not the
+// user's. The host keeps the number the game gives GLX or EGL, asks them not to wait, and holds the swaps itself.
+static int g_screen_hz = 60;   // SPOOKY_HOST_SCREEN_HZ; 0: the user's screen's own
+static int g_every;            // a picture every this many refreshes; 0: the game does not follow the screen (atomic)
+
+static void screen_follow(int every)
+{
+	const int n = every < 0 ? -every : every;   // below 0: the same, but a late picture is not held to the next refresh
+	if (__atomic_exchange_n(&g_every, n, __ATOMIC_ACQ_REL) != n && n)
+		logf_("[fps] the game follows its screen, a picture every %d refresh%s: %d Hz, the cabinet's", n, n == 1 ? "" : "es", g_screen_hz);
+}
+
+// after a swap (the game's render thread): waits for the refresh the picture is due at
+static void screen_wait(void)
+{
+	static long long due;
+	const int every = __atomic_load_n(&g_every, __ATOMIC_ACQUIRE);
+	const double hz = __atomic_load_n(&g_loading, __ATOMIC_ACQUIRE) ? (double)g_load_fps : every ? (double)g_screen_hz / every : 0;
+	if (!every || hz <= 0) { due = 0; return; }
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	const long long now = t.tv_sec * 1000000000LL + t.tv_nsec, one = (long long)(1e9 / hz);
+	if (!due || now > due + one) due = now;   // the first, or later than a whole picture: from here on
+	else if (now < due) {
+		t.tv_sec = (time_t)(due / 1000000000LL);
+		t.tv_nsec = (long)(due % 1000000000LL);
+		while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL) == EINTR) {}
+	}
+	due += one;
+}
+
+static void (*real_glx_interval_ext)(void *, unsigned long, int);
+static int (*real_glx_interval_mesa)(unsigned int);
+static unsigned int (*real_egl_interval)(void *, int);
+static void h_glx_interval_ext(void *dpy, unsigned long drawable, int every) { screen_follow(every); real_glx_interval_ext(dpy, drawable, 0); }
+static int h_glx_interval_mesa(unsigned int every) { screen_follow((int)every); return real_glx_interval_mesa(0); }
+static unsigned int h_egl_interval(void *dpy, int every) { screen_follow(every); return real_egl_interval(dpy, 0); }
+
 // GLX
 typedef void *(*glx_gpa_fn)(const unsigned char *);
 static glx_gpa_fn real_glx_gpa;
@@ -895,6 +936,7 @@ static void h_glx_swap(void *dpy, unsigned long drawable)
 		grab_swap(glx_load, (int)w, (int)h, "GLX");
 	}
 	real_glx_swap(dpy, drawable);
+	screen_wait();
 }
 
 // EGL
@@ -915,7 +957,9 @@ static unsigned int h_egl_swap(void *dpy, void *surface)
 		real_egl_query_surface(dpy, surface, EGL_HEIGHT_, &h);
 		grab_swap(egl_load, w, h, "EGL");
 	}
-	return real_egl_swap(dpy, surface);
+	const unsigned int ok = real_egl_swap(dpy, surface);
+	screen_wait();
+	return ok;
 }
 
 // the swap functions Unity asks for, by either way of finding them
@@ -931,6 +975,11 @@ static void *frame_fn(const char *name, void *real, void *handle)
 		real_egl_swap = (unsigned int (*)(void *, void *))real;
 		if (!real_egl_query_surface) *(void **)&real_egl_query_surface = handle ? dlsym(handle, "eglQuerySurface") : NULL;
 		return (void *)h_egl_swap;
+	}
+	if (g_screen_hz > 0) {   // glXSwapIntervalSGI has no "do not wait": left as it is
+		if (strcmp(name, "glXSwapIntervalEXT") == 0) { *(void **)&real_glx_interval_ext = real; return (void *)h_glx_interval_ext; }
+		if (strcmp(name, "glXSwapIntervalMESA") == 0) { *(void **)&real_glx_interval_mesa = real; return (void *)h_glx_interval_mesa; }
+		if (strcmp(name, "eglSwapInterval") == 0) { *(void **)&real_egl_interval = real; return (void *)h_egl_interval; }
 	}
 	return real;
 }
@@ -1193,6 +1242,8 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	g_park = g_block && !(show && strcmp(show, "show") == 0);
 	const char *loaded = getenv("SPOOKY_HOST_LOADED"), *rate = getenv("SPOOKY_HOST_LOAD_FPS");
 	if (rate && *rate) g_load_fps = atoi(rate);
+	const char *hz = getenv("SPOOKY_HOST_SCREEN_HZ");
+	if (hz && *hz) g_screen_hz = atoi(hz);
 	const int load_rate = loaded && *loaded && g_load_fps != 0;
 	int places = 0;
 	if (load_rate || g_block) dl_iterate_phdr(point_unity_dlsym, &places);

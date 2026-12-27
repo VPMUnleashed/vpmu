@@ -134,6 +134,20 @@ void flippers()
 	r.send({ 0xA3, 0x14, 0x00 });
 	check(r.b.coil_percent(0x0E, 200100) == 0, "play turned off drops a held flipper");
 	check(r.b.counts().rule_fires == 3, "counted as the boards' own");
+	// a held flipper knocked down: the game starts its coil again and never stops it
+	r.send({ 0xA3, 0x14, 0x01 }, 300000);
+	r.sw(77, true, 300000);
+	r.send({ 0xA3, 0x4A, 0x0E }, 300500);
+	check(r.b.coil_percent(0x0E, 300510) == 100 && r.b.coil_percent(0x0E, 300541) == 25, "EOS lost, start_coil with the button held: a fresh pull, then the hold");
+	r.sw(77, false, 301000);
+	check(r.b.coil_percent(0x0E, 301000) == 0, "and the button still drops it");
+	r.send({ 0xA3, 0x4A, 0x0E }, 302000);
+	check(r.b.coil_percent(0x0E, 302010) == 100 && r.b.coil_percent(0x0E, 302041) == 0, "start_coil with the button just opened: the pull alone");
+	r.b.tick(302050);
+	r.sw(77, true, 303000);
+	check(r.b.coil_percent(0x0E, 303100) == 25, "the next press holds it again");
+	r.sw(77, false, 304000);
+	check(r.b.coil_percent(0x0E, 304000) == 0, "and lets it go");
 }
 
 void slings_and_jets()
@@ -203,8 +217,7 @@ void tongue()
 {
 	// Alien's xeno head: its pinprog drives the tongue's stepper as motor_control and motor_service_toggle do -
 	// enable (GPIO 6) and direction (7) set, then the step output (8) up and down, a step counted as it falls
-	rig r;
-	r.b = board(alien_rules(), alien_steppers());
+	rig r{ board(alien_rules(), alien_steppers()) };
 	r.send({ 0xA2, 0x51 });
 	auto steps = [&](bool out, int n) {
 		r.send({ 0xA3, uint8_t(out ? 0x61 : 0x62), 7 });
@@ -265,6 +278,11 @@ void coil_v2_and_maps()
 	check(r.b.coil_percent(0x13, 11050) == 100 && r.b.coil_percent(0x13, 12000) == 79, "a mapped switch fires the magnet by its configuration");
 	r.sw(2, false, 12500);
 	check(r.b.coil_percent(0x13, 12501) == 0, "its hold lasts while the switch stays closed");
+	r.send({ 0xA9, 0x4E, 0x13, 100, 126, 79, 0x00, 0x00, 0x07 }, 13000);
+	r.b.tick(20000);
+	check(r.b.coil_percent(0x13, 20000) == 79, "the game's own endless grab lasts, with both its switches open");
+	r.send({ 0xA3, 0x4B, 0x13 }, 20001);
+	check(r.b.coil_percent(0x13, 20002) == 0, "until the game stops it");
 	r.sw(3, true, 13000);
 	check(r.b.coil_percent(0x13, 16200) == 0 && r.b.coil_percent(0x13, 15000) == 79, "and at most its hold time (3 s)");
 	r.sw(3, false, 17000);
@@ -282,8 +300,7 @@ void programmed_tongue()
 	// with firmware 0x46 and later the game's motor_service_multi_pulse programs the step output instead
 	// (pinio_gpio_program: supervision 0x18, the stop switch, so many pulses, delay 1) and turns the driver off
 	// when its own reckoning gets there (motor_service)
-	rig r;
-	r.b = board(alien_rules(), alien_steppers());
+	rig r{ board(alien_rules(), alien_steppers()) };
 	r.send({ 0xA2, 0x51 });
 	auto program = [&](bool out, unsigned n, double t) {
 		r.send({ 0xA3, uint8_t(out ? 0x61 : 0x62), 7 }, t);
@@ -340,9 +357,27 @@ void delayed_start()
 	check(r.b.coil_percent(6, 9000) == 80, "a reset (0x12) forgets the delay");
 }
 
+// the requests at the start of what waits, answered as they come (answer_requests)
+void requests_as_they_come()
+{
+	rig r;
+	r.b.set_switch(42, true, 0, r.notices);
+	bytes out;
+	const bytes some = { 0xA3, 0x53, 42, 0xA2, 0x00, 0xA3, 0x53, 43, 0xA3, 0x14, 0x01, 0xA3, 0x53, 42 };
+	check(r.b.answer_requests(some.data(), some.size(), out) == 8, "it takes the requests up to the first command");
+	check(out == bytes({ 0x53, 0x02, 1, 0x54, 0x02, 0, 0x48, 0x53, 0x02, 0 }), "and answers them in their order, as the machine does");
+	out.clear();
+	check(r.b.answer_requests(some.data() + 8, some.size() - 8, out) == 0 && out.empty(), "a command first: nothing is taken, so its answer comes first");
+	check(r.b.answer_requests(some.data(), 2, out) == 0 && out.empty(), "part of a request: it waits for the rest");
+	const bytes junk = { 0x10, 0xA2, 0x00 };
+	check(r.b.answer_requests(junk.data(), junk.size(), out) == 0 && out.empty(), "not a header: the machine's to drop");
+	check(r.b.requests_answered() == 3 && r.b.counts().frames == 0, "counted apart");
+}
+
 int main()
 {
 	requests();
+	requests_as_they_come();
 	one_answer_each();
 	split_frames();
 	leds_gpio_servo();

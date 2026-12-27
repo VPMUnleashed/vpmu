@@ -6,8 +6,12 @@
 #  a FAST Neuron controller (FP-CPU-2000) with its I/O loop, its driver rules and
 #  its expansion boards (LEDs, servos), as FAST's own documents describe them
 #  (src/fast/fast_board.h), and the game as a child process (fast_pinmame.cpp).
-#  Windows: the official Godot of the game's version runs it, with our
-#  GDExtension vpmu_fast_gd.dll (src/fast/gd), built here beside the library.
+#  Windows: the official Godot of the game's version runs a Godot game, with our
+#  GDExtension vpmu_fast_gd.dll (src/fast/gd), built here beside the library;
+#  MPF of the game's version (a Python kept beside VPMU, mpf/<version>/) runs an
+#  MPF game from its set's zip, with our launcher (src/fast/mpf), copied here
+#  beside the library, and vpmu_mpf_zip.dll (the zip's files for MPF-MC's media
+#  libraries), built here into mpf/.
 #  The bench tools in src/fast/bench are built by src/fast/bench/build.cmd.
 #
 #  The subsystem is its own OBJECT library (C++17), like Spooky's.
@@ -44,6 +48,28 @@ function(_pinmame_fast_add_libraries reference_target)
 
    # the game's SerialPort: a GDExtension the official engine loads, beside the library that starts the game
    pinmame_add_godot_extension()
+   if(WIN32)
+      # an MPF game's launcher, mpf\vpmu_mpf.py, mpf\vpmu_set_zip.py and mpf\vpmu_fast_link\ (src/fast/mpf): beside
+      # the library too; and vpmu_mpf_zip.dll, which MPF-MC's process loads (the set's zip for SDL and GStreamer)
+      set(_mpf ${_PINMAME_FAST_LIST_DIR}/../src/fast/mpf)
+      add_library(vpmu_mpf_zip SHARED ${_mpf}/vpmu_mpf_zip.cpp)
+      set_target_properties(vpmu_mpf_zip PROPERTIES
+         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON PREFIX ""
+         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/mpf
+      )
+      if(MSVC)
+         # no runtime to install beside it: it runs in the kit's Python
+         set_target_properties(vpmu_mpf_zip PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+         target_compile_options(vpmu_mpf_zip PRIVATE /EHsc /W3)
+         target_compile_definitions(vpmu_mpf_zip PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+      endif()
+      add_custom_command(TARGET vpmu_mpf_zip POST_BUILD
+         COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:vpmu_mpf_zip>/vpmu_fast_link
+         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_mpf}/vpmu_mpf.py ${_mpf}/vpmu_set_zip.py $<TARGET_FILE_DIR:vpmu_mpf_zip>/
+         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_mpf}/vpmu_fast_link/__init__.py ${_mpf}/vpmu_fast_link/protocol_vpmu.py
+            $<TARGET_FILE_DIR:vpmu_mpf_zip>/vpmu_fast_link/
+      )
+   endif()
 endfunction()
 
 function(pinmame_enable_fast target)
@@ -61,7 +87,7 @@ function(pinmame_enable_fast target)
    )
    if(WIN32)
       set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ws2_32)
-      add_dependencies(${target} vpmu_fast_gd)
+      add_dependencies(${target} vpmu_fast_gd vpmu_mpf_zip)
    elseif(UNIX AND NOT APPLE)
       # shm_open (the frame block's code, which Linux does not run yet)
       set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES rt)

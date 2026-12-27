@@ -1575,6 +1575,361 @@ std::string Builder::build_fast(const std::vector<fs::path>& inputs, const fs::p
    return target;
 }
 
+// ---------- MPF's games (Haggis Pinball's)
+
+namespace
+{
+
+const std::string mpf_logs = "logs/";   // MPF's log folder in the game's folder: in the set, empty
+
+// The game's partition in an MPF game's update, for the rows' partitions: in an ISO image, the first of its Clonezilla
+// images' partitions of a row's name; else the update is that partition's own file, by its name
+struct MpfPart
+{
+   std::string partition, file;
+   int64_t at = 0, size = -1;   // -1: none
+   bool split = false;
+};
+
+MpfPart mpf_part_of(const fs::path& p, std::span<const MpfGame> rows)
+{
+   MpfPart part;
+   const std::string name = name_of(p);
+   if (ends_with_i(name, ".iso"))
+   {
+      for (const ClonezillaImage& image : clonezilla_images(p))
+         for (const ClonezillaPart& cp : image.parts)
+            for (const MpfGame& g : rows)
+               if (iequals(cp.name, g.partition) && !cp.file.empty())
+               {
+                  part.partition = cp.name;
+                  part.file = cp.file;
+                  part.at = cp.at;
+                  part.size = cp.split ? -1 : cp.size;
+                  part.split = cp.split;
+                  return part;
+               }
+      return part;
+   }
+   for (const MpfGame& g : rows)
+      if (begins_with_i(name, std::string(g.partition) + ".") && ends_with_i(name, "-ptcl-img.gz.aa"))
+      {
+         std::error_code ec;
+         const auto n = fs::file_size(p, ec);
+         if (ec)
+            break;
+         part.partition = g.partition;
+         part.file = name;
+         part.size = static_cast<int64_t>(n);
+         break;
+      }
+   return part;
+}
+
+// A name Windows takes for a file or folder: none of its reserved names or characters, no dot or space at its end
+bool windows_takes(const std::string& part)
+{
+   if (part.empty() || part.back() == '.' || part.back() == ' ')
+      return false;
+   for (const char c : part)
+      if (static_cast<unsigned char>(c) < 0x20 || std::strchr("<>:\"\\|?*", c) != nullptr)
+         return false;
+   const std::string base = lower(part.substr(0, part.find('.')));
+   static const char* const reserved[] = { "con", "prn", "aux", "nul" };
+   for (const char* r : reserved)
+      if (base == r)
+         return false;
+   return !(base.size() == 4 && (base.compare(0, 3, "com") == 0 || base.compare(0, 3, "lpt") == 0) && base[3] >= '1' && base[3] <= '9');
+}
+
+// ... for each part of a '/' separated path (a folder's ends in '/')
+bool windows_takes_path(const std::string& path)
+{
+   size_t from = 0;
+   while (from < path.size())
+   {
+      const size_t slash = path.find('/', from);
+      const size_t to = slash == std::string::npos ? path.size() : slash;
+      if (!windows_takes(path.substr(from, to - from)))
+         return false;
+      from = to + 1;
+   }
+   return true;
+}
+
+} // namespace
+
+bool mpf_is_update(const fs::path& p, std::span<const MpfGame> rows)
+{
+   try
+   {
+      const MpfPart part = mpf_part_of(p, rows);
+      return part.size >= 0 || part.split;
+   }
+   catch (const std::exception&)
+   {
+      return false;
+   }
+}
+
+namespace
+{
+
+// An earlier builder's set of an MPF game: a folder of the set's name beside the zip, which VPMU would use in place
+// of the zip (a folder of the user's own is). Removed once the zip is made, when it holds the set's files at their
+// sizes and nothing else (its log folder aside); else kept, and the log says so
+void remove_earlier_folder(const fs::path& folder, const std::vector<std::shared_ptr<FoundFile>>& files,
+   const std::function<void(const std::string&)>& say)
+{
+   std::error_code ec;
+   if (!fs::is_directory(folder, ec))
+      return;
+   std::map<std::string, int64_t> sizes;
+   for (const auto& f : files)
+      sizes[f->name] = f->size;
+   bool ours = true;
+   for (fs::recursive_directory_iterator it(folder, ec), end; ours && !ec && it != end; it.increment(ec))
+   {
+      std::string rel = u8(it->path().lexically_relative(folder));
+      std::replace(rel.begin(), rel.end(), '\\', '/');
+      if (it->is_directory(ec) || begins_with_i(rel, mpf_logs))
+         continue;
+      const auto s = sizes.find(rel);
+      ours = s != sizes.end() && static_cast<int64_t>(it->file_size(ec)) == s->second;
+   }
+   if (!ours || ec)
+   {
+      say("Kept: " + u8(folder) + ", a folder of the set's name with other files in it: VPMU uses it in place of the zip while it is there.");
+      return;
+   }
+   fs::remove_all(folder, ec);
+   say(ec ? "The earlier builder's folder " + u8(folder) + " could not be removed (" + ec.message() + "): VPMU uses it in place of the zip while it is there."
+          : "Removed: " + u8(folder) + ", the set as an earlier builder made it (a folder); the zip is the set now.");
+}
+
+} // namespace
+
+// The set (MpfGame, sets.h): the game's folder on the game partition of the machine's disk, as its update has it - a
+// Clonezilla Live ISO image, or the partition's own file of it - read in forward passes through the partition's
+// partclone image as Clonezilla packed it (nothing unpacked to disk), and written as <set>.zip, stored: its folders'
+// entries, then its files, by name. Which set: the one whose ROMs the folder holds at their sizes; then the whole
+// folder must be the set's (its listing)
+std::string Builder::build_mpf(const std::vector<fs::path>& inputs, const fs::path& out_dir)
+{
+   // the update, and files of what runs it (MpfKit) the user has
+   fs::path update;
+   std::vector<fs::path> given;
+   for (const fs::path& in : inputs)
+   {
+      if (update.empty() && mpf_is_update(in, mpf_rows))
+      {
+         update = in;
+         continue;
+      }
+      const std::string name = name_of(in);
+      if (std::none_of(mpf_kit_rows.begin(), mpf_kit_rows.end(), [&name](const MpfKit& k) {
+             return std::any_of(k.parts, k.parts + k.part_count, [&name](const KitPart& p) { return iequals(name, p.file); });
+          }))
+         throw BuildError(name + " is not part of an MPF game's set: choose its update, and the files of what runs it (Python, MPF and their "
+            "packages) if you have them.");
+      given.push_back(in);
+   }
+   const std::string file = name_of(update);
+   std::error_code ec;
+   if (!fs::exists(update, ec))
+      throw BuildError(u8(update) + " is not there.");
+   const MpfPart part = mpf_part_of(update, mpf_rows);
+   if (part.split)
+      throw BuildError(file + " holds the game's partition (" + part.partition + ") in more pieces than one, which this builder does not read.");
+   if (part.size < 0)
+      throw BuildError(file + " is not an MPF game's update VPMU takes: it holds no Clonezilla image of a game's disk.");
+   std::vector<const MpfGame*> rows;
+   for (const MpfGame& g : mpf_rows)
+      if (iequals(g.partition, part.partition))
+         rows.push_back(&g);
+   // a folder's build keeps a set that is there, with what runs it, before anything is read
+   if (keep_existing && rows.size() == 1 && (mpf_dir.empty() || has_mpf(*rows[0])))
+   {
+      const fs::path dir = set_folder(out_dir, rows[0]->set);
+      if (fs::is_regular_file(dir / path_u8(std::string(rows[0]->set) + ".zip"), ec))
+         throw SetSkipped(std::string(rows[0]->set) + ".zip is in " + (dir == out_dir ? std::string("the output folder") : u8(dir)) + " already.");
+   }
+   auto image = std::make_shared<ImageSource>(update, part.at, part.size, part.partition);
+   const PartcloneHead& head = image->partclone;
+   if (head.fs != "EXTFS")
+      throw BuildError("The game's partition in " + file + " (" + part.partition + ") is not an ext4 file system: partclone saved it as "
+         + head.fs + ".");
+   say("Update: " + file + " (" + mb_of(u8(update)) + " MB" + (ends_with_i(file, ".iso") ? ", a Clonezilla Live ISO image)" : ")"));
+   say("The game's partition: " + part.partition + ", ext4, " + mb(head.used * head.block_size) + " MB of its " + mb(image->length)
+      + " MB kept, packed in " + mb(part.size) + " MB");
+   m_image = image;
+   m_inputs.push_back([image] { return image->open(); });
+
+   // the game's folder in the partition's root, and all under it
+   const std::string folder = rows.empty() ? std::string("code") : rows[0]->folder;
+   auto tree = std::make_shared<Tree>();
+   auto found = std::make_shared<bool>(false);
+   m_root_listed = [this, tree, found, folder](const std::shared_ptr<Partition>& p, DirList& list) {
+      for (const auto& e : list.entries)
+         if (e.first == folder && !*found)
+         {
+            *found = true;
+            tree->part = p;
+            add_tree(p, e.second, "", tree);
+         }
+   };
+   add_linux(0, nullptr);
+   run_metadata_passes();
+   m_root_listed = nullptr;
+   if (m_partitions.empty())
+      throw BuildError("The game's partition in " + file + " is not an ext4 file system this builder reads.");
+   if (!*found)
+      throw BuildError("The game's partition in " + file + " holds no " + folder + " folder: it is not an MPF game's disk VPMU takes.");
+
+   // The set: the folder's files but its log folder's; its folders, the log folder empty, but an empty one whose name
+   // Windows does not take
+   std::vector<std::shared_ptr<FoundFile>> files;
+   std::vector<std::string> folders;
+   int logs = 0, odd = 0;
+   for (const auto& f : tree->files)
+   {
+      if (begins_with_i(f->name, mpf_logs))
+      {
+         logs++;
+         continue;
+      }
+      if (!f->mapped)
+         throw BuildError("The game's partition is damaged: the blocks of " + folder + "/" + f->name + " can not be read.");
+      if (!windows_takes_path(f->name))
+         throw BuildError(folder + "/" + f->name + " has a name Windows does not take: the set can not be made of it.");
+      files.push_back(f);
+   }
+   int odd_below = 0;
+   for (const std::string& d : tree->folders)
+   {
+      if (d.size() > mpf_logs.size() && begins_with_i(d, mpf_logs))
+         continue;
+      if (windows_takes_path(d))
+      {
+         folders.push_back(d);
+         continue;
+      }
+      // left out with all under it, which may be folders only
+      const size_t up = d.rfind('/', d.size() - 2);
+      if (up != std::string::npos && !windows_takes_path(d.substr(0, up + 1)))
+      {
+         odd_below++;
+         continue;   // under one left out
+      }
+      const auto under = std::count_if(tree->files.begin(), tree->files.end(), [&d](const auto& f) { return f->name.compare(0, d.size(), d) == 0; });
+      if (under > 0)
+         throw BuildError(folder + "/" + d + " has a name Windows does not take, and " + std::to_string(under) + (under == 1 ? " file" : " files")
+            + " in it: the set can not be made of it.");
+      odd++;
+   }
+   if (std::find(folders.begin(), folders.end(), mpf_logs) == folders.end())
+      folders.push_back(mpf_logs);
+   std::sort(folders.begin(), folders.end());
+   std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a->name < b->name; });
+   if (files.empty())
+      throw BuildError("The game's folder in " + file + " holds no files.");
+
+   // Which game, which version: the one whose ROMs the folder holds at their sizes
+   std::map<std::string, std::shared_ptr<FoundFile>> by_name;
+   int64_t bytes = 0;
+   for (const auto& f : files)
+   {
+      by_name[f->name] = f;
+      bytes += f->size;
+   }
+   const MpfGame* game = nullptr;
+   std::string known;
+   for (const MpfGame* g : rows)
+   {
+      known += std::string(known.empty() ? "" : ", ") + g->set + " (" + g->code + ")";
+      bool all = !g->roms.empty();
+      for (const KnownFile& rom : g->roms)
+      {
+         const auto it = by_name.find(rom.name);
+         all = all && it != by_name.end() && it->second->size == rom.size;
+      }
+      if (all && !game)
+         game = g;
+   }
+   if (!game)
+   {
+      const std::string why = "The game's folder is not that of a version PinMAME has a set for (PinMAME's: " + known + ").";
+      if (known_sets_only)
+         throw SetSkipped(why);
+      throw BuildError(why);
+   }
+   say(std::string(game->name) + " " + game->code + ": " + std::to_string(files.size()) + " files in its folder (" + mb(bytes) + " MB), for MPF "
+      + game->mpf + (logs > 0 ? "; its log folder's " + std::to_string(logs) + " files left out" : std::string()));
+   if (!tree->links.empty())
+      say("Left out: " + std::to_string(tree->links.size()) + (tree->links.size() == 1 ? " symbolic link." : " symbolic links."));
+   if (odd > 0)
+      say("Left out: " + std::to_string(odd) + (odd == 1 ? " folder whose name" : " folders whose names") + " Windows does not take, which "
+         + (odd == 1 ? "holds" : "hold") + " no files" + (odd_below > 0 ? " (" + std::to_string(odd_below) + (odd_below == 1 ? " folder in " : " folders in ") + (odd == 1 ? "it" : "them") + ")" : std::string()) + ".");
+   say(std::string("Set: ") + game->set + " - " + game->title);
+
+   // What it runs on, beside VPMU
+   install_mpf(*game, given, update);
+
+   // the zip's entries: each folder's (no bytes), then each file, by name
+   std::vector<std::shared_ptr<FoundFile>> entries;
+   for (const std::string& d : folders)
+   {
+      auto e = std::make_shared<FoundFile>();
+      e->name = d;
+      e->source = 0;
+      entries.push_back(e);
+   }
+   entries.insert(entries.end(), files.begin(), files.end());
+   std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a->name < b->name; });
+   const std::string target = write_zip(out_dir, game->set, entries, [this, game, &files, &folders, &by_name, bytes](OutFile&) -> std::string {
+      bool ok = true;
+      for (const KnownFile& rom : game->roms)
+      {
+         const auto it = by_name.find(rom.name);
+         if (it == by_name.end())
+         {
+            ok = false;
+            say(std::string("MISSING: ") + rom.name + ", which the set needs");
+         }
+         else if (it->second->crc != rom.crc)
+         {
+            ok = false;
+            say(std::string("CRC MISMATCH: ") + rom.name + " is " + hex8(it->second->crc) + ", the set needs " + hex8(rom.crc));
+         }
+      }
+      if (!ok)
+         return std::string("The files do not match the set. PinMAME's ") + game->set + " is " + game->code + ".";
+      // the whole folder, by its listing
+      std::vector<std::string> lines;
+      for (const std::string& d : folders)
+         lines.push_back(d + "\n");
+      for (const auto& f : files)
+         lines.push_back(f->name + " " + std::to_string(f->size) + " " + hex8(f->crc) + "\n");
+      std::sort(lines.begin(), lines.end());
+      std::string listing;
+      for (const std::string& l : lines)
+         listing += l;
+      const std::string sha = sha256_hex(listing);
+      if (static_cast<int64_t>(files.size()) != game->files || bytes != game->bytes || sha != game->listing)
+      {
+         say("The folder: " + std::to_string(files.size()) + " files, " + std::to_string(bytes) + " bytes, its listing's SHA-256 " + sha
+            + "; the set's: " + std::to_string(game->files) + " files, " + std::to_string(game->bytes) + " bytes, " + game->listing);
+         return std::string("The game's folder is not the set's whole. PinMAME's ") + game->set + " is " + game->code + " as its maker's update has it.";
+      }
+      return "";
+   });
+   remove_earlier_folder(fs::path(path_u8(target)).parent_path() / path_u8(game->set), files, [this](const std::string& s) { say(s); });
+   say("Done: " + target + " (" + mb(bytes) + " MB, " + std::to_string(files.size()) + " files and " + std::to_string(folders.size())
+      + " folders, which match the set; VPMU runs the game from it)");
+   stage("Done", 1);
+   return target;
+}
+
 // ---------- Spooky Pinball's games on Godot
 
 // The set (spooky_godot_games, sets.h): the update's program and the files the row names, under game/ at their paths
@@ -1874,8 +2229,9 @@ void Builder::install_godot(const FastGame& game, fs::path templates, const fs::
 }
 
 // Spooky Pinball's and American Pinball's games where VPMU does not run them (VPMU_SPOOKY_PROC, sets.h), and Barrels of
-// Fun's off Windows (VPMU_FAST): their software is refused by its name, in one line, before anything of it is read, asked
-// for or fetched. Empty: none of `inputs` is such a game's
+// Fun's and the MPF games off Windows (VPMU_FAST): their software is refused by its name (an MPF game's by its ISO
+// image's directory), in one line, before anything of it is read, asked for or fetched. Empty: none of `inputs` is such
+// a game's
 std::string Builder::not_on_this_system(const std::vector<fs::path>& inputs)
 {
 #if VPMU_FAST && !defined(_WIN32)
@@ -1889,6 +2245,16 @@ std::string Builder::not_on_this_system(const std::vector<fs::path>& inputs)
          if (fast_is_update(n) && begins_with_i(n, fast_games[i].package))
             return std::string(fast_games[i].name) + " runs on Windows only for now.";
       return "Barrels of Fun's games run on Windows only for now.";
+   }
+   // MPF's games (Haggis Pinball's): the same (a Pinball Brothers game's restore image is a Clonezilla Live ISO image too)
+   for (const auto& in : inputs)
+   {
+      if (pb_game_of_image(in) || !mpf_is_update(in))
+         continue;
+      const MpfPart part = mpf_part_of(in, { mpf_games, mpf_game_count });
+      for (size_t i = 0; i < mpf_game_count; i++)
+         if (iequals(mpf_games[i].partition, part.partition))
+            return std::string(mpf_games[i].name) + " runs on Windows only for now.";
    }
 #endif
 #ifndef _WIN32
@@ -2278,17 +2644,22 @@ std::string elf_soname(const Bytes& b)
 
 } // namespace
 
-// A P-ROC game's Python, its files by their paths below its folder (KitPart, sets.h; for the system the build runs on),
-// out of these parts of its kit: each file chosen with the update or lying beside it, else fetched from its maker once
-// the user agrees (may_download); each taken only at its SHA-256. Nothing is run: the installer, VPMU's Python for
-// Linux and the packages are read in memory
-std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const std::vector<KitPart>& kit_parts, const std::vector<fs::path>& given,
-   const fs::path& package, const std::string& version)
+// The files of a kit (KitPart, sets.h), in its order: each file chosen with the update or lying beside it, else fetched
+// whole from its maker once the user agrees (may_download); each taken only at its SHA-256, checked as it arrives, so
+// that nothing after a wrong one is fetched. `what`: the kit, for the log's lines ("Python"); `question`: asked before
+// the download, of the files that are missing; `refused`: what the build says when the answer is no
+std::vector<Bytes> Builder::kit_files_of(const std::string& what, const std::vector<KitPart>& kit_parts, const std::vector<fs::path>& given,
+   const fs::path& package, const KitQuestion& question, const std::string& refused)
 {
    std::error_code ec;
    const fs::path beside = fs::absolute(package, ec).parent_path();
    std::vector<Bytes> data(kit_parts.size());
    std::vector<size_t> missing;
+   const auto verify = [&kit_parts, &data](size_t i) {
+      const KitPart& part = kit_parts[i];
+      if (sha256_hex(std::string_view(reinterpret_cast<const char*>(data[i].data()), data[i].size())) != part.sha256)
+         throw BuildError(std::string(part.file) + " is not the file VPMU knows: its SHA-256 is not " + part.sha256 + " (" + part.url + ").");
+   };
    for (size_t i = 0; i < kit_parts.size(); i++)
    {
       const KitPart& part = kit_parts[i];
@@ -2310,36 +2681,28 @@ std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const st
       data[i].resize(static_cast<size_t>(part.size));
       if (f.read(data[i].data(), data[i].size()) != data[i].size())
          throw BuildError(u8(p) + " could not be read.");
-      say("Python: " + std::string(part.file) + " (" + u8(p) + ")");
+      verify(i);
+      say(what + ": " + std::string(part.file) + " (" + u8(p) + ")");
    }
    if (!missing.empty())
    {
       int64_t bytes = 0;
-      std::string files, urls;
+      std::string urls;
+      std::vector<const KitPart*> parts;
       for (const size_t i : missing)
       {
-         const KitPart& part = kit_parts[i];
-         bytes += part.size;
-         files += std::string(files.empty() ? "" : ", ") + part.file + " (" + part.maker + ")";
-         urls += std::string("\n  ") + part.url;
+         bytes += kit_parts[i].size;
+         parts.push_back(&kit_parts[i]);
+         urls += std::string("\n  ") + kit_parts[i].url;
       }
-#ifdef _WIN32
-      const char* const kept = "once, in its own folder, for every game that runs on them";
-#else
-      const char* const kept = "only in the set";
-#endif
-      const std::string question = game + " runs on Python " + version + " and the packages it imports, which VPMU does not ship: " + files + ", "
-         + std::to_string((bytes + 524288) / 1048576) + " MB in all. VPMU fetches them from their makers and keeps what it takes of them "
-         + kept + ". Fetch them now?";
-      if (!may_download || !may_download(question))
-         throw BuildError(game + " runs on Python " + version + " and the packages it imports, which VPMU does not ship. "
-            "Agree to fetch them from their makers when the builder asks, or download them yourself and put them beside the update:" + urls);
+      if (!may_download || !may_download(question(parts, bytes)))
+         throw BuildError(refused + urls);
       if (!plat::http_available())
          throw BuildError("This VPMU can not fetch files (libcurl was not found). Download these yourself and put them beside the update:" + urls);
       for (const size_t i : missing)
       {
          const KitPart& part = kit_parts[i];
-         const std::string what = std::string(part.file) + " from " + part.maker;
+         const std::string its = std::string(part.file) + " from " + part.maker;
          for (int attempt = 1;; attempt++)
          {
             Bytes& b = data[i];
@@ -2348,7 +2711,7 @@ std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const st
             int status = 0;
             std::string error;
             bool stopped = false, too_big = false;
-            stage("Fetching " + what, 0);
+            stage("Fetching " + its, 0);
             const bool ok = plat::http_fetch(part.url, user_agent, "application/octet-stream", [&](const char* p, size_t k) {
                try
                {
@@ -2365,7 +2728,7 @@ std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const st
                   return false;
                }
                b.insert(b.end(), p, p + k);
-               stage("Fetching " + what, static_cast<double>(b.size()) / static_cast<double>(part.size));
+               stage("Fetching " + its, static_cast<double>(b.size()) / static_cast<double>(part.size));
                return true;
             }, status, error, &transfer, 0);
             if (stopped)
@@ -2373,37 +2736,44 @@ std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const st
             if (ok && status == 200 && static_cast<int64_t>(b.size()) == part.size)
                break;
             if (too_big || (ok && status == 200))
-               throw BuildError(what + " is not the file VPMU knows: that one is " + std::to_string(part.size) + " bytes (" + part.url + ").");
+               throw BuildError(its + " is not the file VPMU knows: that one is " + std::to_string(part.size) + " bytes (" + part.url + ").");
             if (status == 404 || status == 403 || status == 410)
                throw BuildError(std::string(part.maker) + " no longer has " + part.file + " (HTTP " + std::to_string(status) + "): " + part.url);
             if (attempt == 3)
-               throw BuildError(what + " could not be fetched: " + (error.empty() ? "HTTP " + std::to_string(status) : error) + ".");
+               throw BuildError(its + " could not be fetched: " + (error.empty() ? "HTTP " + std::to_string(status) : error) + ".");
          }
-         say("Python: " + what + " (" + std::to_string((part.size + 524288) / 1048576) + " MB)");
+         verify(i);
+         say(what + ": " + its + " (" + (part.size < 1048576 ? std::to_string((part.size + 512) / 1024) + " KB)" : std::to_string((part.size + 524288) / 1048576) + " MB)"));
       }
    }
-   for (size_t i = 0; i < kit_parts.size(); i++)
-   {
-      const KitPart& part = kit_parts[i];
-      if (sha256_hex(std::string_view(reinterpret_cast<const char*>(data[i].data()), data[i].size())) != part.sha256)
-         throw BuildError(std::string(part.file) + " is not the file VPMU knows: its SHA-256 is not " + part.sha256 + " (" + part.url + ").");
-   }
+   return data;
+}
 
-   // What the Python takes of each, by its path below its folder; the packages in its site-packages
-#ifdef _WIN32
-   const std::string site = "Lib/site-packages/";
-#else
-   const std::string site = "lib/python2.7/site-packages/";
-#endif
+// What the disk gets out of a kit's files (KitPart's kinds, sets.h), by its path below the kit's folder; the packages go
+// in `site`. Nothing is run: the installers, VPMU's Python for Linux and the packages are read in memory, each let go
+// once it is unpacked. `taken`: each file's paths, in the kit's order
+std::map<std::string, Bytes> Builder::unpack_kit(const std::vector<KitPart>& kit_parts, std::vector<Bytes>& data, const std::string& site,
+   std::vector<std::vector<std::string>>* taken)
+{
+   if (taken)
+      taken->assign(kit_parts.size(), {});
+   size_t at_part = 0;
    std::map<std::string, Bytes> out;
-   const auto put = [&out](const std::string& path, Bytes b, const char* from) {
-      if (!out.emplace(path, std::move(b)).second)
+   // (packages of one name space each bring its __init__.py: the same file)
+   const auto put = [&out, taken, &at_part](const std::string& path, Bytes b, const char* from) {
+      if (taken)
+         (*taken)[at_part].push_back(path);
+      const auto was = out.find(path);
+      if (was == out.end())
+         out.emplace(path, std::move(b));
+      else if (was->second != b)
          throw BuildError(path + " comes from two of the files Python is made of (" + from + " and another).");
    };
    for (size_t i = 0; i < kit_parts.size(); i++)
    {
       check();
       const KitPart& part = kit_parts[i];
+      at_part = i;
       stage("Unpacking " + std::string(part.file), -1);
       if (part.kind == KitPart::python_msi)
       {
@@ -2444,6 +2814,20 @@ std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const st
             for (const char* name : { "python.exe.config", "pythonw.exe.config", "python27.dll.2.config" })
                put(name, Bytes(config.begin(), config.end()), "VPMU");
          }
+         continue;
+      }
+      if (part.kind == KitPart::python3_msi)
+      {
+         // a package of Python 3's installer: every file of it
+         const MsiPackage msi(std::move(data[i]), part.file);
+         std::vector<std::string> keys;
+         for (const MsiFile& f : msi.files())
+         {
+            if (package_path(f.path).empty())
+               throw BuildError(std::string(part.file) + " holds " + f.path + ", a file outside its folder: it is not the file VPMU knows.");
+            keys.push_back(f.key);
+         }
+         msi.extract(keys, [&](const MsiFile& f, Bytes& b) { put(f.path, std::move(b), part.file); }, [this] { check(); });
          continue;
       }
       if (part.kind == KitPart::python_embed)
@@ -2532,7 +2916,7 @@ std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const st
             throw BuildError(std::string(part.file) + " holds no SDL2 library: it is not the file VPMU knows.");
          continue;
       }
-      if (part.kind == KitPart::wheel || part.kind == KitPart::sdl)
+      if (part.kind == KitPart::wheel || part.kind == KitPart::sdl || part.kind == KitPart::wheel_data || part.kind == KitPart::wheel_modules)
       {
          auto blob = std::make_shared<const Bytes>(std::move(data[i]));
          const auto open = [blob]() -> std::unique_ptr<Stream> { return std::make_unique<MemoryStream>(blob); };
@@ -2553,6 +2937,30 @@ std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const st
                if (!ends_with_i(p.substr(0, p.find('/')), ".data"))
                   to = site + p;
             }
+            else if (part.kind == KitPart::wheel_modules)
+            {
+               if (ends_with_i(p, ".pyd"))
+                  to = site + p;
+            }
+            else if (part.kind == KitPart::wheel_data)
+            {
+               // <package>.data/<where>/...: where pip puts the rest; its scripts start a program from a command line
+               const size_t top = p.find('/'), below = top == std::string::npos ? top : p.find('/', top + 1);
+               if (p.back() == '/')
+                  continue;
+               if (!ends_with_i(p.substr(0, top), ".data"))
+                  to = site + p;
+               else
+               {
+                  const std::string where = below == std::string::npos ? std::string() : p.substr(top + 1, below - top - 1);
+                  if (where == "data")
+                     to = p.substr(below + 1);
+                  else if (where == "purelib" || where == "platlib")
+                     to = site + p.substr(below + 1);
+                  else if (where != "scripts")
+                     throw BuildError(std::string(part.file) + " holds " + p + ", which VPMU does not know where to put.");
+               }
+            }
             else if (p.find('/') == std::string::npos && ends_with_i(p, ".dll"))
                to = "sdl2/" + p;
             else if (p.find('/') == std::string::npos && ends_with_i(p, ".txt"))
@@ -2567,6 +2975,36 @@ std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const st
       const std::vector<TarEntry> entries = list_tar_of([tar] { return std::make_unique<ForwardReader>(std::make_unique<MemoryStream>(tar)); }, part.file,
          [this] { check(); }, [](const std::string&) {}, "a source package (a gzipped tar)");
       const std::string take = part.take ? part.take : "", licence = part.licence ? part.licence : "";
+      if (part.kind == KitPart::sdist_folders)
+      {
+         // the folders `take` names, whole; the licence under the package's name (mpf-mc-0.57.0: mpf-mc)
+         std::map<std::string, int> folders;
+         std::istringstream names(take);
+         for (std::string f; names >> f;)
+            folders[f] = 0;
+         for (const TarEntry& e : entries)
+         {
+            const std::string p = package_path(e.name);
+            const size_t slash = p.find('/');
+            if (p.empty() || p.back() == '/' || slash == std::string::npos || e.at < 0)
+               continue;
+            if (e.size < 0 || static_cast<uint64_t>(e.at + e.size) > tar->size())
+               throw BuildError(std::string(part.file) + " ends early: it is not the file VPMU knows.");
+            const std::string top = p.substr(0, slash), rel = p.substr(slash + 1);
+            const auto folder = folders.find(rel.substr(0, rel.find('/')));
+            const bool its = folder != folders.end() && rel.find('/') != std::string::npos;
+            if (!its && (licence.empty() || rel != licence))
+               continue;
+            if (its)
+               folder->second++;
+            put(site + (its ? rel : "licences/" + top.substr(0, top.rfind('-')) + "-" + rel),
+               Bytes(tar->begin() + static_cast<std::ptrdiff_t>(e.at), tar->begin() + static_cast<std::ptrdiff_t>(e.at + e.size)), part.file);
+         }
+         for (const auto& [f, n] : folders)
+            if (n == 0)
+               throw BuildError(std::string(part.file) + " holds no " + f + ": it is not the file VPMU knows.");
+         continue;
+      }
       bool took = false;
       for (const TarEntry& e : entries)
       {
@@ -2589,6 +3027,33 @@ std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const st
       if (!took)
          throw BuildError(std::string(part.file) + " holds no " + take + ": it is not the file VPMU knows.");
    }
+   return out;
+}
+
+// A P-ROC game's Python, its files by their paths below its folder (KitPart, sets.h; for the system the build runs on),
+// out of these parts of its kit (kit_files_of, unpack_kit)
+std::vector<PlayerFile> Builder::python_kit_of(const std::string& game, const std::vector<KitPart>& kit_parts, const std::vector<fs::path>& given,
+   const fs::path& package, const std::string& version)
+{
+#ifdef _WIN32
+   const char* const kept = "once, in its own folder, for every game that runs on them";
+   const std::string site = "Lib/site-packages/";
+#else
+   const char* const kept = "only in the set";
+   const std::string site = "lib/python2.7/site-packages/";
+#endif
+   std::vector<Bytes> data = kit_files_of("Python", kit_parts, given, package,
+      [&](const std::vector<const KitPart*>& missing, int64_t bytes) {
+         std::string files;
+         for (const KitPart* part : missing)
+            files += std::string(files.empty() ? "" : ", ") + part->file + " (" + part->maker + ")";
+         return game + " runs on Python " + version + " and the packages it imports, which VPMU does not ship: " + files + ", "
+            + std::to_string((bytes + 524288) / 1048576) + " MB in all. VPMU fetches them from their makers and keeps what it takes of them "
+            + kept + ". Fetch them now?";
+      },
+      game + " runs on Python " + version + " and the packages it imports, which VPMU does not ship. "
+         "Agree to fetch them from their makers when the builder asks, or download them yourself and put them beside the update:");
+   std::map<std::string, Bytes> out = unpack_kit(kit_parts, data, site);
    std::vector<PlayerFile> files;
    int64_t bytes = 0;
    for (auto& [path, b] : out)
@@ -2739,6 +3204,152 @@ void Builder::install_python(const ProcGame& game, const std::vector<fs::path>& 
    for (const KitPart& k : parts)
       record += std::string("part ") + k.sha256 + " " + k.file + "\n";
    install_files(had, record_name, record, files, "VPMU's Python", "VPMU's Python " + version + " for Windows");
+}
+
+const MpfKit* Builder::mpf_kit_of(const MpfGame& game) const
+{
+   for (const MpfKit& k : mpf_kit_rows)
+      if (std::string(game.mpf) == k.version)
+         return &k;
+   return nullptr;
+}
+
+// What runs the game (MpfKit) is beside VPMU: made of the kit's files as this build knows them, each file of it there
+bool Builder::has_mpf(const MpfGame& game) const
+{
+   const MpfKit* kit = mpf_kit_of(game);
+   if (!kit || mpf_dir.empty())
+      return false;
+   const Installed had(mpf_dir / path_u8(kit->version), "vpmu-mpf.txt");
+   const std::set<std::string> parts = had.of("part");
+   return std::all_of(kit->parts, kit->parts + kit->part_count, [&parts](const KitPart& p) { return parts.count(p.sha256) > 0; }) && had.all_there();
+}
+
+// "a", "a and b", "a, b and c"
+static std::string in_a_row(const std::vector<std::string>& words)
+{
+   std::string s;
+   for (size_t i = 0; i < words.size(); i++)
+      s += (i == 0 ? "" : i + 1 == words.size() ? " and " : ", ") + words[i];
+   return s;
+}
+
+// a file of a program, no licence's text, whatever its name
+static const char* const code_endings[] = { ".py", ".pyc", ".pyd", ".pyi", ".dll", ".exe", ".pdb", ".h", ".json" };
+
+// licences.txt, VPMU's list of the licences in a kit's folder: first the parts under the GNU GPL, then every file the
+// kit is made of, its licence as its maker states it and where its text is (`taken`: each file's paths in the folder)
+static std::string kit_licences(const MpfKit& kit, const std::vector<std::vector<std::string>>& taken)
+{
+   std::string gpl, texts, all;
+   for (size_t i = 0; i < kit.part_count; i++)
+   {
+      const KitPart& part = kit.parts[i];
+      std::set<std::string> where;
+      for (const std::string& path : taken[i])
+      {
+         const std::string name = file_name_of(path);
+         const size_t dot = name.rfind('.');
+         const std::string end = dot == std::string::npos ? std::string() : name.substr(dot);
+         if (std::any_of(std::begin(code_endings), std::end(code_endings), [&end](const char* e) { return iequals(end, e); }))
+            continue;
+         for (const char* version : { "2", "3" })
+            if (name.rfind(std::string("GPL-") + version, 0) == 0 && texts.find(std::string("Version ") + version) == std::string::npos)
+               texts += std::string("Version ") + version + "'s text: " + path + "\n";
+         const size_t folder = path.find("/licenses/");
+         if (folder != std::string::npos)
+            where.insert(path.substr(0, folder + 10));
+         else if (begins_with_i(name, "licen") || begins_with_i(name, "copying") || path.find("/licences/") != std::string::npos)
+            where.insert(path);
+      }
+      if (part.gpl)
+         gpl += std::string("- ") + part.gpl + "\n  in " + part.file + "\n";
+      all += std::string("- ") + part.file + " (" + part.maker + ", " + std::to_string(part.size) + " bytes)\n  Licence: "
+         + (part.terms ? part.terms : "see its maker's page") + "\n";
+      for (const std::string& w : where)
+         all += "  Text: " + w + "\n";
+      if (part.licence_url)
+         all += std::string(where.empty() ? "  Its file holds no licence text. Text: " : "  Text: ") + part.licence_url + "\n";
+      all += std::string("  From: ") + part.url + "\n  SHA-256: " + part.sha256 + "\n";
+   }
+   std::string s = std::string("The licences of what is in this folder\n\n") + kit.made_of + ".\n\n"
+      "VPMU's ROM builder put this folder together out of the files below, each as its maker publishes it and checked by its\n"
+      "SHA-256. No part of them comes with VPMU. Each belongs to its makers, under the licence given here.\n\n";
+   if (!gpl.empty())
+      s += "Under the GNU General Public License (GPL)\n\n" + gpl + texts + "\n";
+   return s + "The files\n\n" + all;
+}
+
+// What runs an MPF game (MpfKit, sets.h), installed once in mpf_dir/<MPF's version>/ for every game of that MPF and in no
+// set (the library looks for it there). Its record, vpmu-mpf.txt, lists the files it is made of and every file VPMU put
+// there; a kit whose record and files are as this build makes them needs nothing. All of it is fetched and checked
+// before anything there is written: a download that fails leaves the folder as it was
+void Builder::install_mpf(const MpfGame& game, const std::vector<fs::path>& given, const fs::path& update)
+{
+   const std::string what = std::string("MPF ") + game.mpf;
+   if (mpf_dir.empty())
+   {
+      say(std::string(game.name) + " runs on " + what + ", which goes beside VPMU: this build installed none (it was given no VPMU folder), and "
+         "the game does not start until a build does (Add a game, or VPMU --build with --mpf <VPMU's folder>/mpf).");
+      return;
+   }
+   const MpfKit* kit = mpf_kit_of(game);
+   if (!kit)
+      throw BuildError(std::string(game.name) + " runs on " + what + ", which VPMU does not know yet.");
+   const char* const record_name = "vpmu-mpf.txt";
+   const Installed had(mpf_dir / path_u8(kit->version), record_name);
+   if (has_mpf(game))
+   {
+      say(std::string(game.name) + " runs on " + what + ", which VPMU has: " + u8(had.dir) + " (" + std::to_string(had.files.size()) + " files)");
+      return;
+   }
+   if (had.files.empty())
+   {
+      std::error_code ec;
+      fs::path at = fs::absolute(had.dir, ec);
+      while (!fs::exists(at, ec) && at != at.parent_path())
+         at = at.parent_path();
+      const fs::space_info room = fs::space(at, ec);
+      if (!ec && room.available < static_cast<uintmax_t>(kit->bytes))
+         throw BuildError(std::string(game.name) + " runs on " + what + ", which takes about " + mb(kit->bytes) + " MB in " + u8(had.dir) + ": there are "
+            + mb(static_cast<int64_t>(room.available)) + " MB free.");
+   }
+   const std::vector<KitPart> parts(kit->parts, kit->parts + kit->part_count);
+   std::vector<Bytes> data = kit_files_of("MPF", parts, given, update,
+      [&](const std::vector<const KitPart*>& missing, int64_t bytes) {
+         std::vector<std::string> makers;
+         std::string gpl;
+         for (const KitPart* part : missing)
+         {
+            if (std::find(makers.begin(), makers.end(), part->maker) == makers.end())
+               makers.push_back(part->maker);
+            if (part->gpl)
+               gpl += std::string(gpl.empty() ? "" : "; ") + part->gpl;
+         }
+         return std::string(game.name) + " runs on the Mission Pinball Framework (MPF), which VPMU does not ship: " + kit->made_of
+            + ". VPMU fetches what it is made of from " + in_a_row(makers) + ", as its makers publish it: " + std::to_string(missing.size())
+            + (missing.size() == 1 ? " file, " : " files, ") + mb(bytes + 524288) + " MB in all. It takes about " + mb(kit->bytes)
+            + " MB in VPMU's own folder, once, for every game that runs on it. "
+            + (gpl.empty() ? std::string() : "Some parts are under the GNU GPL: " + gpl + ". ")
+            + "Every part's licence is listed there, in licences.txt. Fetch them now?";
+      },
+      std::string(game.name) + " runs on MPF (" + kit->made_of + "), which VPMU does not ship. Agree to fetch it from its makers when the builder asks, "
+         "or download these yourself and put them beside the update:");
+   std::vector<std::vector<std::string>> taken;
+   std::map<std::string, Bytes> out = unpack_kit(parts, data, "Lib/site-packages/", &taken);
+   if (!out.count("python.exe"))
+      throw BuildError("The files " + what + " is made of hold no python.exe: they are not those VPMU knows.");
+   const std::string licences = kit_licences(*kit, taken);
+   out["licences.txt"] = Bytes(licences.begin(), licences.end());
+   std::vector<PlayerFile> files;
+   for (auto& [path, b] : out)
+      files.push_back({ path, std::move(b) });
+   std::string record = "# " + what + " for Windows (" + kit->made_of + "), put together by VPMU's ROM builder for the games that run on it. VPMU "
+                        "writes this file.\n"
+                        "# part <SHA-256> <file>: a file it is made of, from its maker. file <SHA-256> <size> <path>: a file VPMU put here\n";
+   for (const KitPart& p : parts)
+      record += std::string("part ") + p.sha256 + " " + p.file + "\n";
+   install_files(had, record_name, record, files, what, what + " for Windows");
 }
 
 static std::string ascii_lower(std::string s)

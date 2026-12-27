@@ -121,7 +121,8 @@ function Test-AppFix([string]$Case, [string]$Ini0, [string]$Expected) {
 }
 # The hash list the setup writes: each plugin file and script, and the viewer, with its SHA-256, as sha256sum lists them
 function Get-HashList([string]$Pkg) {
-  $l = @(Get-ChildItem "$Pkg\plugins\vpmu" -File | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLower())  plugins/vpmu/$($_.Name)" })
+  $d = (Get-Item "$Pkg\plugins\vpmu").FullName
+  $l = @(Get-ChildItem $d -File -Recurse | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLower())  plugins/vpmu/$($_.FullName.Substring($d.Length + 1).Replace('\', '/'))" })
   $l += foreach ($s in 'spike2.vbs', 'cgc.vbs') { "$((Get-FileHash "$Pkg\scripts\$s").Hash.ToLower())  scripts/$s" }
   $l += "$((Get-FileHash "$Pkg\vpmu_view.exe").Hash.ToLower())  vpmu_view.exe"
   ($l | Sort-Object) -join "`n"
@@ -216,7 +217,7 @@ $ini0 = Get-IniText $null $Pm
 $app0 = Get-Tree "$c\app"
 Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
 Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
-Check $c 'plugin folder holds only the package''s files' (@(Get-ChildItem "$c\user\plugins\vpmu").Count -eq $NewPlugin.Count)
+Check $c 'plugin folder holds only the package''s files' (@(Get-ChildItem "$c\user\plugins\vpmu" -File -Recurse).Count -eq $NewPlugin.Count)
 foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
 Test-IniIs $c "$c\user\VPinballX.ini" ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`r`nPinMAMEPath = $Pm`r`n")
 $copies = @(Get-ChildItem "$c\user" -Filter 'VPinballX.ini.before-vpmu-*')
@@ -306,7 +307,7 @@ Check $c 'the old setup put its viewer in the plugin folder' (Test-Path "$c\user
 Check $c 'the old setup put its ROM Builder beside the app' (Test-Path -LiteralPath "$c\programs\VPMU\rom-builder\Build ROM set.cmd")
 Check $c 'new setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
 Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
-Check $c 'the old viewer taken out of the plugin folder: it holds only the package''s files' (@(Get-ChildItem "$c\user\plugins\vpmu").Count -eq $NewPlugin.Count)
+Check $c 'the old viewer taken out of the plugin folder: it holds only the package''s files' (@(Get-ChildItem "$c\user\plugins\vpmu" -File -Recurse).Count -eq $NewPlugin.Count)
 Check $c 'the old ROM Builder taken out (the app makes the sets)' (-not (Test-Path -LiteralPath "$c\programs\VPMU\rom-builder"))
 foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
 Check $c 'VPinballX.ini unchanged by the upgrade (VPMU already on), no second copy' (([IO.File]::ReadAllText("$c\user\VPinballX.ini", $Utf8) -eq $ini1) -and @(Get-ChildItem "$c\user" -Filter 'VPinballX.ini.before-vpmu-*').Count -eq 1)

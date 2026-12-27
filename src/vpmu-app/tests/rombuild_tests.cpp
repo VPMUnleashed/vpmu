@@ -14,6 +14,9 @@
 //  - Godot: a game's pack at its program's end, the trailer that has Godot open a zip as the pack, the release build out
 //    of export templates; with VPMU_FAST, a Barrels of Fun game's set from an update of the tests' own game (their own
 //    rows: Builder::fast_rows, godot_rows) and the engine installed beside it
+//  - MPF's games: a partition out of partclone's image as Clonezilla packs it, checked as it is read; a Clonezilla
+//    image's partitions in an ISO 9660 image; with VPMU_FAST on Windows, a set's zip from a test game's Clonezilla Live
+//    ISO image (an ext2 disk the tests make; their own row: Builder::mpf_rows), and from the partition's own file
 //  - Add a game's page and its file dialog: every game the builder has a row for is there (VPMU_TEST_CHOICES=1 prints them)
 // Built with -DVPMU_ROMBUILD_TESTS=ON. It writes only in VPMU_TEST_DIR, which it needs (an empty scratch folder): about
 // 30 MB, and three files of 4 GB that are sparse where the file system keeps holes (NTFS, ext4, APFS).
@@ -34,8 +37,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #ifdef _WIN32
@@ -2617,6 +2622,649 @@ void test_signed(const fs::path& dir)
 
 } // namespace
 
+// ---------- MPF's games: a Clonezilla Live ISO image, a partition in it as partclone saves it
+
+void put_at16(Bytes& b, size_t o, uint32_t v) { for (int i = 0; i < 2; i++) b[o + i] = static_cast<uint8_t>(v >> (8 * i)); }
+void put_at32(Bytes& b, size_t o, uint32_t v) { for (int i = 0; i < 4; i++) b[o + i] = static_cast<uint8_t>(v >> (8 * i)); }
+
+// An ext2 file system as the builder reads one: 1 KB blocks, one group, 64 inodes of 128 bytes, file types in its
+// directories (a block each), files in direct blocks and one indirect block. `folders` end in '/', parents first.
+// `used`: the blocks it uses, all at its start
+Bytes ext2_image(const std::vector<std::string>& folders, const std::vector<std::pair<std::string, Bytes>>& files, int blocks_total, int& used)
+{
+   const size_t bs = 1024;
+   Bytes img(static_cast<size_t>(blocks_total) * bs, 0);
+   put_at32(img, 1024 + 0, 64);
+   put_at32(img, 1024 + 4, static_cast<uint32_t>(blocks_total));
+   put_at32(img, 1024 + 20, 1);      // the first data block
+   put_at32(img, 1024 + 32, 8192);   // blocks a group
+   put_at32(img, 1024 + 40, 64);     // inodes a group
+   put_at16(img, 1024 + 56, 0xEF53);
+   put_at32(img, 1024 + 76, 1);      // revision 1: the inode size below
+   put_at16(img, 1024 + 88, 128);
+   put_at32(img, 1024 + 96, 0x2);    // file types in directories
+   put_at32(img, 2 * bs + 0, 3);     // the group: its block bitmap, inode bitmap, inode table (blocks 5-12)
+   put_at32(img, 2 * bs + 4, 4);
+   put_at32(img, 2 * bs + 8, 5);
+   uint32_t next_block = 13, next_inode = 11;
+   const auto inode_at = [](uint32_t n) { return 5 * 1024 + static_cast<size_t>(n - 1) * 128; };
+   const auto split = [](const std::string& p) {
+      const size_t slash = p.rfind('/');
+      return slash == std::string::npos ? std::make_pair(std::string(), p) : std::make_pair(p.substr(0, slash + 1), p.substr(slash + 1));
+   };
+   std::map<std::string, uint32_t> dir_inode { { "", 2 } };
+   std::map<uint32_t, uint32_t> parent { { 2, 2 } };
+   std::map<uint32_t, std::vector<std::tuple<std::string, uint32_t, uint8_t>>> entries { { 2, {} } };
+   for (const std::string& f : folders)
+   {
+      const auto [up, name] = split(f.substr(0, f.size() - 1));
+      const uint32_t n = next_inode++;
+      dir_inode[f] = n;
+      parent[n] = dir_inode.at(up);
+      entries[dir_inode.at(up)].emplace_back(name, n, 2);
+      entries[n];
+   }
+   for (const auto& [path, content] : files)
+   {
+      const auto [up, name] = split(path);
+      const uint32_t n = next_inode++;
+      entries[dir_inode.at(up)].emplace_back(name, n, 1);
+      const size_t ino = inode_at(n), count = (content.size() + bs - 1) / bs;
+      std::vector<uint32_t> blocks;
+      for (size_t k = 0; k < count; k++)
+      {
+         blocks.push_back(next_block);
+         std::memcpy(&img[next_block * bs], content.data() + k * bs, std::min(bs, content.size() - k * bs));
+         next_block++;
+      }
+      put_at16(img, ino + 0, 0x81A4);
+      put_at32(img, ino + 4, static_cast<uint32_t>(content.size()));
+      put_at16(img, ino + 26, 1);
+      for (size_t k = 0; k < count && k < 12; k++)
+         put_at32(img, ino + 40 + 4 * k, blocks[k]);
+      if (count > 12)
+      {
+         const uint32_t ind = next_block++;
+         put_at32(img, ino + 40 + 48, ind);
+         for (size_t k = 12; k < count; k++)
+            put_at32(img, ind * bs + 4 * (k - 12), blocks[k]);
+      }
+   }
+   for (const auto& [d, list] : entries)
+   {
+      const uint32_t block = next_block++;
+      std::vector<std::tuple<std::string, uint32_t, uint8_t>> all { { ".", d, 2 }, { "..", parent.at(d), 2 } };
+      all.insert(all.end(), list.begin(), list.end());
+      size_t o = block * bs;
+      for (size_t k = 0; k < all.size(); k++)
+      {
+         const auto& [name, n, type] = all[k];
+         const size_t rec = k + 1 == all.size() ? block * bs + bs - o : (8 + name.size() + 3) / 4 * 4;
+         put_at32(img, o, n);
+         put_at16(img, o + 4, static_cast<uint32_t>(rec));
+         img[o + 6] = static_cast<uint8_t>(name.size());
+         img[o + 7] = type;
+         std::memcpy(&img[o + 8], name.data(), name.size());
+         o += rec;
+      }
+      const size_t ino = inode_at(d);
+      put_at16(img, ino + 0, 0x41ED);
+      put_at32(img, ino + 4, static_cast<uint32_t>(bs));
+      put_at16(img, ino + 26, 2);
+      put_at32(img, ino + 40, block);
+   }
+   used = static_cast<int>(next_block);
+   return img;
+}
+
+// A gzip of the data, in stored Deflate blocks
+Bytes gzip_stored(const Bytes& data)
+{
+   Bytes gz { 0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF };
+   for (size_t at = 0; at == 0 || at < data.size(); at += 65535)
+   {
+      const size_t n = std::min<size_t>(65535, data.size() - at);
+      gz.insert(gz.end(), { static_cast<uint8_t>(at + n == data.size()), static_cast<uint8_t>(n), static_cast<uint8_t>(n >> 8),
+                              static_cast<uint8_t>(~n), static_cast<uint8_t>(~n >> 8) });
+      gz.insert(gz.end(), data.begin() + static_cast<std::ptrdiff_t>(at), data.begin() + static_cast<std::ptrdiff_t>(at + n));
+   }
+   const uint32_t crc = rombuild::crc32_update(0, data.data(), data.size());
+   for (const uint32_t v : { crc, static_cast<uint32_t>(data.size()) })
+      for (int s = 0; s < 32; s += 8)
+         gz.push_back(static_cast<uint8_t>(v >> s));
+   return gz;
+}
+
+// partclone's image (format 0002) of a partition: the blocks `keep` marks, a CRC-32 (zlib's, not inverted at its
+// end) after every `per` of them and after the last
+Bytes partclone_image(const Bytes& part, int bs, const std::vector<bool>& keep, uint32_t per, bool reseed, const char* fs = "EXTFS")
+{
+   const int64_t blocks = static_cast<int64_t>(part.size()) / bs;
+   int64_t used = 0;
+   for (bool k : keep)
+      used += k;
+   Bytes h(110, 0);
+   std::memcpy(&h[0], "partclone-image", 15);
+   std::memcpy(&h[16], "0.3.18", 6);
+   std::memcpy(&h[30], "0002", 4);
+   put_at16(h, 34, 0xC0DE);
+   std::memcpy(&h[36], fs, std::strlen(fs));
+   put_at32(h, 52, static_cast<uint32_t>(part.size()));
+   put_at32(h, 60, static_cast<uint32_t>(blocks));
+   put_at32(h, 68, static_cast<uint32_t>(used));
+   put_at32(h, 76, static_cast<uint32_t>(used));
+   put_at32(h, 84, static_cast<uint32_t>(bs));
+   put_at32(h, 88, 18);
+   put_at16(h, 92, 2);
+   put_at16(h, 94, 64);
+   put_at16(h, 96, 0x20);
+   put_at16(h, 98, 4);
+   put_at32(h, 100, per);
+   h[104] = reseed ? 1 : 0;
+   h[105] = 1;
+   put_at32(h, 106, ~rombuild::crc32_update(0, h.data(), 106));
+   Bytes out = h;
+   Bytes list(static_cast<size_t>((blocks + 7) / 8), 0);
+   for (int64_t b = 0; b < blocks; b++)
+      if (keep[static_cast<size_t>(b)])
+         list[static_cast<size_t>(b / 8)] |= static_cast<uint8_t>(1 << (b % 8));
+   put(out, list);
+   put32(out, ~rombuild::crc32_update(0, list.data(), list.size()));
+   uint32_t crc = 0, since = 0;
+   int64_t taken = 0;
+   for (int64_t b = 0; b < blocks; b++)
+   {
+      if (!keep[static_cast<size_t>(b)])
+         continue;
+      out.insert(out.end(), part.begin() + b * bs, part.begin() + (b + 1) * bs);
+      crc = rombuild::crc32_update(crc, part.data() + b * bs, static_cast<size_t>(bs));
+      taken++;
+      if (++since == per || taken == used)
+      {
+         put32(out, ~crc);
+         since = 0;
+         if (reseed)
+            crc = 0;
+      }
+   }
+   return out;
+}
+
+// An ISO 9660 image (2 KB sectors): its directories (paths ending in '/', parents first) and files, by their ISO 9660
+// names, each file's data in sectors of its own, in order
+Bytes iso_image(const std::vector<std::string>& folders, const std::vector<std::pair<std::string, Bytes>>& files)
+{
+   const size_t ss = 2048;
+   std::map<std::string, uint32_t> sector { { "", 18 } };
+   uint32_t next = 19;
+   for (const std::string& f : folders)
+      sector[f] = next++;
+   std::vector<uint32_t> file_at;
+   for (const auto& entry : files)
+   {
+      file_at.push_back(next);
+      next += static_cast<uint32_t>((entry.second.size() + ss - 1) / ss);
+      next += entry.second.empty() ? 1 : 0;
+   }
+   Bytes img(static_cast<size_t>(next) * ss, 0);
+   const auto record = [](uint32_t extent, uint32_t size, uint8_t flags, const std::string& name) {
+      Bytes r(33 + name.size() + (name.size() % 2 == 0 ? 1 : 0), 0);
+      r[0] = static_cast<uint8_t>(r.size());
+      put_at32(r, 2, extent);
+      put_at32(r, 10, size);
+      r[25] = flags;
+      r[32] = static_cast<uint8_t>(name.size());
+      std::memcpy(&r[33], name.data(), name.size());
+      return r;
+   };
+   const auto split = [](const std::string& p) {
+      const size_t slash = p.rfind('/', p.size() - 2);
+      return slash == std::string::npos ? std::string() : p.substr(0, slash + 1);
+   };
+   std::map<std::string, Bytes> dirs;
+   for (const auto& [path, at] : sector)
+   {
+      const std::string up = path.empty() ? std::string() : split(path);
+      put(dirs[path], record(at, static_cast<uint32_t>(ss), 2, std::string(1, '\0')));
+      put(dirs[path], record(sector.at(up), static_cast<uint32_t>(ss), 2, std::string(1, '\1')));
+   }
+   for (const std::string& f : folders)
+      put(dirs[split(f)], record(sector.at(f), static_cast<uint32_t>(ss), 2, f.substr(split(f).size(), f.size() - split(f).size() - 1)));
+   for (size_t k = 0; k < files.size(); k++)
+   {
+      const std::string& path = files[k].first;
+      const size_t slash = path.rfind('/');
+      const std::string up = slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+      put(dirs[up], record(file_at[k], static_cast<uint32_t>(files[k].second.size()), 0, path.substr(up.size()) + ";1"));
+      std::memcpy(&img[file_at[k] * ss], files[k].second.data(), files[k].second.size());
+   }
+   for (const auto& [path, d] : dirs)
+      std::memcpy(&img[sector.at(path) * ss], d.data(), std::min(d.size(), ss));
+   img[16 * ss] = 1;
+   std::memcpy(&img[16 * ss + 1], "CD001", 5);
+   img[16 * ss + 6] = 1;
+   put_at16(img, 16 * ss + 128, static_cast<uint32_t>(ss));
+   const Bytes root = record(18, static_cast<uint32_t>(ss), 2, std::string(1, '\0'));
+   std::memcpy(&img[16 * ss + 156], root.data(), 34);
+   img[17 * ss] = 255;
+   std::memcpy(&img[17 * ss + 1], "CD001", 5);
+   return img;
+}
+
+std::string listing_sha(std::vector<std::string> lines)
+{
+   std::sort(lines.begin(), lines.end());
+   std::string all;
+   for (const std::string& l : lines)
+      all += l;
+   return sha256_hex(all);
+}
+
+#if VPMU_FAST && defined(_WIN32)
+// What runs an MPF game (sets.h, MpfKit), installed beside VPMU out of its makers' files: small ones made here, a file
+// of each kind the kit is made of but Python's installer packages
+void test_mpf_kit(const fs::path& dir, const fs::path& update, const rombuild::MpfGame& game)
+{
+   const auto text = [](const std::string& t) { return Bytes(t.begin(), t.end()); };
+   const Bytes exe = noise(900, 81), dll = noise(700, 82), module = noise(600, 83), name_space = text("__path__ = 1");
+   const std::vector<std::pair<std::string, Bytes>> made {
+      { "python-9.9-embed.zip", zip_files({ { "python.exe", exe }, { "python3.dll", noise(300, 84) }, { "LICENSE.txt", text("PSF") } }, 8) },
+      { "mpf-9.whl", zip_files({ { "mpf/__init__.py", text("mpf") }, { "ns/__init__.py", name_space }, { "mpf-9.dist-info/LICENSE.md", text("MIT") },
+                                 { "mpf-9.data/data/share/thing/bin/x.dll", dll }, { "mpf-9.data/platlib/plat.py", text("plat") },
+                                 { "mpf-9.data/scripts/mpf.py", text("#!python") } }, 8) },
+      { "media-1.whl", zip_files({ { "ns/__init__.py", name_space }, { "media-1.data/data/share/media/share/licenses/x/GPL-2+.txt", text("GPL") } }, 8) },
+      { "mpf-mc-9.tar.gz", tar_gz_files({ { "mpf-mc-9/mpfmc/__init__.py", text("mc 9") }, { "mpf-mc-9/mpfmc/tests/test_a.py", text("test") },
+                                           { "mpf-mc-9/mpf_mc.egg-info/entry_points.txt", text("[mpf.command]") }, { "mpf-mc-9/LICENSE", text("MIT mc") },
+                                           { "mpf-mc-9/setup.py", text("setup") } }) },
+      { "mpf_mc-9.dev.whl", zip_files({ { "mpfmc/__init__.py", text("mc 9.dev") }, { "mpfmc/core/audio.pyd", module } }, 8) },
+   };
+   using rombuild::KitPart;
+   std::vector<std::string> shas, urls;
+   for (const auto& [name, bytes] : made)
+   {
+      shas.push_back(sha_of(bytes));
+      urls.push_back("https://example.invalid/" + name);
+   }
+   std::vector<KitPart> parts;
+   for (size_t i = 0; i < made.size(); i++)
+      parts.push_back({ made[i].first.c_str(), i == 0 ? "python.org" : "PyPI", urls[i].c_str(), static_cast<int64_t>(made[i].second.size()), shas[i].c_str(),
+         i == 0 ? KitPart::python_embed : i == 3 ? KitPart::sdist_folders : i == 4 ? KitPart::wheel_modules : KitPart::wheel_data });
+   parts[1].terms = "MIT";
+   parts[2].gpl = "Media's x plugin (GPL version 2 or later)";
+   parts[3].take = "mpfmc mpf_mc.egg-info";
+   parts[3].licence = "LICENSE";
+   parts[4].licence_url = "https://example.invalid/licence";
+   const rombuild::MpfKit kit { "0.57.1", "Python 9.9 and MPF 9", 5000000, parts.data(), parts.size() };
+
+   const fs::path with = dir / "mpf-kit-files", mpf = dir / "mpf-kit-vpmu" / "mpf", folder = mpf / "0.57.1", out = dir / "mpf-kit-out",
+                  set = out / "vpmu_mpftest.zip";
+   std::error_code ec;
+   for (const fs::path& p : { with, dir / "mpf-kit-vpmu", out })
+   {
+      fs::remove_all(p, ec);
+      fs::create_directories(p);
+   }
+   std::vector<fs::path> all { update };
+   for (const auto& [name, bytes] : made)
+   {
+      save(with / path_u8(name), bytes);
+      all.push_back(with / path_u8(name));
+   }
+   int asked = 0;
+   std::string question;
+   const auto build = [&](const std::vector<fs::path>& what, bool yes, Log& log, bool keep = false) {
+      rombuild::Builder b;
+      b.mpf_rows = { &game, 1 };
+      b.mpf_kit_rows = { &kit, 1 };
+      b.mpf_dir = mpf;
+      b.keep_existing = keep;
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      b.may_download = [&asked, &question, yes](const std::string& q) {
+         asked++;
+         question = q;
+         return yes;
+      };
+      try
+      {
+         b.build(what, out);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+      return std::string();
+   };
+   // every file below the kit's folder, by its path there
+   const auto on_disk = [&folder]() {
+      std::map<std::string, Bytes> files;
+      std::error_code none;
+      for (fs::recursive_directory_iterator it(folder, none), end; !none && it != end; it.increment(none))
+         if (it->is_regular_file())
+         {
+            std::string rel = u8(it->path().lexically_relative(folder));
+            std::replace(rel.begin(), rel.end(), '\\', '/');
+            files[rel] = load(it->path());
+         }
+      return files;
+   };
+   const auto shown = [](const Bytes& b) { return std::string(b.begin(), b.end()); };
+   {
+      Log log;
+      const std::string why = build({ update }, false, log);
+      check(asked == 1 && why.find("does not ship") != std::string::npos && why.find(urls[4]) != std::string::npos && !fs::exists(folder, ec) && !fs::exists(set, ec),
+         "what runs an MPF game: asked first; no: nothing fetched or made, and where to get its files");
+      check(question.find("5 files, ") != std::string::npos && question.find(" MB in all") != std::string::npos && question.find("python.org and PyPI") != std::string::npos
+            && question.find("GNU GPL: Media's x plugin (GPL version 2 or later)") != std::string::npos && question.find("licences.txt") != std::string::npos,
+         "... the question says how many files, how much, from where, and which parts are under the GPL");
+   }
+   asked = 0;
+   {
+      Log log;
+      const std::string why = build({ update }, true, log);
+      check(asked == 1 && why.find("could not be fetched") != std::string::npos && !fs::exists(folder, ec) && !fs::exists(set, ec),
+         "... a download that fails: the build stops, and nothing is installed: " + why);
+   }
+   asked = 0;
+   std::map<std::string, Bytes> installed;
+   {
+      Log log;
+      const std::string why = build(all, false, log);
+      installed = on_disk();
+      check(why.empty() && asked == 0 && fs::exists(set, ec), "... its files chosen with the update: installed, nothing asked: " + why);
+      const std::string site = "Lib/site-packages/";
+      check(installed.size() == 16 && installed["python.exe"] == exe && installed["share/thing/bin/x.dll"] == dll && installed[site + "plat.py"] == text("plat")
+            && installed[site + "ns/__init__.py"] == name_space && installed[site + "mpfmc/__init__.py"] == text("mc 9")
+            && installed[site + "mpfmc/core/audio.pyd"] == module && installed.count(site + "mpfmc/tests/test_a.py")
+            && installed.count(site + "mpf_mc.egg-info/entry_points.txt") && installed[site + "licences/mpf-mc-LICENSE"] == text("MIT mc"),
+         "... each file where pip puts it: a wheel's data, a source package's folders, the compiled modules alone (" + std::to_string(installed.size()) + " files)");
+      const std::string licences = shown(installed["licences.txt"]);
+      check(licences.find("Media's x plugin (GPL version 2 or later)\n  in media-1.whl") != std::string::npos
+            && licences.find("Version 2's text: share/media/share/licenses/x/GPL-2+.txt") != std::string::npos
+            && licences.find("Text: " + site + "mpf-9.dist-info/LICENSE.md") != std::string::npos
+            && licences.find("Text: " + site + "licences/mpf-mc-LICENSE") != std::string::npos && licences.find("Text: share/media/share/licenses/\n") != std::string::npos
+            && licences.find("holds no licence text. Text: https://example.invalid/licence") != std::string::npos && licences.find(shas[2]) != std::string::npos,
+         "... its list of licences: the GPL's parts first, each file's licence and where its text is");
+      if (!why.empty() || installed.size() != 16)
+      {
+         for (const auto& [path, bytes] : installed)
+            std::printf("     %s\n", path.c_str());
+         log.show();
+      }
+   }
+   {
+      Log log;
+      check(build({ update }, false, log).empty() && asked == 0 && log.has("which VPMU has") && on_disk() == installed, "... there already: nothing asked, nothing touched");
+      check(build({ update }, false, log, true).find("already") != std::string::npos, "... a folder's build passes over a set that is there with what runs it");
+   }
+   {
+      // a file of it gone: what is there stays as it is until every file of the kit is in hand
+      fs::remove(folder / "python.exe", ec);
+      const std::map<std::string, Bytes> before = on_disk();
+      Log log;
+      const std::string why = build({ all[0], all[1], all[2], all[3], all[4] }, true, log, true);
+      check(asked == 1 && question.find("1 file, ") != std::string::npos && why.find("could not be fetched") != std::string::npos && on_disk() == before,
+         "... a file of it gone: only what is missing of the kit's files is asked for; the download fails, and the folder is as it was: " + why);
+      Bytes other = made[4].second;
+      other[other.size() / 2] ^= 1;
+      save(with / "mpf_mc-9.dev.whl", other);
+      const std::string wrong = build(all, true, log);
+      check(asked == 1 && wrong.find("its SHA-256 is not " + shas[4]) != std::string::npos && on_disk() == before,
+         "... a file that is not the one VPMU knows (its SHA-256) is refused, and the folder is as it was");
+      save(with / "mpf_mc-9.dev.whl", made[4].second);
+      check(build(all, false, log).empty() && on_disk() == installed, "... made whole again with the right files");
+   }
+   {
+      Log log;
+      save(with / "other.whl", noise(100, 85));
+      check(build({ update, with / "other.whl" }, false, log).find("other.whl is not part of") != std::string::npos, "... a file that is no part of it is refused");
+   }
+}
+#endif
+
+void test_mpf(const fs::path& dir)
+{
+   // the partition's bytes out of partclone's image, as Clonezilla packs it, where it lies in a file
+   const int bs = 512;
+   const Bytes part = noise(64 * bs, 61);
+   std::vector<bool> keep(64);
+   for (size_t b = 0; b < keep.size(); b++)
+      keep[b] = (b * 7) % 5 < 2 || b == 63;
+   Bytes expected = part;
+   for (size_t b = 0; b < keep.size(); b++)
+      if (!keep[b])
+         std::fill(expected.begin() + static_cast<std::ptrdiff_t>(b * bs), expected.begin() + static_cast<std::ptrdiff_t>((b + 1) * bs), 0);
+   const fs::path holder = dir / "mpf-holder.bin";
+   const auto read_part = [&holder](const Bytes& gz, int64_t skip) {
+      Bytes file = noise(100, 62);
+      put(file, gz);
+      put(file, noise(50, 63));
+      save(holder, file);
+      try
+      {
+         rombuild::ImageSource image(holder, 100, static_cast<int64_t>(gz.size()), "sda9");
+         auto r = image.open();
+         r->skip_to(skip);
+         Bytes got(static_cast<size_t>(image.length - skip));
+         r->read_exactly(got.data(), got.size());
+         return std::make_pair(got, std::string());
+      }
+      catch (const std::exception& x)
+      {
+         return std::make_pair(Bytes(), std::string(x.what()));
+      }
+   };
+   for (const bool reseed : { true, false })
+   {
+      const Bytes gz = gzip_stored(partclone_image(part, bs, keep, 3, reseed));
+      check(read_part(gz, 0).first == expected, std::string("a partition out of partclone's image, gzipped") + (reseed ? "" : ", one checksum running on"));
+      check(read_part(gz, 41 * bs + 100).first == Bytes(expected.begin() + 41 * bs + 100, expected.end()), "... from a seek past blocks it holds");
+   }
+   {
+      Bytes img = partclone_image(part, bs, keep, 3, true);
+      img[img.size() - 100] ^= 1;
+      check(read_part(gzip_stored(img), 0).second.find("checksum of its data") != std::string::npos, "a partition image's damaged data is refused");
+      img = partclone_image(part, bs, keep, 3, true);
+      img[70] ^= 1;
+      check(read_part(gzip_stored(img), 0).second.find("checksum of its head") != std::string::npos, "a partition image's damaged head is refused");
+      img = partclone_image(part, bs, keep, 3, true);
+      img.resize(img.size() - 600);
+      check(read_part(gzip_stored(img), 0).second.find("ends early") != std::string::npos, "a partition image cut short is refused");
+      img = partclone_image(part, bs, keep, 3, true);
+      img[0] = 'q';
+      check(read_part(gzip_stored(img), 0).second.find("not a partition image") != std::string::npos, "a file that is no partition image is refused");
+   }
+
+   // An MPF game's disk: its game partition (ext2 here) with the game's folder, as the cabinet has it
+   const Bytes variables = noise(300, 64), big = noise(14000, 65), song = noise(3000, 66), log1 = noise(200, 67);
+   const std::vector<std::string> disk_folders { "code/", "code/config/", "code/logs/", "code/sounds/", "code/sounds/music/", "code/a:b/", "code/a:b/inner/", "other/" };
+   const std::vector<std::pair<std::string, Bytes>> disk_files { { "code/config/variables.yaml", variables }, { "code/mpf_config.bundle", big },
+      { "code/sounds/music/song.wav", song }, { "code/empty.txt", {} }, { "code/logs/cabinet.log", log1 }, { "other/x.bin", noise(100, 68) } };
+   int used = 0;
+   const Bytes disk = ext2_image(disk_folders, disk_files, 2048, used);
+   std::vector<bool> kept(2048);
+   for (int b = 0; b < used; b++)
+      kept[static_cast<size_t>(b)] = true;
+   const Bytes game_part = gzip_stored(partclone_image(disk, 1024, kept, 7, true));
+   const std::string pc = "TESTIMG/";
+   const Bytes iso = iso_image({ "HOME/", "HOME/PARTIMAG/", "HOME/PARTIMAG/" + pc },
+      { { "HOME/PARTIMAG/" + pc + "PARTS", { 's', 'd', 'a', '1', ' ', 's', 'd', 'a', '3', '\n' } },
+        { "HOME/PARTIMAG/" + pc + "SDA1_VFA.AA", gzip_stored(noise(1000, 69)) }, { "HOME/PARTIMAG/" + pc + "SDA3_EXT.AA", game_part } });
+   const fs::path updates = dir / "mpf", out = dir / "mpf-out";
+   fs::create_directories(updates);
+   fs::create_directories(out);
+   const fs::path update = updates / "testgame-mp1.iso";
+   save(update, iso);
+   const std::vector<rombuild::ClonezillaImage> images = rombuild::clonezilla_images(update);
+   check(images.size() == 1 && images[0].folder == "TESTIMG" && images[0].parts.size() == 2 && images[0].parts[1].name == "sda3"
+         && images[0].parts[1].file == "SDA3_EXT.AA" && images[0].parts[1].size == static_cast<int64_t>(game_part.size())
+         && !images[0].parts[1].split, "a Clonezilla image's partitions in an ISO 9660 image");
+   const fs::path split_iso = dir / "mpf-split.iso";
+   save(split_iso, iso_image({ "HOME/", "HOME/PARTIMAG/", "HOME/PARTIMAG/" + pc },
+      { { "HOME/PARTIMAG/" + pc + "PARTS", { 's', 'd', 'a', '3' } }, { "HOME/PARTIMAG/" + pc + "SDA3_EXT.AA", game_part },
+        { "HOME/PARTIMAG/" + pc + "SDA3_EXT.AB", noise(10, 70) } }));
+   const std::vector<rombuild::ClonezillaImage> split = rombuild::clonezilla_images(split_iso);
+   check(split.size() == 1 && split[0].parts.size() == 1 && split[0].parts[0].split, "... one saved in pieces is marked");
+   // a partition saved by dd (as a Pinball Brothers restore image's are): no partclone file, so no MPF game's update
+   const fs::path dd_iso = dir / "mpf-dd.iso";
+   save(dd_iso, iso_image({ "HOME/", "HOME/PARTIMAG/", "HOME/PARTIMAG/" + pc },
+      { { "HOME/PARTIMAG/" + pc + "PARTS", { 's', 'd', 'a', '3' } }, { "HOME/PARTIMAG/" + pc + "SDA3_DD_PTCL_IMG_GZ.AA", game_part } }));
+   const std::vector<rombuild::ClonezillaImage> dd = rombuild::clonezilla_images(dd_iso);
+   check(dd.size() == 1 && dd[0].parts.size() == 1 && dd[0].parts[0].file.empty(), "... one saved by dd has no partclone file");
+   check(!rombuild::mpf_is_update(dd_iso), "... and is no MPF game's update");
+   check(rombuild::clonezilla_images(holder).empty(), "a file that is no ISO 9660 image holds no Clonezilla image");
+
+   // The set: the game's folder, its logs/ empty, the folder Windows does not take left out
+   const std::vector<std::string> set_folders { "config/", "logs/", "sounds/", "sounds/music/" };
+   const std::vector<std::pair<std::string, Bytes>> set_files { { "config/variables.yaml", variables }, { "mpf_config.bundle", big },
+      { "sounds/music/song.wav", song }, { "empty.txt", {} } };
+   std::vector<std::string> lines;
+   int64_t bytes = 0;
+   for (const std::string& f : set_folders)
+      lines.push_back(f + "\n");
+   for (const auto& [path, content] : set_files)
+   {
+      lines.push_back(path + " " + std::to_string(content.size()) + " " + rombuild::hex8(crc_of(content)) + "\n");
+      bytes += static_cast<int64_t>(content.size());
+   }
+   const std::string sha = listing_sha(lines), other = std::string(64, '0');
+   const rombuild::KnownFile roms[] = { { "config/variables.yaml", static_cast<int64_t>(variables.size()), crc_of(variables) } };
+   const rombuild::MpfGame game { "Testgame", "Test Pinball", "vpmu_mpftest", "Testgame (a test)", "7", "0.57.1", "sda3", "code",
+      static_cast<int>(set_files.size()), bytes, sha.c_str(), roms };
+   rombuild::MpfGame wrong = game;
+   wrong.listing = other.c_str();
+   const auto build = [&](const fs::path& what, const fs::path& to, Log& log, rombuild::Builder& b, const rombuild::MpfGame& row) {
+      b.mpf_rows = { &row, 1 };
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      try
+      {
+         b.build({ what }, to);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+      return std::string();
+   };
+   const fs::path set = out / "vpmu_mpftest.zip";
+   // the set's zip: an entry for each folder and each file, every one stored, a file's bytes as the game has them
+   const auto zip_is = [&set_folders, &set_files](const fs::path& zip) {
+      const Bytes z = load(zip);
+      std::vector<Entry> entries;
+      bool zip64 = false;
+      if (!list_zip(z, entries, zip64) || zip64 || entries.size() != set_folders.size() + set_files.size())
+         return false;
+      std::map<std::string, Entry> by;
+      for (const Entry& e : entries)
+         if (e.method != 0 || !by.emplace(e.name, e).second)
+            return false;
+      for (const std::string& d : set_folders)
+         if (!by.count(d) || by[d].size != 0)
+            return false;
+      for (const auto& [path, content] : set_files)
+         if (!by.count(path) || by[path].crc != crc_of(content) || entry_data(z, by[path]) != content)
+            return false;
+      return true;
+   };
+   const auto set_is = [&set, &zip_is]() { return zip_is(set); };
+   // a file of the set, from its zip
+   const auto from_zip = [](const fs::path& zip, const std::string& name) {
+      const Bytes z = load(zip);
+      std::vector<Entry> entries;
+      bool zip64 = false;
+      if (list_zip(z, entries, zip64))
+         for (const Entry& e : entries)
+            if (e.name == name)
+               return entry_data(z, e);
+      return Bytes();
+   };
+#if VPMU_FAST && defined(_WIN32)
+   {
+      Log log;
+      rombuild::Builder b;
+      const std::string why = build(update, out, log, b, game);
+      std::error_code ec;
+      check(why.empty() && set_is() && !fs::exists(out / "vpmu_mpftest", ec) && log.has("1 folder whose name Windows does not take, which holds no files (1 folder in it)")
+               && log.has("its log folder's 1 files left out"),
+            "an MPF game's set from its Clonezilla Live ISO image, as `VPMU --build` makes it: one zip, stored, with its folders");
+      if (!why.empty() || !set_is())
+      {
+         std::printf("     %s\n", why.c_str());
+         log.show();
+      }
+   }
+   {
+      save(set, noise(10, 71));
+      Log log;
+      rombuild::Builder b;
+      check(build(update, out, log, b, game).empty() && set_is(), "... built again: the zip in place of the one there");
+   }
+   {
+      // an earlier builder's set, a folder of its name beside the zip: removed when it holds only the set's files
+      const fs::path earlier = out / "vpmu_mpftest";
+      for (const std::string& d : set_folders)
+         fs::create_directories(earlier / path_u8(d));
+      for (const auto& [path, content] : set_files)
+         save(earlier / path_u8(path), content);
+      Log log;
+      rombuild::Builder b;
+      std::error_code ec;
+      check(build(update, out, log, b, game).empty() && set_is() && !fs::exists(earlier, ec) && log.has("Removed: "),
+            "... an earlier builder's folder of the set beside it is removed: the zip is the set");
+      for (const std::string& d : set_folders)
+         fs::create_directories(earlier / path_u8(d));
+      save(earlier / "mine.txt", noise(10, 72));
+      Log log2;
+      rombuild::Builder b2;
+      check(build(update, out, log2, b2, game).empty() && set_is() && fs::exists(earlier / "mine.txt", ec) && log2.has("Kept: "),
+            "... one with files of the user's own in it is kept, and the log says VPMU uses it");
+      fs::remove_all(earlier, ec);
+   }
+   {
+      Log log;
+      rombuild::Builder b;
+      b.keep_existing = true;
+      check(build(update, out, log, b, game).find("already") != std::string::npos && set_is(), "... a set that is there is kept, when asked");
+   }
+   test_mpf_kit(dir, update, game);
+   {
+      const fs::path out2 = dir / "mpf-out2";
+      Log log;
+      rombuild::Builder b;
+      std::error_code ec;
+      const std::string why = build(update, out2, log, b, wrong);
+      check(why.find("not the set's whole") != std::string::npos && !fs::exists(out2 / "vpmu_mpftest.zip", ec) && !fs::exists(out2 / "vpmu_mpftest.zip.partial", ec),
+            "... a folder that is not the whole set is refused, and nothing is left");
+   }
+   {
+      const fs::path out3 = dir / "mpf-out3", part_file = updates / "sda3.ext2-ptcl-img.gz.aa";
+      save(part_file, game_part);
+      Log log;
+      rombuild::Builder b;
+      std::error_code ec;
+      check(build(part_file, out3, log, b, game).empty() && zip_is(out3 / "vpmu_mpftest.zip") && from_zip(out3 / "vpmu_mpftest.zip", "mpf_config.bundle") == big,
+            "... from the game partition's own file of the Clonezilla image");
+      fs::remove(part_file, ec);
+   }
+   {
+      const std::vector<fs::path> found = rombuild::Builder::find_software(updates);
+      check(found.size() == 1 && found[0] == update, "a folder's build finds an MPF game's ISO image");
+   }
+#elif VPMU_FAST
+   {
+      Log log;
+      rombuild::Builder b;
+      check(build(update, out, log, b, game).find("Windows only") != std::string::npos, "an MPF game's update off Windows: refused in one line");
+   }
+#else
+   {
+      Log log;
+      rombuild::Builder b;
+      std::error_code ec;
+      check(!build(update, out, log, b, game).empty() && !fs::exists(set, ec), "an MPF game's update with VPMU_FAST off: not built");
+   }
+#endif
+}
+
 // Add a game's page and its file dialog: every game the builder has a row for is on the page, once, with its maker, and
 // the dialog shows its software
 void test_choices()
@@ -2651,6 +3299,8 @@ void test_choices()
 #if VPMU_FAST
    for (size_t i = 0; i < fast_game_count; i++)
       listed("Barrels of Fun", fast_games[i].name, std::string(fast_games[i].package) + ".fun");
+   for (size_t i = 0; i < mpf_game_count; i++)
+      listed(mpf_games[i].maker, mpf_games[i].name, "1.iso");
 #endif
    bool whole = true;
    for (const Choice& row : rows)
@@ -2696,6 +3346,7 @@ int main()
    test_iso(dir);
    test_signed(dir);
    test_fast(dir);
+   test_mpf(dir);
    test_spooky_godot(dir);
    std::printf("%d passed, %d failed\n", passes, failures);
    return failures ? 1 : 0;

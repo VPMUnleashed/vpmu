@@ -1,7 +1,7 @@
 # VPMU
 
 **VPMU runs Stern SPIKE 2, Chicago Gaming's, Pedretti Gaming's, Spooky Pinball's, American Pinball's, Dutch Pinball's,
-Barrels of Fun's and Pinball Brothers' machines in Visual Pinball X, as a plugin of its own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
+Barrels of Fun's, Pinball Brothers' and Haggis Pinball's machines in Visual Pinball X, as a plugin of its own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
 emulator framework and libpinmame) with only these machines: no other PinMAME game, CPU or sound chip. VPX's own
 PinMAME keeps running every other machine.
 
@@ -42,7 +42,7 @@ The plugin folder:
 | the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` | `plugin-vpmu.dylib` |
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` | `plugin.cfg` |
 | what starts Spooky Pinball's, American Pinball's and Dutch Pinball's games | `spooky_host.exe`, `proc_host.py`, `ftd2xx.dll` (VPMU's own stand-in for the board's USB library), `pinproc.pyd` and `pinproc.cp314-win_amd64.pyd` (for Galactic Tank Force's Python 3.14) and their licences | x64: `libspooky_host.so`, `proc_host.py`, `pinproc.so` and its licence, `libvpmu_video.so` (the P-ROC games' video decoder); ARM64: not yet | not yet |
-| what starts Barrels of Fun's and Pinball Brothers' games | `vpmu_fast_gd.dll` (the Godot extension Labyrinth's program loads), `elf_host.exe` (runs Alien's Linux programs) | not yet | not yet |
+| what starts Barrels of Fun's, Pinball Brothers' and Haggis Pinball's games | `vpmu_fast_gd.dll` (the Godot extension Labyrinth's program loads), `elf_host.exe` (runs Alien's Linux programs), the `mpf` folder (starts Fathom Revisited on MPF) | not yet | not yet |
 | ANGLE, which draws the SPIKE 2 games' screens, and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` (OpenGL ES on Direct3D 11) | none: the system's EGL and OpenGL ES | `libEGL.dylib`, `libGLESv2.dylib`, `ANGLE-NOTICES.txt` (OpenGL ES on Metal) |
 
 It needs Visual Pinball X 10.9 or newer. Tested
@@ -254,6 +254,17 @@ switches, coils, lamps, motors and magnets: the notes at the top of [src/wpc/pb.
 |---|---|
 | Alien (4.0) | `alien_40` |
 
+### Haggis Pinball
+
+Haggis Pinball's Fathom Revisited runs on the Mission Pinball Framework (MPF), with FAST Pinball's Neuron controller and its
+boards, which VPMU emulates. VPMU runs the game's own MPF configuration, as its maker ships it, from the set, on MPF 0.57.1
+and its Python (fetched once, as below), and shows its segment displays and its two apron screens. Windows only for now. Its switches, coils, lamps
+and displays: the notes at the top of [src/wpc/fast.c](src/wpc/fast.c).
+
+| Machine | Set |
+|---|---|
+| Fathom Revisited (2024.05.29) | `fathomr_240529` |
+
 ## Making a ROM set
 
 You need the game's software for your machine, which you obtain yourself. Open the VPMU app, click **Add a game**
@@ -265,9 +276,9 @@ It also makes Stern SPIKE 1 sets, which PinMAME plays (Visual PinMAME, or VPX's 
 WWE WrestleMania LE's LCD videos need a key too (32 hex digits), which you obtain yourself: Add a game asks for it once the
 set is made, and puts it in `wwe_135h.txt` beside the set.
 
-Spooky Pinball's, American Pinball's, Dutch Pinball's and Barrels of Fun's games need parts VPMU does not ship. Add a game says what it would fetch, from
+Spooky Pinball's, American Pinball's, Dutch Pinball's, Barrels of Fun's and Haggis Pinball's games need parts VPMU does not ship. Add a game says what it would fetch, from
 where and how much, and asks first: Unity's player from Unity's own server, Godot's release build from Godot's own releases, and Python's parts from their makers, each
-checked by its SHA-256. They go once in VPMU's plugin folder (`unity`, `python`, `python3.14` and `godot`), and in no set. Eight of the updates are encrypted: Add a game asks for the key, which you obtain yourself.
+checked by its SHA-256. They go once in VPMU's plugin folder (`unity`, `python`, `python3.14`, `godot` and `mpf`), and in no set. Eight of the updates are encrypted: Add a game asks for the key, which you obtain yourself.
 It is 32 characters, or the same key as 64 hex digits (for Halloween, Ultraman and Labyrinth, a passphrase): paste it in the window that opens when Add a game reaches the update.
 VPMU has none, uses the one you type for that build only and keeps it nowhere.
 
@@ -289,6 +300,11 @@ VPMU has none, uses the one you type for that build only and keeps it nowhere.
 | Bride of Pinbot 2.0 | `BOP2-v1.21.zip` | no | Python 2.7 and its packages, as The Big Lebowski's |
 | Labyrinth | `lab.fun` (the 2026.01.30 update) | a passphrase | Godot 4.4.1's release build for Windows (33 MB of Godot's templates, from Godot's GitHub release) |
 | Alien | the maker's 4.0 disc image (`.iso`) | no | nothing |
+| Fathom Revisited | the machine's update (`.iso`) | no | Python 3.10.11, MPF 0.57.1 and MPF-MC with the packages they import (258 MB, about 730 MB on the disk; from python.org and PyPI) |
+
+Fathom Revisited's parts are 36 files, each whole and unchanged, in the `mpf` folder. Some are under the GNU GPL (the FFmpeg in
+ffpyplayer, three GStreamer plugins, and pkg-config): the question says so before anything is fetched, and
+`mpf\0.57.1\licences.txt` lists every part with its licence.
 
 A code version VPMU has no set for still gives a zip, named after the game's folder, but VPMU will not run it. Never
 share a set: it is the makers' software.
@@ -301,8 +317,8 @@ Start Visual Pinball X once and quit it first: VPX makes its settings folder on 
   It asks where the VPMU app and its viewer go (your Programs folder, or any folder you pick, such
   as one beside VPX); the plugin and the two script stubs go where VPX loads them. Updates keep that folder. It is not
   signed, so Windows may say "Windows protected your PC": click "More info", then "Run anyway". To remove VPMU:
-  Settings > Apps > VPMU (a VPMU you had copied in by hand comes back; the `unity` and `python` folders that Add a
-  game made in the plugin folder stay, and you can delete them).
+  Settings > Apps > VPMU (a VPMU you had copied in by hand comes back; the `unity`, `python`, `python3.14`, `godot` and
+  `mpf` folders that Add a game made in the plugin folder stay, and you can delete them).
 - Linux: unpack the package and run `sh install.sh` in its folder; `sh install.sh --uninstall` removes VPMU.
 - macOS: unpack the package and double-click `Install VPMU.command` (or run `sh install.sh` in Terminal). If macOS
   says it cannot check the file, open System Settings > Privacy & Security and click "Open Anyway".
@@ -456,13 +472,13 @@ coils, lamps and mechs, and
   ([src/cgc/TOTAN_LAMPS.md](src/cgc/TOTAN_LAMPS.md)) and its shaker motor is solenoid 51. A new machine opens its service
   menu first: Escape (7) twice goes on to attract, once.
 
-### Spooky Pinball, American Pinball, Dutch Pinball, Barrels of Fun and Pinball Brothers
+### Spooky Pinball, American Pinball, Dutch Pinball, Barrels of Fun, Pinball Brothers and Haggis Pinball
 
 - These tables load no system script of VPMU's, and neither `LoadVPM` nor `LoadVPMALT`: they make the controller
   themselves (below) and read `ChangedLamps`, `ChangedSolenoids` and `GetMech` from a timer. A table that also loads
   `core.vbs` for its other parts sets `UseSolenoids = 0` and `UseLamps = 0`.
 - Numbers are the game's own: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c) (Evil Dead, Scooby-Doo) and
-  [src/wpc/proc.c](src/wpc/proc.c) (the other P-ROC games), [src/wpc/fast.c](src/wpc/fast.c) (Labyrinth) and
+  [src/wpc/proc.c](src/wpc/proc.c) (the other P-ROC games), [src/wpc/fast.c](src/wpc/fast.c) (Labyrinth, Fathom Revisited) and
   [src/wpc/pb.c](src/wpc/pb.c) (Alien) list switches, coils, lamps and servos, game by game. An RGB LED is
   three lamps. GAME ON is solenoid 33. The servos are mechs.
 - Switches are logical: True is a ball there or a button pressed, optos too. After `Run`, set each trough switch a
@@ -632,8 +648,8 @@ development packages that file lists (the workflow's "App" step installs them).
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Stern, SPIKE, Chicago Gaming, Pedretti Gaming, PinSound, Spooky Pinball, American Pinball, Dutch Pinball, Barrels of Fun,
-Pinball Brothers, Multimorphic, P-ROC, FAST Pinball, Unity, Godot
+Pinball Brothers, Haggis Pinball, Multimorphic, P-ROC, FAST Pinball, Mission Pinball Framework, Unity, Godot
 and the game titles are trademarks of their owners, used
 here only to name the machines this software runs. This project is not affiliated with or endorsed by Stern
-Pinball, Inc., Chicago Gaming Company, Pedretti Gaming, Spooky Pinball, American Pinball, Dutch Pinball, Barrels of Fun
-or Pinball Brothers.
+Pinball, Inc., Chicago Gaming Company, Pedretti Gaming, Spooky Pinball, American Pinball, Dutch Pinball, Barrels of Fun,
+Pinball Brothers or Haggis Pinball.

@@ -439,7 +439,356 @@ std::vector<uint8_t> read_at(File& f, int64_t at, size_t count)
    return b;
 }
 
+
+// ---------- a Clonezilla image's partition: partclone's image format 0002, which Clonezilla packs with gzip. A head
+// (110 bytes: its CRC last), the block list (a bit a block, the lowest bit first; its CRC), then each block the list
+// marks, in order, and after every so many of them (and after the last) the CRC-32 of those since the last one, or of
+// all so far. partclone's CRC-32 is zlib's without its last inversion
+
+void read_whole(Stream& s, uint8_t* b, size_t n, const char* what)
+{
+   while (n > 0)
+   {
+      const size_t got = s.read(b, n);
+      if (got == 0)
+         throw InvalidData(std::string("The partition's image ends early (") + what + ").");
+      b += got;
+      n -= got;
+   }
+}
+
+std::string printable(const uint8_t* b, size_t n)
+{
+   std::string s;
+   for (size_t i = 0; i < n && b[i] != 0; i++)
+      s += b[i] >= 0x20 && b[i] < 0x7F ? static_cast<char>(b[i]) : '?';
+   return s;
+}
+
+PartcloneHead read_partclone_head(Stream& s)
+{
+   uint8_t h[110];
+   read_whole(s, h, sizeof h, "its head");
+   if (std::memcmp(h, "partclone-image", 16) != 0)
+      throw InvalidData("This is not a partition image partclone made.");
+   if (std::memcmp(h + 30, "0002", 4) != 0)
+      throw InvalidData("The partition's image is in partclone's format " + printable(h + 30, 4)
+         + ", which this builder does not read (format 0002 only: partclone 0.3 and later).");
+   if (le16(h + 34) != 0xC0DE)
+      throw InvalidData("The partition's image was made on a machine of another byte order, which this builder does not read.");
+   if (~crc32_update(0, h, 106) != le32(h + 106))
+      throw InvalidData("The partition's image is damaged (the checksum of its head).");
+   PartcloneHead p;
+   p.fs = printable(h + 36, 16);
+   p.blocks = static_cast<int64_t>(le64(h + 60) & 0x7FFFFFFFFFFFFFFFull);
+   p.used = static_cast<int64_t>(le64(h + 68) & 0x7FFFFFFFFFFFFFFFull);
+   p.block_size = static_cast<int>(le32(h + 84) & 0x7FFFFFFF);
+   const uint16_t mode = le16(h + 96);
+   p.checksum_size = le16(h + 98);
+   p.per_checksum = le32(h + 100);
+   p.reseed = h[104] != 0;
+   if (p.block_size < 512 || p.block_size > (1 << 20) || (p.block_size & (p.block_size - 1)) != 0 || p.blocks <= 0
+       || p.blocks > (int64_t(1) << 33) || p.used > p.blocks)
+      throw InvalidData("The partition's image is damaged (its head's sizes).");
+   if (mode == 0)
+      p.checksum_size = 0;   // none
+   else if (mode != 0x20 || p.checksum_size != 4 || p.per_checksum == 0)
+      throw InvalidData("The partition's image has checksums of a kind this builder does not read.");
+   if (h[105] != 1)
+      throw InvalidData("The partition's image keeps its block list in a way this builder does not read.");
+   return p;
+}
+
+int bit_count(uint8_t b)
+{
+   int n = 0;
+   for (; b != 0; b &= static_cast<uint8_t>(b - 1))
+      n++;
+   return n;
+}
+
+class PartcloneStream final : public Stream
+{
+public:
+   explicit PartcloneStream(std::unique_ptr<Stream> s) : m_s(std::move(s))
+   {
+      m_head = read_partclone_head(*m_s);
+      m_list.resize(static_cast<size_t>((m_head.blocks + 7) / 8));
+      read_whole(*m_s, m_list.data(), m_list.size(), "its block list");
+      uint8_t c[4];
+      read_whole(*m_s, c, 4, "its block list");
+      if (~crc32_update(0, m_list.data(), m_list.size()) != le32(c))
+         throw InvalidData("The partition's image is damaged (the checksum of its block list).");
+      if (m_head.blocks % 8 != 0)
+         m_list.back() &= static_cast<uint8_t>((1u << (m_head.blocks % 8)) - 1);
+      int64_t kept = 0;
+      for (uint8_t b : m_list)
+         kept += bit_count(b);
+      if (kept != m_head.used)
+         throw InvalidData("The partition's image is damaged (its block list does not hold the blocks its head counts).");
+      m_block.resize(static_cast<size_t>(m_head.block_size));
+   }
+   size_t read(uint8_t* b, size_t n) override
+   {
+      const int64_t bs = m_head.block_size, end = m_head.length();
+      size_t done = 0;
+      while (done < n && m_at < end)
+      {
+         const int64_t block = m_at / bs, off = m_at % bs;
+         const size_t k = static_cast<size_t>(std::min<int64_t>(static_cast<int64_t>(n - done), bs - off));
+         if (kept(block))
+         {
+            load(block);
+            std::memcpy(b + done, m_block.data() + off, k);
+         }
+         else
+            std::memset(b + done, 0, k);
+         done += k;
+         m_at += static_cast<int64_t>(k);
+      }
+      return done;
+   }
+   // forward only (ForwardReader); the blocks passed over are read when a block after them is
+   bool seekable() const override { return true; }
+   void seek(int64_t at) override
+   {
+      if (at < m_at)
+         throw std::logic_error("PartcloneStream cannot go back");
+      m_at = at;
+   }
+
+private:
+   bool kept(int64_t block) const { return (m_list[static_cast<size_t>(block >> 3)] >> (block & 7) & 1) != 0; }
+   int64_t next_kept(int64_t after) const
+   {
+      for (int64_t i = after + 1; i < m_head.blocks;)
+      {
+         if ((i & 7) == 0 && m_list[static_cast<size_t>(i >> 3)] == 0)
+         {
+            i += 8;
+            continue;
+         }
+         if (kept(i))
+            return i;
+         i++;
+      }
+      return -1;
+   }
+   // the image's data up to the block, which the list marks: those before it are read, checked and passed over
+   void load(int64_t block)
+   {
+      while (m_loaded < block)
+      {
+         const int64_t next = next_kept(m_loaded);
+         if (next < 0 || next > block)
+            throw std::logic_error("PartcloneStream: a block the list does not mark");
+         take();
+         m_loaded = next;
+      }
+   }
+   void take()
+   {
+      read_whole(*m_s, m_block.data(), m_block.size(), "its data");
+      m_taken++;
+      if (m_head.checksum_size != 0)
+      {
+         m_crc = crc32_update(m_crc, m_block.data(), m_block.size());
+         if (++m_since == m_head.per_checksum || m_taken == m_head.used)
+         {
+            uint8_t c[4];
+            read_whole(*m_s, c, 4, "its data");
+            if (~m_crc != le32(c))
+               throw InvalidData("The partition's image is damaged (a checksum of its data does not match).");
+            m_since = 0;
+            if (m_head.reseed)
+               m_crc = 0;
+         }
+      }
+      if (m_taken == m_head.used)
+      {
+         uint8_t more;
+         if (m_s->read(&more, 1) != 0)
+            throw InvalidData("The partition's image holds more data than its head says.");
+      }
+   }
+
+   std::unique_ptr<Stream> m_s;
+   PartcloneHead m_head;
+   std::vector<uint8_t> m_list, m_block;
+   int64_t m_at = 0, m_loaded = -1, m_taken = 0;
+   uint32_t m_crc = 0, m_since = 0;
+};
+
+// ---------- ISO 9660: a directory's records, and the Clonezilla images under home/partimag/
+
+struct IsoEntry
+{
+   std::string name;   // as the image has it, its version (";1") and a last dot cut off
+   int64_t extent = 0, size = 0;   // size -1: in extents that do not follow each other, which this does not read
+   bool dir = false, more = false;   // more: another extent of the file follows
+};
+
+bool begins_i(const std::string& s, const std::string& start) { return s.size() >= start.size() && iequals(s.substr(0, start.size()), start); }
+bool ends_i(const std::string& s, const std::string& end) { return s.size() >= end.size() && iequals(s.substr(s.size() - end.size()), end); }
+
+std::vector<uint8_t> iso_read(File& f, int64_t at, size_t count)
+{
+   std::vector<uint8_t> b(count);
+   f.seek(at);
+   if (f.read(b.data(), count) != count)
+      throw EndOfStream("The ISO image ends early.");
+   return b;
+}
+
+std::vector<IsoEntry> iso_list(File& f, int block, int64_t extent, int64_t size)
+{
+   std::vector<IsoEntry> out;
+   if (size <= 0 || size > (16 << 20))
+      return out;
+   const std::vector<uint8_t> d = iso_read(f, extent * block, static_cast<size_t>(size));
+   for (size_t o = 0; o < d.size();)
+   {
+      const size_t len = d[o];
+      if (len == 0)
+      {
+         o = (o / static_cast<size_t>(block) + 1) * static_cast<size_t>(block);   // the rest of this block is unused
+         continue;
+      }
+      if (len < 34 || o + len > d.size() || 33 + static_cast<size_t>(d[o + 32]) > len)
+         break;   // damaged: what was read is all
+      const uint8_t flags = d[o + 25];
+      std::string name(reinterpret_cast<const char*>(&d[o + 33]), d[o + 32]);
+      const int64_t at = le32(&d[o + 2]), n = le32(&d[o + 10]);
+      o += len;
+      if (name.size() == 1 && (name[0] == 0 || name[0] == 1))
+         continue;   // the directory itself, its parent
+      if (const size_t semi = name.find(';'); semi != std::string::npos)
+         name.resize(semi);
+      if (!name.empty() && name.back() == '.')
+         name.pop_back();
+      if (!out.empty() && out.back().more && out.back().name == name)
+      {
+         // the next extent of a file in several: read only where it follows the one before
+         IsoEntry& e = out.back();
+         if (e.size >= 0 && e.size % block == 0 && (e.extent * block + e.size) == at * block)
+            e.size += n;
+         else
+            e.size = -1;
+         e.more = (flags & 0x80) != 0;
+         continue;
+      }
+      out.push_back({ name, at, n, (flags & 0x02) != 0, (flags & 0x80) != 0 });
+   }
+   for (IsoEntry& e : out)
+      if (e.more)
+         e.size = -1;   // its last extent missing
+   return out;
+}
+
+const IsoEntry* iso_find(const std::vector<IsoEntry>& list, const std::string& name)
+{
+   for (const IsoEntry& e : list)
+      if (iequals(e.name, name))
+         return &e;
+   return nullptr;
+}
+
 } // namespace
+
+PartcloneHead partclone_head(Stream& s)
+{
+   return read_partclone_head(s);
+}
+
+std::unique_ptr<Stream> open_partclone(std::unique_ptr<Stream> s)
+{
+   return std::make_unique<PartcloneStream>(std::move(s));
+}
+
+// The images a Clonezilla Live medium holds under home/partimag/: each folder there with a "parts" file (the
+// partitions Clonezilla saved, by name), and for each of those partitions its file: "<name>.<file system>-ptcl-img.gz.aa"
+// (in an image of ISO 9660's own short names, "<NAME>_<FS>.AA"). A partition saved in more pieces than one, or not by
+// partclone (dd), has none
+std::vector<ClonezillaImage> clonezilla_images(const fs::path& iso)
+{
+   std::vector<ClonezillaImage> images;
+   File f(iso);
+   if (f.length() < 18 * 2048)
+      return images;
+   // the primary volume descriptor, from sector 16 on
+   std::vector<uint8_t> pvd;
+   for (int64_t s = 16; s < 48 && pvd.empty(); s++)
+   {
+      const std::vector<uint8_t> d = iso_read(f, s * 2048, 2048);
+      if (std::memcmp(&d[1], "CD001", 5) != 0 || d[0] == 255)
+         break;
+      if (d[0] == 1)
+         pvd = d;
+   }
+   if (pvd.empty())
+      return images;
+   const int block = le16(&pvd[128]);
+   if (block < 512 || block > 2048 || (block & (block - 1)) != 0)
+      return images;
+   const std::vector<IsoEntry> root = iso_list(f, block, le32(&pvd[156 + 2]), le32(&pvd[156 + 10]));
+   const IsoEntry* home = iso_find(root, "home");
+   if (!home || !home->dir)
+      return images;
+   const IsoEntry* partimag = iso_find(iso_list(f, block, home->extent, home->size), "partimag");
+   if (!partimag || !partimag->dir)
+      return images;
+   for (const IsoEntry& folder : iso_list(f, block, partimag->extent, partimag->size))
+   {
+      if (!folder.dir)
+         continue;
+      const std::vector<IsoEntry> files = iso_list(f, block, folder.extent, folder.size);
+      const IsoEntry* parts = iso_find(files, "parts");
+      if (!parts || parts->dir || parts->size <= 0 || parts->size > 4096)
+         continue;
+      ClonezillaImage image;
+      image.folder = folder.name;
+      const std::vector<uint8_t> text = iso_read(f, parts->extent * block, static_cast<size_t>(parts->size));
+      std::string word;
+      for (size_t i = 0; i <= text.size(); i++)
+      {
+         const char c = i < text.size() ? static_cast<char>(text[i]) : ' ';
+         if (c != ' ' && c != '\n' && c != '\r' && c != '\t')
+         {
+            word += c;
+            continue;
+         }
+         if (word.empty())
+            continue;
+         ClonezillaPart part;
+         part.name = word;
+         word.clear();
+         for (const IsoEntry& e : files)
+         {
+            if (e.dir || e.name.size() <= part.name.size() + 3 || !begins_i(e.name, part.name))
+               continue;
+            const char after = e.name[part.name.size()];
+            if (after != '.' && after != '_')
+               continue;
+            // saved by dd ("sda2.dd-ptcl-img.gz.aa", "SDA2_DD_PTCL_IMG_GZ.AA"): a raw image, not partclone's
+            const std::string kind = e.name.substr(part.name.size() + 1, 3);
+            if (iequals(kind, "dd-") || iequals(kind, "dd_"))
+               continue;
+            if (ends_i(e.name, ".aa") && part.file.empty())
+            {
+               part.file = e.name;
+               part.at = e.extent * block;
+               part.size = e.size;
+               part.split = part.split || e.size < 0;
+            }
+            else if (ends_i(e.name, ".ab"))
+               part.split = true;
+         }
+         image.parts.push_back(part);
+      }
+      images.push_back(image);
+   }
+   return images;
+}
 
 std::unique_ptr<Stream> open_file_stream(const fs::path& p, int64_t base, int64_t length)
 {
@@ -595,10 +944,24 @@ ImageSource::ImageSource(std::string name, int64_t size, std::function<std::uniq
    entry_name = std::move(name);
 }
 
+// A Clonezilla image's partition: its head says how long the partition is
+ImageSource::ImageSource(const fs::path& path, int64_t at, int64_t size, const std::string& name) : m_path(path)
+{
+   m_partclone = true;
+   m_data_at = at;
+   m_packed = size;
+   entry_name = name;
+   auto s = open_inflate(open_file_stream(path, at, size), true);
+   partclone = partclone_head(*s);
+   length = partclone.length();
+}
+
 std::unique_ptr<ForwardReader> ImageSource::open() const
 {
    if (m_open)
       return std::make_unique<ForwardReader>(m_open());
+   if (m_partclone)
+      return std::make_unique<ForwardReader>(open_partclone(open_inflate(open_file_stream(m_path, m_data_at, m_packed), true)));
    if (m_7z)
    {
       if (!m_7z_entry.unsupported.empty())

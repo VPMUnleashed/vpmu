@@ -62,14 +62,23 @@
 #define HashList ""
 #define FindHandle 0
 #define FindResult 0
+#define PluginSub ""
 #sub AddPluginFile
-  #expr PluginFiles = PluginFiles + FindGetFileName(FindHandle) + "|"
-  #expr HashList = HashList + LowerCase(GetSHA256OfFile(Src + "\plugins\vpmu\" + FindGetFileName(FindHandle))) + "  plugins/vpmu/" + FindGetFileName(FindHandle) + "|"
+  #expr PluginFiles = PluginFiles + PluginSub + FindGetFileName(FindHandle) + "|"
+  #expr HashList = HashList + LowerCase(GetSHA256OfFile(Src + "\plugins\vpmu\" + PluginSub + FindGetFileName(FindHandle))) + "  plugins/vpmu/" + StringChange(PluginSub, "\", "/") + FindGetFileName(FindHandle) + "|"
 #endsub
-#for {FindHandle = FindResult = FindFirst(Src + "\plugins\vpmu\*", 0); FindResult; FindResult = FindNext(FindHandle)} AddPluginFile
-#if FindHandle
-  #expr FindClose(FindHandle)
-#endif
+#sub AddPluginFolder
+  #for {FindHandle = FindResult = FindFirst(Src + "\plugins\vpmu\" + PluginSub + "*", 0); FindResult; FindResult = FindNext(FindHandle)} AddPluginFile
+  #if FindHandle
+    #expr FindClose(FindHandle)
+  #endif
+#endsub
+#expr AddPluginFolder
+; the folders in it: what starts an MPF game (Fathom Revisited)
+#expr PluginSub = "mpf\"
+#expr AddPluginFolder
+#expr PluginSub = "mpf\vpmu_fast_link\"
+#expr AddPluginFolder
 #if PluginFiles == ""
   #error plugins\vpmu is empty
 #endif
@@ -118,7 +127,7 @@ VersionInfoDescription=VPMU Setup
 VersionInfoCompany=VPMUnleashed
 
 [Messages]
-WelcomeLabel2=This adds [name/ver] to Visual Pinball X: Stern SPIKE 2, Chicago Gaming's, Pedretti Gaming's, Spooky Pinball's, American Pinball's and Dutch Pinball's machines, as a plugin beside VPX's own PinMAME, which stays as it is.%n%nNo ROMs come with it: the VPMU app makes a ROM set from your machine's software (Add a game).%n%nClose Visual Pinball X and the VPMU app before you continue.
+WelcomeLabel2=This adds [name/ver] to Visual Pinball X: Stern SPIKE 2, Chicago Gaming's, Pedretti Gaming's, Spooky Pinball's, American Pinball's, Dutch Pinball's, Barrels of Fun's, Pinball Brothers' and Haggis Pinball's machines, as a plugin beside VPX's own PinMAME, which stays as it is.%n%nNo ROMs come with it: the VPMU app makes a ROM set from your machine's software (Add a game).%n%nClose Visual Pinball X and the VPMU app before you continue.
 SelectDirDesc=Where should the VPMU app and its viewer go?
 SelectDirLabel3=Setup puts the VPMU app and its viewer in this folder. The plugin and its scripts go where Visual Pinball X loads them, as the last page showed.
 FinishedLabel=VPMU is installed and turned on in Visual Pinball X.%n%nNext, open VPMU (in the Start menu): it shows the games VPMU runs and their ROM sets, makes a game's set from your machine's software (Add a game), and checks that all is in place. Then open a table made for VPMU.
@@ -130,7 +139,8 @@ Source: "{#Src}\VPMU.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Src}\vpmu_view.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; this setup, for the app's repairs (not when the repair runs this copy)
 Source: "{srcexe}"; DestDir: "{app}\setup"; DestName: "VPMU-setup.exe"; Flags: external ignoreversion; Check: NotTheKeptCopy
-Source: "{#Src}\plugins\vpmu\*"; DestDir: "{code:PluginDir}"; Flags: ignoreversion
+; its folders too (mpf). What Add a game puts in them (mpf\<version>, as in unity and python) is not Setup's: it stays
+Source: "{#Src}\plugins\vpmu\*"; DestDir: "{code:PluginDir}"; Flags: ignoreversion recursesubdirs
 Source: "{#Src}\scripts\spike2.vbs"; DestDir: "{code:ScriptDir|spike2.vbs}"; Flags: ignoreversion
 Source: "{#Src}\scripts\cgc.vbs"; DestDir: "{code:ScriptDir|cgc.vbs}"; Flags: ignoreversion
 Source: "{#Src}\source\*"; DestDir: "{app}\source"; Flags: ignoreversion recursesubdirs
@@ -1119,7 +1129,7 @@ begin
     for I := 0 to Files.Count - 1 do
       if (Files[I] <> '') and FileExists(PluginTarget + '\' + Files[I]) then
       begin
-        ForceDirectories(BackupRoot + '\plugin');
+        ForceDirectories(ExtractFileDir(BackupRoot + '\plugin\' + Files[I]));
         if not FileCopy(PluginTarget + '\' + Files[I], BackupRoot + '\plugin\' + Files[I], False) then
         begin
           Why := PluginTarget + '\' + Files[I];
@@ -1154,10 +1164,38 @@ begin
   end;
 end;
 
+{ The kept plugin files in a folder of the backup, and in its folders, back to theirs. True if all went }
+function RestorePluginFiles(const Kept, Dest: String; var Count: Integer): Boolean;
+var
+  F: TFindRec;
+begin
+  Result := True;
+  if FindFirst(Kept + '\*', F) then
+  try
+    repeat
+      if (F.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+      begin
+        ForceDirectories(Dest);
+        if FileCopy(Kept + '\' + F.Name, AddBackslash(Dest) + F.Name, False) then
+          Count := Count + 1
+        else
+        begin
+          Log('Could not put back ' + AddBackslash(Dest) + F.Name);
+          Result := False;
+        end;
+      end
+      else if (F.Name <> '.') and (F.Name <> '..') then
+        if not RestorePluginFiles(Kept + '\' + F.Name, AddBackslash(Dest) + F.Name, Count) then
+          Result := False;
+    until not FindNext(F);
+  finally
+    FindClose(F);
+  end;
+end;
+
 { After the uninstaller removed VPMU's files: the ones kept before the first setup go back. True if all did }
 function RestoreBackup(): Boolean;
 var
-  F: TFindRec;
   Dir, Version: String;
   I, Count: Integer;
 begin
@@ -1168,24 +1206,8 @@ begin
   Count := 0;
   Dir := ReadKey(BackupRoot + '\backup.ini', 'plugin');
   Version := ReadKey(BackupRoot + '\backup.ini', 'version');
-  if (Dir <> '') and FindFirst(BackupRoot + '\plugin\*', F) then
-  try
-    repeat
-      if (F.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
-      begin
-        ForceDirectories(Dir);
-        if FileCopy(BackupRoot + '\plugin\' + F.Name, AddBackslash(Dir) + F.Name, False) then
-          Count := Count + 1
-        else
-        begin
-          Log('Could not put back ' + AddBackslash(Dir) + F.Name);
-          Result := False;
-        end;
-      end;
-    until not FindNext(F);
-  finally
-    FindClose(F);
-  end;
+  if Dir <> '' then
+    Result := RestorePluginFiles(BackupRoot + '\plugin', Dir, Count);
   for I := 0 to ScriptCount - 1 do
     if FileExists(BackupRoot + '\scripts\' + ScriptNames[I]) then
     begin

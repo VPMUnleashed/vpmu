@@ -47,6 +47,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -121,6 +122,14 @@ public:
 	void tick(double now_ms);
 	// the command line dropped and came back: a frame it had half sent is gone with it; the boards carry on
 	void restart_link() { m_in.clear(); }
+	bool mid_frame() const { return !m_in.empty(); }
+
+	// the requests (ping and versions, read_switch) at the start of what waits on the command line, answered at once
+	// and from any thread: the bytes they took. The boards answer in about a millisecond and the game counts on it:
+	// at its start it reads all 96 switches and gives the last answer 16 ms, a frame, before it reads them all again,
+	// and the balls it saw in its trough the first time are then missing
+	size_t answer_requests(const uint8_t *in, size_t n, std::vector<uint8_t> &answers);
+	uint64_t requests_answered() const { return m_requests; }
 
 	// a switch the machine moved (closed as the switch is, not inverted). Notifies the game (once it asked for
 	// notifications) and fires the coil of a rule for it
@@ -163,18 +172,22 @@ private:
 
 	void frame(const uint8_t *f, size_t n, double now_ms, std::vector<uint8_t> &answers);
 	void fire(unsigned c, const envelope &e, double now_ms, int held_by, bool from_rule);
+	void start_coil(unsigned c, double now_ms);
+	int flipper_button(unsigned c) const;
 	void stop(unsigned c, bool from_rule);
 	void reset();
 	void gpio(unsigned o, bool on, double until_ms);
 	void program(const uint8_t *a, double now_ms);
 	void run_programs(double now_ms);
 	void stepper_switch(size_t i);
+	bool answer(uint8_t op, const uint8_t *a, size_t na, std::vector<uint8_t> &out) const;   // a request's; false: not one
 	static void ack(std::vector<uint8_t> &out) { out.push_back(0x52); out.push_back(0x00); }
 
 	std::vector<switch_rule> m_rules;
 	std::vector<uint8_t> m_in;          // the command line's bytes not yet a whole frame
 	bool m_after_resync = false;        // bytes were dropped: the next frame's coil command is not obeyed
-	bool m_switch[k_switches] = {};
+	std::atomic<bool> m_switch[k_switches] = {};   // answer_requests reads them from another thread
+	std::atomic<uint64_t> m_requests{ 0 };
 	coil m_coil[k_coils];
 	rgb_led m_led[k_leds];
 	bool m_gpio[k_gpio] = {};

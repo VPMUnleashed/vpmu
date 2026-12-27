@@ -48,11 +48,44 @@ struct exp_board {
 	int motors;
 };
 
+// Two buses of the machines MPF 0.57 runs (Haggis's Fathom Revisited), each its own serial port, lines ending '\r':
+//
+//   RGB  the legacy RGB processor (MPF 0.57's "rgb:" port, an FP-EXP-0800). ID: identity, answered "ID:RGB <model>
+//        <firmware>"; RS: LEDs, items NNRRGGBB (two hex digits the LED, then its colour); RA: every LED. An empty
+//        line is answered XX:F (the machine's own boot log: four XX:F for MPF's four empty lines)
+//   SEG  a segment display board (FP-DSP-0007, at 230400). ID: identity ("ID:SEG <model> <firmware>"); PA:<id>,<text>
+//        a display's characters (up to 7; a '.' or ',' after one lights its point), PC:<id>,<RRGGBB>,... its
+//        digits' colours. A display's id is its first digit's, two hex digits: 00, 07, 0E ... (MPF's index x 7).
+//        An empty line is not answered (the boot log has no XX: on this port)
+//
+// Written from MPF 0.57.1's own communicators (mpf/platforms/fast/communicators/rgb.py, seg.py) and the boot log of
+// a Fathom cabinet: FAST's documents describe neither bus.
+struct rgb_board {
+	std::string model;     // empty: the machine has no such port
+	std::string firmware;
+	int leds = 0;
+};
+
+struct seg_board {
+	std::string model;     // empty: the machine has no such port
+	std::string firmware;
+	std::vector<int> digits;   // a display each, in id order: its digit count
+};
+
+// a segment display's digit as the game last wrote it
+struct seg_digit {
+	char c = ' ';
+	bool dot = false, comma = false;
+	uint32_t colour = 0;   // 0xRRGGBB
+};
+
 struct machine {
 	std::string controller = "FP-CPU-2000";
 	std::string firmware;          // the NET firmware ID: reports
 	std::vector<io_board> loop;
 	std::vector<exp_board> exp;    // the Neuron's own (48) first
+	rgb_board rgb;
+	seg_board seg;
 };
 
 class board {
@@ -66,8 +99,14 @@ public:
 	// ---- the game's side: bytes it wrote on a bus, and what the board says back
 	void net_write(const uint8_t *data, size_t size, double now_ms);
 	void exp_write(const uint8_t *data, size_t size, double now_ms);
+	void rgb_write(const uint8_t *data, size_t size, double now_ms);
+	void seg_write(const uint8_t *data, size_t size, double now_ms);
 	std::string net_take();   // everything the board has said on NET since the last call
 	std::string exp_take();
+	std::string rgb_take();
+	std::string seg_take();
+	bool has_rgb() const { return !m_machine.rgb.model.empty(); }
+	bool has_seg() const { return !m_machine.seg.model.empty(); }
 
 	// ---- the playfield
 	int switches() const { return m_switches; }
@@ -94,12 +133,21 @@ public:
 	uint32_t led(int board, int index) const;           // 0xRRGGBB, the colour it is fading to
 	int motor(int board, int index) const;               // the last MP: position 0-255, -1 before any
 	int exp_index(const std::string &address) const;     // machine::exp index of an address, -1 if none
+	// the legacy RGB processor's LEDs (0xRRGGBB); the segment displays, a digit at a time
+	int rgb_leds() const { return int(m_rgb_led.size()); }
+	uint32_t rgb_led(int index) const { return index >= 0 && index < rgb_leds() ? m_rgb_led[size_t(index)] : 0; }
+	int seg_displays() const { return int(m_seg.size()); }
+	int seg_digits(int display) const { return display >= 0 && display < seg_displays() ? int(m_seg[size_t(display)].size()) : 0; }
+	seg_digit seg(int display, int digit) const;
+	uint64_t seg_changes() const { return m_seg_changes; }   // PA:/PC: taken, all displays
 
 	// ---- telemetry
 	std::function<void (const std::string &)> log;
 	std::string summary() const;
 	const std::map<std::string, uint64_t> &net_verbs() const { return m_net_verbs; }
 	const std::map<std::string, uint64_t> &exp_verbs() const { return m_exp_verbs; }
+	const std::map<std::string, uint64_t> &rgb_verbs() const { return m_rgb_verbs; }
+	const std::map<std::string, uint64_t> &seg_verbs() const { return m_seg_verbs; }
 
 private:
 	struct sw_state {
@@ -132,12 +180,16 @@ private:
 
 	void net_line(const std::string &line, double now_ms);
 	void exp_command(const std::string &verb, const std::string &address, const std::string &args, double now_ms);
+	void rgb_line(const std::string &line);
+	void seg_line(const std::string &line);
 	void fire(int n, double now_ms, bool by_switch);
 	void change(int id, bool closed, double now_ms);   // a switch's line, its report and the rules it fires
 	void report(int id);
 	bool active(int id) const { return m_sw[id].closed != (m_sw[id].mode == 2); }
 	void say_net(const std::string &s) { m_net_out += s; m_net_out += '\r'; }
 	void say_exp(const std::string &s) { m_exp_out += s; m_exp_out += '\r'; }
+	void say_rgb(const std::string &s) { m_rgb_out += s; m_rgb_out += '\r'; }
+	void say_seg(const std::string &s) { m_seg_out += s; m_seg_out += '\r'; }
 
 	machine m_machine;
 	int m_switches = 0, m_drivers = 0;
@@ -147,6 +199,10 @@ private:
 
 	std::string m_net_line, m_net_out, m_exp_out;
 	std::vector<uint8_t> m_exp_in;   // EXP bytes not yet a whole command (binary RD/RL have no end mark)
+	std::string m_rgb_line, m_rgb_out, m_seg_line, m_seg_out;
+	std::vector<uint32_t> m_rgb_led;
+	std::vector<std::vector<seg_digit>> m_seg;
+	uint64_t m_seg_changes = 0;
 
 	bool m_configured = false;       // CH: accepted
 	uint32_t m_platform = 0, m_ch_flags = 0;
@@ -154,7 +210,7 @@ private:
 	double m_wd_until = 0;
 	std::string m_active_exp;        // EA: (a command without @ goes there)
 
-	std::map<std::string, uint64_t> m_net_verbs, m_exp_verbs;
+	std::map<std::string, uint64_t> m_net_verbs, m_exp_verbs, m_rgb_verbs, m_seg_verbs;
 	uint64_t m_unknown = 0;
 };
 
@@ -164,6 +220,12 @@ private:
 // (the game asks ac, then b5): its 27 LEDs (0, 32, 64, 96-119) and two servos (the game's 4 and 5). Without the
 // topper (topper false) neither answers, and the game plays without it.
 machine labyrinth_machine(bool topper = true);
+
+// Haggis's Fathom Revisited (MPF 0.57.1), as the machine's own boot log reports it: Neuron firmware 02.06, the I/O
+// loop 1604, 0804, 1616, 3208 at firmware 01.09 (72 switches, 32 drivers), the legacy RGB processor FP-EXP-0800
+// 02.05, and the segment display board FP-DSP-0007 0.10 with five displays (four of 7 digits, one of 6). No EXP
+// boards: the game's config names no exp: port
+machine fathom_machine();
 
 } // namespace fast
 

@@ -48,7 +48,17 @@ struct ptask {
 };
 
 // Each Pth thread's record lives as long as the process, so a new thread never has the pth_t of one that ended
-// (the game keeps its own table of them). A dead thread's place in the turn and its fiber are reused.
+// (the game keeps its own table of them). A dead thread's place in the turn is reused once its fiber is gone.
+//
+// Pth's calls also come from threads that are not Pth's: pinprog's io thread runs a switch's handler itself, and
+// that spawns and aborts Pth threads. So g_lock guards the table and the states, and only the scheduler, on the Pth
+// thread, deletes a fiber, never the one it stands on: a thread that has ended still runs the scheduler, and sleeps
+// in it, on its own stack until another is ready.
+SRWLOCK g_lock = SRWLOCK_INIT;
+struct locked {
+	locked() { AcquireSRWLockExclusive(&g_lock); }
+	~locked() { ReleaseSRWLockExclusive(&g_lock); }
+};
 std::vector<ptask *> g_tasks;
 size_t g_cur = 0;
 DWORD g_tid = 0;
@@ -77,21 +87,31 @@ void schedule()
 	for (;;) {
 		const uint64_t now = now_ns_monotonic();
 		uint64_t earliest = UINT64_MAX;
-		const size_t n = g_tasks.size();
-		for (size_t k = 1; k <= n; k++) {
-			const size_t i = (g_cur + k) % n;
-			ptask *t = g_tasks[i];
-			if (t->state == DEAD) continue;
-			if (t->state == NAPPING) {
-				if (t->wake > now) { earliest = std::min(earliest, t->wake); continue; }
-				t->state = READY;
+		ptask *me = nullptr, *next = nullptr;
+		{
+			locked l;
+			me = g_tasks[g_cur];
+			const size_t n = g_tasks.size();
+			for (size_t k = 1; k <= n && !next; k++) {
+				const size_t i = (g_cur + k) % n;
+				ptask *t = g_tasks[i];
+				if (t->state == DEAD) {
+					if (i && i != g_cur && t->fiber) { DeleteFiber(t->fiber); t->fiber = nullptr; }
+					continue;
+				}
+				if (t->state == NAPPING) {
+					if (t->wake > now) { earliest = std::min(earliest, t->wake); continue; }
+					t->state = READY;
+				}
+				next = t;
+				g_cur = i;
 			}
-			if (i == g_cur) return;
-			ptask *me = g_tasks[g_cur];
+		}
+		if (next == me) return;
+		if (next) {
 			me->err = linux_errno();
-			g_cur = i;
 			g_switches++;
-			SwitchToFiber(t->fiber);
+			SwitchToFiber(next->fiber);
 			linux_errno() = me->err;
 			return;
 		}
@@ -109,7 +129,7 @@ void WINAPI fiber_main(void *p)
 	elf_fpu_init();
 	linux_errno() = 0;
 	call(t->fn, { uint64_t(t->arg) });
-	t->state = DEAD;
+	{ locked l; t->state = DEAD; }
 	schedule();
 	for (;;) Sleep(INFINITE); // never chosen again
 }
@@ -153,19 +173,17 @@ void *pth_spawn_(const pattr *a, const void *fn, void *arg)
 	snprintf(t->name, sizeof t->name, "%s", a ? a->name : "unknown");
 	t->fiber = CreateFiberEx(stack, stack, FIBER_FLAG_FLOAT_SWITCH, fiber_main, t);
 	if (!t->fiber) { log("[pth] pth_spawn: no fiber (%lu)", GetLastError()); delete t; return nullptr; }
-	size_t slot = g_tasks.size();
-	for (size_t i = 1; i < g_tasks.size(); i++)
-		if (g_tasks[i]->state == DEAD) { slot = i; break; }
-	if (slot == g_tasks.size()) g_tasks.push_back(t);
-	else {
-		// the dead one is not running: only a live Pth thread spawns
-		if (g_tasks[slot]->fiber) { DeleteFiber(g_tasks[slot]->fiber); g_tasks[slot]->fiber = nullptr; }
-		g_tasks[slot] = t;
+	{
+		locked l;
+		size_t slot = 1;
+		while (slot < g_tasks.size() && (g_tasks[slot]->state != DEAD || g_tasks[slot]->fiber)) slot++;
+		if (slot >= g_tasks.size()) g_tasks.push_back(t);
+		else g_tasks[slot] = t;
 	}
 	if (++g_spawns <= 16) log("[pth] spawn \"%s\" at %p, priority %d, %zu KB stack", t->name, fn, t->prio, stack >> 10);
 	return t;
 }
-void *pth_self_() { return g_tasks.empty() ? nullptr : g_tasks[g_cur]; }
+void *pth_self_() { locked l; return g_tasks.empty() ? nullptr : g_tasks[g_cur]; }
 int pth_yield_(void *)
 {
 	if (!g_tasks.empty() && on_pth_thread()) schedule();
@@ -177,24 +195,32 @@ int pth_nap_(int64_t sec, int64_t usec)
 {
 	const uint64_t ns = uint64_t(std::max<int64_t>(sec, 0)) * 1000000000 + uint64_t(std::max<int64_t>(usec, 0)) * 1000;
 	if (g_tasks.empty() || !on_pth_thread()) { sleep_ns(ns); return 1; }
-	ptask *me = g_tasks[g_cur];
-	me->wake = now_ns_monotonic() + ns;
-	me->state = NAPPING;
+	{
+		locked l;
+		ptask *me = g_tasks[g_cur];
+		me->wake = now_ns_monotonic() + ns;
+		if (me->state != DEAD) me->state = NAPPING; // aborted meanwhile by another thread: it stays ended
+	}
 	schedule();
 	return 1;
 }
 void pth_exit_(void *)
 {
 	if (g_tasks.empty() || !on_pth_thread()) { log("[pth] pth_exit outside Pth"); exit_program(0); }
-	g_tasks[g_cur]->state = DEAD;
+	{ locked l; g_tasks[g_cur]->state = DEAD; }
 	schedule();
 	for (;;) Sleep(INFINITE);
 }
 int pth_abort_(ptask *t)
 {
 	if (!t) return 0;
-	t->state = DEAD;
-	if (!g_tasks.empty() && t == g_tasks[g_cur] && on_pth_thread()) schedule();
+	bool self;
+	{
+		locked l;
+		t->state = DEAD;
+		self = !g_tasks.empty() && t == g_tasks[g_cur] && GetCurrentThreadId() == g_tid;
+	}
+	if (self) schedule();
 	return 1;
 }
 

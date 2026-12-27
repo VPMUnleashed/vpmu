@@ -58,6 +58,8 @@ std::vector<Game> all_games()
 #if VPMU_FAST
    for (size_t i = 0; i < fast_game_count; i++)
       games.push_back({ "Barrels of Fun", fast_games[i].name, ".fun", On::windows });
+   for (size_t i = 0; i < mpf_game_count; i++)
+      games.push_back({ mpf_games[i].maker, mpf_games[i].name, ".iso", On::windows });
 #endif
    return games;
 }
@@ -102,6 +104,7 @@ std::vector<Choice> add_game_choices()
       { "Pinball Brothers", "the game's set (alien_40.zip) if you have it; else the maker's restore image (clonezilla-live-alien40.iso)",
         "the game's set, or the maker's restore image" },
       { "Barrels of Fun", "the game's update", "the game's update", true },
+      { "Haggis Pinball", "the game's update for the machine", "the game's update", true },
    };
    const std::vector<Game> games = all_games();
    for (const Maker& maker : makers)

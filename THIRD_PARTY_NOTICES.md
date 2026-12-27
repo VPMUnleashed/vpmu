@@ -60,8 +60,16 @@ such a binary on must pass on these notices with it.
 - **What the ROM builder downloads**: when a game needs them, the VPMU app fetches Unity's player from Unity, Python
   2.7.18 and the packages a game imports from python.org, PyPI and libsdl-org (for Galactic Tank Force on Windows,
   python.org's embeddable Python 3.14.11, with PyYAML and oscpy from PyPI; on Linux, VPMU's own build of Python
-  2.7.18 from this project's releases, its licences inside its zip), and a Godot game's Godot release build from
-  Godot's GitHub releases, after asking. None of it is in this repository or in a VPMU package.
+  2.7.18 from this project's releases, its licences inside its zip), a Godot game's Godot release build from
+  Godot's GitHub releases, and, for Fathom Revisited on Windows, Python 3.10.11 from python.org with MPF 0.57.1,
+  MPF-MC 0.57.0 and the packages they import from PyPI (36 files, each whole and unchanged, at a pinned version and
+  checked by its SHA-256), after asking. None of it is in this repository or in a VPMU package.
+  Parts of that last download are under the GNU GPL. ffpyplayer 4.5.1's Windows wheel holds FFmpeg 6.0 (a full
+  build), under GPL version 3; its source is https://github.com/FFmpeg/FFmpeg/commit/ea3d24bbe3. In
+  kivy_deps.gstreamer 0.3.3, GStreamer's a52dec, dtsdec and x264 plugins with liba52, libdca and libx264, and the
+  program `pkg-config.exe`, are under GPL version 2 or later. Both licences' texts come with the download. Each
+  user's copy comes from PyPI, after they agree; the builder writes the list of all parts and their licences beside
+  them (`licences.txt`).
 - **FFmpeg 7** (LGPL-2.1-or-later; on Linux, for Rick and Morty's and Hot Wheels' videos): `libvpmu_video.so` opens the
   system's FFmpeg 7 libraries (`libavformat.so.61`, `libavcodec.so.61`, `libavutil.so.59`, `libswscale.so.8`) when a
   video plays; nothing of FFmpeg is linked or shipped. Its build reads FFmpeg 7's headers (libavformat's from

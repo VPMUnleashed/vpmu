@@ -78,14 +78,16 @@ struct DirList
    std::vector<uint8_t> types;
 };
 
-// A Spike 2 game folder found on the card: the partition it is on, its place in that partition's root directory,
-// and under it every regular file, by its path from the folder
+// A Spike 2 game folder found on the card (an MPF game's on its disk): the partition it is on, its place in that
+// partition's root directory, and under it every regular file and folder, by its path from the folder (a folder's
+// ending in '/')
 struct Tree
 {
    std::shared_ptr<Partition> part;
    int at = 0;
    std::string name;
    std::vector<std::shared_ptr<FoundFile>> files;
+   std::vector<std::string> folders;
    std::vector<std::string> links;
    std::unordered_set<uint32_t> seen;
 };

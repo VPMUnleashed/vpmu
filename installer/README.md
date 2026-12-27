@@ -76,7 +76,8 @@ uninstall and install again. Refused: VPX's program folder itself, its settings 
 folder the setup cannot write in without administrator rights, which it does not ask for (`Program Files`). Only
 the plugin and the scripts go where VPX loads them (above).
 
-The hash list is `sha256sum`'s format, one line per installed file: `<sha256>  plugins/vpmu/<file>`,
+The hash list is `sha256sum`'s format, one line per installed file: `<sha256>  plugins/vpmu/<file>`
+(`plugins/vpmu/mpf/<file>` for one in a folder of it),
 `scripts/spike2.vbs`, `scripts/cgc.vbs` (the state file says where each went) and, on Windows, `vpmu_view.exe` (in
 `{app}`). The app's Watch starts the viewer beside the app, else the one in the plugin folder, where VPMU 1.2.6 and
 older had it; the setup takes that older copy out of the plugin folder (kept with the files before the first

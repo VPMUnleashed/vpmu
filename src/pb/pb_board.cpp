@@ -86,6 +86,36 @@ void board::receive(const uint8_t *bytes, size_t n, double now_ms, std::vector<u
 	m_in.erase(m_in.begin(), m_in.begin() + ptrdiff_t(at));
 }
 
+bool board::answer(uint8_t op, const uint8_t *a, size_t na, std::vector<uint8_t> &out) const
+{
+	switch (op) {
+	case 0x00: // ping, and the firmware version read
+		out.insert(out.end(), { 0x54, 0x02, firmware_major, firmware_minor });
+		return true;
+	case 0x01: // the hardware version read
+		out.insert(out.end(), { 0x54, 0x02, hardware_major, hardware_minor });
+		return true;
+	case 0x53: // read_switch <switch>: 0 open, 1 closed
+		out.insert(out.end(), { 0x53, 0x02, uint8_t(switch_closed(na >= 1 ? a[0] : 0) ? 1 : 0) });
+		return true;
+	default:
+		return false;
+	}
+}
+
+size_t board::answer_requests(const uint8_t *in, size_t n, std::vector<uint8_t> &answers)
+{
+	size_t at = 0;
+	while (n - at >= 2) {
+		const size_t len = in[at] & 0x0F;
+		if ((in[at] & 0xF0) != 0xA0 || len < 2 || n - at < len) break;
+		if (!answer(in[at + 1], in + at + 2, len - 2, answers)) break;
+		m_requests++;
+		at += len;
+	}
+	return at;
+}
+
 void board::frame(const uint8_t *f, size_t n, double now_ms, std::vector<uint8_t> &answers)
 {
 	const uint8_t op = f[1];
@@ -102,24 +132,10 @@ void board::frame(const uint8_t *f, size_t n, double now_ms, std::vector<uint8_t
 		return true;
 	};
 
-	switch (op) {
 	// ---- the requests: data back (the whole frame goes to the request that waits)
-	case 0x00: // ping, and the firmware version read
-		answers.insert(answers.end(), { 0x54, 0x02, firmware_major, firmware_minor });
+	if (answer(op, a, na, answers)) {
 		m_counts.data_answers++;
 		return;
-	case 0x01: // the hardware version read
-		answers.insert(answers.end(), { 0x54, 0x02, hardware_major, hardware_minor });
-		m_counts.data_answers++;
-		return;
-	case 0x53: { // read_switch <switch>: 0 open, 1 closed
-		const unsigned sw = na >= 1 ? a[0] : 0;
-		answers.insert(answers.end(), { 0x53, 0x02, uint8_t(switch_closed(sw) ? 1 : 0) });
-		m_counts.data_answers++;
-		return;
-	}
-	default:
-		break;
 	}
 
 	// ---- the commands: acknowledged, then done
@@ -144,7 +160,7 @@ void board::frame(const uint8_t *f, size_t n, double now_ms, std::vector<uint8_t
 	case 0x45: case 0x47: break;                                // repeated pull period, rest period: never sent (Alien)
 	case 0x48:                                                  // set_coil_state <coil> [<on>]
 		if (na >= 1 && coil_ok(a[0])) {
-			if (na >= 2 && a[1]) fire(a[0], m_coil[a[0]].config, now_ms, -1, false);
+			if (na >= 2 && a[1]) start_coil(a[0], now_ms);
 			else stop(a[0], false);
 		}
 		break;
@@ -167,7 +183,7 @@ void board::frame(const uint8_t *f, size_t n, double now_ms, std::vector<uint8_t
 			else if (coil_ok(a[0])) fire(a[0], e, now_ms, -1, false);
 		}
 		break;
-	case 0x4A: if (na >= 1 && coil_ok(a[0])) fire(a[0], m_coil[a[0]].config, now_ms, -1, false); break; // start_coil
+	case 0x4A: if (na >= 1 && coil_ok(a[0])) start_coil(a[0], now_ms); break; // start_coil
 	case 0x4B: if (na >= 1 && coil_ok(a[0])) stop(a[0], false); break;                                    // stop_coil
 	case 0x51: m_notify = true; break;                          // set_switch_notify on
 	case 0x52: m_notify = false; break;                         // and off
@@ -190,6 +206,29 @@ void board::frame(const uint8_t *f, size_t n, double now_ms, std::vector<uint8_t
 		if (!m_told[op]) { m_told[op] = true; if (on_unknown) on_unknown(f, n); }
 		break;
 	}
+}
+
+// the button a flipper's coil is held from while the game has play on: the closed one, if any is (-1: not a flipper's)
+int board::flipper_button(unsigned c) const
+{
+	int found = -1;
+	if (!m_play) return found;
+	for (const switch_rule &r : m_rules)
+		if (r.coil == c && r.hold && r.sw < k_switches && (found < 0 || switch_closed(r.sw))) found = int(r.sw);
+	if (found < 0) return found;
+	for (unsigned sw = 0; sw < k_switches; sw++)      // and the switches the game mapped to it (0x57)
+		if (m_mapped[sw] && m_switch[sw])
+			for (int mapped : m_map[sw]) if (mapped == int(c)) found = int(sw);
+	return found;
+}
+
+// the game starts a coil by its configuration. A flipper's is still held from its button: when a held flipper is
+// knocked down (its EOS opens) the game starts it again for a fresh pull ("EOS lost, reapply") and never stops it, so
+// the boards drop it when the button opens. With the button open already it is the pull alone
+void board::start_coil(unsigned c, double now_ms)
+{
+	const envelope &e = m_coil[c].config;
+	fire(c, e, now_ms, e.hold_ms == 0xFFFF ? flipper_button(c) : -1, false);
 }
 
 void board::fire(unsigned c, const envelope &e, double now_ms, int held_by, bool from_rule)
@@ -321,6 +360,9 @@ void board::tick(double now_ms)
 		if (m_coil[c].on && m_coil[c].held_by < 0 && m_coil[c].run.hold_ms != 0xFFFF && coil_percent(c, now_ms) == 0) {
 			const double t = now_ms - m_coil[c].start;
 			if (t >= m_coil[c].run.pull_ms) stop(c, m_coil[c].by_rule);
+		} else if (m_coil[c].on && m_coil[c].held_by >= 0 && !switch_closed(unsigned(m_coil[c].held_by))
+			&& now_ms - m_coil[c].start >= m_coil[c].run.pull_ms) {
+			stop(c, m_coil[c].by_rule);     // the game fired it with its switch already open: its pull is over
 		}
 }
 

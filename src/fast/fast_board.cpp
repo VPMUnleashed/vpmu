@@ -79,6 +79,25 @@ machine labyrinth_machine(bool topper)
 	return m;
 }
 
+machine fathom_machine()
+{
+	machine m;
+	m.firmware = "02.06";
+	// the loop in its wiring order. The log names each board without its revision (MPF 0.57.1 drops it); a
+	// revision is given here because 0.57.1 keeps NN:'s padding when there is none, and then the board's name is
+	// not the config's. Which revision each board was is not known
+	m.loop = {
+		{ "FP-I/O-1604-1", 16, 4, "01.09" },
+		{ "FP-I/O-0804-1", 8, 4, "01.09" },
+		{ "FP-I/O-1616-1", 16, 16, "01.09" },
+		{ "FP-I/O-3208-1", 32, 8, "01.09" },
+	};
+	// the game's LEDs are 0-248 (two hex digits on RS:)
+	m.rgb = { "FP-EXP-0800", "02.05", 256 };
+	m.seg = { "FP-DSP-0007", "0.10", { 7, 7, 7, 7, 6 } };
+	return m;
+}
+
 board::board(const machine &m) : m_machine(m)
 {
 	for (const io_board &b : m.loop) { m_switches += b.switches; m_drivers += b.drivers; }
@@ -91,7 +110,16 @@ board::board(const machine &m) : m_machine(m)
 		s.motor.assign(size_t(std::max(e.motors, 0)), -1);
 		m_exp.push_back(s);
 	}
+	if (has_rgb()) m_rgb_led.assign(size_t(std::max(m.rgb.leds, 0)), 0);
+	if (has_seg())
+		for (int n : m.seg.digits) m_seg.push_back(std::vector<seg_digit>(size_t(std::max(n, 0))));
 	reset();
+}
+
+seg_digit board::seg(int display, int digit) const
+{
+	if (display < 0 || display >= seg_displays() || digit < 0 || digit >= seg_digits(display)) return seg_digit();
+	return m_seg[size_t(display)][size_t(digit)];
 }
 
 void board::reset()
@@ -106,6 +134,9 @@ void board::reset()
 	for (driver &d : m_drv) d = driver();
 	for (exp_state &e : m_exp) { std::fill(e.led.begin(), e.led.end(), 0u); std::fill(e.motor.begin(), e.motor.end(), -1); e.fade_ms = 0; }
 	m_net_line.clear(); m_net_out.clear(); m_exp_out.clear(); m_exp_in.clear();
+	m_rgb_line.clear(); m_rgb_out.clear(); m_seg_line.clear(); m_seg_out.clear();
+	std::fill(m_rgb_led.begin(), m_rgb_led.end(), 0u);
+	for (std::vector<seg_digit> &d : m_seg) std::fill(d.begin(), d.end(), seg_digit());
 	m_configured = false; m_platform = 0; m_ch_flags = 0;
 	m_wd_disabled = true; m_wd_until = 0;
 	m_active_exp.clear();
@@ -133,6 +164,8 @@ int board::motor(int b, int index) const
 
 std::string board::net_take() { std::string s; s.swap(m_net_out); return s; }
 std::string board::exp_take() { std::string s; s.swap(m_exp_out); return s; }
+std::string board::rgb_take() { std::string s; s.swap(m_rgb_out); return s; }
+std::string board::seg_take() { std::string s; s.swap(m_seg_out); return s; }
 
 bool board::watchdog_running(double now_ms) const { return m_configured && !m_wd_disabled && now_ms < m_wd_until; }
 
@@ -311,16 +344,19 @@ void board::net_line(const std::string &line, double now_ms)
 		say_net(r);
 		return;
 	}
+	// SL: and DL: take every switch and driver the Neuron keeps (104 and 64), not only the loop's: MPF 0.57.1 reads
+	// back each of the 104 switches and 48 drivers at start and sets those that differ, and takes an F as a
+	// readback (it fails parsing it). One past the loop has no line: it is kept, and never changes or drives
 	if (verb == "SL") {
 		if (f.size() == 1 && hex_number(f[0], a)) {
-			if (int(a) >= m_switches) { say_net("SL:F"); return; }
+			if (int(a) >= MAX_SWITCHES) { say_net("SL:F"); return; }
 			char t[32];
 			std::snprintf(t, sizeof(t), "SL:%02X,%02X,%02X,%02X", a, unsigned(m_sw[a].mode), unsigned(m_sw[a].close_ms), unsigned(m_sw[a].open_ms));
 			say_net(t);
 			return;
 		}
 		uint32_t mode = 0, c = 0, o = 0;
-		if (f.size() >= 2 && hex_number(f[0], a) && hex_number(f[1], mode) && int(a) < m_switches) {
+		if (f.size() >= 2 && hex_number(f[0], a) && hex_number(f[1], mode) && int(a) < MAX_SWITCHES) {
 			m_sw[a].mode = int(mode);
 			// a switch set the game's way round stays so: its line now as the new mode reads it (no report:
 			// the game reads SA: after its SL:s)
@@ -332,7 +368,17 @@ void board::net_line(const std::string &line, double now_ms)
 		return;
 	}
 	if (verb == "DL") {
-		if (f.size() >= 4 && hex_number(f[0], a) && hex_number(f[1], b) && int(a) < m_drivers) {
+		if (f.size() == 1 && hex_number(f[0], a)) {
+			// a rule read back (dl.md): driver, trigger, switch, mode and the five times
+			if (int(a) >= MAX_DRIVERS) { say_net("DL:F"); return; }
+			const driver &d = m_drv[a];
+			char t[64];
+			std::snprintf(t, sizeof(t), "DL:%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X", a, unsigned(d.trigger), unsigned(d.sw < 0 ? 0 : d.sw) & 0xff,
+				unsigned(d.mode) & 0xff, unsigned(d.p[0]) & 0xff, unsigned(d.p[1]) & 0xff, unsigned(d.p[2]) & 0xff, unsigned(d.p[3]) & 0xff, unsigned(d.p[4]) & 0xff);
+			say_net(t);
+			return;
+		}
+		if (f.size() >= 4 && hex_number(f[0], a) && hex_number(f[1], b) && int(a) < MAX_DRIVERS) {
 			// a new rule replaces the driver: whatever it was doing stops (tl.md)
 			driver &d = m_drv[a];
 			uint32_t sw = 0, mode = 0;
@@ -344,6 +390,7 @@ void board::net_line(const std::string &line, double now_ms)
 			for (size_t k = 0; k < 5 && 4 + k < f.size(); k++) hex_number(f[4 + k], d.p[k]);
 			if (mode == 0x20 || mode == 0x75 || mode == 0x56) d.off_sw = int(d.p[0]);
 			say_net("DL:P");
+			if (int(a) >= m_drivers) return;          // no driver there
 			if (!(b & 0x01) || (b & 0x80)) return;   // disabled, or deaf to its switch
 			if (b & 0x08) fire(int(a), now_ms, false);
 			else if (d.sw < m_switches && switch_closed(d.sw) != ((b & 0x10) != 0)) fire(int(a), now_ms, true);
@@ -468,12 +515,116 @@ void board::exp_command(const std::string &verb, const std::string &address, con
 	if (m_unknown++ < 40 && log) log("fast: EXP command not modelled: \"" + verb + "@" + target + ":" + args + "\"");
 }
 
+// ---------------------------------------------------------------------------------------------------- RGB (legacy)
+
+void board::rgb_write(const uint8_t *data, size_t size, double)
+{
+	if (!has_rgb()) return;
+	for (size_t i = 0; i < size; i++) {
+		const char c = char(data[i]);
+		if (c == '\r') { rgb_line(m_rgb_line); m_rgb_line.clear(); }
+		else if (c != '\n') m_rgb_line += c;
+	}
+}
+
+void board::rgb_line(const std::string &line)
+{
+	const size_t colon = line.find(':');
+	if (line.empty() || colon == std::string::npos) { say_rgb("XX:F"); return; }
+	const std::string verb = upper(line.substr(0, colon));
+	const std::string args = line.substr(colon + 1);
+	m_rgb_verbs[verb]++;
+	uint32_t a = 0, b = 0;
+	if (verb == "ID") { say_rgb("ID:RGB " + m_machine.rgb.model + " " + m_machine.rgb.firmware); return; }
+	// RS:/RA: are not answered: MPF 0.57.1 writes them without waiting, and drops an RX:P if one comes
+	if (verb == "RS") {
+		for (const std::string &item : fields(args))
+			if (item.size() == 8 && hex_number(item.substr(0, 2), a) && hex_number(item.substr(2), b) && a < m_rgb_led.size()) m_rgb_led[a] = b;
+		return;
+	}
+	if (verb == "RA") { if (hex_number(args, b)) std::fill(m_rgb_led.begin(), m_rgb_led.end(), b & 0xffffff); return; }
+	if (verb == "RF") return;   // a fade time: the colours kept are those it fades to
+	if (m_unknown++ < 40 && log) log("fast: RGB line not modelled: \"" + line + "\"");
+}
+
+// ---------------------------------------------------------------------------------------------------- SEG
+
+void board::seg_write(const uint8_t *data, size_t size, double)
+{
+	if (!has_seg()) return;
+	for (size_t i = 0; i < size; i++) {
+		const char c = char(data[i]);
+		if (c == '\r') { seg_line(m_seg_line); m_seg_line.clear(); }
+		else if (c != '\n') m_seg_line += c;
+	}
+}
+
+void board::seg_line(const std::string &line)
+{
+	if (line.empty()) return;
+	const size_t colon = line.find(':');
+	if (colon == std::string::npos) { if (m_unknown++ < 40 && log) log("fast: SEG bytes not a command: \"" + line + "\""); return; }
+	const std::string verb = upper(line.substr(0, colon));
+	const std::string args = line.substr(colon + 1);
+	m_seg_verbs[verb]++;
+	if (verb == "ID") { say_seg("ID:SEG " + m_machine.seg.model + " " + m_machine.seg.firmware); return; }
+	if (verb == "PA" || verb == "PC") {
+		// <id>,<rest>: the display whose first digit is id
+		const size_t comma = args.find(',');
+		uint32_t id = 0;
+		int display = -1;
+		if (comma != std::string::npos && hex_number(args.substr(0, comma), id))
+			for (int d = 0; d < seg_displays(); d++)
+				if (uint32_t(d * 7) == id) { display = d; break; }
+		if (display < 0) { if (m_unknown++ < 40 && log) log("fast: SEG display not on this board: \"" + line + "\""); return; }
+		std::vector<seg_digit> &digits = m_seg[size_t(display)];
+		const std::string rest = args.substr(comma + 1);
+		if (verb == "PA") {
+			// the text a character a digit, from the left; a '.' or ',' lights the point of the character before it
+			// (only after a character: as the first, it is one). The text is the whole display: digits past it blank
+			std::vector<seg_digit> out;
+			for (char c : rest) {
+				if ((c == '.' || c == ',') && !out.empty() && !out.back().dot && !out.back().comma) {
+					if (c == '.') out.back().dot = true; else out.back().comma = true;
+					continue;
+				}
+				seg_digit g;
+				g.c = c;
+				out.push_back(g);
+			}
+			for (size_t k = 0; k < digits.size(); k++) {
+				const uint32_t colour = digits[k].colour;
+				digits[k] = k < out.size() ? out[k] : seg_digit();
+				digits[k].colour = colour;
+			}
+		} else {
+			// a colour a digit, from the left (MPF writes seven and a trailing comma); a display's last colour fills
+			// any digits past them
+			const std::vector<std::string> c = fields(rest);
+			uint32_t v = 0, last = 0;
+			size_t k = 0;
+			for (const std::string &item : c) {
+				if (item.empty()) continue;
+				if (!hex_number(item, v)) break;
+				last = v & 0xffffff;
+				if (k < digits.size()) digits[k++].colour = last;
+			}
+			for (; k < digits.size() && last; k++) digits[k].colour = last;
+		}
+		m_seg_changes++;
+		return;
+	}
+	if (m_unknown++ < 40 && log) log("fast: SEG line not modelled: \"" + line + "\"");
+}
+
 std::string board::summary() const
 {
 	std::string s = "NET";
 	for (const auto &v : m_net_verbs) s += " " + v.first + "=" + std::to_string(v.second);
 	s += " | EXP";
 	for (const auto &v : m_exp_verbs) s += " " + v.first + "=" + std::to_string(v.second);
+	if (has_rgb()) { s += " | RGB"; for (const auto &v : m_rgb_verbs) s += " " + v.first + "=" + std::to_string(v.second); }
+	if (has_seg()) { s += " | SEG"; for (const auto &v : m_seg_verbs) s += " " + v.first + "=" + std::to_string(v.second); }
 	s += " | not modelled " + std::to_string(m_unknown);
 	return s;
 }

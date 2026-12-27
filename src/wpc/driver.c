@@ -3754,6 +3754,7 @@ DRIVER(alien,40)        //Pinball Brothers: 2023 Alien (4.0)
 #endif
 #if HAS_FAST
 DRIVER(labyrinth,260130) //FAST:    2025    Labyrinth (2026.01.30)
+DRIVER(fathomr,240529)  //FAST:    2024    Fathom Revisited (2024.05.29), Haggis Pinball
 #endif
 
 #ifdef PIN2K_SOUND_TEST

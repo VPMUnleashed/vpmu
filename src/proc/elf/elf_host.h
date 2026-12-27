@@ -128,6 +128,8 @@ std::vector<std::string> program_environment(); // the environment the program s
 char ***program_environ_slot();                  // libc's environ
 void flush_all_files();                          // stdio's buffers, at exit
 int libc_start_main(const void *main_fn, int argc, char **argv, const void *, const void *, const void *, void *);
+constexpr int64_t k_cancel_look_ms = 200;         // a wait longer than this looks for a pthread_cancel this often
+void cancel_point();                             // the thread ends here if pthread_cancel asked it to
 void run_thread_exit_handlers();                 // __cxa_thread_atexit_impl's, on a thread's way out
 void register_core();
 void register_io();

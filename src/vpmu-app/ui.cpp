@@ -1147,8 +1147,11 @@ void App::draw_add_game()
                          "A set already in the roms folder is kept, and a stopped build goes on where it left off.");
    ImGui::EndDisabled();
    ImGui::Spacing();
-   draw_choices();
-   ImGui::Spacing();
+   if (!running)   // the list makes the page taller than the window: a build's progress and Stop would be out of sight
+   {
+      draw_choices();
+      ImGui::Spacing();
+   }
 
    // where the sets go: as the user's setup has it, or a folder they pick
    ImGui::BeginDisabled(running);
@@ -1378,7 +1381,7 @@ void App::start_build(bool go_on)
       r->stage = stage + (f >= 0 && f < 1 ? " (" + std::to_string(static_cast<int>(f * 100)) + "%)" : "");
       r->fraction = f;
    };
-   // VPMU's Python, Unity's player and Godot's release build, for a game that runs on them: once, beside the VPMU VPX uses
+   // VPMU's Python, Unity's player, Godot's release build and MPF, for a game that runs on them: once, beside the VPMU VPX uses
    // (in no set)
    if (!m_vpx.plugin().empty())
    {
@@ -1386,6 +1389,7 @@ void App::start_build(bool go_on)
       run->builder.unity_dir = m_vpx.plugin() / "unity";
       run->builder.pinmame_dir = m_vpx.plugin() / "pinmame";
       run->builder.godot_dir = m_vpx.plugin() / "godot";
+      run->builder.mpf_dir = m_vpx.plugin() / "mpf";
    }
    // each set with its table: placed once the build knows which set it is (the games and tables as they are now)
    if (target.by_game)

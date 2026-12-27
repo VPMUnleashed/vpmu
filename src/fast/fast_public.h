@@ -4,11 +4,14 @@
 // subsystem meet here and nowhere else.
 //
 // The subsystem holds the game's FAST board (fast_board.h: a Neuron, its I/O loop and its expansion boards), a
-// loopback link for each of the board's two buses, and the game's process: the game's Godot pack as its maker
+// loopback link for each of the board's buses, and the game's process. A Godot game: its pack as its maker
 // ships it, on the official Godot of the game's version, with our GDExtension (vpmu_fast_gd.dll, beside this
 // library) for the one class of their engine's own, SerialPort, whose ports are the links. The game draws its screens
 // in one window, which the extension keeps out of sight and hands each picture of to this library
-// (fast_frames.h); the driver's screens are rectangles of it. Windows only for now.
+// (fast_frames.h); the driver's screens are rectangles of it. An MPF game: its machine folder as its maker ships
+// it, on MPF and MPF-MC of the game's version, kept once beside VPMU (mpf\<version>\, a Python that holds them),
+// started by our launcher (mpf\vpmu_mpf.py, beside this library), whose pySerial ports vpmu://<bus> are the links,
+// and which keeps MPF-MC's window out of sight and hands its pictures to this library the same way. Windows only for now.
 
 #ifndef INC_FAST_PUBLIC
 #define INC_FAST_PUBLIC
@@ -24,12 +27,17 @@ typedef struct { int x, y, width, height; } fast_rect;
 #define FAST_MAX_SCREENS 4
 
 typedef struct {
-	const char *machine;   /* the game's boards: "labyrinth" (fast_board.h) */
-	const char *pack;      /* what Godot opens as its main pack: the set's zip (which the ROM builder ends with a pack
-	                          trailer, so the engine finds the game's pack inside it) or a .pck */
-	const char *state;     /* the game's state folder (PinMAME's nvram\<set>): its user:// below Godot\, our files below vpmu\ */
-	const char *godot;     /* the Godot version the game was made with ("4.4.1"): its official engine is kept once beside
-	                          VPMU, in godot\<version>\ (the release export template, else the editor) */
+	const char *machine;   /* the game's boards: "labyrinth", "fathom" (fast_board.h) */
+	const char *pack;      /* a Godot game: what Godot opens as its main pack, the set's zip (which the ROM builder ends
+	                          with a pack trailer, so the engine finds the game's pack inside it) or a .pck. An MPF game:
+	                          the set's zip (its machine folder, stored), which it runs from as it is, or a machine folder
+	                          of the user's own (config\config.yaml, its modes and media); nothing writes to either */
+	const char *state;     /* the game's state folder (PinMAME's nvram\<set>): a Godot game's user:// below Godot\, an
+	                          MPF game's data (audits, high scores) below vpmu\data\; our files below vpmu\ */
+	const char *godot;     /* a Godot game: the version it was made with ("4.4.1"); its official engine is kept once
+	                          beside VPMU, in godot\<version>\ (the release export template, else the editor) */
+	const char *mpf;       /* an MPF game: the MPF version it runs on ("0.57.1"); a Python that holds that MPF and its
+	                          MPF-MC is kept once beside VPMU, in mpf\<version>\python.exe. NULL for a Godot game */
 	int width, height;     /* the game's window, as the game asks for it */
 	int screens;           /* how many of screen[] PinMAME shows */
 	fast_rect screen[FAST_MAX_SCREENS];   /* each a rectangle of the game's window */
@@ -58,6 +66,15 @@ int fast_pinmame_exp_leds(int board);
 unsigned fast_pinmame_led(int board, int index);
 int fast_pinmame_exp_motors(int board);
 int fast_pinmame_motor(int board, int index);
+/* the legacy RGB port's LEDs (MPF's rgb: bus, an FP-EXP-0800), 0xRRGGBB; none on a machine without one */
+int fast_pinmame_rgb_leds(void);
+unsigned fast_pinmame_rgb_led(int index);
+/* the segment displays (MPF's seg: bus, an FP-DSP-0007), in the board's order, and their digits as the game last
+   wrote them: a character (' ' blank), its points and its colour. fast_pinmame_seg: 0 for no such digit */
+typedef struct { char c; int dot, comma; unsigned colour; } fast_seg_digit;
+int fast_pinmame_seg_displays(void);
+int fast_pinmame_seg_digits(int display);
+int fast_pinmame_seg(int display, int digit, fast_seg_digit *out);
 /* a screen, from the machine's thread: its rectangle of the newest picture scaled into dst, width x height 32-bit
    pixels (0x00RRGGBB, PinMAME's 32-bit colour), rows dst_pitch pixels apart, top first. 1: a new picture is in dst;
    0: none new, dst untouched; -1: none yet, or one written over while read (dropped; dst may hold part) */

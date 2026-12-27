@@ -944,7 +944,7 @@ void Builder::fat_root_file(int64_t lba, const std::string& name, std::function<
 
 // ---------- Stern Spike 2's game folder
 
-// Every regular file under a directory, its subdirectories' with it. A symbolic link is left out
+// Every regular file under a directory, its subdirectories' with it, and those subdirectories. A symbolic link is left out
 void Builder::add_tree(const std::shared_ptr<Partition>& p, uint32_t dir, const std::string& prefix, const std::shared_ptr<Tree>& tree)
 {
    if (!tree->seen.insert(dir).second)
@@ -962,7 +962,10 @@ void Builder::add_tree(const std::shared_ptr<Partition>& p, uint32_t dir, const 
             read_inode(p, child, [this, p, name, child, tree](Bytes& ci) {
                const int kind = U16(ci, 0) & 0xF000;
                if (kind == 0x4000)
+               {
+                  tree->folders.push_back(name + "/");
                   add_tree(p, child, name + "/", tree);
+               }
                else if (kind == 0xA000)
                   tree->links.push_back(name);
                else if (kind == 0x8000)
@@ -1322,7 +1325,11 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
       output.close();
    }
    if (!refused.empty())
+   {
+      fs::remove(partial, ec);   // a refused set is no set: nothing of it is left
+      m_partial.clear();
       throw BuildError(refused);
+   }
    if (fs::exists(target, ec))
       fs::remove(target, ec);
    fs::rename(partial, target, ec);
@@ -1654,7 +1661,15 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
       {
          if (has_partition_table(path) || pb_game_of_image(path))
             found.push_back(path);
+#if VPMU_FAST
+         else if (ends_with_i(name, ".iso") && mpf_is_update(path))
+            found.push_back(path);
+#endif
       }
+#if VPMU_FAST
+      else if (ends_with_i(name, "-ptcl-img.gz.aa") && mpf_is_update(path))
+         found.push_back(path);
+#endif
    }
    for (const auto& entry : folders)
       if (!skipped_folder(entry.second))
@@ -1669,7 +1684,8 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
 // image (or that can not be listed: its build says why); each Pedretti kit's files once for a folder, the build finding
 // the others beside the one given; a Spooky Pinball game's package (its build takes Unity's installer from beside
 // it, when it is there); a Pinball Brothers game's restore image (.iso); a Barrels of Fun game's update (VPMU_FAST; its
-// build takes Godot's export templates from beside it). Links to other folders and the system's hidden folders are not followed
+// build takes Godot's export templates from beside it); an MPF game's update (VPMU_FAST): a Clonezilla Live .iso, or the
+// game partition's file of it. Links to other folders and the system's hidden folders are not followed
 std::vector<fs::path> Builder::find_software(const fs::path& folder)
 {
    std::vector<fs::path> found;
@@ -1808,6 +1824,9 @@ std::string Builder::build_folder(const fs::path& folder_in, const fs::path& out
          one.unity_dir = unity_dir;
          one.pinmame_dir = pinmame_dir;
          one.godot_dir = godot_dir;
+         one.mpf_dir = mpf_dir;
+         one.mpf_rows = mpf_rows;
+         one.mpf_kit_rows = mpf_kit_rows;
          one.fast_rows = fast_rows;
          one.godot_rows = godot_rows;
          one.spooky_godot_rows = spooky_godot_rows;
@@ -1958,6 +1977,11 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
    // A Barrels of Fun game: its update, and Godot's export templates if the user has them
    if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) { return fast_is_update(name_of(in)) || godot_is_templates(name_of(in)); }))
       return build_fast(inputs, out_dir);
+   // An MPF game (Haggis Pinball's): its update, a Clonezilla Live ISO image, or the game partition's file of it, and
+   // the files of what runs it if the user has them
+   // (a Pinball Brothers game's restore image is a Clonezilla Live ISO image too: that one is its, below)
+   if (std::any_of(inputs.begin(), inputs.end(), [this](const fs::path& in) { return !pb_game_of_image(in) && mpf_is_update(in, mpf_rows); }))
+      return build_mpf(inputs, out_dir);
 #endif
    // A Spooky Pinball game on Godot: its update, and Godot's export templates if the user has them
    if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) { return spooky_is_godot_update(name_of(in)); }))

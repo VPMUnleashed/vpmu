@@ -196,6 +196,51 @@ extern const FastGame fast_games[];
 extern const size_t fast_game_count;
 bool fast_is_update(const std::string& name);   // a Barrels of Fun game's update (.fun), by its name
 
+// MPF's games on FAST Pinball's boards (src/wpc/fast.c's MPF rows): Haggis Pinball's Fathom Revisited. The set is the
+// game's folder on the machine's disk as the maker's update has it - a Clonezilla Live ISO image that writes the whole
+// disk: the folder on the disk's game partition (ext4, saved by partclone), read where it lies in the ISO image - as
+// <set>.zip, stored, an entry for each of its folders as well as its files: VPMU runs the game from the zip, nothing
+// unpacked (src/fast/mpf). The folder's logs/ (MPF's log folder, the cabinet's logs) goes in empty; a folder whose name
+// Windows does not take, which holds no files, is left out. What runs it (Python, MPF and MPF-MC) is in no set: it is
+// kept once beside VPMU (MpfKit). Which set: the one whose ROMs the folder holds at their sizes; the
+// whole set is checked by its listing: a line for each folder in it ("<path>/") and each file ("<path> <size> <CRC-32,
+// 8 lowercase hex digits>"), each ending in "\n", the lines in byte order, the paths from the set's folder, '/'
+// separated. Windows only for now (not_on_this_system)
+struct MpfGame
+{
+   const char* name;        // "Fathom Revisited"
+   const char* maker;       // "Haggis Pinball"
+   const char* set;
+   const char* title;
+   const char* code;        // the game's code version
+   const char* mpf;         // the MPF version it runs on
+   const char* partition;   // the disk's partition the game is on, as Clonezilla names it ("sda3")
+   const char* folder;      // the game's folder in that partition's root ("code")
+   int files;               // the set: its files, their total size, the SHA-256 of its listing (above)
+   int64_t bytes;
+   const char* listing;
+   std::span<const KnownFile> roms;   // the driver's ROMs, by their paths in the set
+};
+extern const MpfGame mpf_games[];
+extern const size_t mpf_game_count;
+
+// What runs an MPF game (MpfGame::mpf), once in VPMU's folder (mpf/<version>/, Builder::mpf_dir) for every game of that
+// MPF, in no set: Python, MPF, MPF-MC and what they import, put together out of their makers' own files (KitPart,
+// below) as pip would put them. No part of it comes with VPMU: the builder fetches each file whole from python.org or
+// PyPI when the user agrees, or takes a copy the user has, only at its SHA-256. Its licences are in it, each part's own,
+// and VPMU's list of them (licences.txt) says which parts are under the GNU GPL
+struct KitPart;
+struct MpfKit
+{
+   const char* version;   // MPF's ("0.57.1"): the folder's name
+   const char* made_of;   // what it is, for the question: "Python 3.10.11, MPF 0.57.1, MPF-MC 0.57.0..."
+   int64_t bytes;         // what it takes on the disk, about
+   const KitPart* parts;
+   size_t part_count;
+};
+extern const MpfKit mpf_kits[];
+extern const size_t mpf_kit_count;
+
 // Spooky Pinball's Unity games (src/wpc/spooky.c). The set is the game's package - Spooky's update, a gzipped tar
 // of the cabinet's /game/code (Evil Dead's) or of the player's folder in it (Scooby-Doo's) - under game/code/, on every
 // system. On Linux the game's own Linux player runs it; on
@@ -260,13 +305,21 @@ bool spooky_is_godot_update(const std::string& name);   // a Spooky game on Godo
 //    `licence`, into Lib/site-packages/licences
 //  - sdl: the DLLs at the zip's top, into sdl2/, its text files into sdl2/licences
 //  - python_embed: python.org's embeddable Python for Windows (Python 3): every file, as the zip holds it
+// and VPMU's MPF (MpfKit, above):
+//  - python3_msi: one of the packages Python 3's Windows installer is made of (core.msi, exe.msi, lib.msi): every file,
+//    where a per-user install puts it
+//  - wheel_data: a wheel as pip puts it in: its files into Lib/site-packages, those of its .data folder where they
+//    belong (data/ into the Python's folder: share/gstreamer/...), but its command line scripts
+//  - wheel_modules: its compiled modules (.pyd) alone, into Lib/site-packages
+//  - sdist_folders: the folders `take` names (a space between them), all their files, into Lib/site-packages; and
+//    `licence`, into Lib/site-packages/licences
 struct KitPart
 {
    // python_msi: python.org's installer (Windows); python_embed: python.org's embeddable zip (Windows, Python 3);
    // python_zip: VPMU's own build of Python, its folder (Linux);
    // wheel; sdist: a source package's folder `take`; sdl: libsdl-org's zip of DLLs (Windows); sdl_wheel: pysdl2-dll's
    // wheel of SDL2's libraries (Linux), each under the name PySDL2 or the other libraries load it by
-   enum Kind { python_msi, wheel, sdist, sdl, python_zip, sdl_wheel, python_embed };
+   enum Kind { python_msi, wheel, sdist, sdl, python_zip, sdl_wheel, python_embed, python3_msi, wheel_data, wheel_modules, sdist_folders };
    const char* file;
    const char* maker;   // who publishes it, for the question
    const char* url;
@@ -275,6 +328,12 @@ struct KitPart
    Kind kind;
    const char* take = nullptr;
    const char* licence = nullptr;
+   // for a kit whose licences VPMU lists beside it (MpfKit): its licence, as its maker states it ("MIT"); what of it is
+   // under the GNU GPL, for the question before the download and the list; and where its licence is to be read, for one
+   // that holds no licence text
+   const char* terms = nullptr;
+   const char* gpl = nullptr;
+   const char* licence_url = nullptr;
 };
 
 // A P-ROC game whose cabinet runs a Linux program of its own (under VPMU's ELF

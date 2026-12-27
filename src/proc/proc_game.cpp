@@ -561,6 +561,12 @@ struct game::impl {
 				ended_at[i] = now ? now : 1;
 				note(std::string(i ? "its display program" : "the game") + " ended (exit code " + std::to_string(c.exit_code()) +
 					"): it starts again in a second, as its cabinet's init has it");
+				// a game that leaves by itself ends its display program too. One that crashed leaves it on the scene of
+				// the game that is gone, under the new one's: it starts afresh as well
+				if (i == 0 && c.exit_code() != 0 && parts.size() > 1 && display.alive()) {
+					note("its display program starts again with it");
+					TerminateProcess(display.process, 0);
+				}
 				continue;
 			}
 			if (now - ended_at[i] < 1000) continue;

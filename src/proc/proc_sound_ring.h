@@ -82,12 +82,18 @@ public:
 
 	bool is_open() const { return m_h != nullptr; }
 
-	// the writer's: take the ring for this process (false: another one writes), give it back
+	// the writer's: take the ring for this process (false: another one writes), give it back. One that ended
+	// without giving it back (a crash) does not keep it: the game that starts again after it plays into the ring
 	bool claim()
 	{
-		uint32_t none = 0;
+		if (!m_h) return false;
 		const uint32_t me = GetCurrentProcessId();
-		return m_h && (m_h->writer.compare_exchange_strong(none, me) || none == me);
+		uint32_t was = 0;
+		if (m_h->writer.compare_exchange_strong(was, me) || was == me) return true;
+		HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, was);
+		const bool ended = h ? WaitForSingleObject(h, 0) == WAIT_OBJECT_0 : GetLastError() == ERROR_INVALID_PARAMETER;
+		if (h) CloseHandle(h);
+		return ended && m_h->writer.compare_exchange_strong(was, me);
 	}
 	void release()
 	{

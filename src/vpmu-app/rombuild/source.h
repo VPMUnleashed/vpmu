@@ -89,6 +89,43 @@ std::unique_ptr<Stream> open_inflate(std::unique_ptr<Stream> s, bool gzip);
 // Deflate64 (zip method 9), through zlib's contrib/infback9 (inflate64.cpp)
 std::unique_ptr<Stream> open_inflate64(std::unique_ptr<File> f);
 
+// A partition as a Clonezilla image keeps it: partclone's image of it (its format 0002), which Clonezilla packs with
+// gzip. Read front to back it is the partition's bytes: the blocks partclone kept (those its file system uses) out of
+// its data, in order, the others as zeros. Its checksums (CRC-32, after every so many blocks it kept) are checked as the
+// data passes; a seek forward costs nothing over blocks it did not keep
+struct PartcloneHead
+{
+   std::string fs;              // partclone's name for the file system ("EXTFS": ext2, ext3, ext4)
+   int64_t blocks = 0, used = 0;
+   int block_size = 0;
+   int checksum_size = 0;       // 4: CRC-32; 0: none
+   uint32_t per_checksum = 0;   // the blocks a checksum covers
+   bool reseed = false;         // each checksum starts anew
+   int64_t length() const { return blocks * block_size; }
+};
+// The image's head, from its start; throws InvalidData when it is not an image this reads
+PartcloneHead partclone_head(Stream& s);
+// The partition's bytes, from the image's start
+std::unique_ptr<Stream> open_partclone(std::unique_ptr<Stream> s);
+
+// A Clonezilla image (savedisk) on a Clonezilla Live medium's ISO 9660 image, under home/partimag/: its folder, and
+// for each partition it saved, the file that holds it (partclone, gzip) where it lies in the ISO image
+struct ClonezillaPart
+{
+   std::string name;          // Clonezilla's for the partition: "sda3"
+   std::string file;          // its file's name in the ISO image (none: the partition was not saved by partclone)
+   int64_t at = 0, size = 0;  // where that file's data is in the ISO image, and its size
+   bool split = false;        // saved in more pieces than one (.ab, ...), or in extents apart: this does not read it
+};
+struct ClonezillaImage
+{
+   std::string folder;        // the image's folder's name (an image of ISO 9660's short names cuts it short)
+   std::vector<ClonezillaPart> parts;
+};
+// The Clonezilla images an ISO image holds: none when it is not an ISO 9660 image or holds none. Throws BuildError
+// when it can not be read
+std::vector<ClonezillaImage> clonezilla_images(const fs::path& iso);
+
 class ForwardReader
 {
 public:
@@ -128,14 +165,19 @@ public:
    // An image that is made as it is read (a partition's backup, unpacked a pass at a time): its name, its length and
    // what opens it
    ImageSource(std::string name, int64_t size, std::function<std::unique_ptr<Stream>()> open);
+   // A partition a Clonezilla image keeps (partclone, gzip: open_partclone) in `size` bytes at `at` of the file (in
+   // an ISO image, or the image's own file); `name`: the partition's. Its length: the partition's
+   ImageSource(const fs::path& path, int64_t at, int64_t size, const std::string& name);
    std::unique_ptr<ForwardReader> open() const;
    const fs::path& file_path() const { return m_path; }
    int64_t length = 0;
    std::string entry_name;
+   PartcloneHead partclone;   // a Clonezilla image's partition: its head
 
 private:
    fs::path m_path;
-   bool m_zipped = false, m_7z = false;
+   bool m_zipped = false, m_7z = false, m_partclone = false;
+   int64_t m_packed = 0;    // a Clonezilla image's partition: its gzip's size
    int64_t m_data_at = 0;   // where the zip entry's data starts
    int m_method = 0;        // the zip entry's: 0 stored, 8 Deflate, 9 Deflate64
    SevenZipEntry m_7z_entry;
