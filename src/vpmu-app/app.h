@@ -89,6 +89,7 @@ private:
 
    bool looking() const { return m_refresh.busy() || m_found; }   // a refresh() is not done yet
    void take_found();
+   void start_checks();
    void draw_looking();
    void draw_vpx_line();
    void draw_vpx_popup();
@@ -97,6 +98,8 @@ private:
    int listed_vpx(const fs::path& dir) const;
    void draw_ini_popup();
    void use_inis(const std::vector<fs::path>& files);
+   void use_sets(const fs::path& dir);
+   void draw_roms_popup();
    void draw_update_popup();
    void start_update_check(bool then_ask);
    void ask_update();
@@ -116,6 +119,7 @@ private:
       fs::path out;
       bool by_game = false;
       std::string text;
+      std::string warning;   // VPMU does not load sets from there
    };
    BuildTarget build_target() const;
    void start_build(bool go_on);
@@ -153,8 +157,15 @@ private:
    bool m_stopping = false, m_ask_earlier = false, m_ask_close = false, m_close_when_stopped = false;
    std::string m_earlier;
    // where the sets go: 0 as the user's setup has it (with their tables, or the roms folder), 1 the shared roms folder,
-   // 2 + i the table m_vpx.tables[i]'s own roms folder
+   // 2 + i the table m_vpx.tables[i]'s own roms folder, place_chosen the folder the user chose (m_vpx.sets)
+   static constexpr int place_chosen = -1;
    int m_place = 0;
+   std::shared_ptr<Picked> m_sets_picked;
+
+   // VPMU's roms folder: the folder dialog's answer, and the PinMAME folder it means until the user agrees
+   std::shared_ptr<Picked> m_roms_picked;
+   fs::path m_roms_pinmame;
+   std::string m_roms_text;
 
    // Visual Pinball X: the one in use, and the "Change..." window's list (looked for when it opens) and folder dialog
    bool m_ask_vpx = false;

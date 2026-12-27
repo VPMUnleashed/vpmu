@@ -1,6 +1,6 @@
 // license:BSD-3-Clause
 
-// VPMU app: tests of finding Visual Pinball X, choosing it, its tables and where Add a game puts a set, the viewer
+// VPMU app: tests of finding Visual Pinball X, choosing it, its tables, where Add a game puts a set, VPMU's roms folder, the viewer
 // Watch starts, and the update's download and checks, on scratch folders.
 // Built with -DVPMU_APP_TESTS=ON (a test build: it reads a release from a folder). It changes nothing outside
 // VPMU_TEST_DIR, which it needs:
@@ -837,6 +837,118 @@ void test_tables(const fs::path& root)
    CHECK(machine_title("Cactus Canyon (Chicago Gaming remake, 1.15 Saloon)") == "Cactus Canyon (Chicago Gaming remake)", "a title without its version");
 }
 
+// A folder the user chooses for Add a game's sets (remembered; whether VPMU loads from it is said), and one they choose
+// as VPMU's roms folder ([Plugin.VPMU] PinMAMEPath)
+void test_folders(const fs::path& root)
+{
+   const fs::path r = root / "folders", vpm = r / "PinMAME", table = r / "Tables" / "Venom", other = r / "Elsewhere" / "Kong";
+   for (const fs::path& d : { vpm / "roms", vpm / "nvram", table / "pinmame" / "roms", other / "pinmame" / "roms", r / "My sets", r / "New" / "roms", r / "New" / "nvram" })
+      mkdir(d);
+   write_file(table / "Venom.vpx", "table");
+   write_file(other / "Kong.vpx", "table");
+   set_env("VPMU_SETTINGS", u8(r / "settings.ini"));
+   std::string error;
+
+   // for new sets
+   CHECK(chosen_sets().empty(), "no folder for new sets is chosen at first");
+   CHECK(choose_vpx(r / "vpx", error) && choose_sets(r / "My sets", error) && chosen_sets() == r / "My sets", "one chosen is kept: " + u8(chosen_sets()));
+   CHECK(chosen_vpx() == r / "vpx", "beside the VPX chosen");
+   Vpx x;
+   x.pinmame.vpm = vpm;
+   x.pinmame.from = "a test";
+   CHECK(sets_folder(x, {}).dir.empty(), "none chosen: none");
+   SetsFolder s = sets_folder(x, r / "My sets");
+   CHECK(s.there && s.loads.empty(), "VPMU does not load from a folder of the user's own");
+   CHECK(!sets_folder(x, r / "gone").there, "one that is gone is said");
+   s = sets_folder(x, vpm / "roms");
+   CHECK(s.loads == "VPMU loads its sets from there.", "the roms folder: " + s.loads);
+   s = sets_folder(x, path_u8(u8(vpm / "roms") + "/"));
+   CHECK(!s.loads.empty(), "the same, written with a slash at its end: " + s.loads);
+   x.tables = find_tables(r, {}, {});
+   s = sets_folder(x, vpm / "roms");
+   CHECK(contains(s.loads, "The tables without a roms folder of their own"), "the shared one, when a table has its own: " + s.loads);
+   s = sets_folder(x, table / "pinmame" / "roms");
+   CHECK(contains(s.loads, "The table Venom loads"), "a table's own: " + s.loads);
+   s = sets_folder(x, other / "pinmame" / "roms");
+   CHECK(contains(s.loads, "Kong loads its sets"), "that of a table the search did not find: " + s.loads);
+   s = sets_folder(x, vpm);
+   CHECK(s.loads.empty(), "the PinMAME folder itself is not its roms folder");
+
+   // the Check page says it (once there is a settings file: without one it checks no further)
+   write_file(r / "VPinballX.ini", "[Player]\n");
+   x.app = r;
+   x.ini = r / "VPinballX.ini";
+   auto line = [&x](const std::string& id) {
+      for (const Check& c : run_checks(x, {}))
+         if (c.id == id)
+            return c;
+      return Check();
+   };
+   CHECK(!line("roms").id.empty() && line("sets").id.empty(), "no line for new sets while none is chosen");
+   x.sets = sets_folder(x, r / "My sets");
+   CHECK(line("sets").level == Level::Info && contains(line("sets").text, "VPMU loads no sets from there"), "VPMU does not load from the one chosen: " + line("sets").text);
+   x.sets = sets_folder(x, vpm / "roms");
+   CHECK(line("sets").level == Level::Ok, "it does: " + line("sets").text);
+   CHECK(line("roms").level == Level::Ok && line("roms").fix == "choose-roms", "the roms folder can be changed: " + line("roms").text);
+   x.pinmame.vpm = vpm / "nvram";   // vpmu issue 28
+   CHECK(line("roms").fix == "roms" && line("roms").other_fix == "choose-roms", "one that is not there: made, or another chosen: " + line("roms").text);
+   CHECK(contains(line("roms").text, "(from a test)"), "and where VPMU has it from");
+   Vpx none;
+   none.app = r;
+   none.ini = x.ini;
+   bool offered = false;
+   for (const Check& c : run_checks(none, {}))
+      offered = offered || (c.id == "pinmame" && c.fix == "choose-roms");
+   CHECK(offered, "no PinMAME folder at all: a roms folder can be chosen");
+
+   CHECK(choose_sets({}, error) && chosen_sets().empty() && chosen_vpx() == r / "vpx", "the folder for new sets is forgotten, the VPX is not");
+
+   // VPMU's roms folder
+   fs::path pm;
+   std::string why;
+   CHECK(pinmame_for_roms(r / "New" / "roms", pm, why) && pm == r / "New", "a folder called roms: the one that holds it: " + u8(pm));
+   CHECK(pinmame_for_roms(path_u8(u8(r / "New" / "roms") + "/"), pm, why) && pm == r / "New", "with a slash at its end: " + u8(pm));
+   CHECK(pinmame_for_roms(r / "New", pm, why) && pm == r / "New", "the folder that holds it: " + u8(pm));
+   CHECK(!pinmame_for_roms(r / "My sets", pm, why) && contains(why, "called roms"), "neither: " + why);
+   CHECK(!pinmame_for_roms(r / "gone" / "roms", pm, why) && contains(why, "not there"), "one that is gone: " + why);
+
+   x.pinmame.vpm = vpm;
+   const std::string before = "[Plugin.VPMU]\r\nEnable = 1\r\nPinMAMEPath = " + u8(vpm / "nvram") + "\r\n\r\n[Player]\r\nBGSet = 1\r\n";
+   write_file(r / "VPinballX.ini", before);
+   write_file(r / "front-end.ini", "[Player]\nBGSet = 0\n");
+   for (const char* f : { "VPinballX.ini", "front-end.ini" })
+   {
+      SettingsFile sf;
+      sf.file = r / f;
+      sf.exists = true;
+      x.settings.push_back(sf);
+   }
+   const std::string text = pinmame_change_text(r / "New", x);
+   CHECK(contains(text, u8(r / "New" / "roms")) && contains(text, "stay in " + u8(vpm / "nvram")) && contains(text, "front-end.ini"), "what it changes is said: " + text);
+   CHECK(!contains(pinmame_change_text(vpm, x), "stay in"), "the same nvram folder: nothing on saved scores");
+   std::string running;
+   if (vpx_running(running))
+   {
+      CHECK(!use_pinmame_folder(r / "New", x, why) && contains(why, "is running"), "not while VPX runs: " + why);
+      std::string same;
+      read_file(r / "VPinballX.ini", same);
+      CHECK(same == before, "and its settings are as they were");
+      std::printf("NOTE: VPX is running: the settings' change itself was not tested\n");
+      return;
+   }
+   CHECK(use_pinmame_folder(r / "New", x, why), "VPMU's roms folder is changed: " + why);
+   std::string after;
+   read_file(r / "VPinballX.ini", after);
+   CHECK(after == "[Plugin.VPMU]\r\nEnable = 1\r\nPinMAMEPath = " + u8(r / "New") + "\r\n\r\n[Player]\r\nBGSet = 1\r\n", "one line of the settings, the rest as it was");
+   read_file(r / "front-end.ini", after);
+   CHECK(contains(after, "[Plugin.VPMU]\nPinMAMEPath = " + u8(r / "New")), "in each settings file: " + after);
+   int copies = 0;
+   for (const fs::path& f : list_dir(r, false))
+      if (contains(u8(f.filename()), ".before-vpmu-"))
+         copies++;
+   CHECK(copies == 2, "a copy of each is kept: " + std::to_string(copies));
+}
+
 // The viewer Watch starts: the one beside the app (the setup's and the package's place), else the plugin folder's
 // (VPMU 1.2.6 and older)
 void test_viewer(const fs::path& root)
@@ -883,6 +995,7 @@ int main(int argc, char** argv)
    test_settings(root);
    test_for_setup(root);
    test_tables(root);
+   test_folders(root);
    test_viewer(root);
    test_update_text();
    test_update(root);

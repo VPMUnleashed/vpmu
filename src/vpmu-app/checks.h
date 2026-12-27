@@ -16,8 +16,10 @@ struct Check
    Level level = Level::Ok;
    std::string title;       // what is checked
    std::string text;        // what was found
-   std::string fix;         // the fix's id ("" if none): enable, pinmame, roms, repair, download, unquarantine
+   std::string fix;         // the fix's id ("" if none): enable, pinmame, roms, choose-roms, repair, download, unquarantine
    std::string fix_label;   // its button
+   std::string other_fix;   // a second one ("" if none), and its button
+   std::string other_label;
 };
 
 struct LibraryState
@@ -33,6 +35,10 @@ int problems(const std::vector<Check>& checks);   // checks at Warn or Problem
 
 // The fixes the app makes itself (repair starts the installer: repair_command()). False and why if it could not
 bool apply_fix(const std::string& fix, const Vpx& x, std::string& message);
+// The roms folder VPMU loads its sets from, chosen: pinmame (pinmame_for_roms, vpx.h) as [Plugin.VPMU] PinMAMEPath in each
+// settings file VPX starts with. What that changes, in words, for the question before it; then the change
+std::string pinmame_change_text(const fs::path& pinmame, const Vpx& x);
+bool use_pinmame_folder(const fs::path& pinmame, const Vpx& x, std::string& message);
 // The command that repairs VPMU from the installer's kept copy; empty if there is none. Windows: the setup replaces
 // this app, so the app quits once it started it; from the window its progress shows and it opens the app again,
 // from the command line nothing shows. Its log: repair_log()

@@ -45,6 +45,14 @@ struct TableFolder
    bool has(const std::string& set) const;
 };
 
+// The folder the user chose in the app for the sets Add a game makes (remembered for this user)
+struct SetsFolder
+{
+   fs::path dir;                   // empty: none chosen, the sets go as the user's setup has them
+   bool there = false;
+   std::string loads;              // who loads sets from it, a sentence; empty: VPMU does not look there
+};
+
 struct Script
 {
    std::string name;               // spike2.vbs, cgc.vbs
@@ -121,6 +129,8 @@ struct Vpx
    std::vector<TableFolder> tables;
    std::vector<std::string> tables_not_looked;   // of those folders, the ones that did not answer
 
+   SetsFolder sets;
+
    std::vector<Script> scripts;
 
    fs::path plugin() const { return plugins.empty() ? fs::path() : plugins.front(); }
@@ -191,6 +201,14 @@ bool choose_vpx(const fs::path& dir, std::string& error);   // an empty dir forg
 // The settings files the user chose in the app (VPX's -ini files), the same way; none chosen: VPMU finds them
 std::vector<fs::path> chosen_inis();
 bool choose_inis(const std::vector<fs::path>& files, std::string& error);   // none forgets the choice
+// The folder the user chose for Add a game's sets, the same way; empty if none
+fs::path chosen_sets();
+bool choose_sets(const fs::path& dir, std::string& error);   // an empty dir forgets the choice
+// That folder as VPMU sees it: whether it is there, and who loads sets from it (a table found, the shared roms folder's)
+SetsFolder sets_folder(const Vpx& x, const fs::path& dir);
+// The PinMAME folder VPMU needs to load its sets from a folder the user names: the library looks for them in its "roms"
+// folder, so the folder that holds dir when dir is called that, or dir itself when it holds one. False and why if neither
+bool pinmame_for_roms(const fs::path& dir, fs::path& pinmame, std::string& why);
 // A file the user names as VPX's settings: false and why if it is not one (a folder, not there, not UTF-8 text)
 bool settings_file_ok(const fs::path& file, std::string& why);
 // The settings files VPMU's Windows setup turns VPMU on in, for the VPX in app (VPMU --find-vpx): the ones the app

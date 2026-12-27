@@ -263,6 +263,15 @@ bool turn_on_vpmu(const fs::path& path, bool& changed, std::string& why)
    return !changed || write_ini(path, ini, why);
 }
 
+bool set_pinmame_path(const fs::path& path, const std::string& folder, bool& changed, std::string& why)
+{
+   IniFile ini;
+   if (!read_ini(path, ini, why))
+      return false;
+   changed = ini.set("Plugin.VPMU", "PinMAMEPath", folder, false);
+   return !changed || write_ini(path, ini, why);
+}
+
 bool copy_pinmame_path(const fs::path& path, bool& changed, std::string& why)
 {
    IniFile ini;

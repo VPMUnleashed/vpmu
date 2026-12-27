@@ -9,6 +9,7 @@
 #include "vpx.h"
 
 #include <algorithm>
+#include <functional>
 
 namespace
 {
@@ -293,7 +294,7 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
       if (!x.vpx_pinmame.empty())
          add(out, "pinmame", Level::Problem, "PinMAME folder", "VPMU has none: VPX's PinMAME plugin uses " + x.vpx_pinmame, "pinmame", "Use it for VPMU too");
       else
-         add(out, "pinmame", Level::Problem, "PinMAME folder", "VPMU has none: set [Plugin.VPMU] PinMAMEPath in VPX's settings, or install Visual PinMAME");
+         add(out, "pinmame", Level::Problem, "PinMAME folder", "VPMU has none: choose your roms folder, or install Visual PinMAME", "choose-roms", "Choose roms folder...");
    }
    else if (!x.vpx_pinmame.empty() && !same_path(path_u8(x.vpx_pinmame), x.pinmame.vpm))
       add(out, "pinmame", Level::Warn, "PinMAME folder",
@@ -327,13 +328,22 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
             + " (its recent tables and table folders): the tables there, and sets they keep with them, are not listed");
    if (!roms.empty())
    {
+      const std::string from = " (from " + (x.pinmame.roms.empty() ? x.pinmame.from : std::string("Visual PinMAME's rompath setting")) + ")";
       if (is_dir(roms))
-         add(out, "roms", Level::Ok, own > 0 ? "Shared roms folder" : "roms folder", P(roms));
-      else if (x.sets_with_tables())
-         add(out, "roms", Level::Info, "Shared roms folder", P(roms) + " is not there: the tables without a roms folder of their own have no sets", "roms", "Make it");
+         add(out, "roms", Level::Ok, own > 0 ? "Shared roms folder" : "roms folder", P(roms), "choose-roms", "Change...");
       else
-         add(out, "roms", Level::Problem, "roms folder", P(roms) + " is not there", "roms", "Make it");
+      {
+         if (x.sets_with_tables())
+            add(out, "roms", Level::Info, "Shared roms folder", P(roms) + " is not there" + from + ": the tables without a roms folder of their own have no sets", "roms", "Make it");
+         else
+            add(out, "roms", Level::Problem, "roms folder", P(roms) + " is not there" + from + ": choose the folder your sets are in, or make this one", "roms", "Make it");
+         out.back().other_fix = "choose-roms";
+         out.back().other_label = "Choose...";
+      }
    }
+   if (!x.sets.dir.empty())
+      add(out, "sets", x.sets.loads.empty() ? Level::Info : Level::Ok, "Folder for new sets", "Add a game puts them in " + P(x.sets.dir) + " (you chose it). "
+         + (x.sets.loads.empty() ? "VPMU loads no sets from there: move a set to a roms folder above to play it" : x.sets.loads));
 
    // the scripts VPX finds first: VPMU's stubs, which have the plugin run its own copy for a table that loads the file itself
    for (const Script& sc : x.scripts)
@@ -487,45 +497,78 @@ void add_installer_folders(std::vector<std::string>& cmd, const Vpx& x)
    }
 }
 
-bool apply_fix(const std::string& fix, const Vpx& x, std::string& message)
+namespace
+{
+
+// A change in each settings file VPX starts with; not while VPX runs
+bool change_vpx_settings(const Vpx& x, const std::function<bool(const fs::path& file, bool& changed, std::string& why)>& change, std::string& message)
 {
    std::string running;
-   if ((fix == "enable" || fix == "pinmame") && vpx_running(running))
+   if (vpx_running(running))
    {
       message = "Visual Pinball X is running (" + running + "): close it first, it writes its settings when it quits";
       return false;
    }
-   if (fix == "enable" || fix == "pinmame")
+   const std::vector<fs::path> files = x.setting_files();
+   if (files.empty())
    {
-      // in each settings file VPX starts with
-      const std::vector<fs::path> files = x.setting_files();
-      if (files.empty())
-      {
-         message = "Visual Pinball X has no settings file to change";
-         return false;
-      }
-      auto name = [&files](const fs::path& f) { return files.size() > 1 ? P(f) : u8(f.filename()); };
-      std::vector<std::string> changed_files, failed;
-      for (const fs::path& f : files)
-      {
-         bool changed = false;
-         std::string why;
-         const bool ok = fix == "enable" ? turn_on_vpmu(f, changed, why) : copy_pinmame_path(f, changed, why);
-         if (!ok)
-            failed.push_back(name(f) + " could not be changed: " + why);
-         else if (changed)
-            changed_files.push_back(name(f));
-      }
-      const std::string copies = changed_files.size() > 1 ? "a copy of each as it was is beside it" : "its copy as it was is beside it";
-      const std::string done = changed_files.empty() ? std::string() : join(changed_files, ", ") + " changed (" + copies + ", .before-vpmu-<date>)";
-      if (!failed.empty())
-      {
-         message = join(failed, "; ") + (done.empty() ? "" : "; " + done);
-         return false;
-      }
-      message = !done.empty() ? done : files.size() > 1 ? "the settings files needed no change" : name(files[0]) + " needed no change";
-      return true;
+      message = "Visual Pinball X has no settings file to change";
+      return false;
    }
+   auto name = [&files](const fs::path& f) { return files.size() > 1 ? P(f) : u8(f.filename()); };
+   std::vector<std::string> changed_files, failed;
+   for (const fs::path& f : files)
+   {
+      bool changed = false;
+      std::string why;
+      if (!change(f, changed, why))
+         failed.push_back(name(f) + " could not be changed: " + why);
+      else if (changed)
+         changed_files.push_back(name(f));
+   }
+   const std::string copies = changed_files.size() > 1 ? "a copy of each as it was is beside it" : "its copy as it was is beside it";
+   const std::string done = changed_files.empty() ? std::string() : join(changed_files, ", ") + " changed (" + copies + ", .before-vpmu-<date>)";
+   if (!failed.empty())
+   {
+      message = join(failed, "; ") + (done.empty() ? "" : "; " + done);
+      return false;
+   }
+   message = !done.empty() ? done : files.size() > 1 ? "the settings files needed no change" : name(files[0]) + " needed no change";
+   return true;
+}
+
+} // namespace
+
+std::string pinmame_change_text(const fs::path& pinmame, const Vpx& x)
+{
+   std::string t = "VPMU will load its sets from " + u8(pinmame / "roms") + ".";
+   if (const fs::path now = x.pinmame.first_roms(); !now.empty())
+      t += " Now it is " + u8(now) + "; nothing in it is moved.";
+   const fs::path nvram = x.pinmame.nvram_folder();
+   if (is_dir(nvram) && !same_path(nvram, pinmame / "nvram"))
+      t += "\n\nSaved scores and game settings are kept beside it, in " + u8(pinmame / "nvram") + ", from then on. The ones you have stay in " + u8(nvram)
+         + ": copy them over to keep them.";
+   if (x.tables_with_roms() > 0)
+      t += "\n\nThe tables with a roms folder of their own go on loading from it.";
+   std::vector<std::string> files;
+   for (const fs::path& f : x.setting_files())
+      files.push_back(u8(f));
+   t += "\n\nThis sets [Plugin.VPMU] PinMAMEPath in " + (files.empty() ? std::string("Visual Pinball X's settings") : join(files, ", ")) + " (a copy is kept first).";
+   return t;
+}
+
+bool use_pinmame_folder(const fs::path& pinmame, const Vpx& x, std::string& message)
+{
+   if (!change_vpx_settings(x, [&pinmame](const fs::path& f, bool& changed, std::string& why) { return set_pinmame_path(f, u8(pinmame), changed, why); }, message))
+      return false;
+   message = "VPMU loads its sets from " + u8(pinmame / "roms") + " now: " + message;
+   return true;
+}
+
+bool apply_fix(const std::string& fix, const Vpx& x, std::string& message)
+{
+   if (fix == "enable" || fix == "pinmame")
+      return change_vpx_settings(x, fix == "enable" ? turn_on_vpmu : copy_pinmame_path, message);
    if (fix == "roms")
    {
       std::error_code ec;

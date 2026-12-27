@@ -761,6 +761,82 @@ bool choose_inis(const std::vector<fs::path>& files, std::string& error)
    }, error);
 }
 
+fs::path chosen_sets()
+{
+   const fs::path f = settings_file();
+   if (f.empty())
+      return {};
+   const std::string s = read_keys(f)["sets-folder"];
+   return s.empty() ? fs::path() : path_u8(s);
+}
+
+bool choose_sets(const fs::path& dir, std::string& error)
+{
+   return change_settings([&dir](std::map<std::string, std::string>& keys) {
+      if (dir.empty())
+         keys.erase("sets-folder");
+      else
+         keys["sets-folder"] = u8(dir);
+   }, error);
+}
+
+SetsFolder sets_folder(const Vpx& x, const fs::path& dir)
+{
+   SetsFolder s;
+   if (dir.empty())
+      return s;
+   s.dir = dir;
+   s.there = is_dir(dir);
+   const std::string key = path_key(dir);
+   for (const TableFolder& t : x.tables)
+      if (!t.roms.empty() && path_key(t.roms) == key)
+      {
+         s.loads = "The table " + t.name() + " loads its sets from there only.";
+         return s;
+      }
+   for (const fs::path& r : x.pinmame.rom_folders())
+      if (path_key(r) == key)
+      {
+         s.loads = x.tables_with_roms() > 0 ? "The tables without a roms folder of their own load their sets from there." : "VPMU loads its sets from there.";
+         return s;
+      }
+   // a table's that the search for tables did not find
+   fs::path roms = dir.lexically_normal();
+   if (!roms.has_filename())
+      roms = roms.parent_path();
+   const fs::path pinmame = roms.parent_path(), table = pinmame.parent_path();
+   if (iequals(u8(roms.filename()), "roms") && iequals(u8(pinmame.filename()), "pinmame"))
+   {
+      const std::vector<fs::path> files = list_dir(table, false);
+      if (std::any_of(files.begin(), files.end(), [](const fs::path& f) { return iequals(u8(f.extension()), ".vpx"); }))
+         s.loads = "The table in " + u8(table) + " loads its sets from there only.";
+   }
+   return s;
+}
+
+bool pinmame_for_roms(const fs::path& dir, fs::path& pinmame, std::string& why)
+{
+   fs::path d = dir.lexically_normal();
+   if (!d.has_filename())   // written with a slash at its end
+      d = d.parent_path();
+   if (!is_dir(d))
+   {
+      why = u8(dir) + " is not there";
+      return false;
+   }
+   // the name as the library asks for it: on Linux a folder called Roms is another one
+   if (iequals(u8(d.filename()), "roms") && d.has_parent_path() && is_dir(d.parent_path() / "roms"))
+      pinmame = d.parent_path();
+   else if (is_dir(d / "roms"))
+      pinmame = d;
+   else
+   {
+      why = "VPMU loads its sets from a folder called roms: choose that folder, or the one that holds it. " + u8(d) + " is neither";
+      return false;
+   }
+   return true;
+}
+
 bool settings_file_ok(const fs::path& file, std::string& why)
 {
    if (file.empty())
@@ -1429,6 +1505,7 @@ Vpx locate_vpx(const Overrides& o, bool others)
       }
    find_pinmame(x);
    x.tables = find_tables(x.app, x.user, x.setting_files(), &x.tables_not_looked);
+   x.sets = sets_folder(x, chosen_sets());
 
    // the VPMU copies, in VPX's order: its program folder's plugins, then the user folder's
    if (!x.app_plugins.empty())

@@ -215,8 +215,8 @@ bool stderr_is_console()
 
 int build_command(const Options& o)
 {
-   // where the sets go: --out, else as the user's setup has it (Add a game's first choice): each with its table when
-   // most tables keep their own ROMs, else the shared roms folder
+   // where the sets go: --out, else the folder chosen in Add a game, else as the user's setup has it: each with its table
+   // when most tables keep their own ROMs, else the shared roms folder
    fs::path out = path_u8(o.out);
    Vpx x;
    std::vector<GameRow> games;
@@ -224,8 +224,11 @@ int build_command(const Options& o)
    if (o.out.empty())
    {
       x = locate_vpx(o.where);
-      out = x.pinmame.first_roms();
-      if (x.sets_with_tables())
+      out = x.sets.dir.empty() ? x.pinmame.first_roms() : x.sets.dir;
+      if (!x.sets.dir.empty())
+         print("The sets go in " + u8(out) + ", the folder chosen in Add a game. "
+            + (x.sets.loads.empty() ? "VPMU loads no sets from there: move a set to a roms folder of VPMU's to play it." : x.sets.loads) + "\n");
+      else if (x.sets_with_tables())
       {
          by_game = true;
          Library lib;

@@ -34,5 +34,7 @@ bool write_ini(const fs::path& path, const IniFile& ini, std::string& why);
 // The setup's change: [Plugin.VPMU] Enable = 1, and PinMAMEPath as VPX's PinMAME has it when VPMU has none.
 // changed: whether the file needed it
 bool turn_on_vpmu(const fs::path& path, bool& changed, std::string& why);
+// [Plugin.VPMU] PinMAMEPath = a folder
+bool set_pinmame_path(const fs::path& path, const std::string& folder, bool& changed, std::string& why);
 // [Plugin.VPMU] PinMAMEPath = VPX's PinMAME's
 bool copy_pinmame_path(const fs::path& path, bool& changed, std::string& why);

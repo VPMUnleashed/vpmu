@@ -210,7 +210,8 @@ struct App::UpdateRun
 };
 
 App::App(const Overrides& o)
-   : m_overrides(o), m_picked(std::make_shared<Picked>()), m_vpx_picked(std::make_shared<Picked>()), m_ini_picked(std::make_shared<Picked>())
+   : m_overrides(o), m_picked(std::make_shared<Picked>()), m_sets_picked(std::make_shared<Picked>()), m_roms_picked(std::make_shared<Picked>()),
+     m_vpx_picked(std::make_shared<Picked>()), m_ini_picked(std::make_shared<Picked>())
 {
    refresh();
 }
@@ -248,9 +249,16 @@ void App::take_found()
 {
    if (!m_found || m_lib.scanning())
       return;
+   const bool first = !m_ready;
+   const fs::path sets = m_vpx.sets.dir;
    m_vpx = std::move(*m_found);
    m_found.reset();
    m_ready = true;
+   // the folder for new sets: the one remembered at the start; chosen or forgotten while this looked, that counts
+   if (first)
+      m_place = m_vpx.sets.dir.empty() ? 0 : place_chosen;
+   else if (sets != m_vpx.sets.dir)
+      m_vpx.sets = sets_folder(m_vpx, sets);
    const fs::path lib = m_vpx.plugins.empty() ? fs::path() : m_vpx.plugin() / library_file();
    m_lib_state = {};
    if (lib.empty())
@@ -266,9 +274,15 @@ void App::take_found()
    }
    if (m_lib.is_open())
       m_lib.start_scan(m_vpx.pinmame, m_vpx.tables);
-   if (m_place >= 2 + static_cast<int>(m_vpx.tables.size()))
-      m_place = 0;
+   if (m_place >= 2 + static_cast<int>(m_vpx.tables.size()) || (m_place == place_chosen && m_vpx.sets.dir.empty()))
+      m_place = m_vpx.sets.dir.empty() ? 0 : place_chosen;
    m_rows_generation = ~0ull;
+   start_checks();
+}
+
+// The Check page's checks of the VPX found, beside the window; then what waited for the refresh() runs
+void App::start_checks()
+{
    auto checks = std::make_shared<std::vector<Check>>();
    m_refresh.start([checks, x = m_vpx, state = m_lib_state] { *checks = run_checks(x, state); },
       [this, checks] {
@@ -407,6 +421,7 @@ void App::draw(float width, float height)
    draw_build_popups();
    draw_vpx_popup();
    draw_ini_popup();
+   draw_roms_popup();
    draw_update_popup();
    ImGui::End();
 }
@@ -732,6 +747,70 @@ void App::draw_ini_popup()
    ImGui::EndPopup();
 }
 
+// ---------- The roms folders ----------
+
+// The folder Add a game's sets go to, remembered; none: they go as the user's setup has them again
+void App::use_sets(const fs::path& dir)
+{
+   std::string error;
+   if (!choose_sets(dir, error))
+   {
+      message("Not changed: " + error, true);
+      return;
+   }
+   m_vpx.sets = sets_folder(m_vpx, dir);
+   if (!dir.empty())
+      m_place = place_chosen;
+   // the Check page's line
+   if (looking())
+      m_refresh_again = true;
+   else
+      start_checks();
+}
+
+void App::draw_roms_popup()
+{
+   // the folder dialogs' answers
+   auto answer = [](Picked& p) {
+      std::lock_guard<std::mutex> lock(p.m);
+      const std::string one = p.has && !p.paths.empty() ? p.paths.front() : std::string();
+      p.has = false;
+      return one;
+   };
+   if (const std::string sets = answer(*m_sets_picked); !sets.empty())
+      use_sets(path_u8(sets));
+   if (const std::string roms = answer(*m_roms_picked); !roms.empty())
+   {
+      std::string why;
+      if (!pinmame_for_roms(path_u8(roms), m_roms_pinmame, why))
+         message("Not changed: " + why + ".", true);
+      else if (iequals(u8((m_roms_pinmame / "roms").lexically_normal()), u8(m_vpx.pinmame.first_roms().lexically_normal())))
+         message("VPMU loads its sets from that folder already.");
+      else
+      {
+         m_roms_text = pinmame_change_text(m_roms_pinmame, m_vpx);
+         ImGui::OpenPopup("VPMU's roms folder");
+      }
+   }
+   ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 42, 0));
+   if (!ImGui::BeginPopupModal("VPMU's roms folder", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+      return;
+   ImGui::TextWrapped("%s", m_roms_text.c_str());
+   ImGui::Spacing();
+   if (ImGui::Button("Use this folder"))
+   {
+      std::string text;
+      const bool ok = use_pinmame_folder(m_roms_pinmame, m_vpx, text);
+      refresh();
+      message((ok ? "" : "Not changed: ") + text + ".", !ok);
+      ImGui::CloseCurrentPopup();
+   }
+   ImGui::SameLine();
+   if (ImGui::Button("Cancel"))
+      ImGui::CloseCurrentPopup();
+   ImGui::EndPopup();
+}
+
 // ---------- Games ----------
 
 void App::draw_games()
@@ -780,6 +859,9 @@ void App::draw_games()
          ImGui::TextColored(red, "(not there yet)");
       }
    }
+   ImGui::SameLine();
+   if (ImGui::SmallButton("Change...##roms"))
+      fix("choose-roms");
    if (m_vpx.pinmame.rom_folders().size() > 1)
       help_text(("Visual PinMAME's rompath lists more folders: " + m_vpx.pinmame.roms + ". New sets go in the first one.").c_str());
 
@@ -1075,6 +1157,8 @@ void App::draw_add_game()
    ImGui::SameLine();
    const bool with_tables = m_vpx.sets_with_tables();
    auto place_label = [&](int i) -> std::string {
+      if (i == place_chosen)
+         return "the folder you chose: " + u8(m_vpx.sets.dir);
       if (i == 0)
          return with_tables ? "each game's table folder (as your tables keep their ROMs)"
                             : (roms.empty() ? std::string("the roms folder: none (see the Check page)") : "the roms folder: " + u8(roms));
@@ -1093,13 +1177,33 @@ void App::draw_add_game()
          if (i == 2)
             ImGui::Separator();
          if (ImGui::Selectable(place_label(i).c_str(), m_place == i))
+         {
             m_place = i;
+            // back to the setup's own: the folder chosen is forgotten. A table is for this time only
+            if (i < 2 && !m_vpx.sets.dir.empty())
+               use_sets({});
+         }
       }
+      ImGui::Separator();
+      if (!m_vpx.sets.dir.empty() && ImGui::Selectable(place_label(place_chosen).c_str(), m_place == place_chosen))
+         m_place = place_chosen;
+      if (ImGui::Selectable("Choose a folder...") && m_picker)
+         m_picker(Pick::Folder, [box = m_sets_picked](std::vector<std::string> paths) {
+            std::lock_guard<std::mutex> lock(box->m);
+            box->paths = std::move(paths);
+            box->has = true;
+         });
       ImGui::EndCombo();
    }
    ImGui::EndDisabled();
    const BuildTarget target = build_target();
    help_text(target.text.c_str());
+   if (!target.warning.empty())
+   {
+      ImGui::PushStyleColor(ImGuiCol_Text, amber);
+      ImGui::TextWrapped("%s", target.warning.c_str());
+      ImGui::PopStyleColor();
+   }
 
    if (!running)
    {
@@ -1180,12 +1284,22 @@ void App::build_clicked()
 }
 
 // Where the sets go, by the choice in Add a game: as the user's setup has it (with the tables when most of them keep
-// their own ROMs, else the shared roms folder), the shared roms folder, or one table's own folder
+// their own ROMs, else the shared roms folder), the shared roms folder, one table's own folder, or a folder they chose
 App::BuildTarget App::build_target() const
 {
    BuildTarget t;
    const fs::path roms = m_vpx.pinmame.first_roms();
    const bool with_tables = m_vpx.sets_with_tables();
+   if (m_place == place_chosen && !m_vpx.sets.dir.empty())
+   {
+      const SetsFolder& s = m_vpx.sets;
+      t.out = s.dir;
+      t.text = "Into " + u8(s.dir) + (s.there ? "" : " (it is not there now: a build makes it)") + (s.loads.empty() ? "." : ". " + s.loads);
+      if (s.loads.empty())
+         t.warning = "VPMU does not load sets from this folder. To play a set, move it to "
+            + (roms.empty() ? std::string("its table's pinmame/roms folder") : u8(roms) + (m_vpx.tables_with_roms() > 0 ? ", or to its table's own roms folder" : "")) + ".";
+      return t;
+   }
    if (m_place >= 2 && m_place - 2 < static_cast<int>(m_vpx.tables.size()))
    {
       const TableFolder& tf = m_vpx.tables[static_cast<size_t>(m_place - 2)];
@@ -1284,6 +1398,8 @@ void App::start_build(bool go_on)
          r->log += set + ".zip goes in " + why + ": " + u8(p) + "\n";
          return p;
       };
+   if (!target.warning.empty())
+      run->log += target.warning + "\n";
    m_run = run;
    m_stopping = false;
    message("Building. " + target.text + " The list of games is checked again when it ends.");
@@ -1576,8 +1692,11 @@ void App::draw_check()
          {
             ImGui::PushID(static_cast<int>(i));
             ImGui::BeginDisabled(m_repair.busy() || looking());
+            const std::string id = c.fix, other = c.other_fix;   // a fix may check again
             if (ImGui::Button(c.fix_label.c_str()))
-               fix(c.fix);
+               fix(id);
+            if (!other.empty() && ImGui::Button(c.other_label.c_str()))
+               fix(other);
             ImGui::EndDisabled();
             ImGui::PopID();
          }
@@ -1607,6 +1726,16 @@ void App::fix(const std::string& id)
    if (id == "choose-ini")
    {
       m_ask_ini = true;
+      return;
+   }
+   if (id == "choose-roms")
+   {
+      if (m_picker)
+         m_picker(Pick::Folder, [box = m_roms_picked](std::vector<std::string> paths) {
+            std::lock_guard<std::mutex> lock(box->m);
+            box->paths = std::move(paths);
+            box->has = true;
+         });
       return;
    }
    std::string text;

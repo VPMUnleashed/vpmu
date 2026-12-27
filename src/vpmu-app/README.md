@@ -14,7 +14,9 @@ What a player opens: one window, three pages, on Windows, Linux and macOS (Dear 
   they obtain themselves, where the user's setup keeps sets: when most tables found have a roms folder of their own,
   each set goes in the one of the table that has another version of its game (the same model first: LE, Pro, ...;
   `place_set` in `library.cpp`), else, or when no table has the game, in the shared roms folder; or in a folder
-  chosen (the shared one, or one table's, made if needed). Files or a folder chosen (the system's dialogs, a path, or
+  chosen (the shared one, one table's, made if needed, or any other with Choose a folder..., which is remembered as
+  `sets-folder=` beside `vpx-app=` until one of the first two is chosen again; the page says when VPMU does not load
+  sets from it: `sets_folder` in `vpx.cpp`). Files or a folder chosen (the system's dialogs, a path, or
   dropped on the window), the build's stage, progress and log, Pause and Stop; the sets are checked again when it
   ends. **Watch** (Windows): `vpmu_view.exe <set>` with the PinMAME folder the set is ready in and VPX's VPMU library,
   the game on its own without VPX, refused while VPX runs (shared NVRAM). The viewer beside the app (the package and
@@ -37,7 +39,9 @@ its own that feeds the reader) and the LZMA SDK's 7z reader (`ext/lzma`; LZMA, L
   put in (by its hash list, when it installed for this VPX), `[Plugin.VPMU] Enable = 1`, VPMU's and VPX's PinMAME
   folders, the tables' own roms folders and the shared one, the scripts VPX finds first, ANGLE (Windows, macOS), OpenGL ES (Linux), the H.264
   decoder (Windows, Linux), the download mark (macOS), and the library loading. Fixes: Turn VPMU on (the installers'
-  byte-exact ini edit, a copy kept first), Use VPX's PinMAME folder, Make the roms folder, Remove the mark, Repair
+  byte-exact ini edit, a copy kept first), Use VPX's PinMAME folder, Make the roms folder, Choose... or Change... the
+  roms folder VPMU loads from (also on Games: a folder called `roms`, or the one that holds it, as `[Plugin.VPMU]
+  PinMAMEPath` in each settings file, after a question that says what moves with it: the nvram folder), Remove the mark, Repair
   VPMU (from the installer's kept copy), else Install VPMU (the latest release, newer or not: as About's Download and
   install). **Copy report**: all of it as text, paths as
   `%APPDATA%`, `~` and the like, no user name; it lists the other VPX installs found too (`--report` always, the
@@ -113,8 +117,8 @@ releases page opens instead.
 computer's own VPX is not looked for); `--vpx-ini`, a settings file VPX is started with (one `--vpx-ini` each). The command line opens no window; the installers' tests use it
 (`installer/windows/Test-Setup.ps1`, `installer/unix/test-install.sh`).
 `--build` is Add a game without the window: one file, a Pedretti kit's files (a `--build` each), or a folder; the sets
-go in `--out`, else as Add a game's first choice puts them (with their tables, or the shared roms folder; the log
-says where and why); `--continue` goes on with a folder's build that did not finish. `--key-file <file>` gives the
+go in `--out`, else in the folder chosen in Add a game, else as its first choice puts them (with their tables, or the
+shared roms folder; the log says where and why); `--continue` goes on with a folder's build that did not finish. `--key-file <file>` gives the
 key of an encrypted update (32 characters, or 64 hex digits; used for that build only, kept nowhere) or of WWE
 WrestleMania LE's LCD videos (32 hex digits; it goes in `wwe_135h.txt` beside the set), a line of a text file, or of
 standard input for `-`; the window asks for it. `--games` adds where each set
