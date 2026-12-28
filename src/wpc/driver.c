@@ -3651,6 +3651,7 @@ DRIVER(kkong,103h)      //          2025    King Kong: Myth of Terror Island (Li
 DRIVERNV(kkong_101)      //          2025    King Kong: Myth of Terror Island (Pro 1.01.0)
 DRIVERNV(kkong_103)      //          2025    King Kong: Myth of Terror Island (Pro 1.03.0)
 DRIVER(jpark,116h)      //Spike 2:  2019    Jurassic Park (Limited Edition 1.16.0)
+DRIVER(jpark,116hc)     //          2026    Jurassic Park (Limited Edition 1.16.0, unofficial director's cut MOD)
 DRIVER(jpark,115hc)     //          2026    Jurassic Park (Limited Edition 1.15.0, unofficial custom assets MOD)
 DRIVERNV(jpark_116)      //          2019    Jurassic Park (Pro 1.16.0)
 DRIVERNV(jpark_105e)     //          2021    Jurassic Park (Home Edition 1.05.0)

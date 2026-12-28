@@ -406,7 +406,7 @@ static int proc_flipper_on(int k, double now)
 static void proc_sync_coils(double now)
 {
   int i;
-  UINT32 sols = 0;
+  UINT32 sols = 0, sols2;
   const proc_tSwitches *sw = &proc_game()->sw;
   for (i = 0; i < PROC_DRIVERS; i++) {
     const int d = proc_driver(i);
@@ -424,11 +424,13 @@ static void proc_sync_coils(double now)
     if (locals.coilLevel[i] && sol <= 32) sols |= CORE_SOLBIT(sol);
   }
   coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
-  coreGlobals.solenoids2 &= ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | CORE_ULFLIPSOLBITS | CORE_URFLIPSOLBITS | PROC_GAMEONBIT);
-  if (proc_flipper_on(0, now)) coreGlobals.solenoids2 |= CORE_LLFLIPSOLBITS;
-  if (proc_flipper_on(1, now)) coreGlobals.solenoids2 |= CORE_LRFLIPSOLBITS;
-  if (proc_flipper_on(2, now)) coreGlobals.solenoids2 |= CORE_ULFLIPSOLBITS;
-  if (proc_flipper_on(3, now)) coreGlobals.solenoids2 |= CORE_URFLIPSOLBITS;
+  /* written once, below: a table reads it from its own thread at any time, and bits cleared here to be set again a
+     moment later would show it GAME ON and a held flipper going off and on */
+  sols2 = coreGlobals.solenoids2 & ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | CORE_ULFLIPSOLBITS | CORE_URFLIPSOLBITS | PROC_GAMEONBIT);
+  if (proc_flipper_on(0, now)) sols2 |= CORE_LLFLIPSOLBITS;
+  if (proc_flipper_on(1, now)) sols2 |= CORE_LRFLIPSOLBITS;
+  if (proc_flipper_on(2, now)) sols2 |= CORE_ULFLIPSOLBITS;
+  if (proc_flipper_on(3, now)) sols2 |= CORE_URFLIPSOLBITS;
   /* GAME ON: the game puts its flipper rules on the board while a ball is in play and takes them off
      when it drains, at a tilt and when the game ends */
   {
@@ -438,7 +440,8 @@ static void proc_sync_coils(double now)
         const int i = proc_sw_index(sw->flip[k]), n = i >= 0 ? proc_sw_board(i) : -1;
         if (n >= 0 && proc_pinmame_rule_driver(n, !locals.nc[i]) >= 0) gameOn = 1;
       }
-    if (gameOn) coreGlobals.solenoids2 |= PROC_GAMEONBIT;
+    if (gameOn) sols2 |= PROC_GAMEONBIT;
+    coreGlobals.solenoids2 = sols2;
     coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + PROC_GAMEONSOL - 1].value = gameOn ? 1.0f : 0.0f;
   }
 }
@@ -509,18 +512,17 @@ static INTERRUPT_GEN(proc_io)
   }
 }
 
-static void proc_sync_lamps(void)
+static void proc_fill_lamps(UINT8 *matrix)
 {
   const double now = proc_now();
   int k, o, j;
-  memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
   /* a WPC title: the lamp matrix's drivers (proc_wpc_board), lamp <col><row> at matrix entry 8 (col - 1) + row - 1,
      how much of the time each is on; and the GI strings, as WPC's 0-8 */
   if (proc_game()->wpc) {
     for (o = 0; o < 64; o++) {
       const unsigned level = proc_pinmame_driver_level(80 + o, now);
       coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + o].value = level / 255.0f;
-      if (level) coreGlobals.lampMatrix[o / 8] |= 1 << (o % 8);
+      if (level) matrix[o / 8] |= 1 << (o % 8);
     }
     if (proc_game()->helmet) {
       unsigned long long bits = 0;
@@ -528,7 +530,7 @@ static void proc_sync_lamps(void)
         for (o = 0; o < 16; o++) {
           const int lit = !((bits >> o) & 1);
           coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + 64 + o].value = lit ? 1.0f : 0.0f;
-          if (lit) coreGlobals.lampMatrix[8 + o / 8] |= 1 << (o % 8);
+          if (lit) matrix[8 + o / 8] |= 1 << (o % 8);
         }
     }
     for (k = 0; k < coreGlobals.nGI; k++) {
@@ -543,7 +545,7 @@ static void proc_sync_lamps(void)
       const int sent = proc_pinmame_pdled(proc_game()->pdled[k], o, now), lamp = PROC_PDLEDOUTS * k + o;
       const int v = sent < 0 ? 0 : proc_game()->pdled_invert ? 255 - sent : sent;
       coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = v > 0 ? v / 255.0f : 0.0f;
-      if (v > 0) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
+      if (v > 0) matrix[lamp / 8] |= 1 << (lamp % 8);
     }
   /* the LED chips' channels after them */
   for (j = 0; proc_game()->leds && proc_game()->leds[j] >= 0; j++)
@@ -551,8 +553,18 @@ static void proc_sync_lamps(void)
       const int on = proc_pinmame_led(proc_game()->leds[j], o), lamp = PROC_PDLEDOUTS * k + PROC_LEDOUTS * j + o;
       if (lamp >= coreGlobals.nLamps) return;
       coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = on > 0 ? on / 4096.0f : 0.0f;
-      if (on > 0) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
+      if (on > 0) matrix[lamp / 8] |= 1 << (lamp % 8);
     }
+}
+
+static void proc_sync_lamps(void)
+{
+  UINT8 matrix[CORE_MAXLAMPCOL];
+  int i;
+  memset(matrix, 0, sizeof(matrix));
+  proc_fill_lamps(matrix);
+  /* each column written once: a table reads them from its own thread, and must not see lit lamps go off in between */
+  for (i = 0; i < CORE_MAXLAMPCOL; i++) coreGlobals.lampMatrix[i] = matrix[i];
 }
 
 static INTERRUPT_GEN(proc_vblank)

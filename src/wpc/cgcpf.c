@@ -99,6 +99,7 @@ static struct {
   int listed;               /* the device list is written (PINMAME_DEVICES) */
   unsigned audioRate;
   UINT32 segMs;             /* the looks at the displays so far, one a millisecond */
+  UINT32 flipMs[2];         /* the millisecond after the one a flipper's power coil (right, left) was last on in, 0: none */
   struct {
     UINT16 now, before;     /* a display digit's segments, and what it showed before them */
     UINT32 since, beforeMs; /* when it changed, and how long it had shown the ones before */
@@ -171,10 +172,24 @@ static SWITCH_UPDATE(cgcpf)
 
 static int pf_bit(const UINT8 *bytes, int n) { return (bytes[n >> 3] >> (n & 7)) & 1; }
 
+/* A flipper (0 right, 1 left) is up while its power or its hold coil is on. The program turns the power coil off
+   a millisecond, now and then two, before it turns the hold coil on, which a real flipper, up by then, does not
+   feel; a table would drop it and flip again. So the flipper reads on for that long after its power coil goes
+   off. Let go while held, it reads off at once */
+#define PF_FLIP_GAP 2 /* ms */
+static int pf_flipper(int side)
+{
+  if (locals.sol[29 + 2 * side]) { locals.flipMs[side] = locals.segMs + 1; return 1; }
+  if (locals.sol[30 + 2 * side]) { locals.flipMs[side] = 0; return 1; }
+  if (locals.flipMs[side] && locals.segMs + 1 - locals.flipMs[side] <= PF_FLIP_GAP) return 1;
+  locals.flipMs[side] = 0;
+  return 0;
+}
+
 static void pf_sync_switches_coils(void)
 {
-  UINT8 image[39];
-  UINT32 sols = 0;
+  UINT8 image[39], sol[CORE_MAXSOL + 1];
+  UINT32 sols = 0, sols2;
   int i, n;
   for (i = 0; i < PF_SWITCHES; i++) {
     const int no = pf_swNo[i];
@@ -212,33 +227,37 @@ static void pf_sync_switches_coils(void)
   }
   /* the coils */
   pf_pinmame_outputs(image, NULL, NULL);
-  memset(locals.sol, 0, sizeof(locals.sol));
-  for (n = 0; n < 16; n++) locals.sol[1 + n] = (UINT8)pf_bit(image + 19, n);          /* SOL 0-15: coils 1-16 */
-  locals.sol[29] = (UINT8)pf_bit(image + 18, 1);                                     /* FLIPPER 1: Right Flip Power */
-  locals.sol[30] = (UINT8)pf_bit(image + 19, 16);                                    /* SOL 16: Right Flip Hold */
-  locals.sol[31] = (UINT8)pf_bit(image + 18, 0);                                     /* FLIPPER 0: Left Flip Power */
-  locals.sol[32] = (UINT8)pf_bit(image + 19, 17);                                    /* SOL 17: Left Flip Hold */
-  locals.sol[51] = (UINT8)pf_bit(image, 91);                                         /* lamp outputs: the gates */
-  locals.sol[52] = (UINT8)pf_bit(image, 90);
-  locals.sol[54] = (UINT8)pf_bit(image, 73);                                         /* the drop-down coils */
-  locals.sol[55] = (UINT8)pf_bit(image, 74);
-  locals.sol[56] = (UINT8)pf_bit(image, 75);
-  locals.sol[57] = (UINT8)pf_bit(image, 89);
-  locals.sol[58] = (UINT8)pf_bit(image + 18, 3);                                     /* FLIPPER 3: Gun Magnet */
-  locals.sol[59] = (UINT8)pf_bit(image + 19, 19);                                    /* SOL 19: Right Jet */
-  locals.sol[60] = (UINT8)pf_bit(image + 18, 2);                                     /* FLIPPER 2: Center Jet */
-  locals.sol[61] = (UINT8)pf_bit(image + 19, 21);                                    /* SOL 21: Left Jet */
-  locals.sol[62] = (UINT8)pf_bit(image + 19, 23);                                    /* SOL 23: Shaker Motor */
-  locals.sol[63] = (UINT8)pf_bit(image + 15, 0);                                     /* MOTOR 0 */
-  locals.sol[64] = (UINT8)pf_bit(image + 15, 1);                                     /* MOTOR 1 */
+  memset(sol, 0, sizeof(sol));
+  for (n = 0; n < 16; n++) sol[1 + n] = (UINT8)pf_bit(image + 19, n);          /* SOL 0-15: coils 1-16 */
+  sol[29] = (UINT8)pf_bit(image + 18, 1);                                     /* FLIPPER 1: Right Flip Power */
+  sol[30] = (UINT8)pf_bit(image + 19, 16);                                    /* SOL 16: Right Flip Hold */
+  sol[31] = (UINT8)pf_bit(image + 18, 0);                                     /* FLIPPER 0: Left Flip Power */
+  sol[32] = (UINT8)pf_bit(image + 19, 17);                                    /* SOL 17: Left Flip Hold */
+  sol[51] = (UINT8)pf_bit(image, 91);                                         /* lamp outputs: the gates */
+  sol[52] = (UINT8)pf_bit(image, 90);
+  sol[54] = (UINT8)pf_bit(image, 73);                                         /* the drop-down coils */
+  sol[55] = (UINT8)pf_bit(image, 74);
+  sol[56] = (UINT8)pf_bit(image, 75);
+  sol[57] = (UINT8)pf_bit(image, 89);
+  sol[58] = (UINT8)pf_bit(image + 18, 3);                                     /* FLIPPER 3: Gun Magnet */
+  sol[59] = (UINT8)pf_bit(image + 19, 19);                                    /* SOL 19: Right Jet */
+  sol[60] = (UINT8)pf_bit(image + 18, 2);                                     /* FLIPPER 2: Center Jet */
+  sol[61] = (UINT8)pf_bit(image + 19, 21);                                    /* SOL 21: Left Jet */
+  sol[62] = (UINT8)pf_bit(image + 19, 23);                                    /* SOL 23: Shaker Motor */
+  sol[63] = (UINT8)pf_bit(image + 15, 0);                                     /* MOTOR 0 */
+  sol[64] = (UINT8)pf_bit(image + 15, 1);                                     /* MOTOR 1 */
   for (n = 1; n <= CORE_MAXSOL; n++) {
-    coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + n - 1].value = locals.sol[n] ? 1.0f : 0.0f;
-    if (locals.sol[n] && n <= 32) sols |= CORE_SOLBIT(n);
+    locals.sol[n] = sol[n]; /* never off in between: a table's thread reads them as they are */
+    coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + n - 1].value = sol[n] ? 1.0f : 0.0f;
+    if (sol[n] && n <= 32) sols |= CORE_SOLBIT(n);
   }
   coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
-  coreGlobals.solenoids2 &= ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS);
-  if (locals.sol[31] || locals.sol[32]) coreGlobals.solenoids2 |= CORE_LLFLIPSOLBITS;
-  if (locals.sol[29] || locals.sol[30]) coreGlobals.solenoids2 |= CORE_LRFLIPSOLBITS;
+  /* written once, below: a table reads it from its own thread at any time, and bits cleared here to be set again a
+     moment later would show it a held flipper going off and on */
+  sols2 = coreGlobals.solenoids2 & ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS);
+  if (pf_flipper(1)) sols2 |= CORE_LLFLIPSOLBITS;
+  if (pf_flipper(0)) sols2 |= CORE_LRFLIPSOLBITS;
+  coreGlobals.solenoids2 = sols2;
 }
 
 static void pf_sync_segments(void);
@@ -316,14 +335,14 @@ static UINT16 pf_digit_shown(int i)
 
 static void pf_sync_frame(void)
 {
-  UINT8 pwm[5 * 16], levels[146];
+  UINT8 pwm[5 * 16], levels[146], matrix[CORE_MAXLAMPCOL];
   int n, d, k;
   pf_sync_switches_coils();
   pf_pinmame_outputs(NULL, NULL, pwm);
   pf_pinmame_lamp_levels(levels);
   /* lamps: the game dims and ramps 0-119, 168-191 and 223-224 by dithering them, so these are
      on-times. The topper's levels fill PWM pages 0 and 1, but for page 0's last byte (see 223-224) */
-  memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
+  memset(matrix, 0, sizeof(matrix));
   for (n = 0; n < 225; n++) {
     unsigned level;
     if (n < 120) level = levels[n];
@@ -333,7 +352,7 @@ static void pf_sync_frame(void)
     else if (n < 223) level = pwm[16 + n - 207];
     else level = levels[144 + n - 223];
     coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + n].value = level / 255.0f;
-    if (level) coreGlobals.lampMatrix[n / 8] |= 1 << (n % 8);
+    if (level) matrix[n / 8] |= 1 << (n % 8);
   }
   /* the displays (pf_sync_segments), and the score displays' commas, lamps 226-253; the two 2-digit
      displays have none */
@@ -344,9 +363,11 @@ static void pf_sync_frame(void)
     for (k = 0; k < 7; k++) {
       const int lamp = 225 + pf_digit(d, k); /* 0-based, as the output below */
       coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = (segs[k] & 0x10000) ? 1.0f : 0.0f;
-      if (segs[k] & 0x10000) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
+      if (segs[k] & 0x10000) matrix[lamp / 8] |= 1 << (lamp % 8);
     }
   }
+  /* each column written once: a table reads them from its own thread, and must not see lit lamps go off in between */
+  for (n = 0; n < CORE_MAXLAMPCOL; n++) coreGlobals.lampMatrix[n] = matrix[n];
   locals.mech = pf_pinmame_briefcase();
   /* the sound stream at the game's rate */
   {

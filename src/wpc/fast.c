@@ -310,7 +310,7 @@ static void fast_sync_coils(double now)
   const int (*flip)[2] = fast_game()->flipCoil;
   static const UINT32 flipBits[4] = { CORE_LLFLIPSOLBITS, CORE_LRFLIPSOLBITS, CORE_URFLIPSOLBITS, CORE_ULFLIPSOLBITS };
   const int outputs = 32 + core_gameData->hw.custSol;
-  UINT32 sols = 0;
+  UINT32 sols = 0, sols2;
   int i, f;
   for (i = 0; i < outputs; i++) {
     const int sol = i < 32 ? i + 1 : FAST_FIRSTCUSTSOL + i - 32;
@@ -326,10 +326,13 @@ static void fast_sync_coils(double now)
     if (locals.coilLevel[i] && sol <= 32) sols |= CORE_SOLBIT(sol);
   }
   coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
-  coreGlobals.solenoids2 &= ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | CORE_URFLIPSOLBITS | CORE_ULFLIPSOLBITS);
+  /* written once, below: a table reads it from its own thread at any time, and bits cleared here to be set again a
+     moment later would show it a held flipper going off and on */
+  sols2 = coreGlobals.solenoids2 & ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | CORE_URFLIPSOLBITS | CORE_ULFLIPSOLBITS);
   for (f = 0; f < 4; f++)
     if ((flip[f][0] >= 0 && locals.coilLevel[flip[f][0]]) || (flip[f][1] >= 0 && locals.coilLevel[flip[f][1]]))
-      coreGlobals.solenoids2 |= flipBits[f];
+      sols2 |= flipBits[f];
+  coreGlobals.solenoids2 = sols2;
 }
 
 static INTERRUPT_GEN(fast_io)
@@ -343,28 +346,37 @@ static INTERRUPT_GEN(fast_io)
 }
 
 /* an LED's three channels as the lamps from *lamp on (red, green, blue) */
-static void fast_lamp_rgb(int *lamp, unsigned rgb)
+static void fast_lamp_rgb(UINT8 *matrix, int *lamp, unsigned rgb)
 {
   int c;
   for (c = 0; c < 3; c++, (*lamp)++) {
     const unsigned v = (rgb >> (16 - 8 * c)) & 0xFF;
     coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + *lamp].value = v / 255.0f;
-    if (v) coreGlobals.lampMatrix[*lamp / 8] |= 1 << (*lamp % 8);
+    if (v) matrix[*lamp / 8] |= 1 << (*lamp % 8);
   }
 }
 
-static void fast_sync_lamps(void)
+static void fast_fill_lamps(UINT8 *matrix)
 {
   const int rgb = fast_pinmame_rgb_leds();   /* the legacy RGB bus's LEDs (Fathom): a machine with it has no others */
   const int *leds = fast_game()->leds;
   int board, i, lamp = 0;
-  memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
   if (rgb > 0) {
-    for (i = 0; i < rgb && lamp + 3 <= FAST_LAMPS; i++) fast_lamp_rgb(&lamp, fast_pinmame_rgb_led(i));
+    for (i = 0; i < rgb && lamp + 3 <= FAST_LAMPS; i++) fast_lamp_rgb(matrix, &lamp, fast_pinmame_rgb_led(i));
     return;
   }
   for (board = 0; leds[board]; board++)
-    for (i = 0; i < leds[board] && lamp + 3 <= coreGlobals.nLamps; i++) fast_lamp_rgb(&lamp, fast_pinmame_led(board, i));
+    for (i = 0; i < leds[board] && lamp + 3 <= coreGlobals.nLamps; i++) fast_lamp_rgb(matrix, &lamp, fast_pinmame_led(board, i));
+}
+
+static void fast_sync_lamps(void)
+{
+  UINT8 matrix[CORE_MAXLAMPCOL];
+  int i;
+  memset(matrix, 0, sizeof(matrix));
+  fast_fill_lamps(matrix);
+  /* each column written once: a table reads them from its own thread, and must not see lit lamps go off in between */
+  for (i = 0; i < CORE_MAXLAMPCOL; i++) coreGlobals.lampMatrix[i] = matrix[i];
 }
 
 /*-------------------------------------------------

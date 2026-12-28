@@ -43,6 +43,8 @@
                       29; the PinHeck's from servo 0): the angle (0-180), for a continuous servo its
                       value (a 0xBF command); -1 before the game set one
     mech 16           the stepper's position, mm from home
+    mech 17           the number sign (Beetlejuice's NOW SERVING, Looney Tunes' turn-o-matic): 0-99, -1 while
+                      it is off
   Coils, flashers and LEDs are levels: modulated outputs hold them as 0-1, the solenoid and lamp
   bits say whether they are on at all.
 ************************************************************************************************/
@@ -70,8 +72,9 @@
 #define SPOOKY_SLINGSOL   67     /* the last custom one: no output, SLINGS ON */
 #define SPOOKY_SERVOS     16
 #define SPOOKY_STEPPERMECH 16
+#define SPOOKY_SIGNMECH   17
 #define SPOOKY_COILSHOW_MS 40.0 /* the least time a pulse shows to a table (spooky_sync_coils) */
-#define SPOOKY_MECHS      17
+#define SPOOKY_MECHS      18
 #define SPOOKY_WIDTH      1280   /* PinMAME's screen: the game's LCD (spooky_video), scaled to this size */
 #define SPOOKY_HEIGHT     720
 #define SPOOKY_WIDTH2     540    /* a second screen, upright (Scooby-Doo's topper), below the first */
@@ -297,7 +300,7 @@ static int spooky_flipper_on(int button)
 static void spooky_sync_coils(double now)
 {
   int i;
-  UINT32 sols = 0;
+  UINT32 sols = 0, sols2;
   const spooky_tSwitches *sw = &spooky_game()->sw;
   for (i = 0; i < SPOOKY_OUTPUTS; i++) {
     const int sol = i < 32 ? i + 1 : i >= 48 ? SPOOKY_FIRSTCUSTSOL + i - 48 : 0;
@@ -314,14 +317,17 @@ static void spooky_sync_coils(double now)
     if (locals.coilLevel[i] && sol <= 32) sols |= CORE_SOLBIT(sol);
   }
   coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
-  coreGlobals.solenoids2 &= ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | SPOOKY_GAMEONBIT);
-  if (spooky_flipper_on(sw->flip[0])) coreGlobals.solenoids2 |= CORE_LLFLIPSOLBITS;
-  if (spooky_flipper_on(sw->flip[1])) coreGlobals.solenoids2 |= CORE_LRFLIPSOLBITS;
+  /* written once, below: a table reads it from its own thread at any time, and bits cleared here to be set again a
+     moment later would show it GAME ON and a held flipper going off and on */
+  sols2 = coreGlobals.solenoids2 & ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | SPOOKY_GAMEONBIT);
+  if (spooky_flipper_on(sw->flip[0])) sols2 |= CORE_LLFLIPSOLBITS;
+  if (spooky_flipper_on(sw->flip[1])) sols2 |= CORE_LRFLIPSOLBITS;
   /* GAME ON: the game puts its flipper rules on the board while a ball is in play and takes them
      off when it drains, at a tilt and when the game ends */
   {
     const int gameOn = spooky_pinmame_flippers_enabled();
-    if (gameOn) coreGlobals.solenoids2 |= SPOOKY_GAMEONBIT;
+    if (gameOn) sols2 |= SPOOKY_GAMEONBIT;
+    coreGlobals.solenoids2 = sols2;
     coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + SPOOKY_GAMEONSOL - 1].value = gameOn ? 1.0f : 0.0f;
   }
   locals.slingsOn = spooky_pinmame_autocoils_on();
@@ -342,23 +348,26 @@ static void spooky_sync_lamps(void)
 {
   const int leds = spooky_game()->leds, cab = spooky_pinmame_cabinet_lights();
   const double now = spooky_now();
+  UINT8 matrix[CORE_MAXLAMPCOL];
   int i, c;
-  memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
+  memset(matrix, 0, sizeof(matrix));
   for (i = 0; i < leds; i++) {
     unsigned char rgb[3];
     spooky_pinmame_led(i, rgb, now);
     for (c = 0; c < 3; c++) {
       const int lamp = 3 * i + c;
       coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = rgb[c] / 255.0f;
-      if (rgb[c]) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
+      if (rgb[c]) matrix[lamp / 8] |= 1 << (lamp % 8);
     }
   }
   /* the buttons' lights after the LEDs: start, launch. The board's bits are on when clear */
   for (c = 0; c < 2; c++) {
     const int lamp = 3 * leds + c, on = !(cab & (1 << (c ^ spooky_game()->startLight)));
     coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = on ? 1.0f : 0.0f;
-    if (on) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
+    if (on) matrix[lamp / 8] |= 1 << (lamp % 8);
   }
+  /* each column written once: a table reads them from its own thread, and must not see lit lamps go off in between */
+  for (i = 0; i < CORE_MAXLAMPCOL; i++) coreGlobals.lampMatrix[i] = matrix[i];
 }
 
 static INTERRUPT_GEN(spooky_vblank)
@@ -372,6 +381,7 @@ static INTERRUPT_GEN(spooky_vblank)
       locals.mech[i] = v >= 0 ? v : spooky_pinmame_servo(out);
     }
     locals.mech[SPOOKY_STEPPERMECH] = spooky_pinmame_stepper_mm();
+    locals.mech[SPOOKY_SIGNMECH] = spooky_pinmame_number_sign();
     /* the log: how the first minute goes, then once a minute */
     locals.frames++;
     if (locals.frames == 60 || locals.frames == 300 || locals.frames == 900 || locals.frames == 1800 || locals.frames % 3600 == 0) {
@@ -743,7 +753,7 @@ CORE_GAMEDEF(ultraman, 119, "Ultraman: Kaiju Rumble! (v1.19)", 2021, "Spooky Pin
 / 57 and 60 the pops (bottom, top, middle), 58 the Juno scoop, 59 the lost souls' scoop, 62 the up post. Coil
 / 6 drives nothing: the game sets it up as its watchdog. Flashers on 24-26 and 28-31 (the marquee, the drop
 / targets, the coffin, the camera, the Juno scoop, the lost souls, the mystery scoop). Servos on 32-38 (mech
-/ 0-6: 32 the ramp, 34 the bridge, 35 the sandworm, 38 the couch).
+/ 0-6: 32 the ramp, 34 the bridge, 35 the sandworm, 38 the couch). The NOW SERVING sign is mech 17.
 / Flipper buttons: left 86 (EOS 21), right 80 (EOS 13); the upper flipper on the right upper button 82 (EOS
 / 35); the left upper button 83 has no flipper.
 / At rest the trough's six balls are on 7, 6, 5, 4, 3 and 1 (0 is its seventh place, empty; 2 its jam

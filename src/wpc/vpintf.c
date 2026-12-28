@@ -355,10 +355,13 @@ void vp_setTimeFence(double timeInS)
 int vp_getMech(int mechNo) {
 #if defined(VPINMAME) || defined(LIBPINMAME)
   extern int g_fHandleMechanics;
-  /* HandleMechanics = 0: the table's own mechs (Controller.Mech). A Spike 2 game's boards run its motors and
-     magnets whatever that says, so there a mech the table has not set up itself is still the board's: many
-     tables carry the line from a WPC or SAM script, and read 0 for good */
-  if (g_fHandleMechanics == 0 && !((core_gameData->gen & GEN_SPIKE2) && !mech_isSet(MECH_MAXMECH/2-1+(mechNo < 0 ? -mechNo : mechNo))))
+  /* the systems whose own boards run the game's motors, magnets and servos, whatever HandleMechanics says. Not
+     GEN_WPC95, which three Chicago Gaming remakes have too: PinMAME simulates its mechs, if HandleMechanics is on */
+  const UINT64 boards = GEN_SPIKE1 | GEN_SPIKE2 | GEN_CGC | GEN_SPOOKY | GEN_PROC | GEN_PB | GEN_FAST;
+  /* HandleMechanics = 0: the table's own mechs (Controller.Mech). On those systems a mech the table has not set up
+     itself is still the board's: many tables carry the line from a WPC or SAM script, and would read 0 for good, or
+     from mech 6 on past the end of the table's mechs */
+  if (g_fHandleMechanics == 0 && !((core_gameData->gen & boards) && !mech_isSet(MECH_MAXMECH/2-1+(mechNo < 0 ? -mechNo : mechNo))))
     return (mechNo < 0) ? mech_getSpeed(MECH_MAXMECH/2-1-mechNo) : mech_getPos(MECH_MAXMECH/2-1+mechNo);
   else
 #endif

@@ -81,6 +81,7 @@ int spooky_pinmame_output_used(int number);
 int spooky_pinmame_servo(int number);           /* the output's servo angle, -1 for none */
 int spooky_pinmame_servo360(int number);        /* a continuous servo's value, -1 for none */
 int spooky_pinmame_stepper_mm(void);
+int spooky_pinmame_number_sign(void);           /* the number the sign shows (0-99), -1 when it is off or not there */
 int spooky_pinmame_led_count(void);
 void spooky_pinmame_led(int index, unsigned char rgb[3], double now_ms);
 int spooky_pinmame_cabinet_lights(void);

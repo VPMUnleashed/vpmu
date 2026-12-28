@@ -328,7 +328,7 @@ static void spike2_swChanged(int m)
 static void spike2_sync_switches_coils(void)
 {
   int i;
-  UINT32 sols = 0;
+  UINT32 sols = 0, sols2;
   for (i = 0; i < locals.nsw; i++) {
     UINT32 changes, ahead, us, looks;
     UINT8 closed;
@@ -377,16 +377,19 @@ static void spike2_sync_switches_coils(void)
     }
   }
   coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
-  coreGlobals.solenoids2 &= ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | SPIKE2_GAMEONBIT);
-  if (locals.flipCoil[0] >= 0 && spike2_pinmame_coil_level(locals.flipCoil[0])) coreGlobals.solenoids2 |= CORE_LLFLIPSOLBITS;
-  if (locals.flipCoil[1] >= 0 && spike2_pinmame_coil_level(locals.flipCoil[1])) coreGlobals.solenoids2 |= CORE_LRFLIPSOLBITS;
+  /* written once, below: a table reads it from its own thread at any time, and bits cleared here to be set again a
+     moment later would show it GAME ON and a held flipper going off and on */
+  sols2 = coreGlobals.solenoids2 & ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | SPIKE2_GAMEONBIT);
+  if (locals.flipCoil[0] >= 0 && spike2_pinmame_coil_level(locals.flipCoil[0])) sols2 |= CORE_LLFLIPSOLBITS;
+  if (locals.flipCoil[1] >= 0 && spike2_pinmame_coil_level(locals.flipCoil[1])) sols2 |= CORE_LRFLIPSOLBITS;
   /* GAME ON: the flippers enabled. The game puts the flippers' rules on the boards - with the slings'
      and pops' - while a ball is in play, and takes them off when it drains, at a tilt and when the
      game ends, so a table switches its own slings and pops with it (vpmNudge.SolGameOn) */
   {
     const int gameOn = (locals.flipCoil[0] >= 0 && spike2_pinmame_coil_reflex_armed(locals.flipCoil[0]))
                     || (locals.flipCoil[1] >= 0 && spike2_pinmame_coil_reflex_armed(locals.flipCoil[1]));
-    if (gameOn) coreGlobals.solenoids2 |= SPIKE2_GAMEONBIT;
+    if (gameOn) sols2 |= SPIKE2_GAMEONBIT;
+    coreGlobals.solenoids2 = sols2;
     coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + SPIKE2_GAMEONSOL - 1].value = gameOn ? 1.0f : 0.0f;
   }
 }
@@ -412,21 +415,24 @@ static int spike2_led_gives_way(int i)
 
 static void spike2_sync_io(void)
 {
+  UINT8 matrix[CORE_MAXLAMPCOL];
   int i;
   /* the DIP switches from the DIP settings, then the switches and coils as every millisecond */
   const int dips = core_getDip(0);
   for (i = 0; i < 8; i++) if (locals.dipSw[i] >= 0) core_setSw(locals.dipSw[i], (dips >> i) & 1);
   spike2_sync_switches_coils();
   /* LEDs */
-  memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
+  memset(matrix, 0, sizeof(matrix));
   for (i = 0; i < (int)locals.nLeds; i++) {
     const int lamp = locals.ledLamp[i] - 1;
     if (lamp >= 0 && !spike2_led_gives_way(i)) {
       const unsigned level = spike2_pinmame_led_level(i);
       coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = level / 255.0f;
-      if (level) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
+      if (level) matrix[lamp / 8] |= 1 << (lamp % 8);
     }
   }
+  /* each column written once: a table reads them from its own thread, and must not see lit lamps go off in between */
+  for (i = 0; i < CORE_MAXLAMPCOL; i++) coreGlobals.lampMatrix[i] = matrix[i];
   /* the sound stream at the game's rate */
   {
     const unsigned rate = spike2_pinmame_audio_rate();
@@ -2607,6 +2613,65 @@ ROM_START(jpark_116h)
     ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00f4d000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
 ROM_END
 CORE_GAMEDEF(jpark, 116h, "Jurassic Park (Limited Edition 1.16.0)", 2019, "Stern", spike2, 0)
+
+/*-------------------------------------------------------------------
+/ Jurassic Park LE 1.16.0, unofficial director's cut MOD: a custom version of Stern's 1.16.0 with
+/ changed videos: 214 LCD files of two scenes (scene.assets/2.asset/*, the scenes the 1.15.0 MOD
+/ changes; other sizes than Stern's install index on the card, spk/index/jurassic_park_le-1_16_0.sidx,
+/ gives them), image.bin and the program (other sizes too). The rest is Stern's 1.16.0 byte for
+/ byte: the folder's other 402 files, the node firmware (1.33, 17 files), conagent, the root files
+/ and the kernel. The program's device tables are 1.16's (the same switches, coils, LEDs and boards),
+/ so a table made for 1.16 runs it. 2.9 GB in 644 files, 44 of them ROMs: jpark_116hc/ or a zip,
+/ with boot/zImage
+/-------------------------------------------------------------------*/
+ROM_START(jpark_116hc)
+  ROM_REGION(0x00fc0000, REGION_USER1, 0)
+    ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(d1e65858) SHA1(a16a775a5e450c37c6206c7fa7bca98f084a9d3c))
+    ROM_LOAD("coil4node-LPC1112_101-1_33_0.hex", 0x00011000, 0x00008784, CRC(caf83e91) SHA1(07d3b3b9c8edc2dda83092b2e261883306fd0b9d))
+    ROM_LOAD("coil4node-LPC1112_201-1_33_0.hex", 0x0001a000, 0x00008784, CRC(0548c3bc) SHA1(f8b34b924c0bc633d685880be10b55c6834c6b04))
+    ROM_LOAD("coil4node-LPC1313-1_33_0.hex", 0x00023000, 0x00010ec1, CRC(c234f622) SHA1(3da66c7fbcfa1abda4ff53d7298ab613b9c43cd5))
+    ROM_LOAD("conagent", 0x00034000, 0x0003cd88, CRC(957b63a9) SHA1(885cc8be1a317139d72e2271afd27e473da439f4))
+    ROM_LOAD("game", 0x00071000, 0x00790000, CRC(589e213d) SHA1(59043bc78a29e2174b49af87eb554167c4735275))
+    ROM_LOAD("hdmi_ws2812node-LPC1313-1_33_0.hex", 0x00801000, 0x00009e0c, CRC(d8ef8a70) SHA1(3c73915d7e273f77e77cd28b43dd8d934e227dc0))
+    ROM_LOAD("hdminode-LPC1313-1_33_0.hex", 0x0080b000, 0x000092c8, CRC(fa44c9a0) SHA1(fea6df2fb2c8b54adee4b75ec2789e46e54ef7df))
+    ROM_LOAD("lcdnode-LPC1113_302-1_33_0.hex", 0x00815000, 0x0000bfe5, CRC(2922cb42) SHA1(9d4d556a80a58bac9e2286225c18af1f223d8891))
+    ROM_LOAD("magsensornode-LPC812-1_33_0.hex", 0x00821000, 0x00008784, CRC(dc72333e) SHA1(8f3f733d05ef0942347863e5dba91a10e1bf5acf))
+    ROM_LOAD("node4-LPC1124_303-1_33_0.hex", 0x0082a000, 0x00009e0c, CRC(70257557) SHA1(5466ebc619304fa1915a7105ebf6fe45db52a3ae))
+    ROM_LOAD("node4-LPC812-1_33_0.hex", 0x00834000, 0x00008784, CRC(6c1b3567) SHA1(f244af1256b0292428703ee98c18631629226f13))
+    ROM_LOAD("pinnode-LPC1112_101-1_33_0.hex", 0x0083d000, 0x00008784, CRC(6fc68d09) SHA1(95552e754b44f3c49fecd8b155e8759cfe626172))
+    ROM_LOAD("pinnode-LPC1112_201-1_33_0.hex", 0x00846000, 0x00008784, CRC(7d0bfbe9) SHA1(5115eab2c930a8cb183f4e8d60218343c453fa6f))
+    ROM_LOAD("pinnode-LPC1313-1_33_0.hex", 0x0084f000, 0x00011a12, CRC(49c8d4b6) SHA1(2ab95cc905655234e73032377f6b76b6291a27ca))
+    ROM_LOAD("tmc2590node-LPC1313-1_33_0.hex", 0x00861000, 0x000092c8, CRC(bf8017d2) SHA1(284bf76ecf7348b02a8c8d11e2c31ba76b503ed6))
+    ROM_LOAD("tmc5041node-LPC1313-1_33_0.hex", 0x0086b000, 0x0000a950, CRC(05770c1f) SHA1(49e9da64aa55247ce57a17b455e0f499276940a4))
+    ROM_LOAD("ws2812node-LPC1313-1_33_0.hex", 0x00876000, 0x00009e0c, CRC(d503a4dd) SHA1(05dc4128729230498a2835188503b7e2a173dcc2))
+    ROM_LOAD("ws2812pinnode-LPC1313-1_33_0.hex", 0x00880000, 0x0000cb29, CRC(df7f811b) SHA1(0b74180c3cd63a01c68a80d85714f81bec1436cc))
+    ROM_LOAD("root/lib/ld-linux.so.3", 0x0088d000, 0x00020cf8, CRC(eefb6171) SHA1(f239de5ac7d7506b7d07f225e20be040215dd120))
+    ROM_LOAD("root/lib/libc.so.6", 0x008ae000, 0x0012b650, CRC(65b9748b) SHA1(fcfd0a5e93137697916f5e9c9c89b54a97399f24))
+    ROM_LOAD("root/lib/libcrypto.so.1.0.0", 0x009da000, 0x00166778, CRC(6726d24c) SHA1(e6bf3d18c34b92d78458891fae2efb2fa843953d))
+    ROM_LOAD("root/lib/libdl.so.2", 0x00b41000, 0x000025f4, CRC(220642d5) SHA1(49d48a8afb611b0582242d088555b681735a2f6f))
+    ROM_LOAD("root/lib/libgcc_s.so.1", 0x00b44000, 0x0001c424, CRC(ed1c5232) SHA1(d4839761639ced035bb5e1d70fc02259c34d7f91))
+    ROM_LOAD("root/lib/libm.so.6", 0x00b61000, 0x0006a5ec, CRC(50fb4f73) SHA1(d31ed70183725d86f624f8f35341752227577c55))
+    ROM_LOAD("root/lib/libpthread.so.0", 0x00bcc000, 0x000159ec, CRC(2e4e29a2) SHA1(763af58e843053a36ad67cece3ec15668f6cd620))
+    ROM_LOAD("root/lib/librt.so.1", 0x00be2000, 0x000067b8, CRC(c7134f97) SHA1(c1d5328f308373d28a0f62030988e6332a3c421c))
+    ROM_LOAD("root/lib/libtinfo.so.5", 0x00be9000, 0x0001ca7c, CRC(24888a30) SHA1(4dedd5c2c8f127e250ce4cbe70130d2734af1833))
+    ROM_LOAD("root/lib/libusb-1.0.so.0", 0x00c06000, 0x00012cfc, CRC(8d94f559) SHA1(0106eb93cfad4af70930abb5f840d552d9548605))
+    ROM_LOAD("root/lib/libuuid.so.1", 0x00c19000, 0x00003088, CRC(e64da102) SHA1(427c68bd9198b4739f74301518719255110ef1f8))
+    ROM_LOAD("root/lib/libz.so.1", 0x00c1d000, 0x00012300, CRC(01731f1e) SHA1(817abb5426140067d7aae3d37f481213d3d4a2fb))
+    ROM_LOAD("root/usr/lib/libcurl.so.4", 0x00c30000, 0x0004be4c, CRC(20ef0bff) SHA1(0e6a6bfb4e4b1b7b06977718c68026b1112c7806))
+    ROM_LOAD("root/usr/lib/libfreetype.so.6", 0x00c7c000, 0x000788b0, CRC(32c27fd1) SHA1(d9b9c3eadec666157bd0ee7b3b7b597ba21ca0ed))
+    ROM_LOAD("root/usr/lib/libgmp.so.10", 0x00cf5000, 0x0005ddf4, CRC(fb1b4a1e) SHA1(39450fd2d9a90baf444a77ff4f178e8a6045dfa0))
+    ROM_LOAD("root/usr/lib/libgnutls.so.28", 0x00d53000, 0x000f255c, CRC(206a0e0f) SHA1(eeacfa686a1654ab89916542853bcce6e3dc17aa))
+    ROM_LOAD("root/usr/lib/libhogweed.so.2", 0x00e46000, 0x00027b74, CRC(bb4c89e1) SHA1(49d2138061becfe2fd0d749a53ee1ece61dea848))
+    ROM_LOAD("root/usr/lib/libnettle.so.4", 0x00e6e000, 0x00030048, CRC(66c8263f) SHA1(919c96a852a687f5e5a08e0522b2b58167815af8))
+    ROM_LOAD("root/usr/lib/libnl-3.so.200", 0x00e9f000, 0x0001727c, CRC(72a5dba9) SHA1(ed1cf04ceb50b2a5648ceba713a2ba1a59794e39))
+    ROM_LOAD("root/usr/lib/libnl-genl-3.so.200", 0x00eb7000, 0x00004088, CRC(287fce82) SHA1(82094e953785fcf930b390e0597c5bbc24c1c224))
+    ROM_LOAD("root/usr/lib/libreadline.so.6", 0x00ebc000, 0x00037280, CRC(70c67cab) SHA1(c8cbf0ca9c153699d493650dee9e5de832e3a5cc))
+    ROM_LOAD("root/usr/lib/libstdc++.so.6", 0x00ef4000, 0x000c59bc, CRC(9990486b) SHA1(432a139ceff20c5a559127e3a9cb059c023a0581))
+    ROM_LOAD("root/etc/fstab", 0x00fba000, 0x00000785, CRC(e4c4be6b) SHA1(51494b53df11e6ef6d33b8bbdde2d69e0d670d37))
+    ROM_LOAD("root/etc/ld.so.cache", 0x00fbb000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
+    ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00fbf000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
+ROM_END
+CORE_CLONEDEF(jpark, 116hc, 116h, "Jurassic Park (Limited Edition 1.16.0, unofficial director's cut MOD)", 2026, "Stern", spike2, 0)
 
 /*-------------------------------------------------------------------
 / Jurassic Park LE 1.15.0, unofficial custom assets MOD: a modified card

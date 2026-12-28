@@ -1830,6 +1830,9 @@ std::string Builder::build_folder(const fs::path& folder_in, const fs::path& out
          one.fast_rows = fast_rows;
          one.godot_rows = godot_rows;
          one.spooky_godot_rows = spooky_godot_rows;
+         one.spike1_rows = spike1_rows;
+         one.spike2_rows = spike2_rows;
+         one.spike2_root_rows = spike2_root_rows;
          one.may_download = may_download;
          one.ask_key = ask_key;
          one.user_agent = user_agent;

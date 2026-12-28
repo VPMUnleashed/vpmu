@@ -55,6 +55,56 @@ std::shared_ptr<FoundFile> find_named(const std::vector<std::shared_ptr<FoundFil
    return nullptr;
 }
 
+// A set PinMAME has from a Stern card's game folder, and the files it is known by
+struct SetOfFolder
+{
+   const char* set;
+   const char* title;
+   std::vector<KnownFile> files;
+};
+
+// Why a Stern card's game folder gives no set (Spike 1, Spike 2): its version is none of PinMAME's. The folder, its
+// version when the card says it (`version`, else empty), the sets PinMAME has from that folder, and how this one
+// differs from the nearest of them (the fewest files that do not match). The build writes nothing for it: a zip of no
+// set of PinMAME's loads in no driver
+std::string no_set_for(const std::string& folder, const std::string& version, const std::vector<SetOfFolder>& sets,
+                       const std::function<std::shared_ptr<FoundFile>(const KnownFile&)>& here)
+{
+   std::string why = "VPMU has no set yet for the game in /" + folder
+      + (version.empty() ? " at this version." : ", version " + version + " (the card's install index).");
+   if (sets.empty())
+      why += " No set of VPMU's comes from that folder.";
+   else
+   {
+      std::string names, nearest;
+      size_t fewest = 0;
+      for (const SetOfFolder& s : sets)
+      {
+         names += std::string(names.empty() ? "" : ", ") + s.set + " (" + s.title + ")";
+         size_t off = 0;
+         std::string first;
+         for (const KnownFile& kf : s.files)
+         {
+            const auto f = here(kf);
+            if (f && f->size == kf.size)
+               continue;
+            if (off++ == 0)
+               first = std::string(s.set) + "'s " + kf.name
+                  + (f ? " is " + std::to_string(kf.size) + " bytes, " + std::to_string(f->size) + " here" : std::string(" is not here"));
+         }
+         if (nearest.empty() || off < fewest)
+         {
+            fewest = off;
+            nearest = first;
+            if (off > 1)
+               nearest += ", and " + std::to_string(off - 1) + (off > 2 ? " other files differ" : " other file differs");
+         }
+      }
+      why += " Its sets from that folder: " + names + "; " + nearest + ".";
+   }
+   return why + " Nothing was written.";
+}
+
 } // namespace
 
 // ---------- Stern Spike 1
@@ -214,17 +264,28 @@ std::string Builder::build_spike1(const fs::path& path, const fs::path& out_dir)
                        "not the machine's own files its set takes. Choose the game's SD card image instead (a .sdcard.raw.zip, from "
                        "Stern's SD card images page).");
 
-   // Which set: the known set from this folder whose file sizes match
+   // Which set: the known set from this folder whose file sizes match; none, and the build stops here, nothing written.
+   // The folder's files by name (the first of a name, as find_named): a set may have tens of thousands
+   std::unordered_map<std::string, std::shared_ptr<FoundFile>> by_name;
+   for (const auto& f : m_files)
+      by_name.emplace(f->name, f);
+   auto file_named = [&by_name](const KnownFile& kf) -> std::shared_ptr<FoundFile> {
+      const auto it = by_name.find(kf.name);
+      return it == by_name.end() ? nullptr : it->second;
+   };
    const KnownSet* set = nullptr;
-   for (size_t i = 0; i < spike1_set_count && !set; i++)
+   std::vector<SetOfFolder> of_folder;
+   for (const KnownSet& k : spike1_rows)
    {
-      const KnownSet& k = spike1_sets[i];
       if (m_folder != k.folder)
+         continue;
+      of_folder.push_back({ k.set, k.title, { k.files.begin(), k.files.end() } });
+      if (set)
          continue;
       bool all = true;
       for (const KnownFile& kf : k.files)
       {
-         const auto f = find_named(m_files, kf.name);
+         const auto f = file_named(kf);
          if (!f || f->size != kf.size)
          {
             all = false;
@@ -234,40 +295,36 @@ std::string Builder::build_spike1(const fs::path& path, const fs::path& out_dir)
       if (all)
          set = &k;
    }
-   if (!set && known_sets_only)
-      throw SetSkipped("PinMAME has no set for this code version yet (game folder " + m_folder + ").");
-   const std::string set_name = set ? set->set : m_folder;
-   std::vector<std::shared_ptr<FoundFile>> files;
-   if (set)
-      for (const KnownFile& kf : set->files)
-         files.push_back(find_named(m_files, kf.name));
-   else
+   if (!set)
    {
-      files = m_files;
-      std::stable_sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a->name < b->name; });
+      const std::string why = no_set_for(m_folder, "", of_folder, file_named);
+      if (known_sets_only)
+         throw SetSkipped(why);
+      throw BuildError(why);
    }
-   say(set ? std::string("Set: ") + set->set + " - " + set->title : "This code version has no PinMAME set yet; the zip is named after its folder.");
+   const std::string set_name = set->set;
+   std::vector<std::shared_ptr<FoundFile>> files;   // in the set's order: files[i] is set->files[i]
+   for (const KnownFile& kf : set->files)
+      files.push_back(file_named(kf));
+   say(std::string("Set: ") + set->set + " - " + set->title);
 
    // The CRCs of what landed, checked against the set
    const std::string target = write_zip(out_dir, set_name, files, [this, set, &files](OutFile&) -> std::string {
-      if (!set)
-         return "";
       bool ok = true;
-      for (const auto& landed : files)
-         for (const KnownFile& known : set->files)
-            if (landed->name == known.name)
-            {
-               if (known.crc != landed->crc)
-               {
-                  ok = false;
-                  say("CRC MISMATCH: " + landed->name + " is " + hex8(landed->crc) + ", the set needs " + hex8(known.crc));
-               }
-               break;
-            }
+      for (size_t i = 0; i < files.size(); i++)
+      {
+         const KnownFile& known = set->files[i];
+         const auto& landed = files[i];
+         if (known.crc != landed->crc)
+         {
+            ok = false;
+            say("CRC MISMATCH: " + landed->name + " is " + hex8(landed->crc) + ", the set needs " + hex8(known.crc));
+         }
+      }
       return ok ? "" : "The files do not match the set. Is the file complete?";
    });
-   say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files" + (set ? ", all CRCs match" : "") + ")");
-   if (set && set->video_key)
+   say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files, all CRCs match)");
+   if (set->video_key)
       video_key_file(set->set, path_u8(target).parent_path());
    say("A Stern Spike 1 set: PinMAME plays it (Visual PinMAME, or VPX's PinMAME plugin), not VPMU.");
    stage("Done", 1);
@@ -288,10 +345,45 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
    auto root = std::make_shared<std::map<std::string, std::shared_ptr<FoundFile>>>();
    auto root_part = std::make_shared<std::shared_ptr<Partition>>();
    auto kernel = std::make_shared<std::shared_ptr<FoundFile>>();
-   const std::vector<std::string> root_files = spike2_all_root_files();
+   auto indexes = std::make_shared<std::vector<std::string>>();   // /spk/index's file names
+   const std::vector<std::string> root_files = spike2_all_root_files(spike2_rows, spike2_root_rows);
    m_whole_up_front = true;
    m_set_aside_logical = true;
    m_logical.clear();
+   // What the card's extended partition holds while it is set aside: each file system's size and what is in use, from
+   // its boot record and superblock (a few sectors, read in the first pass), not its files. Stern's keep the machine's
+   // settings, audits and scores there, megabytes; a card that keeps another game's worth there is told which game
+   // its set is
+   struct ExtendedFs
+   {
+      int64_t bytes = 0, used = 0;
+   };
+   auto extended_fs = std::make_shared<std::vector<ExtendedFs>>();
+   auto survey = std::make_shared<std::function<void(int64_t, int64_t)>>();
+   *survey = [this, extended_fs, self = std::weak_ptr<std::function<void(int64_t, int64_t)>>(survey)](int64_t ext_start, int64_t ebr) {
+      want(ebr * 512, 512, [this, extended_fs, self, ext_start, ebr](Bytes& d) {
+         if (d[510] != 0x55 || d[511] != 0xAA)
+            return;
+         if (d[446 + 4] == 0x83)
+         {
+            const int64_t bytes = static_cast<int64_t>(U32(d, 446 + 12)) * 512;
+            want((ebr + U32(d, 446 + 8)) * 512 + 1024, 1024, [extended_fs, bytes](Bytes& sb) {
+               if (U16(sb, 56) != 0xEF53 || U32(sb, 24) > 6)
+                  return;
+               const bool wide = (U32(sb, 96) & 0x80) != 0;   // 64-bit block counts
+               const int64_t blocks = U32(sb, 4) | (wide ? static_cast<int64_t>(U32(sb, 0x150)) << 32 : 0);
+               const int64_t free = U32(sb, 12) | (wide ? static_cast<int64_t>(U32(sb, 0x158)) << 32 : 0);
+               if (blocks >= free)
+                  extended_fs->push_back({ bytes, (blocks - free) * (int64_t(1024) << U32(sb, 24)) });
+            });
+         }
+         const uint8_t next = d[462 + 4];
+         const int64_t next_ebr = ext_start + U32(d, 462 + 8);
+         if ((next == 0x05 || next == 0x0F) && next_ebr > ebr)
+            if (const auto again = self.lock())
+               (*again)(ext_start, next_ebr);
+      });
+   };
    m_fat_found = [this, kernel](int64_t lba) {
       fat_root_file(lba, "ZIMAGE     ", [kernel](std::shared_ptr<FoundFile> k) {
          if (!*kernel)
@@ -301,7 +393,7 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
          }
       });
    };
-   m_root_listed = [this, trees, root, root_part, root_files](const std::shared_ptr<Partition>& p, DirList& list) {
+   m_root_listed = [this, trees, root, root_part, root_files, indexes](const std::shared_ptr<Partition>& p, DirList& list) {
       // the root partition is the first that holds lib, etc and usr
       auto has = [&list](const char* name) {
          for (const auto& e : list.entries)
@@ -309,6 +401,20 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
                return true;
          return false;
       };
+      // the games partition's install index, /spk/index/<game folder>-<version>.sidx: the version a game folder holds,
+      // named when PinMAME has no set for it
+      if (has("spk"))
+         resolve(p, "spk/index", 0, [this, p, indexes](uint32_t dir) {
+            read_inode(p, dir, [this, p, indexes](Bytes& ino) {
+               if ((U16(ino, 0) & 0xF000) != 0x4000)
+                  return;
+               read_dir(p, ino, [indexes](DirList& d) {
+                  for (const auto& e : d.entries)
+                     if (ends_with(e.first, ".sidx"))
+                        indexes->push_back(e.first);
+               });
+            });
+         });
       if (!*root_part && has("lib") && has("etc") && has("usr"))
       {
          *root_part = p;
@@ -359,9 +465,14 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
          });
       }
    };
-   want(0, 512, [this](Bytes& mbr) { read_mbr(mbr, nullptr); });
+   want(0, 512, [this, survey](Bytes& mbr) {
+      read_mbr(mbr, nullptr);
+      for (const int64_t lba : m_logical)
+         (*survey)(lba, lba);
+   });
    run_metadata_passes();
-   if (trees->empty() && !m_logical.empty())
+   const bool from_logical = trees->empty() && !m_logical.empty();
+   if (from_logical)
    {
       // the extended partition's file systems, when the primary ones hold no game
       const std::vector<int64_t> logical = std::move(m_logical);
@@ -394,19 +505,22 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
    if (!*root_part)
       throw BuildError("No root partition found in the image.");
 
-   // Which set: the known set from this folder whose ROM sizes match
+   // Which set: the known set from this folder whose ROM sizes match; none, and the build stops here, nothing written
    auto root_file = [&root](const std::string& name) -> std::shared_ptr<FoundFile> {
       const auto it = root->find(name);
       return it == root->end() ? nullptr : it->second;
    };
    const Spike2Set* set = nullptr;
    std::vector<KnownFile> roms;
-   for (size_t i = 0; i < spike2_set_count && !set; i++)
+   std::vector<SetOfFolder> of_folder;
+   for (const Spike2Set& k : spike2_rows)
    {
-      const Spike2Set& k = spike2_sets[i];
       if (game->name != k.folder)
          continue;
-      const std::vector<KnownFile> k_roms = spike2_roms(k);
+      const std::vector<KnownFile> k_roms = spike2_roms(k, spike2_root_rows);
+      of_folder.push_back({ k.set, k.title, k_roms });
+      if (set)
+         continue;
       bool all = true;
       for (const KnownFile& kf : k_roms)
       {
@@ -423,10 +537,47 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
          roms = k_roms;
       }
    }
-   if (!set && known_sets_only)
-      throw SetSkipped("PinMAME has no set for this code version yet (game folder " + game->name + ").");
-   const std::string set_name = set ? set->set : game->name;
-   say(set ? std::string("Set: ") + set->set + " - " + set->title : "This code version has no PinMAME set yet; the zip is named after its folder.");
+   if (!set)
+   {
+      std::string version;
+      const std::string prefix = game->name + "-";
+      for (const std::string& n : *indexes)
+         if (n.size() > prefix.size() + 5 && n.compare(0, prefix.size(), prefix) == 0)
+         {
+            std::string v = n.substr(prefix.size(), n.size() - prefix.size() - 5);
+            std::replace(v.begin(), v.end(), '_', '.');
+            version += (version.empty() ? "" : " or ") + v;
+         }
+      const std::string why = no_set_for(game->name, version, of_folder, [&](const KnownFile& kf) {
+         return std::strncmp(kf.name, "root/", 5) == 0 ? root_file(kf.name) : find_named(game->files, kf.name);
+      });
+      if (known_sets_only)
+         throw SetSkipped(why);
+      throw BuildError(why);
+   }
+   const std::string set_name = set->set;
+   say(std::string("Set: ") + set->set + " - " + set->title);
+   if (!from_logical)
+   {
+      // a file system in the extended partition with half as much in use as the game folder holds, or more: room for
+      // another game, which the set is not
+      int64_t folder = 0;
+      for (const auto& f : game->files)
+         folder += f->size;
+      auto size_text = [](int64_t b) {
+         char t[32];
+         if (b >= (int64_t(1) << 30))
+            std::snprintf(t, sizeof(t), "%.1f GB", static_cast<double>(b) / 1073741824.0);
+         else
+            std::snprintf(t, sizeof(t), "%lld MB", static_cast<long long>((b + (1 << 20) - 1) >> 20));
+         return std::string(t);
+      };
+      for (const ExtendedFs& l : *extended_fs)
+         if (l.used * 2 >= folder)
+            say("The card holds more than this game: " + size_text(l.used) + " in use in another partition (" + size_text(l.bytes)
+                + ", in its extended partition), which the build does not read. A game kept there is not built; the set is the "
+                  "game in /" + game->name + ", on the games partition.");
+   }
    auto known_rom = [&roms](const std::string& name) -> const KnownFile* {
       for (const KnownFile& k : roms)
          if (name == k.name)
@@ -438,15 +589,11 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
    std::vector<std::shared_ptr<FoundFile>> files = game->files;
    for (const std::string& name : root_files)
    {
-      if (set && !known_rom(name))
+      if (!known_rom(name))
          continue;
       const auto f = root_file(name);
       if (!f)
-      {
-         if (set)
-            throw BuildError("The root partition has no /" + name.substr(5));
-         continue;
-      }
+         throw BuildError("The root partition has no /" + name.substr(5));
       if (!f->mapped)
          throw BuildError("Could not map " + name);
       files.push_back(f);
@@ -469,8 +616,6 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
    try
    {
       target = write_zip(out_dir, set_name, files, [this, set, &files, &known_rom, zimage](OutFile&) -> std::string {
-         if (!set)
-            return "";
          bool ok = true;
          for (const auto& landed : files)
          {
@@ -494,7 +639,7 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
       fs::remove(out_dir / path_u8(set_name + ".zip.partial"), ec);   // the build's own error is the one to show
       throw;
    }
-   say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files" + (set ? ", all ROM CRCs match" : "") + ")");
+   say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files, all ROM CRCs match)");
    stage("Done", 1);
    return target;
 }

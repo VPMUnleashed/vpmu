@@ -212,11 +212,11 @@ static const UINT8 cc_lampNo[80] = {  /* the program's lamps 0-79 (0-15 on the c
 static int cc_ones(UINT32 v) { int n = 0; while (v) { v &= v - 1; n++; } return n; }
 
 /* A flasher's level, 0-255: its on-time over the last 8 packets */
-static void cc_set_sol(int no, UINT32 history)
+static void cc_set_sol(UINT8 *sol, int no, UINT32 history)
 {
   if (no >= 1 && no <= CORE_MAXSOL) {
     const int level = cc_ones(history & 0xff) * 255 / 8;
-    if (level > locals.sol[no]) locals.sol[no] = (UINT8)level; /* two outputs on one number: the stronger */
+    if (level > sol[no]) sol[no] = (UINT8)level; /* two outputs on one number: the stronger */
   }
 }
 
@@ -229,10 +229,10 @@ static void cc_set_sol(int no, UINT32 history)
    they drop at once */
 #define CC_HOLD_WINDOW 32
 #define CC_FLIP_WINDOW 8
-static void cc_set_coil(int no, UINT32 history, int window)
+static void cc_set_coil(UINT8 *sol, int no, UINT32 history, int window)
 {
   const UINT32 mask = window >= 32 ? 0xffffffffu : (1u << window) - 1;
-  if (no >= 1 && no <= CORE_MAXSOL && (history & mask)) locals.sol[no] = 255;
+  if (no >= 1 && no <= CORE_MAXSOL && (history & mask)) sol[no] = 255;
 }
 
 /* The packets since an output was last on (0: in the newest), 32 when not in its history */
@@ -249,30 +249,31 @@ static int cc_since(UINT32 history)
    then stops (DUTY_CYCLE_IRQ's patterns for duty-cycle entries 4-7 end in 0), and knocks it down with
    a 50-tick pulse on flashers 12-15 (duty_cycle_off: z5_flash_wms_isr). A Cactus Canyon table moves
    its targets as the Williams coils do, so coils 2-5 read on from a target's raise to its knock-down */
-static void cc_sync_drops(const UINT32 *h)
+static void cc_sync_drops(UINT8 *sol, const UINT32 *h)
 {
   int n;
   for (n = 0; n < 4; n++) {
     const int up = cc_since(h[CC_OUT_SOL + 1 + n]), down = cc_since(h[CC_OUT_FLASH + 12 + n]);
     if (up < 32 || down < 32) locals.dropUp[n] = up < down; /* the newer of the two */
-    locals.sol[2 + n] = locals.dropUp[n] ? 255 : 0;
+    sol[2 + n] = locals.dropUp[n] ? 255 : 0;
   }
 }
 
 static void cc_sync_outputs(void)
 {
   UINT32 h[CC_OUTPUTS], sols = 0, flips = 0;
+  UINT8 sol[CORE_MAXSOL + 1];
   int n;
   cc_pinmame_output_history(h);
-  memset(locals.sol, 0, sizeof(locals.sol));
+  memset(sol, 0, sizeof(sol));
   for (n = 0; n < 24; n++) /* coils 16 and 17 are the flippers' holds */
-    cc_set_coil(cc_solNo[n], h[CC_OUT_SOL + n], n == 16 || n == 17 ? CC_FLIP_WINDOW : CC_HOLD_WINDOW);
+    cc_set_coil(sol, cc_solNo[n], h[CC_OUT_SOL + n], n == 16 || n == 17 ? CC_FLIP_WINDOW : CC_HOLD_WINDOW);
   for (n = 0; n < 16; n++) /* flashers 4 and 5 are the loop gates' coils */
-    if (n == 4 || n == 5) cc_set_coil(cc_flashNo[n], h[CC_OUT_FLASH + n], CC_HOLD_WINDOW);
-    else cc_set_sol(cc_flashNo[n], h[CC_OUT_FLASH + n]);
+    if (n == 4 || n == 5) cc_set_coil(sol, cc_flashNo[n], h[CC_OUT_FLASH + n], CC_HOLD_WINDOW);
+    else cc_set_sol(sol, cc_flashNo[n], h[CC_OUT_FLASH + n]);
   for (n = 0; n < 4; n++) /* the flippers' power, then the Bart topper and toy */
-    cc_set_coil(cc_flipNo[n], h[CC_OUT_FLIP + n], n < 2 ? CC_FLIP_WINDOW : CC_HOLD_WINDOW);
-  cc_sync_drops(h);
+    cc_set_coil(sol, cc_flipNo[n], h[CC_OUT_FLIP + n], n < 2 ? CC_FLIP_WINDOW : CC_HOLD_WINDOW);
+  cc_sync_drops(sol, h);
   { /* the motors: on while the PIC drives them, whatever the duty the program set (commands 0x21-0x24,
        the PIC's own PWM). A table runs them as the Williams game's coils, on or off: its SolCallback
        takes a value under half for off (core.vbs), so a motor at a slow duty would never start the
@@ -283,17 +284,18 @@ static void cc_sync_outputs(void)
     for (n = 0; n < 4; n++) {
       const int out = swapTrain && n < 2 ? 1 - n : n, no = cc_pwmNo[n];
       const int duty = cc_pinmame_command(0x21 + n);
-      if (no && duty != 0 && (h[CC_OUT_PWM + out] & 0xff)) locals.sol[no] = 255;
+      if (no && duty != 0 && (h[CC_OUT_PWM + out] & 0xff)) sol[no] = 255;
     }
   }
   { /* the Saloon door: on while the board opens it (status 2) or it stands open (3) */
     UINT8 s[CC_SALOON_STATE];
     cc_pinmame_saloon(s);
-    if (s[2] == 2 || s[2] == 3) locals.sol[CC_SOL_SALOON] = 255;
+    if (s[2] == 2 || s[2] == 3) sol[CC_SOL_SALOON] = 255;
   }
   for (n = 1; n <= CORE_MAXSOL; n++) {
-    coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + n - 1].value = locals.sol[n] / 255.0f;
-    if (locals.sol[n] && n <= 32) sols |= CORE_SOLBIT(n);
+    locals.sol[n] = sol[n]; /* never off in between: a table's thread reads them as they are */
+    coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + n - 1].value = sol[n] / 255.0f;
+    if (sol[n] && n <= 32) sols |= CORE_SOLBIT(n);
   }
   coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
   /* the lower flippers, as the core has them: right power, right hold, left power, left hold */
@@ -308,9 +310,10 @@ static void cc_sync_outputs(void)
 static void cc_sync_lamps(void)
 {
   UINT32 h[CC_OUTPUTS];
+  UINT8 matrix[CORE_MAXLAMPCOL];
   int k;
   cc_pinmame_output_history(h);
-  memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
+  memset(matrix, 0, sizeof(matrix));
   for (k = 0; k < 80; k++) {
     const int no = cc_lampNo[k];
     int i, level;
@@ -318,7 +321,7 @@ static void cc_sync_lamps(void)
     i = (no / 10 - 1) * 8 + (no % 10 - 1);
     level = cc_ones(h[CC_OUT_LAMP + k]) * 255 / 32;
     coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + i].value = level / 255.0f;
-    if (level) coreGlobals.lampMatrix[i / 8] |= 1 << (i % 8);
+    if (level) matrix[i / 8] |= 1 << (i % 8);
   }
   /* the outputs with no Williams lamp: the cabinet bus's lamps, the RGB channels, J8, J118 and the
      Saloon board's lamps */
@@ -337,9 +340,11 @@ static void cc_sync_lamps(void)
       else level = saloon[4 + i - CC_LAMP_SALOON] * 255 / 16;
       if (level > 255) level = 255;
       coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + i].value = level / 255.0f;
-      if (level) coreGlobals.lampMatrix[i / 8] |= 1 << (i % 8);
+      if (level) matrix[i / 8] |= 1 << (i % 8);
     }
   }
+  /* each column written once: a table reads them from its own thread, and must not see lit lamps go off in between */
+  for (k = 0; k < CORE_MAXLAMPCOL; k++) coreGlobals.lampMatrix[k] = matrix[k];
 }
 
 /* the GI: zone GI1 -> string 0, GI2 -> 1, GI3 -> 2, by the RGB channels of each (red, green, blue) */

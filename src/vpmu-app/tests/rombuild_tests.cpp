@@ -4,8 +4,12 @@
 // they run on any machine, continuous integration's included:
 //  - the card image's readers (ImageSource): a file; a zip, stored, Deflate and Deflate64; a .7z, LZMA and LZMA2;
 //    ZIP64; past 4 GB, as a raw image and in a zip (File and, off Windows, the zip being written too)
-//  - a set from a Stern Spike 1 package (.spk) through Builder::build, as `VPMU --build` makes it: its zip byte for
-//    byte, and a ZIP64 zip for 65535 files and more
+//  - a set from a Stern Spike 1 package (.spk) through Builder::build, as `VPMU --build` makes it (the tests' own rows:
+//    Builder::spike1_rows): its zip byte for byte, and a ZIP64 zip for 65535 files and more
+//  - a Stern Spike 1 and a Spike 2 card (ext2 disks the tests make; their own rows): the set when VPMU has one for the
+//    card's version; else, and for a package of no set, no zip and why (passed over in a folder's build), the zip
+//    already in the output folder left as it was; a Spike 2 card that keeps another game's worth in its extended
+//    partition, the set and a line that says which game it is
 //  - a folder's build and what it finds, in folders of UTF-8 names
 //  - the keys a user types: an encrypted update's (.pkg) and a Spike 1 game's videos', as they are pasted; the update
 //    opened with its key, asked for again when it is wrong, in a folder's build too
@@ -661,9 +665,24 @@ bool check_set(const std::string& got, const fs::path& want_path, const std::vec
    return ok && all;
 }
 
+// What a zip holds, by name (folders' entries left out)
+std::map<std::string, Bytes> zip_files(const fs::path& p)
+{
+   std::map<std::string, Bytes> got;
+   const Bytes z = load(p);
+   std::vector<Entry> entries;
+   bool zip64 = false;
+   if (!list_zip(z, entries, zip64))
+      return got;
+   for (const Entry& e : entries)
+      if (!e.name.empty() && e.name.back() != '/')
+         got[e.name] = entry_data(z, e);
+   return got;
+}
+
 void test_spk(const fs::path& dir)
 {
-   // the game folder (vpmu_test: no set of PinMAME's, so its zip is named after it) and a group before it that is not one
+   // the game folder (vpmu_test: no set of PinMAME's comes from it) and a group before it that is not one
    std::vector<SpkFile> game = {
       { "game", noise(300000, 3) },
       { "image.bin", noise(200001, 4) },
@@ -679,15 +698,54 @@ void test_spk(const fs::path& dir)
    check(save(file, spk({ spk_group("patches", other), spk_group("vpmu_test", in_package) }, 1000)), "vpmutest.spk written");
    std::vector<SpkFile> in_set = game;
    in_set.push_back({ "attract.mp4", in_package[4].second });
+
+   // PinMAME's rows: no set, so no zip - a file's build is refused (not passed over, as a folder's build does it)
+   const fs::path none = dir / "out-no-set";
+   fs::create_directories(none);
+   Log log0;
+   try
+   {
+      rombuild::Builder b;
+      b.log = [&log0](const std::string& s) { log0.lines.push_back(s); };
+      const std::string got = b.build({ file }, none);
+      check(false, "a .spk of no set: refused, but " + got + " was built");
+   }
+   catch (const rombuild::SetSkipped& x)
+   {
+      check(false, std::string("a .spk of no set: refused, not passed over: ") + x.what());
+   }
+   catch (const rombuild::BuildError& x)
+   {
+      const std::string got = x.what();
+      check(got.find("VPMU has no set yet for the game in /vpmu_test at this version. No set of VPMU's comes from that folder. "
+                     "Nothing was written.") != std::string::npos,
+         "a .spk of no set: refused, and why (" + got + ")");
+      check(log0.has("Game folder: /vpmu_test (5 files)"), "a .spk of no set: its game folder found");
+   }
+   catch (const std::exception& x)
+   {
+      check(false, std::string("a .spk of no set: ") + x.what());
+   }
+   std::error_code ec;
+   check(fs::is_empty(none, ec), "a .spk of no set: nothing written");
+
+   // a set of the tests' own from that folder: its files, by name as the zip holds them
+   std::vector<SpkFile> sorted_set = in_set;
+   std::stable_sort(sorted_set.begin(), sorted_set.end(), [](const SpkFile& a, const SpkFile& b) { return a.first < b.first; });
+   std::vector<rombuild::KnownFile> known;
+   for (const SpkFile& f : sorted_set)
+      known.push_back({ f.first.c_str(), static_cast<int64_t>(f.second.size()), crc_of(f.second) });
+   const rombuild::KnownSet row { "vpmutest_100", "vpmu_test", "VPMU test 1.00", false, known };
    Log log;
    try
    {
       rombuild::Builder b;
       b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      b.spike1_rows = std::span<const rombuild::KnownSet>(&row, 1);
       const std::string got = b.build({ file }, out);
-      const bool ok = check_set(got, out / "vpmu_test.zip", in_set, "99e0c4c245a28735", false, "a set from a .spk");
+      const bool ok = check_set(got, out / "vpmutest_100.zip", in_set, "99e0c4c245a28735", false, "a set from a .spk");
       check(log.has("Package: at 1000, past its installer") && log.has("Game folder: /vpmu_test (5 files)")
-         && log.has("no PinMAME set yet"), "a set from a .spk: what the build says");
+         && log.has("Set: vpmutest_100 - VPMU test 1.00"), "a set from a .spk: what the build says");
       if (!ok)
          log.show();
    }
@@ -695,6 +753,43 @@ void test_spk(const fs::path& dir)
    {
       check(false, std::string("a set from a .spk: ") + x.what());
       log.show();
+   }
+
+   // names that differ only in case, and one name twice (a clip at the top and in video/, both under its own name):
+   // the set takes the file of its exact name, the package's first of it - as it did when the files were searched
+   // one by one. Each pair is of one size: the CRCs tell which one landed
+   const std::vector<SpkFile> twins = {
+      { "game", noise(3000, 12) },
+      { "Game", noise(3000, 13) },
+      { "image.bin", noise(2000, 14) },
+      { "clip.mp4", noise(1500, 15) },
+      { "video/clip.mp4", noise(1500, 16) },
+   };
+   const fs::path file3 = dir / "twins.spk", out3 = dir / "out-twins";
+   fs::create_directories(out3);
+   check(save(file3, spk({ spk_group("vpmu_twins", twins) }, 0)), "twins.spk written");
+   const std::vector<SpkFile> twins_set = { { "clip.mp4", twins[3].second }, { "game", twins[0].second }, { "image.bin", twins[2].second } };
+   std::vector<rombuild::KnownFile> twins_known;
+   for (const SpkFile& f : twins_set)
+      twins_known.push_back({ f.first.c_str(), static_cast<int64_t>(f.second.size()), crc_of(f.second) });
+   const rombuild::KnownSet twins_row { "vpmutwins_100", "vpmu_twins", "VPMU test of twin names", false, twins_known };
+   Log log3;
+   try
+   {
+      rombuild::Builder b;
+      b.log = [&log3](const std::string& s) { log3.lines.push_back(s); };
+      b.spike1_rows = std::span<const rombuild::KnownSet>(&twins_row, 1);
+      const std::string got = b.build({ file3 }, out3);
+      check(fs::equivalent(path_u8(got), out3 / "vpmutwins_100.zip", ec), "twin names: the zip is vpmutwins_100.zip");
+      const bool same = zip_files(out3 / "vpmutwins_100.zip") == std::map<std::string, Bytes>(twins_set.begin(), twins_set.end());
+      check(same, "twin names: game, not Game; the clip at the top, not video/'s");
+      if (!same)
+         log3.show();
+   }
+   catch (const std::exception& x)
+   {
+      check(false, std::string("twin names: ") + x.what());
+      log3.show();
    }
 
    // 65537 files and more: a ZIP64 zip (its directory's count past 65535)
@@ -707,13 +802,21 @@ void test_spk(const fs::path& dir)
    }
    const fs::path file2 = dir / "many.spk";
    check(save(file2, spk({ spk_group("vpmu_many", many) }, 0)), "many.spk written (65602 files)");
+   std::vector<SpkFile> many_sorted = many;
+   std::stable_sort(many_sorted.begin(), many_sorted.end(), [](const SpkFile& a, const SpkFile& b) { return a.first < b.first; });
+   std::vector<rombuild::KnownFile> many_known;
+   many_known.reserve(many_sorted.size());
+   for (const SpkFile& f : many_sorted)
+      many_known.push_back({ f.first.c_str(), static_cast<int64_t>(f.second.size()), crc_of(f.second) });
+   const rombuild::KnownSet many_row { "vpmumany_100", "vpmu_many", "VPMU test of 65602 files", false, many_known };
    Log log2;
    try
    {
       rombuild::Builder b;
       b.log = [&log2](const std::string& s) { log2.lines.push_back(s); };
+      b.spike1_rows = std::span<const rombuild::KnownSet>(&many_row, 1);
       const std::string got = b.build({ file2 }, out);
-      if (!check_set(got, out / "vpmu_many.zip", many, "3981126c3ac98ecb", true, "a set of 65602 files"))
+      if (!check_set(got, out / "vpmumany_100.zip", many, "3981126c3ac98ecb", true, "a set of 65602 files"))
          log2.show();
    }
    catch (const std::exception& x)
@@ -2870,6 +2973,245 @@ Bytes ext2_image(const std::vector<std::string>& folders, const std::vector<std:
    return img;
 }
 
+// ---------- Stern Spike 1 and Spike 2 cards: a set when VPMU has one for the card's version, else no zip
+
+// A card image: its partition table, then the partitions (Linux), one after another from sector 8; then, with
+// `logical`, an extended partition after them that holds those, each after its boot record (EBR), as Stern's cards
+// keep the machine's settings
+Bytes mbr_card(const std::vector<Bytes>& parts, const std::vector<Bytes>& logical = {})
+{
+   Bytes img(8 * 512, 0);
+   uint32_t lba = 8;
+   for (size_t i = 0; i < parts.size(); i++)
+   {
+      const size_t e = 446 + 16 * i;
+      const uint32_t sectors = static_cast<uint32_t>(parts[i].size() / 512);
+      img[e + 4] = 0x83;
+      put_at32(img, e + 8, lba);
+      put_at32(img, e + 12, sectors);
+      img.insert(img.end(), parts[i].begin(), parts[i].end());
+      lba += sectors;
+   }
+   if (!logical.empty())
+   {
+      const size_t e = 446 + 16 * parts.size();
+      const uint32_t ext_start = lba;
+      uint32_t ext_sectors = 0;
+      for (const Bytes& l : logical)
+         ext_sectors += 1 + static_cast<uint32_t>(l.size() / 512);
+      img[e + 4] = 0x0F;
+      put_at32(img, e + 8, ext_start);
+      put_at32(img, e + 12, ext_sectors);
+      for (size_t i = 0; i < logical.size(); i++)
+      {
+         const uint32_t sectors = static_cast<uint32_t>(logical[i].size() / 512);
+         Bytes ebr(512, 0);
+         ebr[446 + 4] = 0x83;
+         put_at32(ebr, 446 + 8, 1);   // the file system, after its boot record
+         put_at32(ebr, 446 + 12, sectors);
+         if (i + 1 < logical.size())
+         {
+            ebr[462 + 4] = 0x05;      // the next boot record, from the extended partition's start
+            put_at32(ebr, 462 + 8, lba + 1 + sectors - ext_start);
+            put_at32(ebr, 462 + 12, 1 + static_cast<uint32_t>(logical[i + 1].size() / 512));
+         }
+         ebr[510] = 0x55;
+         ebr[511] = 0xAA;
+         img.insert(img.end(), ebr.begin(), ebr.end());
+         img.insert(img.end(), logical[i].begin(), logical[i].end());
+         lba += 1 + sectors;
+      }
+   }
+   img[510] = 0x55;
+   img[511] = 0xAA;
+   return img;
+}
+
+// One card, with the rows the build is given: the set it makes (`set`, its `files`), or none (`set` empty) - then its
+// refusal says each of `says`, a file's build not built (BuildError), a folder's passed over (SetSkipped). Either
+// way the zip already in the output folder, named after the game folder, is left as it was, and nothing else written
+struct CardCase
+{
+   std::string what, out, folder;
+   std::span<const rombuild::KnownSet> spike1;
+   std::span<const rombuild::Spike2Set> spike2;
+   std::span<const rombuild::KnownFile> spike2_root;
+   std::string set;
+   std::map<std::string, Bytes> files;
+   std::vector<std::string> says;
+   std::vector<std::string> not_says = {};   // nor is any of these in its log
+};
+
+void build_card(const fs::path& dir, const fs::path& card, const CardCase& c)
+{
+   for (const bool known_only : { false, true })
+   {
+      const std::string what = c.what + (known_only ? ", known sets only" : "");
+      const fs::path out = dir / (c.out + (known_only ? "-known" : ""));
+      fs::create_directories(out);
+      const Bytes older = noise(777, 99);
+      const fs::path older_zip = out / (c.folder + ".zip");
+      check(save(older_zip, older), what + ": " + c.folder + ".zip there already");
+      Log log;
+      try
+      {
+         rombuild::Builder b;
+         b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+         b.known_sets_only = known_only;
+         b.spike1_rows = c.spike1;
+         b.spike2_rows = c.spike2;
+         b.spike2_root_rows = c.spike2_root;
+         const std::string got = b.build({ card }, out);
+         if (c.set.empty())
+         {
+            check(false, what + ": no set, but " + got + " was built");
+            log.show();
+         }
+         else
+         {
+            std::error_code ec;
+            const fs::path want = out / (c.set + ".zip");
+            check(fs::equivalent(path_u8(got), want, ec), what + ": the zip is " + c.set + ".zip");
+            const auto files = zip_files(want);
+            bool same = files.size() == c.files.size();
+            for (const auto& [name, bytes] : c.files)
+            {
+               const auto it = files.find(name);
+               same = same && it != files.end() && it->second == bytes;
+            }
+            check(same, what + ": its " + std::to_string(c.files.size()) + " files, each the card's");
+            bool says = true;
+            for (const std::string& s : c.says)
+               says = says && log.has(s);
+            for (const std::string& s : c.not_says)
+               says = says && !log.has(s);
+            check(says, what + ": what the build says");
+            if (!same || !says)
+               log.show();
+         }
+      }
+      catch (const rombuild::SetSkipped& x)
+      {
+         const std::string got = x.what();
+         bool says = c.set.empty() && known_only;
+         for (const std::string& s : c.says)
+            says = says && got.find(s) != std::string::npos;
+         check(says, what + (c.set.empty() && known_only ? ": passed over, and why (" : ": passed over (") + got + ")");
+         if (!says)
+            log.show();
+      }
+      catch (const rombuild::BuildError& x)
+      {
+         const std::string got = x.what();
+         bool says = c.set.empty() && !known_only;
+         for (const std::string& s : c.says)
+            says = says && got.find(s) != std::string::npos;
+         check(says, what + (c.set.empty() && !known_only ? ": not built, and why (" : ": not built (") + got + ")");
+         if (!says)
+            log.show();
+      }
+      catch (const std::exception& x)
+      {
+         check(false, what + ": " + x.what());
+         log.show();
+      }
+      check(load(older_zip) == older, what + ": " + c.folder + ".zip left as it was");
+      std::vector<std::string> names;
+      std::error_code ec;
+      for (const auto& e : fs::directory_iterator(out, ec))
+         names.push_back(u8(e.path().filename()));
+      std::sort(names.begin(), names.end());
+      std::vector<std::string> want { c.folder + ".zip" };
+      if (!c.set.empty())
+         want.push_back(c.set + ".zip");
+      std::sort(want.begin(), want.end());
+      check(names == want, what + (c.set.empty() ? ": nothing written" : ": nothing written but the set"));
+   }
+}
+
+void test_spike_cards(const fs::path& dir)
+{
+   int used = 0;
+   // Spike 1: the game folder, its files - and Sound.bin, of sound.bin's size, that the set does not take
+   const Bytes s1_game = noise(30000, 41), s1_image = noise(20000, 42), s1_sound = noise(9000, 43), s1_twin = noise(9000, 44);
+   const fs::path s1 = dir / "spike1-card.img";
+   check(save(s1, mbr_card({ ext2_image({ "vpmu_s1/" },
+                   { { "vpmu_s1/Sound.bin", s1_twin }, { "vpmu_s1/game", s1_game }, { "vpmu_s1/image.bin", s1_image },
+                     { "vpmu_s1/sound.bin", s1_sound } },
+                   1024, used) })),
+      "a Spike 1 card written");
+   const std::vector<rombuild::KnownFile> s1_files = {
+      { "game", 30000, crc_of(s1_game) },
+      { "image.bin", 20000, crc_of(s1_image) },
+      { "sound.bin", 9000, crc_of(s1_sound) },
+   };
+   std::vector<rombuild::KnownFile> s1_other = s1_files;
+   s1_other[0].size = 30001;   // another version's program
+   const rombuild::KnownSet s1_known { "vpmus1_100", "vpmu_s1", "VPMU Spike 1 test 1.00", false, s1_files };
+   const rombuild::KnownSet s1_unknown { "vpmus1_100", "vpmu_s1", "VPMU Spike 1 test 1.00", false, s1_other };
+
+   // Spike 2: the root partition (lib, etc and usr; a file its sets take) and the games partition (the game folder,
+   // with conagent, a subfolder and clip.bin in both, and the install index that gives its version); no boot partition
+   const Bytes s2_conagent = noise(4000, 51), s2_game = noise(30000, 52), s2_image = noise(20000, 53), s2_clip = noise(5000, 54),
+               s2_conf = noise(3000, 55), s2_top_clip = noise(5000, 57);
+   const Bytes s2_root_part = ext2_image({ "etc/", "lib/", "usr/" }, { { "etc/vpmu.conf", s2_conf } }, 1024, used);
+   const Bytes s2_games_part = ext2_image({ "spk/", "spk/index/", "vpmu_s2/", "vpmu_s2/sub/" },
+      { { "spk/index/vpmu_s2-1_02_0.sidx", noise(100, 56) }, { "vpmu_s2/clip.bin", s2_top_clip }, { "vpmu_s2/conagent", s2_conagent },
+        { "vpmu_s2/game", s2_game }, { "vpmu_s2/image.bin", s2_image }, { "vpmu_s2/sub/clip.bin", s2_clip } },
+      1024, used);
+   const fs::path s2 = dir / "spike2-card.img";
+   check(save(s2, mbr_card({ s2_root_part, s2_games_part })), "a Spike 2 card written");
+   const std::vector<rombuild::KnownFile> s2_own = {
+      { "conagent", 4000, crc_of(s2_conagent) },
+      { "game", 30000, crc_of(s2_game) },
+      { "image.bin", 20000, crc_of(s2_image) },
+   };
+   std::vector<rombuild::KnownFile> s2_other = s2_own;
+   s2_other[1].size = 30002;
+   const std::vector<rombuild::KnownFile> s2_root = { { "root/etc/vpmu.conf", 3000, crc_of(s2_conf) } };
+   const rombuild::Spike2Set s2_known { "vpmus2_102", "vpmu_s2", "VPMU Spike 2 test 1.02", { "boot/zImage", 0, 0 }, s2_own };
+   const rombuild::Spike2Set s2_unknown { "vpmus2_102", "vpmu_s2", "VPMU Spike 2 test 1.02", { "boot/zImage", 0, 0 }, s2_other };
+
+   const std::span<const rombuild::KnownSet> s1_none;
+   const std::span<const rombuild::Spike2Set> s2_none;
+   build_card(dir, s1, { "a Spike 1 card of a set", "s1-set", "vpmu_s1", { &s1_known, 1 }, s2_none, s2_root, "vpmus1_100",
+      { { "game", s1_game }, { "image.bin", s1_image }, { "sound.bin", s1_sound } },
+      { "Game folder: /vpmu_s1", "Set: vpmus1_100 - VPMU Spike 1 test 1.00", "all CRCs match" } });
+   build_card(dir, s1, { "a Spike 1 card of no set", "s1-none", "vpmu_s1", { &s1_unknown, 1 }, s2_none, s2_root, "", {},
+      { "VPMU has no set yet for the game in /vpmu_s1 at this version.",
+        "Its sets from that folder: vpmus1_100 (VPMU Spike 1 test 1.00); vpmus1_100's game is 30001 bytes, 30000 here.",
+        "Nothing was written." } });
+   build_card(dir, s2, { "a Spike 2 card of a set", "s2-set", "vpmu_s2", s1_none, { &s2_known, 1 }, s2_root, "vpmus2_102",
+      { { "clip.bin", s2_top_clip }, { "conagent", s2_conagent }, { "game", s2_game }, { "image.bin", s2_image },
+        { "sub/clip.bin", s2_clip }, { "root/etc/vpmu.conf", s2_conf } },
+      { "A Stern Spike 2 card: read again as one.", "Set: vpmus2_102 - VPMU Spike 2 test 1.02", "all ROM CRCs match" },
+      { "The card holds more" } });
+   // The same card with an extended partition: a file system with little in use (as Stern's settings, audits and
+   // scores), then one of 2 MB, all in use (another game's worth: the game folder holds 64000 bytes). The set is the
+   // same; the log says the card holds more, once, and which game the set is
+   int small_used = 0;
+   Bytes small = ext2_image({ "audits/" }, { { "audits/a.bin", noise(2000, 58) } }, 1024, small_used);
+   put_at32(small, 1024 + 12, static_cast<uint32_t>(1024 - small_used));   // its free blocks
+   int big_used = 0;
+   const Bytes big = ext2_image({ "img1/", "img1/vpmu_s2/" }, { { "img1/vpmu_s2/game", noise(30000, 59) } }, 2048, big_used);
+   const fs::path s2x = dir / "spike2-card-more.img";
+   check(save(s2x, mbr_card({ s2_root_part, s2_games_part }, { small, big })), "a Spike 2 card with an extended partition written");
+   build_card(dir, s2x, { "a Spike 2 card that holds more", "s2-more", "vpmu_s2", s1_none, { &s2_known, 1 }, s2_root, "vpmus2_102",
+      { { "clip.bin", s2_top_clip }, { "conagent", s2_conagent }, { "game", s2_game }, { "image.bin", s2_image },
+        { "sub/clip.bin", s2_clip }, { "root/etc/vpmu.conf", s2_conf } },
+      { "Set: vpmus2_102 - VPMU Spike 2 test 1.02", "all ROM CRCs match",
+        "The card holds more than this game: 2 MB in use in another partition (2 MB, in its extended partition), which the "
+        "build does not read. A game kept there is not built; the set is the game in /vpmu_s2, on the games partition." },
+      { "1 MB in use" } });
+   build_card(dir, s2, { "a Spike 2 card of no set", "s2-none", "vpmu_s2", s1_none, { &s2_unknown, 1 }, s2_root, "", {},
+      { "VPMU has no set yet for the game in /vpmu_s2, version 1.02.0 (the card's install index).",
+        "Its sets from that folder: vpmus2_102 (VPMU Spike 2 test 1.02); vpmus2_102's game is 30002 bytes, 30000 here.",
+        "Nothing was written." } });
+   build_card(dir, s2, { "a Spike 2 card, no set from its folder", "s2-folder", "vpmu_s2", s1_none, s2_none, s2_root, "", {},
+      { "VPMU has no set yet for the game in /vpmu_s2, version 1.02.0 (the card's install index).",
+        "No set of VPMU's comes from that folder.", "Nothing was written." } });
+}
+
 // A gzip of the data, in stored Deflate blocks
 Bytes gzip_stored(const Bytes& data)
 {
@@ -3485,6 +3827,7 @@ int main()
    else
       std::printf("(VPMU_TEST_BIG=0: past 4 GB left out)\n");
    test_spk(dir);
+   test_spike_cards(dir);
    test_update_packages(dir);
    test_folder(dir);
    test_choices();

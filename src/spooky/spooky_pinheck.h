@@ -68,6 +68,7 @@ public:
 	int servo360(int) const override { return -1; }
 	double stepper_mm() const override { return 0; }
 	uint8_t stepper_status() const override { return 0; }
+	int number_sign() const override { return -1; }
 	void led(int index, uint8_t rgb[3], double now_ms) const override;
 	int led_count() const override { return m_light_count; }
 	uint8_t cabinet_lights() const override;

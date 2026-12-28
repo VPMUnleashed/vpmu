@@ -5,7 +5,7 @@
 // Spooky's later machines run their game as a program on a PC and drive the playfield through one
 // serial board, the "Warden" (115200 8N1). This is that board: it takes the game's command bytes,
 // answers what the game asks, and keeps the playfield's outputs - coils, flashers, servos, the
-// stepper, the RGB LEDs, the cabinet lights - and the switches a table sets.
+// stepper, the RGB LEDs, the cabinet lights, the number sign - and the switches a table sets.
 //
 // The model holds no I/O and no clock of its own: the caller feeds it the game's bytes, takes the
 // bytes it answers with, gives it the time, and reads the outputs. It is written from the games'
@@ -68,6 +68,7 @@ public:
 	int servo360(int number) const override;                  // a continuous servo's value (0xBF on a servo output), -1 for none
 	double stepper_mm() const override { return m_stepper.position; }
 	uint8_t stepper_status() const override;
+	int number_sign() const override { return m_sign; }
 	void led(int index, uint8_t rgb[3], double now_ms) const override;  // the colour the LED shows now
 	int led_count() const override { return m_chain[0] + m_chain[1]; }
 	uint8_t cabinet_lights() const override { return m_cabinet; }
@@ -138,6 +139,7 @@ private:
 	led_state m_led[2][LEDS];       // the base layer and the overlay the game draws on
 	int m_chain[2];
 	uint8_t m_cabinet = 0;
+	int m_sign = -1;                // the number sign: what it shows, -1 for off
 	bool m_pwm_enabled = false, m_hv_enabled = false;
 	uint8_t m_flip_high_ms = 100;   // the firmware's own until the game sets it
 	flipper m_flip[FLIPPERS];

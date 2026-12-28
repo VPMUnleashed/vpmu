@@ -36,18 +36,18 @@ std::string file_name_of(const std::string& path)
 
 // ---------- Stern Spike 2
 
-std::vector<KnownFile> spike2_roms(const Spike2Set& s)
+std::vector<KnownFile> spike2_roms(const Spike2Set& s, std::span<const KnownFile> root)
 {
    std::vector<KnownFile> all(s.own.begin(), s.own.end());
-   all.insert(all.end(), spike2_root.begin(), spike2_root.end());
+   all.insert(all.end(), root.begin(), root.end());
    return all;
 }
 
-std::vector<std::string> spike2_all_root_files()
+std::vector<std::string> spike2_all_root_files(std::span<const Spike2Set> sets, std::span<const KnownFile> root)
 {
    std::vector<std::string> names;
-   for (size_t i = 0; i < spike2_set_count; i++)
-      for (const KnownFile& f : spike2_roms(spike2_sets[i]))
+   for (const Spike2Set& s : sets)
+      for (const KnownFile& f : spike2_roms(s, root))
          if (std::string(f.name).rfind("root/", 0) == 0 && std::find(names.begin(), names.end(), f.name) == names.end())
             names.push_back(f.name);
    return names;

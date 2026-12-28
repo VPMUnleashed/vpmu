@@ -68,8 +68,9 @@ public:
    void set_pause(bool pause) { m_pause = pause; }
    bool paused() const { return m_pause || (m_parent && m_parent->paused()); }
 
-   // A folder's build sets these on each file's build: keep a set the output folder holds, and build no zip for a
-   // code version PinMAME has no set for (SetSkipped)
+   // A folder's build sets these on each file's build: keep a set the output folder holds, and pass over software of
+   // a version PinMAME has no set for (SetSkipped). Without them such software is not built either (BuildError): no
+   // build writes a zip no set of PinMAME's is
    bool keep_existing = false, known_sets_only = false;
    // A folder's build: go on where the earlier build of the same folder into the same output folder left off
    bool continue_run = false;
@@ -105,6 +106,11 @@ public:
    std::span<const MpfGame> mpf_rows { mpf_games, mpf_game_count };
    std::span<const MpfKit> mpf_kit_rows { mpf_kits, mpf_kit_count };
    std::span<const FastGame> spooky_godot_rows { spooky_godot_games };
+   // The Stern Spike 1 and Spike 2 sets a card's game folder is matched with, and the Spike 2 root partition's files:
+   // PinMAME's (sets.h). A test gives its own
+   std::span<const KnownSet> spike1_rows { spike1_sets, spike1_set_count };
+   std::span<const Spike2Set> spike2_rows { spike2_sets, spike2_set_count };
+   std::span<const KnownFile> spike2_root_rows { spike2_root };
    // Asked before the build reads a part VPMU does not ship from its maker's server (Unity's player, for a Spooky
    // Pinball game; Python 2.7 and its packages, for a P-ROC game; Godot's release build, for a Barrels of Fun game;
    // MPF with its Python and packages, for an MPF game):

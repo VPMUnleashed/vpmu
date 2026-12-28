@@ -123,6 +123,12 @@ key of an encrypted update (32 characters, or 64 hex digits; used for that build
 WrestleMania LE's LCD videos (32 hex digits; it goes in `wwe_135h.txt` beside the set), a line of a text file, or of
 standard input for `-`; the window asks for it. `--games` adds where each set
 is (the tables' names, "roms folder").
+Software of a version VPMU has no set for gives no zip, here and in the window: the build stops, says the game (a Stern
+card's game folder, and its version when the card's install index gives it), VPMU's sets of that game and how this one
+differs from the nearest, and that nothing was written; a folder's build passes it over.
+A Spike 2 card's set is the game folder on its games partition; a card that keeps another game's worth of files in its
+extended partition (Stern's keep the machine's settings, audits and scores there) is built the same, and the log says so
+and which game the set is.
 Its log on stdout; exit 0, 1 (a set not built), 2 (usage); Ctrl+C stops it.
 
 ## Building

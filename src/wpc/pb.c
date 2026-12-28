@@ -271,8 +271,8 @@ static void pb_sync_switches(double now)
 static void pb_sync_coils(double now)
 {
   const pb_tSwitches *sw = &pb_game()->sw;
-  UINT32 sols = 0;
-  int i, k;
+  UINT32 sols = 0, sols2;
+  int i, k, gameOn;
   for (i = 0; i < PB_COILS; i++) {
     const unsigned level = pb_pinmame_coil(i, now);
     if (level && !locals.coilWasOn[i]) {
@@ -292,15 +292,19 @@ static void pb_sync_coils(double now)
   }
   /* the lower flippers in the core's flipper bits (its solenoids 45-48 and their EOS); never the upper ones': they
      share the GAME ON bit (pb.c's header) */
-  coreGlobals.solenoids2 &= ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | CORE_ULFLIPSOLBITS | CORE_URFLIPSOLBITS | PB_GAMEONBIT);
+  /* written once, below: a table reads it from its own thread at any time, and bits cleared here to be set again a
+     moment later would show it GAME ON and a held flipper going off and on */
+  sols2 = coreGlobals.solenoids2 & ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | CORE_ULFLIPSOLBITS | CORE_URFLIPSOLBITS | PB_GAMEONBIT);
   {
     static const UINT32 bits[2] = { CORE_LLFLIPSOLBITS, CORE_LRFLIPSOLBITS };
     for (k = 0; k < 2; k++)
-      if (sw->flipCoil[k] >= 0 && pb_pinmame_coil(sw->flipCoil[k], now)) coreGlobals.solenoids2 |= bits[k];
+      if (sw->flipCoil[k] >= 0 && pb_pinmame_coil(sw->flipCoil[k], now)) sols2 |= bits[k];
   }
   /* GAME ON: while the game has play on, the boards fire the flippers, slings and jets from their switches */
-  if (pb_pinmame_play()) coreGlobals.solenoids2 |= PB_GAMEONBIT;
-  coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + PB_GAMEONSOL - 1].value = pb_pinmame_play() ? 1.0f : 0.0f;
+  gameOn = pb_pinmame_play();
+  if (gameOn) sols2 |= PB_GAMEONBIT;
+  coreGlobals.solenoids2 = sols2;
+  coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + PB_GAMEONSOL - 1].value = gameOn ? 1.0f : 0.0f;
 }
 
 /* The upper flippers' EOS switches, as the core does the lower ones' (core_updateSw): closed once the flipper's
@@ -352,10 +356,9 @@ static INTERRUPT_GEN(pb_io)
 }
 
 /* the RGB LEDs' channels, 3 lamps an LED (as Spooky's) */
-static void pb_sync_lamps(void)
+static void pb_fill_lamps(UINT8 *matrix)
 {
   int k, c;
-  memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
   for (k = 0; k < pb_game()->leds; k++) {
     unsigned char rgb[3];
     pb_pinmame_led(k, rgb);
@@ -363,9 +366,19 @@ static void pb_sync_lamps(void)
       const int lamp = 3 * k + c;
       if (lamp >= coreGlobals.nLamps) return;
       coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = rgb[c] / 255.0f;
-      if (rgb[c]) coreGlobals.lampMatrix[lamp / 8] |= 1 << (lamp % 8);
+      if (rgb[c]) matrix[lamp / 8] |= 1 << (lamp % 8);
     }
   }
+}
+
+static void pb_sync_lamps(void)
+{
+  UINT8 matrix[CORE_MAXLAMPCOL];
+  int i;
+  memset(matrix, 0, sizeof(matrix));
+  pb_fill_lamps(matrix);
+  /* each column written once: a table reads them from its own thread, and must not see lit lamps go off in between */
+  for (i = 0; i < CORE_MAXLAMPCOL; i++) coreGlobals.lampMatrix[i] = matrix[i];
 }
 
 static INTERRUPT_GEN(pb_vblank)

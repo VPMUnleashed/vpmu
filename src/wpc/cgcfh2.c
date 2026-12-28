@@ -222,14 +222,17 @@ static INTERRUPT_GEN(cgcfh2_io)
 
 static void fh2_sync_frame(void)
 {
+  UINT8 matrix[CORE_MAXLAMPCOL];
   int n;
-  memset((void *)coreGlobals.lampMatrix, 0, sizeof(coreGlobals.lampMatrix));
+  memset(matrix, 0, sizeof(matrix));
   for (n = 0; n < FH2_NLAMPS; n++) {
     /* the same matrix either way: FAST lamp n, or the classic game's column n / 8 + 1, row n % 8 + 1 */
     const int on = locals.classic ? (fh2_pinmame_classic_lamps(n / 8) >> (n % 8)) & 1 : fh2_pinmame_lamp(n);
     coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + n].value = on ? 1.0f : 0.0f;
-    if (on) coreGlobals.lampMatrix[n / 8] |= 1 << (n % 8);
+    if (on) matrix[n / 8] |= 1 << (n % 8);
   }
+  /* each column written once: a table reads them from its own thread, and must not see lit lamps go off in between */
+  for (n = 0; n < CORE_MAXLAMPCOL; n++) coreGlobals.lampMatrix[n] = matrix[n];
   for (n = 0; n < FH2_NGI; n++) {
     if (locals.classic) { /* a triac's part of the half wave, 0-8 */
       const int level = fh2_pinmame_classic_gi(n);

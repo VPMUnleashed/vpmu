@@ -116,6 +116,7 @@ void spooky_warden::reset()
 	for (auto &layer : m_led) for (led_state &l : layer) l = led_state();
 	m_chain[0] = m_chain[1] = 0;
 	m_cabinet = 0;
+	m_sign = -1;
 	m_pwm_enabled = m_hv_enabled = false;
 	m_flip_high_ms = 100;
 	for (flipper &f : m_flip) f = flipper();
@@ -395,7 +396,9 @@ void spooky_warden::command(const uint8_t *c, size_t n, double now)
 
 	// --- cabinet lights: bits 0 and 1 clear = the start and launch buttons' lights on (Scooby-Doo: the other way round)
 	case 0xBC: m_cabinet = p[0]; break;
-	case 0xC8: case 0xC9: break; // the number sign (Beetlejuice's "Now Serving", Looney Tunes' turn-o-matic): no table has one
+	// --- the number sign (Beetlejuice's "Now Serving", Looney Tunes' turn-o-matic): two digits, and Beetlejuice sends 0-99
+	case 0xC8: m_sign = p[0]; break;
+	case 0xC9: m_sign = -1; break;
 
 	// --- the stepper (Evil Dead's hand)
 	case 0xCD: case 0xCE: case 0xCF: break; // current, decay, step mode

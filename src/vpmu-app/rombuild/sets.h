@@ -48,8 +48,11 @@ struct Spike2Set
 extern const std::span<const KnownFile> spike2_root;
 extern const Spike2Set spike2_sets[];
 extern const size_t spike2_set_count;
-std::vector<KnownFile> spike2_roms(const Spike2Set& s);   // own, then the root partition's
-std::vector<std::string> spike2_all_root_files();          // every set's root/ ROMs, in the order they first appear
+// own, then the root partition's (`root`: PinMAME's unless a test gives its own)
+std::vector<KnownFile> spike2_roms(const Spike2Set& s, std::span<const KnownFile> root = spike2_root);
+// every set's root/ ROMs, in the order they first appear (the sets and root files: PinMAME's unless a test gives its own)
+std::vector<std::string> spike2_all_root_files(std::span<const Spike2Set> sets = { spike2_sets, spike2_set_count },
+                                               std::span<const KnownFile> root = spike2_root);
 // Stern's download, <title>-<version>.Release.<n>G.sdcard.raw.zip, or the card image inside it
 bool spike2_is_download(const std::string& path);
 

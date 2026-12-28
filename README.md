@@ -111,6 +111,7 @@ title by title: [src/spike2/README.md](src/spike2/README.md).
 | Jurassic Park (Home Edition 1.05.0) | `jpark_105e` |
 | Jurassic Park (Limited Edition 1.15.0, unofficial custom assets MOD) | `jpark_115hc` |
 | Jurassic Park (Limited Edition 1.16.0) | `jpark_116h` |
+| Jurassic Park (Limited Edition 1.16.0, unofficial director's cut MOD) | `jpark_116hc` |
 | Jurassic Park (Pro 1.16.0) | `jpark_116` |
 | King Kong: Myth of Terror Island (Limited Edition 0.97.0) | `kkong_097h` |
 | King Kong: Myth of Terror Island (Limited Edition 1.00.0) | `kkong_100h` |

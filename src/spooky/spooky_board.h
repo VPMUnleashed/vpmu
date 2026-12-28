@@ -51,6 +51,7 @@ public:
 	virtual int servo360(int number) const = 0;                  // a continuous servo's value, -1 for none
 	virtual double stepper_mm() const = 0;
 	virtual uint8_t stepper_status() const = 0;
+	virtual int number_sign() const = 0;                         // the two-digit number sign: 0-99, -1 when it is off or not there
 	virtual void led(int index, uint8_t rgb[3], double now_ms) const = 0;  // the colour the LED shows now
 	virtual int led_count() const = 0;
 	// the start and launch buttons' lights: bit 0 and bit 1, each on when CLEAR (the Warden's own sense)

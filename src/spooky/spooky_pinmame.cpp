@@ -1536,6 +1536,7 @@ int spooky_pinmame_output_used(int number) { return g_board->output_used(number)
 int spooky_pinmame_servo(int number) { return g_board->servo(number); }
 int spooky_pinmame_servo360(int number) { return g_board->servo360(number); }
 int spooky_pinmame_stepper_mm(void) { return int(g_board->stepper_mm() + 0.5); }
+int spooky_pinmame_number_sign(void) { return g_board->number_sign(); }
 int spooky_pinmame_led_count(void) { return g_board->led_count(); }
 void spooky_pinmame_led(int index, unsigned char rgb[3], double now_ms) { g_board->led(index, rgb, now_ms); }
 int spooky_pinmame_cabinet_lights(void) { return g_board->cabinet_lights(); }

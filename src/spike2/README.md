@@ -691,6 +691,17 @@ libpinmame build expects.)
   alert; 4 coins on 76, START 73 -> GAME ON (33), the T-Rex sweeps -35 / +70 / -35, the trough (1), LOCKDOWN 70 ->
   the auto plunger (2), BALL 1; the first hit on Target Motor Bank (43) lowers the bank; the head runs Up / Mid and
   stops on each; a drain -> bonus, BALL 2. Eight minutes of attract show no validation error. 42-53 fps.
+- **Jurassic Park LE 1.16.0, director's cut MOD** is `jpark_116hc` (2026-12-27, a clone of `jpark_116h`): a custom
+  version of Stern's 1.16.0 with changed videos. The card's install index (`spk/index/jurassic_park_le-1_16_0.sidx`)
+  names its 618 files; all are Stern's 1.16.0 but 214 videos in two scenes (`scene.assets/2.asset/*`, the scenes the
+  1.15.0 MOD changes; other sizes than the index's), `image.bin` and the program (other sizes too). The node firmware
+  (1.33, 17 files), conagent, root files and kernel are Stern's: 44 ROMs. The program's device tables are 1.16's (the
+  same switches, coils, LEDs and boards), so spike2.vbs's `jpark` case and a table made for 1.16 fit it. Harness
+  beside `jpark_116h` on one build (lptest, online service off, `jpark_115hc`'s toys and presses): Guided Setup at
+  boot, the power-on toys, 4 coins, START 73 -> GAME ON (33), the trough (1), LOCKDOWN 70 -> the auto plunger (2), the
+  T-Rex sweep, the raptor bank, a drain -> bonus, BALL 2, with `jpark_116h`'s coil, lamp and switch changes; the
+  changed videos show in attract (its background clip runs 34 s, Stern's 115 s), at the game's start and in the bonus.
+  After setup, a game and a second start its NVRAM is `jpark_116h`'s byte for byte. 59 fps.
 - **The LCD** is a 1360x768 `CORE_VIDEO` display (Bond's 800x480: `SPIKE2_INIT_LCD`, machine
   driver `spike2_800`, `spike2_pinmame_set_lcd()`) in 32-bit colour: read back from the GPU as b,g,r,x bytes (with
   `GL_EXT_read_format_bgra`, else red and blue swapped while the rows are flipped), the screen's own words, which
