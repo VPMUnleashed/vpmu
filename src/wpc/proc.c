@@ -72,10 +72,14 @@
 #define PROC_SERVOS       16
 #define PROC_NC           64
 #define PROC_COILSHOW_MS  40.0   /* the least time a pulse shows to a table (proc_sync_coils) */
-#define PROC_WIDTH        1368   /* PinMAME's screen: the game's LCD, scaled to this size */
+#define PROC_WIDTH        1366   /* PinMAME's screen: the game's LCD at its own size, so its rows are copied (a frame of
+                                    another size is fitted by nearest pixel). Most games' */
 #define PROC_HEIGHT       768
-#define PROC_WIDTHH       1366   /* a two-window game's screen (machine driver proc2): Houdini's score display at its window's
-                                    own width, so its rows are copied rather than stretched */
+#define PROC_WIDTHA       1368   /* Alice Cooper's Nightmare Castle's (machine driver proc_1368) */
+#define PROC_WIDTHR       1280   /* Rick and Morty's (machine driver proc_720) */
+#define PROC_HEIGHTR      720
+#define PROC_WIDTHF       1920   /* Galactic Tank Force's (machine driver proc_1080) */
+#define PROC_HEIGHTF      1080
 #define PROC_WIDTH2       640    /* a game's second window (Houdini's marquee), below the first: display 1 */
 #define PROC_HEIGHT2      480
 #define PROC_SIDE2        480    /* a square second window, below a wide display: machine driver proc_wide2 */
@@ -432,13 +436,15 @@ static void proc_sync_coils(double now)
   if (proc_flipper_on(2, now)) sols2 |= CORE_ULFLIPSOLBITS;
   if (proc_flipper_on(3, now)) sols2 |= CORE_URFLIPSOLBITS;
   /* GAME ON: the game puts its flipper rules on the board while a ball is in play and takes them off
-     when it drains, at a tilt and when the game ends */
+     when it drains, at a tilt and when the game ends. Only rules that drive a flipper's coil count: a game may
+     have others on the buttons (Galactic Tank Force's attract mode flashes the topper from every switch) */
   {
-    int gameOn = 0, k;
+    int gameOn = 0, k, c;
     for (k = 0; k < 2 && !gameOn; k++)
       if (sw->flip[k] >= 0) {
         const int i = proc_sw_index(sw->flip[k]), n = i >= 0 ? proc_sw_board(i) : -1;
-        if (n >= 0 && proc_pinmame_rule_driver(n, !locals.nc[i]) >= 0) gameOn = 1;
+        for (c = 0; c < 8 && n >= 0 && !gameOn; c++)
+          if (sw->flipCoil[c] >= 0 && proc_pinmame_rule_drives(n, !locals.nc[i], sw->flipCoil[c])) gameOn = 1;
       }
     if (gameOn) sols2 |= PROC_GAMEONBIT;
     coreGlobals.solenoids2 = sols2;
@@ -667,6 +673,24 @@ static core_tLCDLayout proc_lcd[] = {
   {0}
 };
 
+/* a 1368x768 LCD: machine driver proc_1368 */
+static core_tLCDLayout proc_lcd1368[] = {
+  {0, 0, PROC_HEIGHT, PROC_WIDTHA, CORE_VIDEO, (genf *)proc_video, NULL},
+  {0}
+};
+
+/* a 1280x720 LCD: machine driver proc_720 */
+static core_tLCDLayout proc_lcd720[] = {
+  {0, 0, PROC_HEIGHTR, PROC_WIDTHR, CORE_VIDEO, (genf *)proc_video, NULL},
+  {0}
+};
+
+/* a 1920x1080 LCD: machine driver proc_1080 */
+static core_tLCDLayout proc_lcd1080[] = {
+  {0, 0, PROC_HEIGHTF, PROC_WIDTHF, CORE_VIDEO, (genf *)proc_video, NULL},
+  {0}
+};
+
 /* a game whose display is wider than it is high (The Big Lebowski's dot display): machine driver proc_wide */
 static core_tLCDLayout proc_lcdw[] = {
   {0, 0, PROC_HEIGHTW, PROC_WIDTHW, CORE_VIDEO, (genf *)proc_video, NULL},
@@ -701,7 +725,7 @@ static PINMAME_VIDEO_UPDATE(proc_video2)
 }
 
 static core_tLCDLayout proc_lcd2[] = {
-  {0, 0, PROC_HEIGHT, PROC_WIDTHH, CORE_VIDEO, (genf *)proc_video, NULL},
+  {0, 0, PROC_HEIGHT, PROC_WIDTH, CORE_VIDEO, (genf *)proc_video, NULL},
   {PROC_HEIGHT, 0, PROC_HEIGHT2, PROC_WIDTH2, CORE_VIDEO, (genf *)proc_video2, NULL},
   {0}
 };
@@ -867,8 +891,8 @@ MACHINE_DRIVER_END
 /* a game that draws two windows: PinMAME's screen holds the second below the first (proc_lcd2) */
 MACHINE_DRIVER_START(proc2)
   MDRV_IMPORT_FROM(proc)
-  MDRV_SCREEN_SIZE(PROC_WIDTHH, PROC_HEIGHT + PROC_HEIGHT2)
-  MDRV_VISIBLE_AREA(0, PROC_WIDTHH - 1, 0, PROC_HEIGHT + PROC_HEIGHT2 - 1)
+  MDRV_SCREEN_SIZE(PROC_WIDTH, PROC_HEIGHT + PROC_HEIGHT2)
+  MDRV_VISIBLE_AREA(0, PROC_WIDTH - 1, 0, PROC_HEIGHT + PROC_HEIGHT2 - 1)
 MACHINE_DRIVER_END
 
 /* a game whose display is wide (proc_lcdw): The Big Lebowski's dots */
@@ -894,11 +918,32 @@ MACHINE_DRIVER_START(proc_wpc)
   MDRV_VISIBLE_AREA(0, PROC_WIDTHD - 1, 0, PROC_HEIGHTD - 1)
 MACHINE_DRIVER_END
 
+/* a 1368x768 LCD (proc_lcd1368) */
+MACHINE_DRIVER_START(proc_1368)
+  MDRV_IMPORT_FROM(proc)
+  MDRV_SCREEN_SIZE(PROC_WIDTHA, PROC_HEIGHT)
+  MDRV_VISIBLE_AREA(0, PROC_WIDTHA - 1, 0, PROC_HEIGHT - 1)
+MACHINE_DRIVER_END
+
+/* a 1280x720 LCD (proc_lcd720) */
+MACHINE_DRIVER_START(proc_720)
+  MDRV_IMPORT_FROM(proc)
+  MDRV_SCREEN_SIZE(PROC_WIDTHR, PROC_HEIGHTR)
+  MDRV_VISIBLE_AREA(0, PROC_WIDTHR - 1, 0, PROC_HEIGHTR - 1)
+MACHINE_DRIVER_END
+
 /* a game whose display program plays its sound: VPMU's display mixes it into PinMAME's sound (proc_sndInt) */
 MACHINE_DRIVER_START(proc_snd)
   MDRV_IMPORT_FROM(proc)
   MDRV_SOUND_ADD(CUSTOM, proc_sndInt)
   MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
+MACHINE_DRIVER_END
+
+/* the same with a 1920x1080 LCD (proc_lcd1080) */
+MACHINE_DRIVER_START(proc_1080)
+  MDRV_IMPORT_FROM(proc_snd)
+  MDRV_SCREEN_SIZE(PROC_WIDTHF, PROC_HEIGHTF)
+  MDRV_VISIBLE_AREA(0, PROC_WIDTHF - 1, 0, PROC_HEIGHTF - 1)
 MACHINE_DRIVER_END
 
 /*-------------------------------------------------
@@ -917,15 +962,18 @@ MACHINE_DRIVER_END
   { GEN_PROC, lcd, \
     { flippers, 0, cols, PROC_NCUSTSOLS, 0, 0, 0, 0, proc_getSol, NULL, proc_getMech } }
 #define PROC_CORE(lcd, boards, flippers) PROC_CORE_N(lcd, PROC_LAMPCOLS(boards), flippers)
-#define PROC_INIT(name, boards, flippers, ...) \
+/* PROC_INIT_LCD: with another screen than proc_lcd (lcd, and its machine driver) */
+#define PROC_INIT_LCD(name, lcd, boards, flippers, ...) \
   PROC_INPUT_PORTS(name) \
-  static proc_tGameData name##GameData = { PROC_CORE(proc_lcd, boards, flippers), __VA_ARGS__ }; \
+  static proc_tGameData name##GameData = { PROC_CORE(lcd, boards, flippers), __VA_ARGS__ }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
+#define PROC_INIT(name, boards, flippers, ...) PROC_INIT_LCD(name, proc_lcd, boards, flippers, __VA_ARGS__)
 /* a game whose lamps are PCA9685 LED chips on the I2C bus, not PD-LED boards (proc_tGameData.leds) */
-#define PROC_INIT_LEDS(name, chips, flippers, ...) \
+#define PROC_INIT_LEDS_LCD(name, lcd, chips, flippers, ...) \
   PROC_INPUT_PORTS(name) \
-  static proc_tGameData name##GameData = { PROC_CORE_N(proc_lcd, PROC_COLS(PROC_LEDOUTS * (chips)), flippers), __VA_ARGS__ }; \
+  static proc_tGameData name##GameData = { PROC_CORE_N(lcd, PROC_COLS(PROC_LEDOUTS * (chips)), flippers), __VA_ARGS__ }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
+#define PROC_INIT_LEDS(name, chips, flippers, ...) PROC_INIT_LEDS_LCD(name, proc_lcd, chips, flippers, __VA_ARGS__)
 /* a game with a wide display: machine driver proc_wide */
 #define PROC_INITW(name, boards, flippers, ...) \
   PROC_INPUT_PORTS(name) \
@@ -966,7 +1014,7 @@ MACHINE_DRIVER_END
 / VPMU's Python 2.7 with the packages is player/linux/python. The game reaches its display on
 / 127.0.0.1:9999; the display's window is 1368x768
 /-------------------------------------------------------------------*/
-PROC_INIT(acnc, 3, FLIP_SW(FLIP_L | FLIP_UR) | FLIP_SOL(FLIP_L | FLIP_UR),
+PROC_INIT_LCD(acnc, proc_lcd1368, 3, FLIP_SW(FLIP_L | FLIP_UR) | FLIP_SOL(FLIP_L | FLIP_UR),
   0, "ACGame:run_proc_game:ACGame", "uptest", 9999, 1368, 768, "",
   { { 14, 10, -1, -1, -1, 9, -1, -1 }, { 48, 49, 66, 68, -1, -1, 58, 60 }, 0, 15, 11, 13, { 7, 6, 5, 4 } },
   { 24, 30, 33, 34, 51, 52, 60, -1 }, { 1, 2, 3, -1 }, 1, 0x40, NULL, NULL, NULL, NULL, NULL, "2019.3.0b10")
@@ -978,7 +1026,7 @@ ROM_START(acnc_1105)
     ROM_LOAD("game/code/uptest/main.x86_64", 0x0000c000, 0x00001880, CRC(ec1406a3) SHA1(ec3ab96ef49178d93f0d589b8f71117609cd318d))
     ROM_LOAD("game/code/uptest/main_Data/Managed/Assembly-CSharp.dll", 0x0000e000, 0x00008a00, CRC(cda0ad54) SHA1(bc7e1823e01c8f2d98c8824841d7194fc84dbbb8))
 ROM_END
-CORE_GAMEDEF(acnc, 1105, "Alice Cooper's Nightmare Castle (1.1.0.5)", 2018, "Spooky Pinball", proc, 0)
+CORE_GAMEDEF(acnc, 1105, "Alice Cooper's Nightmare Castle (1.1.0.5)", 2018, "Spooky Pinball", proc_1368, 0)
 
 /*-------------------------------------------------------------------
 / Houdini (American Pinball, 2017)
@@ -1106,7 +1154,7 @@ static const proc_tStepper tank_steppers[] = {
   { -1, 21, 20, 1, -1, { -1, -1, -1 }, 0, 400, 0, { { 80, -PROC_FAR, 2 }, { 80, 398, PROC_FAR }, { -1 } }, 1 },
   { 0 }
 };
-PROC_INIT_LEDS(tank, 44, FLIP_SW(FLIP_L) | FLIP_SOL(FLIP_L),
+PROC_INIT_LEDS_LCD(tank, proc_lcd1080, 44, FLIP_SW(FLIP_L) | FLIP_SOL(FLIP_L),
   0, "USING_AVCONTROLLER=1 VPMU_PROC_IMPORT=. procgame.game.skeletongame:run_proc_game:tank.tank_main.TankGame:0.002",
   NULL, 16726, 1920, 1080, "local_config",
   { { 0, 1, 67, 70, -1, -1, -1, -1 }, { 34, 35, 47, 46, -1, -1, -1, -1 }, 10, 8, -1, 7, { 4, 5, 6, 3 } },
@@ -1123,7 +1171,7 @@ ROM_START(tank_260727b)
     ROM_LOAD("game/launcher.py", 0x00017000, 0x0000016b, CRC(d5ee8cd7) SHA1(efce754ce009fb27b90a1da790663300f588aa82))
     ROM_LOAD("game/procgame/game/skeletongame.py", 0x00018000, 0x00010f9a, CRC(cd11d071) SHA1(cf520b615d85d48604b52fbcfd2a94a95efffc1b))
 ROM_END
-CORE_GAMEDEF(tank, 260727b, "Galactic Tank Force (26.07.27B)", 2023, "American Pinball", proc_snd, 0)
+CORE_GAMEDEF(tank, 260727b, "Galactic Tank Force (26.07.27B)", 2023, "American Pinball", proc_1080, 0)
 
 /*-------------------------------------------------------------------
 / Rick and Morty (Spooky Pinball, 2020)
@@ -1146,7 +1194,7 @@ CORE_GAMEDEF(tank, 260727b, "Galactic Tank Force (26.07.27B)", 2023, "American P
 / PySDL2, and plays its videos (H.264) with ffpyplayer in a process of its own: VPMU_PROC_PLAYER has proc_host.py
 / stand in for both with VPMU's decoder
 /-------------------------------------------------------------------*/
-PROC_INIT(rickmorty, 5, FLIP_SW(FLIP_L | FLIP_UR) | FLIP_SOL(FLIP_L | FLIP_UR),
+PROC_INIT_LCD(rickmorty, proc_lcd720, 5, FLIP_SW(FLIP_L | FLIP_UR) | FLIP_SOL(FLIP_L | FLIP_UR),
   0, "VPMU_PROC_PLAYER=ffpyplayer RMGame:run_proc_game:RMGame", NULL, 0, 1280, 720, "",
   { { 14, 8, 58, 57, -1, 10, -1, -1 }, { 47, -1, 50, -1, -1, -1, 53, -1 }, 0, 15, 11, 13, { 7, 6, 5, 4 } },
   { 16, 17, 18, 19, 20, 21, 22, 23, 40, 41, 42, 43, 44, 45, 46, 47, -1 }, { 0, 1, 2, 3, 4, -1 }, 1, -1,
@@ -1159,7 +1207,7 @@ ROM_START(rickmorty_230322)
     ROM_LOAD("game/RickAndMorty/my_modes/DimensionController.pyc", 0x00019000, 0x00012ca2, CRC(03eb5592) SHA1(8a010f6dcbdf5017cc164b8caa414cc4283d0a55))
     ROM_LOAD("game/RickAndMorty/procgame/game/skeletongame.pyc", 0x0002c000, 0x0000e2be, CRC(48acdcb2) SHA1(007a1f445c176ac675cdb3b28bf71716f13a4e11))
 ROM_END
-CORE_GAMEDEF(rickmorty, 230322, "Rick and Morty (2023.03.22)", 2020, "Spooky Pinball", proc, 0)
+CORE_GAMEDEF(rickmorty, 230322, "Rick and Morty (2023.03.22)", 2020, "Spooky Pinball", proc_720, 0)
 
 /*-------------------------------------------------------------------
 / The Big Lebowski (Dutch Pinball, 2019)

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <list>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 #if defined(_M_X64) || defined(__SSE2__)
@@ -288,15 +289,18 @@ struct frame_t {
 
 // what the drawing keeps for an object
 struct obj_rt : av_media {
-	uint64_t start_tick = 0;
+	uint64_t start_tick = 0, last_tick = 0;   // a picture's or a text's first frame, and the one it was drawn in last
 	bool started = false;
+	uint64_t drawn = 0;                   // the drawing it was in last: in the others something above hides it
 	// a video's
 	std::unique_ptr<av_video> dec;
 	std::shared_ptr<const av_bitmap> frame;
 	av_callbacks cbs;
 	long long shown = -1, in_pass = -1;   // frames taken: in all (the clock's), in this pass (the callbacks')
+	std::vector<int> due;                 // frames taken whose callbacks wait for the scene's next step (-1: the end)
 	bool ended = false, loop = false, on_gpu = false;
 	double t0 = 0, pause_t = -1;
+	bool waits = false;                   // at a pass's end since it was hidden so: the next one starts when it shows again
 	int want_w = 0, want_h = 0, want_n = 0;   // the size it was drawn at last, and for how many frames
 	// its picture as scaled for the screen (a text's shadow: the second)
 	std::shared_ptr<scaled_t> kept[2];
@@ -349,15 +353,17 @@ struct av_draw::impl {
 	std::map<std::string, std::unique_ptr<font_t>> fonts;
 	std::unordered_map<std::string, std::shared_ptr<text_ent>> texts;
 	std::list<std::string> text_lru;
+	std::set<av_obj *> playing;   // the videos shown (its own frames go on also when something above hides one)
+	uint64_t draws = 0, draw_tick = 0, prev_tick = 0;   // the drawings, and the scene's frame in this one and in the one before
 	uint64_t texts_made = 0, videos_started = 0, video_frames = 0, video_frames_seethrough = 0, video_frames_gpu = 0;
 	uint64_t drawn = 0, unchanged = 0;
 	std::vector<op_t> ops, last_ops;   // this frame's things to draw, and those of the one on the screen
 	const uint32_t *last_dst = nullptr;
 	int last_W = 0, last_H = 0;
 
-	const bool align_lines;
+	const bool v171;
 
-	impl(av_scene &s, av_files &f, bool a) : sc(s), files(f), align_lines(a) {}
+	impl(av_scene &s, av_files &f, bool a) : sc(s), files(f), v171(a) {}
 
 	obj_rt &rt(av_obj *o)
 	{
@@ -365,7 +371,7 @@ struct av_draw::impl {
 		return *static_cast<obj_rt *>(o->media.get());
 	}
 
-	uint64_t since(const obj_rt &r, uint64_t def) const { return sc.tick_count() - (r.started ? r.start_tick : def); }
+	uint64_t since(const obj_rt &r, uint64_t def) const { return sc.tick_count() - std::min(sc.tick_count(), r.started ? r.start_tick : def); }
 
 	// ------------------------------------------------------------ pictures
 	std::shared_ptr<av_bitmap> decode(const std::string &rel)
@@ -852,6 +858,7 @@ struct av_draw::impl {
 		r.dec.reset();
 		r.ended = false;
 		r.shown = r.in_pass = -1;
+		r.due.clear();
 		o->restart = false;
 		json p = sc.get(o, "pathname");
 		if (p.is_array()) p = p.empty() ? json() : p[0];
@@ -877,9 +884,23 @@ struct av_draw::impl {
 		r.cbs = av_scene::parse_callbacks(cb);
 		r.t0 = now;
 		r.pause_t = -1;
+		r.waits = false;
+		playing.insert(o);
 		r.want_n = r.want_w = r.want_h = 0;
 		r.on_gpu = false;
 		videos_started++;
+	}
+
+	// the callbacks of the frames taken since the last step; what comes after an end waits for the next
+	void video_callbacks(av_obj *o)
+	{
+		obj_rt &r = rt(o);
+		while (!r.due.empty()) {
+			const int f = r.due.front();
+			r.due.erase(r.due.begin());
+			if (f < 0) return video_end(o, r);
+			sc.fire_callbacks(o, r.cbs, f);   // (one may start it over, or stop it: nothing is due then)
+		}
 	}
 
 	// the end of a video (of a pass, looping): its -1 callbacks, and those of the containers above it that have one
@@ -895,13 +916,24 @@ struct av_draw::impl {
 		}
 	}
 
-	// the frames the clock has reached since the video started
-	void video_advance(av_obj *o)
+	// a sequence of pictures or a text's lines are drawn: they stood still while something above hid them
+	void drawn_again(av_obj *o)
+	{
+		obj_rt &r = rt(o);
+		if (r.drawn + 1 != draws && prev_tick > r.last_tick) r.start_tick += prev_tick - r.last_tick;
+		r.drawn = draws;
+		r.last_tick = draw_tick;
+	}
+
+	// the frames the clock has reached since the video started. While something above hides it (covered) 1.7.1's runs on,
+	// to the end of the pass at most: the frames gone by meanwhile are not counted, the end's callbacks come when it
+	// shows; 1.1.3's stands still
+	void video_advance(av_obj *o, bool covered = false)
 	{
 		obj_rt &r = rt(o);
 		if (o->restart) video_start(o);
 		if (!r.dec) return;
-		if (sc.flag(o, "paused", false)) {
+		if (sc.flag(o, "paused", false) || (covered && !v171)) {
 			if (r.pause_t < 0) r.pause_t = now;
 			return;
 		}
@@ -910,8 +942,13 @@ struct av_draw::impl {
 			r.pause_t = -1;
 		}
 		const double fps = r.dec->fps() > 0 ? r.dec->fps() : 30.0;
+		if (r.waits) {
+			if (covered) return;
+			r.waits = false;
+			r.t0 = now - double(r.shown) / fps;
+		}
 		const long long target = (long long)((now - r.t0) * fps);
-		while (r.shown < target) {
+		while (r.shown < target && r.due.size() < 64) {
 			std::shared_ptr<const av_bitmap> f;
 			bool pass = false;
 			std::string err;
@@ -921,7 +958,8 @@ struct av_draw::impl {
 				if (!err.empty()) sc.warn_once("viderr:" + sc.str(o, "pathname"), "display: video " + sc.str(o, "pathname") + ": " + err);
 				r.dec.reset();
 				r.ended = true;
-				video_end(o, r);
+				if (r.shown >= 0 && r.in_pass < 0 && r.cbs.count(0)) r.due.push_back(0);
+				r.due.push_back(-1);
 				return;
 			}
 			r.shown++;
@@ -936,12 +974,15 @@ struct av_draw::impl {
 				if (!n.empty()) sc.warn_once("vidnote:" + n, "display: video " + sc.str(o, "pathname") + ": " + n);
 			}
 			if (pass) {
-				video_end(o, r);   // a looping video's pass ended
+				if (r.in_pass < 0 && r.cbs.count(0)) r.due.push_back(0);   // hidden so since it started
+				r.due.push_back(-1);   // a looping video's pass ended
 				r.in_pass = -1;
+				r.waits = covered;
 			}
+			if (covered && !r.waits) continue;
 			r.in_pass++;
-			sc.fire_callbacks(o, r.cbs, int(r.in_pass));
-			if (!r.dec) return;   // a callback started it over or stopped it
+			if (r.cbs.count(int(r.in_pass)) && (v171 || !pass)) r.due.push_back(int(r.in_pass));   // (1.1.3 tells the first pass's 0 only)
+			if (r.waits) return;
 		}
 	}
 
@@ -1230,33 +1271,105 @@ struct av_draw::impl {
 		return true;
 	}
 
-	// an opaque Container that fills its parent hides what is below it
-	bool covers(av_obj *c, double pw, double ph)
+	// the size a picture is placed at when it has no width or height: its own, that of its part, or its parent's
+	void own_size(av_obj *o, int bw, int bh, double pw, double ph, int &sx, int &sy, int &sw, int &sh, double &nw, double &nh, bool &part)
 	{
-		if (c->kind != "Container" || sc.flag(c, "transparent", false)) return false;
-		double s = sc.num(c, "scale", 1.0);
-		if (s == 0) s = 1.0;
-		if (sc.num(c, "alpha", 255) < 255 || s < 1.0) return false;
-		const box b = place(c, pw, ph, pw, ph);
-		return b.X <= 0.5 && b.Y <= 0.5 && b.X + b.w >= pw - 0.5 && b.Y + b.h >= ph - 0.5;
+		part = source_rect(o, bw, bh, pw, ph, sx, sy, sw, sh, nw, nh);
+		if (!part && sc.flag(o, "autoscale", false) && sc.get(o, "width").is_null()) {
+			nw = pw;
+			nh = ph;
+		}
+	}
+
+	// an object's box in its parent's; false: not known (a text's, a picture's that is not there)
+	bool box_of(av_obj *o, double pw, double ph, box &b)
+	{
+		double nw = pw, nh = ph;
+		if (o->kind == "Text") return false;
+		if ((o->kind == "Image" || o->kind == "Video") && (sc.get(o, "width").is_null() || sc.get(o, "height").is_null())) {
+			int w = 0, h = 0, sx, sy, sw, sh;
+			bool part;
+			if (o->kind == "Image") {
+				const std::shared_ptr<av_bitmap> bm = image_current(o);
+				if (bm) { w = bm->w; h = bm->h; }
+			} else if (const std::shared_ptr<const av_bitmap> f = rt(o).frame) {
+				w = f->own_w ? f->own_w : f->w;
+				h = f->own_h ? f->own_h : f->h;
+			}
+			if (w <= 0 || h <= 0) return false;
+			own_size(o, w, h, pw, ph, sx, sy, sw, sh, nw, nh, part);
+		}
+		b = scaled(o, place(o, pw, ph, nw, nh));
+		return true;
+	}
+
+	// a Rectangle's fill: black when it has none, and a colour with no alpha at all is one without transparency
+	rgba rect_fill(av_obj *o)
+	{
+		rgba c { 0, 0, 0, 255 };
+		if (!color(sc.get(o, "fillColor"), c)) c = rgba { 0, 0, 0, 255 };
+		if (c.a == 0) c.a = 255;
+		return c;
+	}
+
+	// it lets nothing through, whatever its alpha is
+	bool solid(av_obj *o)
+	{
+		if (sc.flag(o, "transparent", false)) return false;
+		if (o->kind == "Container") {
+			if (!v171) return true;
+			for (const av_obj *c : o->children) if (c->enabled) return true;
+			return false;
+		}
+		if (o->kind == "Video") return rt(o).frame != nullptr;
+		if (o->kind == "Rectangle") return rect_fill(o).a == 255;
+		if (o->kind == "Image") {
+			const std::shared_ptr<av_bitmap> bm = image_current(o);
+			return bm && bm->opaque;
+		}
+		return false;
+	}
+
+	void uncover(std::vector<av_obj *> &kids, double pw, double ph)
+	{
+		const auto holds = [](const box &a, const box &b) {
+			const double e = 1e-6;
+			return a.X <= b.X + e && a.Y <= b.Y + e && a.X + a.w >= b.X + b.w - e && a.Y + a.h >= b.Y + b.h - e;
+		};
+		const box all { 0, 0, pw, ph };
+		std::vector<box> over;   // those of the solid ones so far, from the top down
+		bool full = false;       // one holds all of the container
+		for (size_t i = kids.size(); i-- > 0;) {
+			av_obj *o = kids[i];
+			box b;
+			bool gone = false;
+			if (!over.empty()) {
+				// a text, or a picture with no size of its own, below one that holds all: not measured, for speed
+				const bool sized = o->kind == "Container" || o->kind == "Rectangle" || !(sc.get(o, "width").is_null() || sc.get(o, "height").is_null());
+				if (full && (o->kind == "Text" || !sized)) gone = true;
+				else if (box_of(o, pw, ph, b))
+					for (const box &a : over) if (holds(a, b)) { gone = true; break; }
+			}
+			if (gone) {
+				kids.erase(kids.begin() + std::ptrdiff_t(i));
+				continue;
+			}
+			if (i > 0 && solid(o) && box_of(o, pw, ph, b)) {
+				over.push_back(b);
+				full = full || holds(b, all);
+			}
+		}
 	}
 
 	void draw_children(av_obj *o, const frame_t &f, double alpha)
 	{
-		std::vector<std::pair<double, av_obj *>> kids;
-		for (av_obj *c : o->children)
-			if (c->enabled) kids.emplace_back(sc.num(c, "z", 0.0), c);
-		std::stable_sort(kids.begin(), kids.end(), [](const std::pair<double, av_obj *> &a, const std::pair<double, av_obj *> &b) {
-			return a.first != b.first ? a.first < b.first : a.second->order < b.second->order;
-		});
-		size_t from = 0;
-		for (size_t i = kids.size(); i-- > 1;)
-			if (covers(kids[i].second, f.pw, f.ph)) { from = i; break; }
-		for (size_t i = from; i < kids.size(); i++) {
+		std::vector<av_obj *> kids = sc.layers(o);
+		uncover(kids, f.pw, f.ph);
+		for (av_obj *c : kids) {
 			try {
-				draw_node(kids[i].second, f, alpha);
+				draw_node(c, f, alpha);
 			} catch (const std::exception &e) {
-				sc.warn_once("draw:" + kids[i].second->id, "display: drawing " + kids[i].second->id + " failed: " + e.what());
+				sc.warn_once("draw:" + c->id, "display: drawing " + c->id + " failed: " + e.what());
 			}
 		}
 	}
@@ -1287,43 +1400,34 @@ struct av_draw::impl {
 			draw_children(o, frame_t { ox, oy, s2, b.w, b.h }, a);
 		} else if (k == "Rectangle") {
 			const box b = to_abs(f, scaled(o, place(o, pw, ph, pw, ph)));
-			if (color(sc.get(o, "fillColor"), c)) fill_rect(b.X, b.Y, b.w, b.h, c, a);
+			fill_rect(b.X, b.Y, b.w, b.h, rect_fill(o), a);
 			const double bw = sc.num(o, "borderWidth", 0);
 			if (bw > 0) {
 				if (!color(sc.get(o, "borderColor"), c)) c = rgba { 0, 0, 0, 255 };
 				border_rect(b.X, b.Y, b.w, b.h, std::max(1, int(std::lround(bw * s))), c, a);
 			}
 		} else if (k == "Image") {
+			drawn_again(o);
 			std::shared_ptr<av_bitmap> bm = image_current(o);
 			if (!bm) return;
 			int sx, sy, sw, sh;
 			double tw, th;
-			source_rect(o, bm->w, bm->h, pw, ph, sx, sy, sw, sh, tw, th);
-			if (sc.flag(o, "autoscale", false) && sc.get(o, "width").is_null()) {
-				tw = pw;
-				th = ph;
-			}
+			bool part;
+			own_size(o, bm->w, bm->h, pw, ph, sx, sy, sw, sh, tw, th, part);
 			const box b = to_abs(f, scaled(o, place(o, pw, ph, tw, th)));
 			blit(bm, b.X, b.Y, b.w, b.h, a, angle, flip_of(o), sx, sy, sw, sh, rt(o).kept[0]);
 		} else if (k == "Video") {
 			video_advance(o);
 			obj_rt &r = rt(o);
+			r.drawn = draws;
 			if (!r.frame) return;   // an ended video keeps showing its last frame
 			const av_bitmap &bm = *r.frame;
 			// the video's own size places it, also when its decoder scaled the frame already
 			const int own_w = bm.own_w ? bm.own_w : bm.w, own_h = bm.own_h ? bm.own_h : bm.h;
-			double vw = own_w, vh = own_h;
-			if (sc.flag(o, "autoscale", false) && sc.get(o, "width").is_null()) {
-				vw = pw;
-				vh = ph;
-			}
 			int sx, sy, sw, sh;
-			double nw, nh;
-			const bool part = source_rect(o, own_w, own_h, pw, ph, sx, sy, sw, sh, nw, nh);
-			if (part) {
-				vw = nw;
-				vh = nh;
-			}
+			double vw, vh;
+			bool part;
+			own_size(o, own_w, own_h, pw, ph, sx, sy, sw, sh, vw, vh, part);
 			const box b = to_abs(f, scaled(o, place(o, pw, ph, vw, vh)));
 			if (bm.own_w) {   // the same part of the scaled frame
 				const double kx = double(bm.w) / own_w, ky = double(bm.h) / own_h;
@@ -1346,6 +1450,7 @@ struct av_draw::impl {
 			}
 			blit(r.frame, b.X, b.Y, b.w, b.h, a, angle, flip_of(o), sx, sy, sw, sh, r.kept[0]);
 		} else if (k == "Text") {
+			drawn_again(o);
 			o->dirty = false;
 			std::shared_ptr<text_ent> e = text_picture(o, nullptr);
 			if (!e) return;
@@ -1359,7 +1464,7 @@ struct av_draw::impl {
 			// the maker's 1.7.1: a text narrower than its box has its lines centred or to the right as it is justified
 			// (SDL_ttf's wrapped alignment); a wider one, each from the left
 			int line_align = 0;
-			if (align_lines && hj.is_string() && e->bm.w < boxw) {
+			if (v171 && hj.is_string() && e->bm.w < boxw) {
 				const std::string j = lower_trim(hj.get<std::string>());
 				line_align = j == "center" || j == "middle" || j == "centre" ? 1 : j == "right" ? 2 : 0;
 				if (line_align) {
@@ -1393,7 +1498,7 @@ struct av_draw::impl {
 	}
 };
 
-av_draw::av_draw(av_scene &scene, av_files &files, bool align_lines) : m(new impl(scene, files, align_lines)) {}
+av_draw::av_draw(av_scene &scene, av_files &files, bool v171) : m(new impl(scene, files, v171)) {}
 av_draw::~av_draw() {}
 
 void av_draw::shown(av_obj *o)
@@ -1403,7 +1508,9 @@ void av_draw::shown(av_obj *o)
 		m->video_start(o);
 	} else if (o->kind == "Image" || o->kind == "Text") {
 		obj_rt &r = m->rt(o);
-		r.start_tick = m->sc.tick_count();
+		r.start_tick = m->sc.next_shown();
+		r.last_tick = r.start_tick - 1;
+		r.drawn = 0;
 		r.started = true;
 	}
 }
@@ -1412,8 +1519,28 @@ void av_draw::hidden(av_obj *o)
 {
 	if (!o->media) return;
 	obj_rt &r = m->rt(o);
-	if (o->kind == "Video") r.dec.reset();
+	if (o->kind == "Video") {
+		r.dec.reset();
+		r.due.clear();
+		m->playing.erase(o);
+	}
 	for (std::shared_ptr<scaled_t> &k : r.kept) k.reset();
+}
+
+void av_draw::uncover(std::vector<av_obj *> &layers, double w, double h) { m->uncover(layers, w, h); }
+
+void av_draw::size(av_obj *o, double &w, double &h)
+{
+	const impl::box b = m->place(o, w, h, w, h);
+	w = b.w;
+	h = b.h;
+}
+
+void av_draw::video(av_obj *o)
+{
+	m->now = now_s();
+	m->video_advance(o);
+	m->video_callbacks(o);
 }
 
 bool av_draw::draw(uint32_t *dst, int width, int height)
@@ -1423,7 +1550,12 @@ bool av_draw::draw(uint32_t *dst, int width, int height)
 	m->H = height;
 	m->now = now_s();
 	m->ops.clear();
+	m->draws++;
+	m->prev_tick = m->draw_tick;
+	m->draw_tick = m->sc.tick_count();
 	m->draw_children(m->sc.root(), frame_t { 0.0, 0.0, 1.0, double(width), double(height) }, 1.0);
+	for (av_obj *o : m->playing)
+		if (m->rt(o).drawn != m->draws) m->video_advance(o, true);
 	return m->draw_ops();
 }
 

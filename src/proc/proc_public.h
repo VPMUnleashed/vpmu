@@ -94,9 +94,9 @@ void proc_pinmame_pump(double now_ms);
 /* a switch as it is wired; a change goes to the game (when its rules ask) and fires its rules at once */
 void proc_pinmame_set_switch(int number, int closed, double now_ms);
 int proc_pinmame_switch(int number);
-/* the driver the game's rule on a switch changes when the switch closes (closed 1) or opens: -1 for none. A
-   game's flipper rules show this way: on while a ball is in play, off at a drain, a tilt and the game's end */
-int proc_pinmame_rule_driver(int number, int closed);
+/* 1: the game's rules on a switch change this driver when the switch closes (closed 1) or opens. A game's
+   flipper rules show this way: on while a ball is in play, off at a drain, a tilt and the game's end */
+int proc_pinmame_rule_drives(int number, int closed, int driver);
 
 /* drivers 0-255: on now (1/0), on for this much of the time (0-255: patter's duty; else 0 or 255), and
    whether the game has set it since the start */

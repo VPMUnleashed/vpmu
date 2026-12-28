@@ -36,7 +36,7 @@ struct av_display::impl {
 	std::mutex audio_mu;              // the sound, which PinMAME's sound thread mixes
 	std::unique_ptr<av_audio> audio;
 	std::string sound_log;
-	bool align_lines = false;   // the maker's display program aligns a text's lines (1.7.1 on)
+	bool v171 = false;   // the maker's display program is 1.7.1 or later
 	std::thread thread;
 	std::atomic<bool> quit { false };
 	mutable std::mutex mu;   // the inbox, the counts
@@ -75,15 +75,18 @@ struct av_display::impl {
 			}
 			if (send) send(j.dump());
 		};
-		draw.reset(new av_draw(*scene, files, align_lines));
+		draw.reset(new av_draw(*scene, files, v171));
 		scene->on_show = [this](av_obj *o) { draw->shown(o); };
 		scene->on_hide = [this](av_obj *o) { draw->hidden(o); };
+		scene->on_video = [this](av_obj *o) { draw->video(o); };
+		scene->uncover = [this](av_scene::kids_t &kids, double w, double h) { draw->uncover(kids, w, h); };
+		scene->size = [this](av_obj *o, double &w, double &h) { draw->size(o, w, h); };
 		const double t = now_s();
 		if (!scene->load_root(error)) return false;
 		char b[64];
 		snprintf(b, sizeof b, "display: definitions read in %.2f s", now_s() - t);
 		note(b);
-		std::unique_ptr<av_audio> a(new av_audio(files, *scene, [this](const std::string &s) { note(s); }, sound_log));
+		std::unique_ptr<av_audio> a(new av_audio(files, *scene, [this](const std::string &s) { note(s); }, sound_log, v171));
 		std::lock_guard<std::mutex> lk(audio_mu);
 		audio = std::move(a);
 		return true;
@@ -98,13 +101,16 @@ struct av_display::impl {
 		}
 		const int W = scene->width(), H = scene->height();
 		std::vector<uint32_t> canvas(size_t(W) * size_t(H));
-		const double dt = 1.0 / 60.0;
-		double last = now_s(), acc = 0;
+		// a frame, as the display program makes one: what the game sent, the ticks, the drawing. A drawing between two
+		// frames only takes videos on (faster ones than its frames stay smooth)
+		const double dt = av_scene::tick_ms / 1000.0;
+		double next = now_s();   // when a tick is due: the last one's time and dt, so that a late one is made up for
 		bool connected_once = false;
 		while (!quit) {
 			const double l0 = now_s();
+			const bool due = l0 >= next;
 			std::vector<std::string> lines;
-			{
+			if (due) {
 				std::lock_guard<std::mutex> lk(mu);
 				lines.swap(inbox);
 			}
@@ -138,15 +144,13 @@ struct av_display::impl {
 				}
 			}
 			const double t = now_s();
-			acc += t - last;
-			last = t;
 			int n = 0;
-			while (acc >= dt && n < 8) {
+			while (due && t >= next && n < 4) {
 				scene->tick();
-				acc -= dt;
+				next += dt;
 				n++;
 			}
-			if (n == 8) acc = 0;
+			if (n == 4) next = std::max(next, t);   // far behind: not made up for
 			const double a0 = now_s();
 			if (audio) audio->update();
 			const double d0 = now_s();
@@ -185,8 +189,8 @@ struct av_display::impl {
 					if (audio) last_audio = audio->describe();
 				}
 			}
-			const double el = now_s() - t;
-			if (el < dt) std::this_thread::sleep_for(std::chrono::duration<double>(dt - el));
+			const double e = now_s(), until = std::min(next, l0 + dt / 2);
+			if (e < until) std::this_thread::sleep_for(std::chrono::duration<double>(until - e));
 		}
 	}
 };
@@ -219,10 +223,10 @@ bool av_display::start(const std::string &zip, const std::string &inside, const 
 void av_display::maker_version(const std::string &version)
 {
 	// 1.7.1 (Galactic Tank Force's) aligns a text's lines with SDL_ttf as the text is justified, 1.1.3 (Hot Wheels')
-	// starts each at the left; versions between them are not known
+	// starts each at the left; an empty container hides nothing in 1.7.1. Versions between them are not known
 	int major = 0, minor = 0, patch = 0;
 	sscanf(version.c_str(), "%d.%d.%d", &major, &minor, &patch);
-	m->align_lines = major > 1 || (major == 1 && (minor > 7 || (minor == 7 && patch >= 1)));
+	m->v171 = major > 1 || (major == 1 && (minor > 7 || (minor == 7 && patch >= 1)));
 }
 
 void av_display::stop()

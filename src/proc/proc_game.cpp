@@ -530,8 +530,10 @@ struct game::impl {
 			{ L"TEMP", work + L"\\temp" },
 			{ L"TMP", work + L"\\temp" },
 		});
-		// -E: no PYTHON* settings of the PC's; -s: no user packages; -B: no .pyc written into the set; -u: the log as it comes
-		const std::wstring cmd = L"\"" + python + L"\" -E -s -B -u \"" + host + L"\"";
+		// -E: no PYTHON* settings of the PC's; -s: no user packages; -B: no .pyc written into the set; -u: the log as it
+		// comes; -X utf8 (Python 3): the game's text files are read as the cabinet reads them, not in the PC's own code
+		// page (a Japanese Windows' cannot read them)
+		const std::wstring cmd = L"\"" + python + L"\" -E -s -B -u " + (s.python.empty() ? L"" : L"-X utf8 ") + L"\"" + host + L"\"";
 		DWORD e = 0;
 		// its working folder: the code folder, or with the set as one file the state folder (the host keeps the
 		// game's own in the zip)

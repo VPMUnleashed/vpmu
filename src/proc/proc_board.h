@@ -73,9 +73,9 @@ public:
 	// rules ask for and applies the rules' driver changes, as the FPGA does.
 	void set_switch(unsigned number, bool closed, double now_ms, std::vector<uint8_t> &reply);
 	bool switch_closed(unsigned number) const { return number < k_switches && !((m_open[number >> 5] >> (number & 31)) & 1); }
-	// the driver a switch's own rule changes when the switch closes (closed) or opens, -1 when its rules change
-	// none: a game's flipper rules show this way, so a machine can tell whether its flippers are on
-	int rule_driver(unsigned number, bool closed) const;
+	// whether a switch's own rules (and those they link to) change this driver when the switch closes (closed) or
+	// opens: a game's flipper rules show this way, so a machine can tell whether its flippers are on
+	bool rule_drives(unsigned number, bool closed, unsigned driver) const;
 
 	// drivers: whether one is on at now_ms, and how much of the time it is on (0-1: patter's duty once its first
 	// pulse is over; otherwise 0 or 1, as on() is)

@@ -228,9 +228,9 @@ void proc_pinmame_set_switch(int number, int closed, double now_ms)
 
 int proc_pinmame_switch(int number) { return g_board && number >= 0 && g_board->switch_closed(unsigned(number)) ? 1 : 0; }
 
-int proc_pinmame_rule_driver(int number, int closed)
+int proc_pinmame_rule_drives(int number, int closed, int driver)
 {
-	return g_board && number >= 0 ? g_board->rule_driver(unsigned(number), closed != 0) : -1;
+	return g_board && number >= 0 && driver >= 0 && g_board->rule_drives(unsigned(number), closed != 0, unsigned(driver)) ? 1 : 0;
 }
 
 int proc_pinmame_driver(int number, double now_ms)

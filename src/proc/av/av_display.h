@@ -3,8 +3,8 @@
 // VPMU's P-ROC subsystem, the display of an American Pinball game (Hot Wheels): VPMU's own stand-in for the
 // cabinet's display program, which draws the game's screen from its assets folder (the definitions in defs/, the
 // pictures, fonts and videos in screen/) and what the game sends over the display link (proc_av.h). A thread of
-// its own ticks the scene 60 times a second, draws each frame and hands it on (to PinMAME's screen); the frames
-// the game asked to hear about go back to it over the link. Portable but for videos (av_video.h).
+// its own ticks the scene at the display program's pace (30 times a second: av_scene.h), draws each frame and hands
+// it on (to PinMAME's screen); the frames the game asked to hear about go back to it over the link. Portable but for videos (av_video.h).
 
 #ifndef VPMU_PROC_AV_DISPLAY_H
 #define VPMU_PROC_AV_DISPLAY_H

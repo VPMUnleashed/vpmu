@@ -641,6 +641,7 @@ bool process_start_mpf(const fast_start_info &info, std::string &error)
 		{ L"PYTHONPATH", L"" },
 		{ L"PYTHONSTARTUP", L"" },
 		{ L"PYTHONNOUSERSITE", L"1" },
+		{ L"PYTHONUTF8", L"1" },              // text files are read as UTF-8, not in the PC's own code page
 		{ L"PYTHONUNBUFFERED", L"1" },        // what it says reaches mpf_console.log before it ends
 	});
 	// the zip: named as the machine folder, the processes in the state folder's vpmu\; a folder: run in it, as mpf is

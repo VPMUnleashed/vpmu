@@ -15,8 +15,19 @@
 //     shown. Becoming shown (re)starts videos, image sequences, text-line cycling and transformers, and runs
 //     onActivate; becoming hidden runs onDeactivate. enableSync passes an object's shown/hidden on to others.
 //   - setAttribute sets any attribute; enabled, enableOnlyChild, enableRandomChild, deleted, play/stop (sound)
-//     act. A Transformer moves an attribute of its target over frameCount ticks (60 a second): start/end or
-//     keyframes, easing, deferStart, repeat, bounce; frameCallbacks run actions and tell the game the frame.
+//     act, at once: what one shows or hides, and its onActivate / onDeactivate, before the next is read. Setting
+//     enabled to what it is does nothing, nor does an enableRandomChild that a definition gives as an attribute.
+//   - A frame is 33 ms (the display program's own pace, whatever the screen's; tick_ms). In it every shown container
+//     steps its Transformers, as defined, then the videos and containers in it, by z: one that starts another
+//     further on in that order has it start in the same frame, else in the next. What something above hides whole
+//     (uncover, the drawing's) is not stepped: it goes on from there when it shows again (1.7.1's videos run on to
+//     their end: av_draw.h).
+//   - A Transformer moves an attribute of its target over frameCount frames, from "start" on the first to "end" on
+//     the last (frameCount - 1), or through keyframes ("values", as far as frameCount goes). deferStart frames come
+//     before the first pass. bounce: a pass goes there and back. repeat: true, or that many passes more.
+//     frameCallbacks run actions and tell the game the frame, counted in the pass; -1 is its end (with bounce every
+//     pass's), told also when its last frame hides it. It stays enabled when it has ended: off and on, or its
+//     container's, starts it again.
 // Portable; one thread (the display's).
 
 #ifndef VPMU_PROC_AV_SCENE_H
@@ -30,7 +41,6 @@
 #include <memory>
 #include <set>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 namespace vpmu_proc {
@@ -52,12 +62,11 @@ struct av_obj {
 	std::vector<av_obj *> children;
 	int order = 0;
 	// the scene's
-	bool enabled = false, restart = false, dirty = false;
-	bool running = false;               // a Transformer's
-	int defer = 0, t = 0, cycle = 0;
+	bool enabled = false, shown = false, restart = false, dirty = false;
+	bool running = false, fresh = false;   // a Transformer's: it steps; its first step is still to come
+	int t = 0, cycle = 0;               // its frame in the pass (below 0: deferStart's), the passes done
 	av_callbacks cbs;
 	std::map<std::string, json> from;   // a transform's start, taken from the target when it has none
-	uint64_t shown_tick = 0, start_tick = 0;
 	// the drawing's
 	std::unique_ptr<av_media> media;
 };
@@ -68,6 +77,7 @@ public:
 	using event_fn = std::function<void(const json &)>;                          // a message to the game
 	using audio_fn = std::function<void(const std::string &id, const json &cmd)>;   // play/stop/... for a sound
 	using obj_fn = std::function<void(av_obj *)>;
+	using kids_t = std::vector<av_obj *>;
 
 	av_scene(av_files &files, log_fn log);
 	~av_scene();
@@ -76,7 +86,8 @@ public:
 	bool load_root(std::string &error);
 	// a message from the game (one line of JSON, parsed)
 	void handle(const json &msg);
-	// one tick (1/60 s): what shows and hides, the transformers
+	// a frame: the transformers
+	static constexpr double tick_ms = 33.0;
 	void tick();
 
 	// values: an attribute (own, then the style chain), globals put in; null when there is none
@@ -99,11 +110,15 @@ public:
 	av_obj *root() const { return m_root; }
 	const av_obj *font(const std::string &id) const;
 	const av_obj *sheet(const std::string &id) const;
+	// the frame tick() made last, which is drawn, and the one that what is shown now is first drawn in
 	uint64_t tick_count() const { return m_ticks; }
+	// what is drawn of a container's: the enabled ones, bottom up
+	kids_t layers(const av_obj *o) const;
+	uint64_t next_shown() const { return m_ticking ? m_ticks : m_ticks + 1; }
 	int width() const { return m_width; }
 	int height() const { return m_height; }
 	size_t objects() const { return m_all.size(); }
-	size_t visible() const { return m_visible.size(); }
+	size_t visible() const { return m_shown; }
 	// the sound objects (Sound, SoundSet, SoundSequence, Channel, ChannelGroup) by their ids
 	av_obj *audio_obj(const std::string &id) const
 	{
@@ -115,6 +130,11 @@ public:
 	event_fn send_event;
 	audio_fn audio;
 	obj_fn on_show, on_hide;
+	// the drawing's: takes out of a container's layers those hidden whole by one above (w x h: the container's size);
+	// a container's size in its parent's; a video's frames up to now, with their callbacks
+	std::function<void(kids_t &layers, double w, double h)> uncover;
+	std::function<void(av_obj *o, double &w, double &h)> size;
+	obj_fn on_video;
 
 private:
 	av_obj *define(const json &item, av_obj *cur);
@@ -124,8 +144,14 @@ private:
 	void set_attribute(const json &a);
 	void remove(av_obj *o);
 	void enable_only_child(av_obj *o, const json &ref);
+	int count(const av_obj *o, const char *name, int def) const;
 	void start_transformer(av_obj *tr);
 	void tick_transformer(av_obj *tr);
+	std::vector<std::pair<double, av_obj *>> by_z(const av_obj *o) const;
+	void step(av_obj *o, double w, double h);
+	void set_enabled(av_obj *o, bool on);
+	void show(av_obj *o);
+	void hide(av_obj *o);
 	void push_sync(av_obj *o, bool state);
 	bool default_enabled(const av_obj *o) const;
 	std::string full_id(const std::string &rid, const av_obj *context) const;
@@ -141,10 +167,12 @@ private:
 	std::map<std::string, av_obj *> m_screens;      // a screen's name -> its root (the first: m_root)
 	std::map<std::string, av_obj *> m_objs, m_styles, m_fonts, m_sheets, m_audio;
 	std::map<std::string, std::string> m_globals;
-	std::vector<av_obj *> m_transformers;
-	std::unordered_set<av_obj *> m_visible;
 	std::set<std::string> m_warned;
 	uint64_t m_ticks = 0;
+	bool m_ticking = false;
+	size_t m_shown = 0;         // how many show now
+	uint64_t m_shows = 0;       // and how often one was shown
+	int m_depth = 0;            // of what shows and hides within what shows and hides
 	int m_order = 0;
 	int m_width = 1366, m_height = 768;
 };

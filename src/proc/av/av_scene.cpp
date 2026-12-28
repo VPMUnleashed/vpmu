@@ -22,6 +22,12 @@ bool visual(const std::string &kind)
 	return false;
 }
 
+// the order of a container's: z, then as defined
+bool below(const std::pair<double, av_obj *> &a, const std::pair<double, av_obj *> &b)
+{
+	return a.first != b.first ? a.first < b.first : a.second->order < b.second->order;
+}
+
 std::string trim_lower(const std::string &s)
 {
 	size_t a = 0, b = s.size();
@@ -473,7 +479,7 @@ av_obj *av_scene::define(const json &item, av_obj *cur)
 	o->parent = parent;
 	parent->children.push_back(o);
 	o->enabled = default_enabled(o);
-	if (kind == "Transformer") m_transformers.push_back(o);
+	if (o->enabled && parent->shown) show(o);
 	return kind == "Container" ? o : cur;
 }
 
@@ -560,8 +566,8 @@ void av_scene::remove(av_obj *o)
 	}
 	auto it = m_objs.find(o->id);
 	if (!o->id.empty() && it != m_objs.end() && it->second == o) m_objs.erase(it);
-	m_transformers.erase(std::remove(m_transformers.begin(), m_transformers.end(), o), m_transformers.end());
 	o->enabled = false;
+	if (o->shown) hide(o);
 }
 
 void av_scene::set_attr(av_obj *o, const std::string &k, const json &v)
@@ -578,18 +584,7 @@ void av_scene::set_attr(av_obj *o, const std::string &k, const json &v)
 		else if (k != "enabled") o->attrs[k] = v;
 		return;
 	}
-	if (k == "enabled") {
-		const bool on = truthy(v), was = o->enabled;
-		o->enabled = on;
-		o->attrs["enabled"] = on;
-		if (o->kind == "Transformer") {
-			if (on) start_transformer(o);
-			else o->running = false;
-		} else if (on && !was && (o->kind == "Video" || o->kind == "Image" || o->kind == "Text")) {
-			o->restart = true;
-		}
-		return;
-	}
+	if (k == "enabled") { set_enabled(o, truthy(v)); return; }
 	if (k == "enableOnlyChild") { enable_only_child(o, v); return; }
 	if (k == "enableRandomChild") {
 		std::vector<av_obj *> kids;
@@ -670,20 +665,21 @@ void av_scene::fire_callbacks(av_obj *o, const av_callbacks &cbs, int frame)
 // ---------------------------------------------------------------- transformers
 void av_scene::start_transformer(av_obj *tr)
 {
-	tr->running = true;
-	tr->defer = int(num(tr, "deferStart", num(tr, "delay", 0)));
-	tr->t = -tr->defer;
-	tr->cycle = 0;
+	tr->running = tr->fresh = true;   // (what the same message sets after "enabled" counts too)
+	tr->t = tr->cycle = 0;
 	tr->from.clear();
-	json cb = get(tr, "frameCallbacks");
-	if (cb.is_null()) cb = get(tr, "frameCallback");
-	tr->cbs = parse_callbacks(cb);
+}
+
+// a count of frames or passes: a whole number (or its text); the display program takes no other
+int av_scene::count(const av_obj *o, const char *name, int def) const
+{
+	const json v = get(o, name);
+	if (v.is_null()) return def;
+	return v.is_number_float() ? 0 : int(to_num(v, def));
 }
 
 void av_scene::tick_transformer(av_obj *tr)
 {
-	if (!tr->running) return;
-	const int n = std::max(1, int(num(tr, "frameCount", 30)));
 	const std::string tname = str(tr, "target");
 	av_obj *target = lookup(tname, tr->parent);
 	if (!target) {
@@ -691,32 +687,35 @@ void av_scene::tick_transformer(av_obj *tr)
 		tr->running = false;
 		return;
 	}
-	const int t = tr->t;
-	tr->t = t + 1;
-	const int frame = t + tr->defer;   // frames since it started: frameCallbacks count from here
-	if (tr->cycle == 0) fire_callbacks(tr, tr->cbs, frame);
-	if (t < 0 || !tr->running) return;
-	const bool reverse = flag(tr, "bounce", false) && tr->cycle % 2 == 1;
+	if (tr->fresh) {
+		tr->fresh = false;
+		tr->t = -std::max(0, count(tr, "deferStart", 0));
+		json cb = get(tr, "frameCallbacks");
+		if (cb.is_null()) cb = get(tr, "frameCallback");
+		tr->cbs = parse_callbacks(cb);
+	}
+	const int t = tr->t++;
+	if (t < 0) return;
+	const int n = std::max(1, count(tr, "frameCount", 30));
+	const bool bounce = flag(tr, "bounce", false);
+	const int length = bounce ? 2 * n : n;          // a pass
+	const bool last = t + 1 >= length;
+	const int at = t < n || !bounce ? t : std::max(0, length - 1 - t);   // on the way back the same frames, last to first
 	const std::string easing = str(tr, "easing");
 	json specs = get(tr, "transform");
 	if (specs.is_null()) specs = get(tr, "transforms");
 	if (specs.is_object()) specs = json::array({ specs });
-	int end = n;
 	if (specs.is_array()) {
 		for (const json &spec : specs) {
 			if (!spec.is_object()) continue;
-			auto at = spec.find("attribute");
-			if (at == spec.end() || !at->is_string()) continue;
-			const std::string attr = at->get<std::string>();
-			const int d = int(to_num(spec.value("deferStart", json(0)), 0));
+			auto an = spec.find("attribute");
+			if (an == spec.end() || !an->is_string()) continue;
+			const std::string attr = an->get<std::string>();
 			auto keys = spec.find("values");
 			if (keys != spec.end() && keys->is_array() && !keys->empty()) {
-				// keyframes: each {"value", "duration" (frames), "ramp"} holds its value, or slides to the next
-				int total = 0;
-				for (const json &k : *keys) if (k.is_object()) total += std::max(0, int(to_num(k.value("duration", json(0)), 0)));
-				end = std::max(end, d + total);
-				if (t < d) continue;
-				int left = t - d;
+				// keyframes: each {"value", "duration" (frames), "ramp"} holds its value, or slides to the next, which
+				// it reaches on its last frame; after them all, the last one's
+				int left = at;
 				json v;
 				bool set = false;
 				for (size_t i = 0; i < keys->size(); i++) {
@@ -726,7 +725,7 @@ void av_scene::tick_transformer(av_obj *tr)
 					const json kv = subst(k.value("value", json()));
 					if (left < dur) {
 						if (truthy(k.value("ramp", json(false))) && i + 1 < keys->size() && (*keys)[i + 1].is_object())
-							v = lerp_value(kv, subst((*keys)[i + 1].value("value", json())), double(left) / dur);
+							v = lerp_value(kv, subst((*keys)[i + 1].value("value", json())), left + 1 >= dur ? 1.0 : double(left) / dur);
 						else v = kv;
 						set = true;
 						break;
@@ -737,35 +736,86 @@ void av_scene::tick_transformer(av_obj *tr)
 				set_attr(target, attr, v);
 				continue;
 			}
-			const int sn = std::max(1, int(to_num(spec.value("frameCount", json(n)), n)));
-			end = std::max(end, d + sn);
-			if (t < d) continue;
-			const double p = std::min(1.0, double(t - d) / sn);
+			const double p = at + 1 >= n ? 1.0 : double(at) / n;
 			const std::string e = spec.contains("easing") && spec["easing"].is_string() ? spec["easing"].get<std::string>() : easing;
-			const double q = ease(e, reverse ? 1.0 - p : p);
 			json s0 = subst(spec.value("start", json())), e0 = subst(spec.value("end", json()));
 			if (s0.is_null()) {
 				auto f = tr->from.find(attr);
 				if (f == tr->from.end()) f = tr->from.emplace(attr, get(target, attr.c_str())).first;
 				s0 = f->second;
 			}
-			set_attr(target, attr, lerp_value(s0, e0, q));
+			set_attr(target, attr, lerp_value(s0, e0, ease(e, p)));
 		}
 	}
-	if (t >= end) {
-		const int repeat = int(num(tr, "repeat", 0));
-		if (repeat < 0 || tr->cycle < repeat) {
-			tr->cycle++;
-			tr->t = 1;
-		} else {
-			tr->running = false;
-			fire_callbacks(tr, tr->cbs, -1);
-			if (flag(tr, "autoDisable", false)) set_attr(tr, "enabled", false);
-		}
+	// the frame's callbacks: on the way there only, and the first frame's (0) only of a pass that follows another
+	if (t < n && (t > 0 || tr->cycle > 0)) fire_callbacks(tr, tr->cbs, t);
+	if (tr->fresh || !last) return;   // (it may have been started over)
+	const json rp = get(tr, "repeat");
+	const bool again = rp.is_boolean() ? rp.get<bool>() : tr->cycle < count(tr, "repeat", 0);
+	if (again && !tr->running) return;
+	if (again) {
+		tr->cycle++;
+		tr->t = 0;
+		if (bounce) fire_callbacks(tr, tr->cbs, -1);
+		return;
 	}
+	fire_callbacks(tr, tr->cbs, -1);   // also when its last frame hid it, as one that closes its own container does
+	tr->running = false;   // (these cannot start it again)
+	if (flag(tr, "autoDisable", false)) set_enabled(tr, false);
 }
 
-// ---------------------------------------------------------------- a tick
+// ---------------------------------------------------------------- what shows and hides
+void av_scene::set_enabled(av_obj *o, bool on)
+{
+	o->attrs["enabled"] = on;
+	if (o->enabled == on) return;
+	o->enabled = on;
+	if (!on) {
+		if (o->shown) hide(o);
+		return;
+	}
+	if (o->kind == "Video" || o->kind == "Image" || o->kind == "Text") o->restart = true;
+	if (o->parent && o->parent->shown && !o->shown) show(o);
+}
+
+// o shows, and what is enabled in it: a container before what it holds, in the order of the definitions. What its
+// onActivate does is done before the next one's turn
+void av_scene::show(av_obj *o)
+{
+	if (m_depth > 200) {   // definitions that switch each other on and off without end
+		warn_once("depth:" + o->id, "display: " + o->id + " is shown and hidden without end");
+		return;
+	}
+	m_depth++;
+	o->shown = true;
+	m_shown++;
+	m_shows++;
+	if (o->kind == "Transformer") start_transformer(o);
+	run_actions(o, get(o, "onActivate"));
+	if (o->shown) push_sync(o, true);
+	if (o->shown && on_show) on_show(o);
+	const std::vector<av_obj *> kids = o->children;   // an action may define or delete one
+	for (av_obj *c : kids)
+		if (o->shown && c->enabled && !c->shown && c->parent == o) show(c);
+	m_depth--;
+}
+
+void av_scene::hide(av_obj *o)
+{
+	if (m_depth > 200) return;
+	m_depth++;
+	o->shown = false;
+	m_shown--;
+	o->running = false;
+	run_actions(o, get(o, "onDeactivate"));
+	push_sync(o, false);
+	if (!o->shown && on_hide) on_hide(o);
+	const std::vector<av_obj *> kids = o->children;
+	for (av_obj *c : kids)
+		if (!o->shown && c->shown) hide(c);
+	m_depth--;
+}
+
 void av_scene::push_sync(av_obj *o, bool state)
 {
 	const json sync = get(o, "enableSync");
@@ -785,52 +835,68 @@ void av_scene::push_sync(av_obj *o, bool state)
 	}
 }
 
+// ---------------------------------------------------------------- a frame
+std::vector<std::pair<double, av_obj *>> av_scene::by_z(const av_obj *o) const
+{
+	std::vector<std::pair<double, av_obj *>> at;
+	for (av_obj *c : o->children)
+		if (c->enabled && visual(c->kind)) at.emplace_back(num(c, "z", 0.0), c);
+	std::stable_sort(at.begin(), at.end(), below);
+	return at;
+}
+
+av_scene::kids_t av_scene::layers(const av_obj *o) const
+{
+	kids_t out;
+	for (const auto &a : by_z(o)) out.push_back(a.second);
+	return out;
+}
+
+void av_scene::step(av_obj *o, double w, double h)
+{
+	const kids_t all = o->children;   // a callback may define or delete one
+	for (av_obj *c : all)
+		if (c->kind == "Transformer" && c->shown && c->running) tick_transformer(c);
+	std::vector<std::pair<double, av_obj *>> at = by_z(o);
+	kids_t open;
+	uint64_t shows = m_shows;
+	const auto look = [&] {
+		open.clear();
+		for (const auto &a : at) open.push_back(a.second);
+		if (uncover) uncover(open, w, h);
+	};
+	look();
+	for (size_t i = 0; i < at.size();) {
+		const std::pair<double, av_obj *> now = at[i++];
+		av_obj *c = now.second;
+		if (!c->shown || (c->kind != "Video" && c->kind != "Container") || std::find(open.begin(), open.end(), c) == open.end()) continue;
+		if (c->kind == "Video") {
+			if (on_video) on_video(c);
+		} else {
+			double cw = w, ch = h;
+			if (size) size(c, cw, ch);
+			step(c, cw, ch);
+		}
+		if (m_shows == shows) continue;
+		shows = m_shows;   // what it showed further up has its turn too
+		at = by_z(o);
+		look();
+		i = 0;
+		while (i < at.size() && !below(now, at[i])) i++;
+	}
+}
+
 void av_scene::tick()
 {
 	m_ticks++;
-	std::vector<av_obj *> list;
-	std::vector<av_obj *> stack { m_root };
-	for (auto &s : m_screens) if (s.second != m_root) stack.push_back(s.second);
-	while (!stack.empty()) {
-		av_obj *o = stack.back();
-		stack.pop_back();
-		list.push_back(o);
-		for (av_obj *c : o->children) if (c->enabled) stack.push_back(c);
+	m_ticking = true;
+	std::vector<av_obj *> roots { m_root };
+	for (auto &s : m_screens) if (s.second != m_root) roots.push_back(s.second);
+	for (av_obj *r : roots) {
+		if (!r->shown) show(r);
+		step(r, m_width, m_height);
 	}
-	std::unordered_set<av_obj *> vis(list.begin(), list.end());
-	std::vector<av_obj *> hidden, shown;
-	for (av_obj *o : m_visible) if (!vis.count(o)) hidden.push_back(o);
-	for (av_obj *o : list) if (!m_visible.count(o)) shown.push_back(o);
-	std::sort(hidden.begin(), hidden.end(), [](const av_obj *a, const av_obj *b) { return a->order < b->order; });
-	for (av_obj *o : hidden) {
-		run_actions(o, get(o, "onDeactivate"));
-		if (o->kind == "Transformer") {
-			o->running = false;
-			// hidden with its container: back to its defined state for the next showing
-			if (o->parent && !vis.count(o->parent)) o->enabled = default_enabled(o);
-		}
-		push_sync(o, false);
-		if (on_hide) on_hide(o);
-	}
-	std::sort(shown.begin(), shown.end(), [](const av_obj *a, const av_obj *b) { return a->order < b->order; });
-	for (av_obj *o : shown) {
-		if (o->kind == "Transformer") {
-			if (o->enabled) {
-				start_transformer(o);
-				run_actions(o, get(o, "onActivate"));
-			}
-		} else {
-			if (o->kind == "Container" && flag(o, "enableRandomChild", false)) set_attr(o, "enableRandomChild", true);
-			run_actions(o, get(o, "onActivate"));
-		}
-		o->shown_tick = m_ticks;
-		push_sync(o, true);
-		if (on_show) on_show(o);
-	}
-	m_visible.swap(vis);
-	const std::vector<av_obj *> trs = m_transformers;   // a callback may define or delete one
-	for (av_obj *tr : trs)
-		if (tr->running && m_visible.count(tr)) tick_transformer(tr);
+	m_ticking = false;
 }
 
 } // namespace vpmu_proc

@@ -589,14 +589,21 @@ void board::event(uint32_t word, std::vector<uint8_t> &reply)
 	put(word, reply);
 }
 
-int board::rule_driver(unsigned number, bool closed) const
+bool board::rule_drives(unsigned number, bool closed, unsigned driver) const
 {
-	if (number >= k_switches) return -1;
+	if (number >= k_switches) return false;
 	for (unsigned debounced = 0; debounced < 2; debounced++) {
-		const auto it = m_rules.find((debounced << 9) | (closed ? 0u : 1u) << 8 | number);
-		if (it != m_rules.end() && ((it->second.w[2] >> k_rule_change_output) & 1)) return int((it->second.w[2] & 0x1ff) % k_drivers);
+		unsigned index = (debounced << 9) | (closed ? 0u : 1u) << 8 | number;
+		for (int depth = 0; depth <= 16; depth++) {
+			const auto it = m_rules.find(index);
+			if (it == m_rules.end()) break;
+			const uint32_t w2 = it->second.w[2];
+			if (((w2 >> k_rule_change_output) & 1) && (w2 & 0x1ff) % k_drivers == driver) return true;
+			if (!((w2 >> k_rule_link_active) & 1)) break;
+			index = (w2 >> k_rule_link_address) & 0x3ff;
+		}
 	}
-	return -1;
+	return false;
 }
 
 void board::set_switch(unsigned number, bool closed, double now_ms, std::vector<uint8_t> &reply)
