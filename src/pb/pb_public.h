@@ -30,6 +30,11 @@ typedef struct { int sw, coil, hold; } pb_rule;
    closed within in_zone steps of the in stop and out_zone of the out stop. A travel of 0 ends */
 typedef struct { int gpio_enable, gpio_dir, gpio_step, travel, sw, in_zone, out_zone, start; } pb_stepper;
 
+/* whose boards the game drives: Pinball Brothers' seven behind two lines (ttyACM0, ttyUSB0), or Heighway Pinball's
+   four, a line each (ttyUSB0-3: pb_heighway.h). Heighway's boards fire no coils themselves, so they take no rules,
+   and their steppers are their own */
+enum { PB_BOARDS_PB = 0, PB_BOARDS_HEIGHWAY = 1 };
+
 /* A set is a folder (or its zip) holding the machine's root filesystem as game/root/ (its /game, /lib, /usr...).
    What the game writes goes in the state folder's files/ by its path, VPMU's logs and temporary files in vpmu/. */
 typedef struct {
@@ -37,12 +42,15 @@ typedef struct {
 	                         (a harness that starts the game itself) */
 	const char *zip;      /* <set>.zip; NULL: none */
 	const char *state;    /* the folder for what the game writes (PinMAME's nvram\<set>); NULL: the set's game\ */
+	const char *older;    /* the state folder of the version this one updates; NULL: none. The first time the game
+	                         starts, with no state of its own, it goes on from that one's scores and settings */
 	const char *start;    /* the programs with their environment and arguments, as the cabinet starts them, " ; "
 	                         between: "SDL_AUDIODRIVER=dsp /game/alien/pinprog ; ... /game/alien/vidprog -2" (each
 	                         runs in its own folder, under a host of its own) */
 	const char *screens;  /* the program's windows the host takes frames of, "1366x768 800x480"; NULL: none */
 	const pb_rule *rules; /* the switches the boards fire coils from; a sw of -1 ends */
 	const pb_stepper *steppers; /* the boards' steppers and their mechanisms; NULL: none */
+	int boards;           /* PB_BOARDS_ */
 	int log_coils;        /* how many coil changes to log from the start (0: none) */
 } pb_start_info;
 

@@ -149,6 +149,7 @@ class _Pictures:
     MAGIC, VERSION = 0x52465053, 1
     BOTTOM_UP = 1           # spooky_frames::kBottomUp: OpenGL's rows
     GL_BGRA, GL_UNSIGNED_BYTE, GL_VIEWPORT = 0x80E1, 0x1401, 0x0BA2
+    BURST = 2.0             # pictures taken at once when the window was quiet before
 
     def __init__(self, window, name, hz):
         import ctypes
@@ -173,8 +174,9 @@ class _Pictures:
         self.get_error = gl.glGetError
         self.get_error.restype = ctypes.c_uint
         self.viewport = (ctypes.c_int * 4)()
-        self.every = 1.0 / hz if hz > 0 else 0.0
-        self.last = 0.0
+        self.window = window
+        self.hz = hz
+        self.credit, self.last = self.BURST, 0.0
         self.taken = 0
         self.spent = 0.0
         self.since = None
@@ -188,13 +190,27 @@ class _Pictures:
             self.problem = what
             _log().warning('VPMU: the window\'s picture: %s (said once)', what)
 
+    def in_pace(self, now):
+        """At most hz pictures a second on average. A game draws in bursts: one picture and, milliseconds later, the one
+        that completes it. Going by the time since the last one taken would keep the first and lose the second."""
+        if self.hz <= 0:
+            return True
+        self.credit = min(self.BURST, self.credit + (now - self.last) * self.hz)
+        self.last = now
+        if self.credit < 0.75:   # not 1: flips at hz itself come a little early now and then
+            return False
+        self.credit -= 1.0
+        return True
+
     def take(self, *args):
         # never returns True: the window's own flip (the buffer swap) follows
         import time
         start = time.perf_counter()
-        if start - self.last < self.every:
+        if not self.in_pace(start):
+            # the window draws once more, and so on until a picture is taken: the last one before the game goes
+            # quiet is never the one left out
+            self.window.canvas.ask_update()
             return
-        self.last = start
         try:
             self.get_ints(self.GL_VIEWPORT, self.viewport)
             width, height = self.viewport[2], self.viewport[3]

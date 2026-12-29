@@ -107,7 +107,24 @@ struct board_counts {
 	uint64_t by_opcode[256] = {};
 };
 
-class board {
+// what a machine reads of its boards, whichever maker's: Pinball Brothers' (board), Heighway Pinball's (heighway,
+// pb_heighway.h)
+class io_outputs {
+public:
+	virtual ~io_outputs() = default;
+	virtual bool switch_closed(unsigned number) const = 0;
+	virtual unsigned coil_percent(unsigned coil, double now_ms) const = 0;
+	virtual bool coil_used(unsigned coil) const = 0;
+	virtual rgb_led led(unsigned index) const = 0;
+	virtual bool gpio_on(unsigned output, double now_ms) const = 0;
+	virtual int servo_position(unsigned servo) const = 0;
+	virtual int stepper_position(unsigned i) const = 0;
+	virtual uint64_t stepper_lost(unsigned i) const = 0;
+	virtual size_t steppers() const = 0;
+	virtual bool play_enabled() const = 0;
+};
+
+class board : public io_outputs {
 public:
 	explicit board(std::vector<switch_rule> rules = {}, std::vector<stepper_mech> steppers = {});
 
@@ -134,20 +151,20 @@ public:
 	// a switch the machine moved (closed as the switch is, not inverted). Notifies the game (once it asked for
 	// notifications) and fires the coil of a rule for it
 	void set_switch(unsigned number, bool closed, double now_ms, std::vector<uint8_t> &notices);
-	bool switch_closed(unsigned number) const { return number < k_switches && m_switch[number]; }
+	bool switch_closed(unsigned number) const override { return number < k_switches && m_switch[number]; }
 
 	// a coil's strength now (percent; 0 off), whether the game ever configured or fired it, its configuration
-	unsigned coil_percent(unsigned coil, double now_ms) const;
-	bool coil_used(unsigned coil) const { return coil < k_coils && m_coil[coil].used; }
+	unsigned coil_percent(unsigned coil, double now_ms) const override;
+	bool coil_used(unsigned coil) const override { return coil < k_coils && m_coil[coil].used; }
 	const envelope &coil_config(unsigned coil) const { return m_coil[coil % k_coils].config; }
-	const rgb_led &led(unsigned index) const { return m_led[index % k_leds]; }
-	bool gpio_on(unsigned output, double now_ms) const;
-	int servo_position(unsigned servo) const { return servo < k_servos ? m_servo[servo] : -1; }   // -1: never set
+	rgb_led led(unsigned index) const override { return m_led[index % k_leds]; }
+	bool gpio_on(unsigned output, double now_ms) const override;
+	int servo_position(unsigned servo) const override { return servo < k_servos ? m_servo[servo] : -1; }   // -1: never set
 	// a stepper's position, steps from its in stop (-1: no such stepper), and the steps it lost at its stops
-	int stepper_position(unsigned i) const { return i < m_steppers.size() ? m_stepper_pos[i] : -1; }
-	uint64_t stepper_lost(unsigned i) const { return i < m_steppers.size() ? m_stepper_lost[i] : 0; }
-	size_t steppers() const { return m_steppers.size(); }
-	bool play_enabled() const { return m_play; }
+	int stepper_position(unsigned i) const override { return i < m_steppers.size() ? m_stepper_pos[i] : -1; }
+	uint64_t stepper_lost(unsigned i) const override { return i < m_steppers.size() ? m_stepper_lost[i] : 0; }
+	size_t steppers() const override { return m_steppers.size(); }
+	bool play_enabled() const override { return m_play; }
 	bool notifications_on() const { return m_notify; }
 	uint8_t firmware_major = 0, firmware_minor = 0x48, hardware_major = 0, hardware_minor = 0;   // the versions it reports (header)
 	const board_counts &counts() const { return m_counts; }

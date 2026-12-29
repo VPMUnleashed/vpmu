@@ -39,8 +39,8 @@
 // player (Evil Dead, Alice Cooper's display), Godot's release build (Barrels of Fun's games, with VPMU_FAST), MPF with
 // its Python (Haggis Pinball's game, with VPMU_FAST) - the build installs once beside VPMU, in the python, unity, godot
 // and mpf folders of VPX's VPMU, and puts in no set; --python, --unity, --godot and --mpf name other folders for them,
-// and with --out and none of them the build installs none. Those games are made on Windows only for now. The log on
-// stdout; exit 0, 1 (a set not built), 2 (usage). Ctrl+C stops it.
+// and with --out and none of them the build installs none. A game VPMU does not run on this system yet is refused by
+// name (Builder::not_on_this_system). The log on stdout; exit 0, 1 (a set not built), 2 (usage). Ctrl+C stops it.
 
 #include "app.h"
 

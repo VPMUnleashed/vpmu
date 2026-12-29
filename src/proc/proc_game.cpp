@@ -44,6 +44,7 @@
 #include <atomic>
 #include <cstdio>
 #include <mutex>
+#include <sstream>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1152,7 +1153,6 @@ struct game::impl {
 		p.ro = { s.set, libdir };
 		p.rw = { root };
 		p.chdir = cwd;
-		p.hostname = "p-roc";
 		return true;
 	}
 
@@ -1278,12 +1278,21 @@ struct game::impl {
 	bool start_game(std::string &error)
 	{
 		const std::string set = s.set;
-		const std::string python = set + "/player/linux/python/bin/python2.7";
+		// the set's own Python, of the version the game is made for (2.7 unless it says another: Galactic Tank Force's 3.14)
+		const std::string version = s.python.empty() ? "2.7" : s.python;
+		const std::string in_set = "player/linux/python/bin/python" + version, python = set + "/" + in_set;
 		const std::string host = libdir + "/proc_host.py";
-		if (!is_file(python)) { error = "the set has no Python for Linux (player/linux/python/bin/python2.7)"; return false; }
+		if (!is_file(python)) { error = "the set has no Python for Linux (" + in_set + "): it is to be made on Linux"; return false; }
 		if (access(python.c_str(), X_OK) != 0) { error = "the set's Python is not executable: " + python; return false; }
 		if (!is_file(host)) { error = "proc_host.py is not beside the library (the game runs under it)"; return false; }
-		if (!is_file(libdir + "/pinproc.so")) note("pinproc.so is not beside the library: the game finds no board");
+		// Python 3 looks for its module by its own version's name (pinproc.cpython-314-x86_64-linux-gnu.so) before pinproc.so
+		std::string module = "pinproc.so";
+		if (!s.python.empty()) {
+			std::string digits;
+			for (char c : version) if (c != '.') digits += c;
+			module = "pinproc.cpython-" + digits + "-x86_64-linux-gnu.so";
+		}
+		if (!is_file(libdir + "/" + module)) note(module + " is not beside the library: the game finds no board");
 		// no display (whose host ends the group when the lifeline closes): the game's host watches the lifeline itself
 		int life[2] = { -1, -1 };
 		if (!group) {
@@ -1324,7 +1333,10 @@ struct game::impl {
 			{ "TMPDIR", work + "/temp" },
 		});
 		// -E: no PYTHON* settings of the PC's; -s: no user packages; -B: no .pyc written into the set; -u: the log as it comes
-		const std::vector<std::string> args = { python, "-E", "-s", "-B", "-u", host };
+		// -X utf8 (Python 3): its text files read as on the cabinet, whatever this computer's locale
+		std::vector<std::string> args = { python, "-E", "-s", "-B", "-u" };
+		if (!s.python.empty()) args.insert(args.end(), { "-X", "utf8" });
+		args.push_back(host);
 		int e = 0;
 		pid_t joins = 0;
 		{
@@ -1402,7 +1414,21 @@ bool game::start_processes(std::string &error)
 	std::string module = start.substr(0, start.find(':'));
 	std::replace(module.begin(), module.end(), '.', '/');
 	if (!is_dir(m->code)) { error = "the set has no game in " + m->code; return false; }
-	if (!is_file(m->code + "/" + module + ".py") && !is_file(m->code + "/" + module + ".pyc")) {
+	// the module is in the code folder, or in one of the folders of the set's game/ the game imports from too
+	// (VPMU_PROC_IMPORT of its start, by commas, '.' for game/ itself: Galactic Tank Force's procgame)
+	bool found = is_file(m->code + "/" + module + ".py") || is_file(m->code + "/" + module + ".pyc");
+	std::istringstream words(setup.start.substr(0, space == std::string::npos ? 0 : space));
+	for (std::string word; !found && words >> word;) {
+		const std::string key = "VPMU_PROC_IMPORT=";
+		if (word.compare(0, key.size(), key) != 0) continue;
+		std::istringstream list(word.substr(key.size()));
+		for (std::string folder; !found && std::getline(list, folder, ',');) {
+			if (folder.empty()) continue;
+			const std::string at = setup.set + "/game/" + (folder == "." ? std::string() : folder + "/") + module;
+			found = is_file(at + ".py") || is_file(at + ".pyc");
+		}
+	}
+	if (!found) {
 		error = "the set's game has no " + module + ".py";
 		return false;
 	}
@@ -1425,6 +1451,8 @@ bool game::start_processes(std::string &error)
 			// and draws the screen from the game's assets (in the set's folder) into the first block
 			m->av.reset(new av_link([this](const std::string &line) { m->note(line); }));
 			m->avd.reset(new av_display([this](const std::string &line) { m->note(line); }));
+			const std::string version = setup.display_version.empty() ? std::string(k_display_version) : setup.display_version;
+			m->avd->maker_version(version);
 			std::string why;
 			const bool drawn = m->avd->start(std::string(), "game/" + (setup.code.empty() ? std::string("code") : setup.code) + "/assets/",
 				m->code + "/assets", m->work + "/sound.log",
@@ -1444,7 +1472,7 @@ bool game::start_processes(std::string &error)
 			const bool tracing = t && std::string(t) == "1";
 			av_link::message_fn to_display;
 			if (m->avd) to_display = [this](const std::string &line) { m->avd->message(line); };
-			if (!m->av->start(setup.display_port, k_display_version, tracing ? m->work + "/av.log" : std::string(), to_display, error)) {
+			if (!m->av->start(setup.display_port, version, tracing ? m->work + "/av.log" : std::string(), to_display, error)) {
 				stop();
 				return false;
 			}

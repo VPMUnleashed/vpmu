@@ -3,11 +3,11 @@
 #
 #  OFF by default. -DPINMAME_PB=ON registers src/wpc/pb.c's games (Alien) and the Pinball Brothers CPU, and builds
 #  the Pinball Brothers boards' model (src/pb/pb_board.cpp: the I/O boards behind the two USB serial lines the
-#  game's pinprog opens) and its connection to the machine and to the game (src/pb/pb_pinmame.cpp, pb_public.h)
+#  game's pinprog opens; pb_heighway.cpp: those of its first maker, Heighway Pinball, on four) and its connection to the machine and to the game (src/pb/pb_pinmame.cpp, pb_public.h)
 #  into the PinMAME library. The game's programs are Linux programs of the maker's and run under the ELF host,
 #  started by P-ROC's game starter: so -DPINMAME_PB=ON needs -DPINMAME_PROC=ON (src/proc, elf_host.exe), which
 #  carries each serial line to the boards as a link (VPMU_ELF_SERIAL).
-#  On Windows, beside the library: pb_board_test (the model's tests; its exit code is the failures) and pb_stand
+#  On Windows, beside the library: pb_board_test and pb_heighway_test (the models' tests; its exit code is the failures) and pb_stand
 #  (the model behind two links, standing in for a machine's boards when the game runs without PinMAME).
 #
 #  The model and the rest are OBJECT libraries of their own (C++17), like Spooky's and P-ROC's.
@@ -36,7 +36,7 @@ endfunction()
 function(_pinmame_pb_add_libraries reference_target)
    set(_pb ${_PINMAME_PB_LIST_DIR}/../src/pb)
    # the model alone (no I/O, no clock), which the tools build on too
-   add_library(pb_board OBJECT ${_pb}/pb_board.cpp)
+   add_library(pb_board OBJECT ${_pb}/pb_board.cpp ${_pb}/pb_heighway.cpp)
    _pinmame_pb_cxx(pb_board ${reference_target})
    # its connection to the machine (pb_public.h) and the game, on P-ROC's link and game starter
    add_library(pb OBJECT ${_pb}/pb_pinmame.cpp)
@@ -46,7 +46,8 @@ function(_pinmame_pb_add_libraries reference_target)
       add_executable(pb_board_test ${_pb}/tools/pb_board_test.cpp $<TARGET_OBJECTS:pb_board>)
       add_executable(pb_stand ${_pb}/tools/pb_stand.cpp ${_PINMAME_PB_LIST_DIR}/../src/proc/proc_link.cpp $<TARGET_OBJECTS:pb_board>)
       target_link_libraries(pb_stand PRIVATE ws2_32)
-      foreach(_t pb_board_test pb_stand)
+      add_executable(pb_heighway_test ${_pb}/tools/pb_heighway_test.cpp $<TARGET_OBJECTS:pb_board>)
+      foreach(_t pb_board_test pb_heighway_test pb_stand)
          _pinmame_pb_cxx(${_t} ${reference_target})
          set_target_properties(${_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>)
       endforeach()

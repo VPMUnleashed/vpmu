@@ -36,6 +36,10 @@
 //
 //   6. The LCD's frames (SPOOKY_HOST_FRAMES), read at the game's buffer swap as the Windows host does, and the game's
 //      window parked off every monitor (SPOOKY_HOST_WINDOW=show keeps it): section 6.
+//
+// The FAST games' Godot starts under it too (src/fast/fast_linux.cpp), for 2 (no port of this machine's), 3 and 4, and
+// with SPOOKY_HOST_PARK=1 for the window alone: VPMU's extension takes that engine's pictures. The dlsym pointed here
+// is then the program's own, as Godot is one program that opens libX11 itself.
 
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -679,6 +683,7 @@ _Static_assert(sizeof(struct sf_slot) == 32 && sizeof(struct sf_header) == 96, "
 
 static struct sf_header *g_block;
 static int g_park;                 // park the game's window
+static int g_park_only;            // SPOOKY_HOST_PARK: that alone, no frames; the program finds libX11 itself
 static unsigned long g_parked;     // the parked window (an X11 Window); 0: none yet
 static uint64_t g_swaps;
 
@@ -1014,6 +1019,7 @@ typedef struct {
 static int (*real_x_map_raised)(void *, unsigned long);
 static int (*real_x_map_window)(void *, unsigned long);
 static int (*real_x_move_window)(void *, unsigned long, int, int);
+static int (*real_x_move_resize)(void *, unsigned long, int, int, unsigned, unsigned);
 static int (*real_x_change_attrs)(void *, unsigned long, unsigned long, x_set_window_attributes *);
 static unsigned long (*real_x_intern_atom)(void *, const char *, int);
 static int (*real_x_change_property)(void *, unsigned long, unsigned long, unsigned long, int, int, const unsigned char *, int);
@@ -1107,6 +1113,11 @@ static int h_x_move_window(void *dpy, unsigned long w, int x, int y)
 	if (g_parked && w == g_parked) { x = PARK_X; y = PARK_Y; }
 	return real_x_move_window(dpy, w, x, y);
 }
+static int h_x_move_resize(void *dpy, unsigned long w, int x, int y, unsigned width, unsigned height)
+{
+	if (g_parked && w == g_parked) { x = PARK_X; y = PARK_Y; }
+	return real_x_move_resize(dpy, w, x, y, width, height);
+}
 
 static void *window_fn(const char *name, void *real, void *handle)
 {
@@ -1122,6 +1133,7 @@ static void *window_fn(const char *name, void *real, void *handle)
 	if (strcmp(name, "XMapRaised") == 0) { real_x_map_raised = (int (*)(void *, unsigned long))real; return (void *)h_x_map_raised; }
 	if (strcmp(name, "XMapWindow") == 0) { real_x_map_window = (int (*)(void *, unsigned long))real; return (void *)h_x_map_window; }
 	if (strcmp(name, "XMoveWindow") == 0) { real_x_move_window = (int (*)(void *, unsigned long, int, int))real; return (void *)h_x_move_window; }
+	if (strcmp(name, "XMoveResizeWindow") == 0) { real_x_move_resize = (int (*)(void *, unsigned long, int, int, unsigned, unsigned))real; return (void *)h_x_move_resize; }
 	return real;
 }
 
@@ -1151,8 +1163,8 @@ static void *unity_dlsym(void *handle, const char *name)
 			if (strcmp(name, "eglSwapBuffers") == 0 && !real_egl_gpa) real_egl_gpa = (egl_gpa_fn)dlsym(handle, "eglGetProcAddress");
 			return frame_fn(name, f, handle);
 		}
-		if (name[0] == 'X') return window_fn(name, f, handle);
 	}
+	if (f && name && g_park && name[0] == 'X') return window_fn(name, f, handle);
 	return f;
 }
 
@@ -1164,12 +1176,19 @@ static void *unity_dlsym(void *handle, const char *name)
 #define SLOT_RELOC(t) 0
 #endif
 
-// UnityPlayer.so's references to dlsym (its GOT) pointed at unity_dlsym; how many in *(int *)data
+// the module whose references to dlsym (its GOT) are pointed at unity_dlsym: Unity's player, UnityPlayer.so, or with
+// SPOOKY_HOST_PARK the program itself, which the loader names ""
+static int is_player(const char *name)
+{
+	const char *b = name ? strrchr(name, '/') : NULL;
+	return name && (g_park_only ? !*name : strcmp(b ? b + 1 : name, "UnityPlayer.so") == 0);
+}
+
+// that done to it; how many places in *(int *)data
 static int point_unity_dlsym(struct dl_phdr_info *info, size_t size, void *data)
 {
 	(void)size;
-	const char *n = info->dlpi_name, *b = n ? strrchr(n, '/') : NULL;
-	if (!n || strcmp(b ? b + 1 : n, "UnityPlayer.so") != 0) return 0;
+	if (!is_player(info->dlpi_name)) return 0;
 	const ElfW(Addr) base = info->dlpi_addr;
 	const ElfW(Dyn) *dyn = NULL;
 	ElfW(Addr) relro = 0, relro_end = 0;
@@ -1238,21 +1257,26 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	if (log && *log) g_log = REAL(open)(log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
 	parse_links(getenv("SPOOKY_HOST_LINKS"));
 	open_block(getenv("SPOOKY_HOST_FRAMES"));
-	const char *show = getenv("SPOOKY_HOST_WINDOW");
-	g_park = g_block && !(show && strcmp(show, "show") == 0);
+	const char *show = getenv("SPOOKY_HOST_WINDOW"), *park = getenv("SPOOKY_HOST_PARK");
+	g_park_only = !g_block && park && strcmp(park, "1") == 0;
+	g_park = (g_block || g_park_only) && !(show && strcmp(show, "show") == 0);
 	const char *loaded = getenv("SPOOKY_HOST_LOADED"), *rate = getenv("SPOOKY_HOST_LOAD_FPS");
 	if (rate && *rate) g_load_fps = atoi(rate);
 	const char *hz = getenv("SPOOKY_HOST_SCREEN_HZ");
 	if (hz && *hz) g_screen_hz = atoi(hz);
 	const int load_rate = loaded && *loaded && g_load_fps != 0;
 	int places = 0;
-	if (load_rate || g_block) dl_iterate_phdr(point_unity_dlsym, &places);
+	if (load_rate || g_block || (g_park_only && g_park)) dl_iterate_phdr(point_unity_dlsym, &places);
 	if (load_rate) {
 		snprintf(g_load_end, sizeof g_load_end, "%s", loaded);
 		__atomic_store_n(&g_loading, places > 0, __ATOMIC_RELEASE);
 		logf_(places ? "[fps] Unity's player finds Mono through the host (%d place(s)): the loading rate until the game's line"
 			: "[fps] no UnityPlayer.so with a dlsym (%d): the game's own rate", places);
 	}
+	if (g_park_only)
+		logf_(!g_park ? "[lcd] the program's window stays in sight (%d)"
+			: places ? "[lcd] the program's window is parked (its dlsym is the host's in %d place(s))"
+			: "[lcd] the program has no dlsym to point here (%d): its window is NOT parked", places);
 	if (g_block)
 		logf_(places ? "[lcd] frames into the block (%u bytes a slot), the window %s; Unity's dlsym is the host's"
 			: "[lcd] no UnityPlayer.so with a dlsym: no frames (%u bytes a slot, window %s)", g_block->slot_bytes, g_park ? "parked" : "shown");

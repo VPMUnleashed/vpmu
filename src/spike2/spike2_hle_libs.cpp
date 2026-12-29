@@ -290,12 +290,38 @@ void spike2_hle_register_alsa(spike2_hle &hle)
 		if (const uint8_t *data = c.mem().host(c.arg(1), frames * frame_bytes(p), false)) capture(p, data, frames, c);
 		c.ret(frames);
 	});
-	hle.add_handler("snd_pcm_avail", [](call &c) {
+	auto avail = [](call &c) {
 		pcm_state &p = g_pcms[c.arg(0)];
 		const uint64_t now = c.now_ns();
 		const uint64_t queued = p.played_until_ns > now ? (p.played_until_ns - now) * p.rate / 1000000000ull : 0;
 		c.ret(uint32_t(p.buffer > queued ? p.buffer - queued : 0));
+	};
+	hle.add_handler("snd_pcm_avail", avail);
+	hle.add_handler("snd_pcm_avail_update", avail);
+	// The simple setup a program other than the game uses (one that chooses the code): (pcm, format, access,
+	// channels, rate, soft_resample, latency in us); the buffer holds the latency
+	hle.add_handler("snd_pcm_set_params", [](call &c) {
+		pcm_state &p = g_pcms[c.arg(0)];
+		p.format = c.arg(1);
+		p.channels = c.arg(3);
+		p.rate = c.stack32(0) ? c.stack32(0) : 48000;
+		const uint64_t frames = uint64_t(c.stack32(8)) * p.rate / 1000000;
+		p.buffer = uint32_t(std::clamp<uint64_t>(frames, 256, 4 * 48000));
+		p.period = std::max<uint32_t>(p.buffer / 4, 64);
+		c.ret(0);
 	});
+	// (pcm, buffer_size *, period_size *)
+	hle.add_handler("snd_pcm_get_params", [](call &c) {
+		const pcm_state &p = g_pcms[c.arg(0)];
+		if (c.arg(1)) c.mem().write32(c.arg(1), p.buffer);
+		if (c.arg(2)) c.mem().write32(c.arg(2), p.period);
+		c.ret(0);
+	});
+	// RUNNING while some of what was written is still to play, else PREPARED: the device never runs dry
+	// into an XRUN here, a write just starts it again
+	hle.add_handler("snd_pcm_state", [](call &c) { const pcm_state &p = g_pcms[c.arg(0)]; c.ret(p.played_until_ns > c.now_ns() ? 3 : 2); });
+	hle.add_handler("snd_pcm_recover", ok);
+	hle.add_handler("snd_lib_error_set_handler", ok);
 
 	hle.add_handler("snd_mixer_open", [](call &c) { if (c.arg(0)) c.mem().write32(c.arg(0), c.hle().alloc(64, 8)); c.ret(0); });
 	hle.add_handler("snd_mixer_attach", [](call &c) {

@@ -25,6 +25,9 @@
 //      SwapBuffers) the host reads the frame into the block the library shares (spooky_grab_gl.h,
 //      ../spooky_frames.h), and PinMAME shows it on its screen. The window itself is then parked: left of every
 //      monitor, out of the taskbar and never active, so the table keeps the keyboard.
+//   8. Joysticks: there are none, as on the cabinet, whose buttons come in through the board. Unity's menus move their
+//      selection by any joystick's stick, seen by a program in the background too: a pinball controller's nudge
+//      or plunger axes would choose for the player.
 //
 // Settings come from the environment, so Unity's command line stays exactly what the caller passed:
 //   SPOOKY_HOST_GAME       the game's folder, holding main_Data (default: the current directory)
@@ -46,6 +49,7 @@
 //   SPOOKY_HOST_FRAMES     the name of the library's frame block (spooky_frames.h); none: no frames
 //   SPOOKY_HOST_WINDOW     "show" leaves the game's window as Unity makes it; by default it is parked while
 //                          there is a frame block
+//   SPOOKY_HOST_JOYSTICKS=1  leaves this computer's joysticks to the game (a bench)
 //   SPOOKY_HOST_LOADED     a text of the line the game logs once it has loaded (the library's, from the game's entry in
 //                          spooky.c): until then its frames run at the loading rate, not the slower one it asks for
 //                          (Application.targetFrameRate); 300 s after the start at the latest. None: its own rate
@@ -59,6 +63,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <dbt.h>
 #include <winternl.h>
 #include <algorithm>
 #include <atomic>
@@ -2349,11 +2354,112 @@ void* my_mono_jit_init(const char* name) {
 
 void* zip_proc(HMODULE m, FARPROC f, LPCSTR name);
 
+// ------------------------------------------------------------------------------------------ joysticks
+// Unity's player finds them in four places: the HID devices, which it opens itself (from the setup API's list or raw
+// input's, and one plugged in later from Windows' notice of it), raw input's reports, XInput and Windows.Gaming.Input.
+// All answer that there is none. Keyboards and mice are left as they are: they come in as raw input and window messages.
+bool g_joysticks = false;   // SPOOKY_HOST_JOYSTICKS: the game gets them all the same
+using SetupDiEnumDeviceInterfaces_t = BOOL(WINAPI*)(void* list, void* info, const GUID* cls, DWORD index, void* out);
+SetupDiEnumDeviceInterfaces_t real_SetupDiEnumDeviceInterfaces;
+decltype(&RegisterDeviceNotificationW) real_RegisterDeviceNotificationW;
+decltype(&RegisterRawInputDevices) real_RegisterRawInputDevices;
+decltype(&GetRawInputDeviceList) real_GetRawInputDeviceList;
+
+// GUID_DEVINTERFACE_HID
+constexpr GUID HID_CLASS = { 0x4d1e55b2, 0xf16f, 0x11cf, { 0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30 } };
+
+// the list of HID devices: empty
+BOOL WINAPI h_SetupDiEnumDeviceInterfaces(void* list, void* info, const GUID* cls, DWORD index, void* out) {
+    if (!cls || *cls != HID_CLASS) return real_SetupDiEnumDeviceInterfaces(list, info, cls, index, out);
+    if (g_trace) logf("[input] the list of HID devices: empty");
+    SetLastError(ERROR_NO_MORE_ITEMS);
+    return FALSE;
+}
+
+// the player asks to be told of new devices, and of those it looks at the HID ones alone: it is not told
+HDEVNOTIFY WINAPI h_RegisterDeviceNotificationW(HANDLE to, LPVOID filter, DWORD flags) {
+    const auto* const f = static_cast<const DEV_BROADCAST_HDR*>(filter);
+    if (!f || f->dbch_devicetype != DBT_DEVTYP_DEVICEINTERFACE) return real_RegisterDeviceNotificationW(to, filter, flags);
+    if (g_trace) logf("[input] new devices: not told");
+    return nullptr;
+}
+
+// the game asks for the reports of a kind of device: a joystick, a gamepad, a multi-axis controller are left out
+BOOL WINAPI h_RegisterRawInputDevices(PCRAWINPUTDEVICE d, UINT n, UINT size) {
+    if (!d || size != sizeof(RAWINPUTDEVICE)) return real_RegisterRawInputDevices(d, n, size);
+    std::vector<RAWINPUTDEVICE> keep;
+    for (UINT i = 0; i < n; i++) {
+        const bool stick = d[i].usUsagePage == 1 && (d[i].usUsage == 4 || d[i].usUsage == 5 || d[i].usUsage == 8);
+        if (!stick) keep.push_back(d[i]);
+        if (g_trace) logf("[input] raw input, page %u usage %u, flags %lx%s", d[i].usUsagePage, d[i].usUsage, d[i].dwFlags, stick ? ": left out" : "");
+    }
+    return keep.empty() ? TRUE : real_RegisterRawInputDevices(keep.data(), UINT(keep.size()), size);
+}
+
+// the list of devices: keyboards and mice alone. Asked for the count (no list), Windows' own: the list may be shorter
+UINT WINAPI h_GetRawInputDeviceList(PRAWINPUTDEVICELIST list, PUINT n, UINT size) {
+    const UINT got = real_GetRawInputDeviceList(list, n, size);
+    if (!list || got == UINT(-1) || size != sizeof(RAWINPUTDEVICELIST)) return got;
+    return UINT(std::remove_if(list, list + got, [](const RAWINPUTDEVICELIST& d) { return d.dwType == RIM_TYPEHID; }) - list);
+}
+
+DWORD WINAPI no_XInputGetState(DWORD, void*) { return ERROR_DEVICE_NOT_CONNECTED; }   // XInputSetState's too
+DWORD WINAPI no_XInputGetCapabilities(DWORD, DWORD, void*) { return ERROR_DEVICE_NOT_CONNECTED; }
+
+using RoGetActivationFactory_t = HRESULT(WINAPI*)(void* cls, REFIID iid, void** factory);
+using WindowsGetStringRawBuffer_t = PCWSTR(WINAPI*)(void* s, UINT32* length);
+RoGetActivationFactory_t real_RoGetActivationFactory;
+HRESULT WINAPI h_RoGetActivationFactory(void* cls, REFIID iid, void** factory) {
+    static const auto text = reinterpret_cast<WindowsGetStringRawBuffer_t>(GetProcAddress(GetModuleHandleW(L"combase.dll"), "WindowsGetStringRawBuffer"));
+    const wchar_t* const name = text ? text(cls, nullptr) : nullptr;
+    if (name && wcsncmp(name, L"Windows.Gaming.Input.", 21) == 0) {
+        logf("[input] %s: answered that there is none", u8(name).c_str());
+        if (factory) *factory = nullptr;
+        return REGDB_E_CLASSNOTREG;   // as a Windows without it: Unity goes on with XInput
+    }
+    return real_RoGetActivationFactory(cls, iid, factory);
+}
+
+// a function Unity looks up by name (or number) that would find a joystick: ours, or null
+FARPROC joystick_proc(HMODULE m, FARPROC f, LPCSTR name) {
+    if (g_joysticks || !m || !f) return nullptr;
+    const bool numbered = !HIWORD(reinterpret_cast<uintptr_t>(name));
+    if (numbered ? LOWORD(reinterpret_cast<uintptr_t>(name)) == 100 : strncmp(name, "XInput", 6) == 0) {   // 100: XInputGetState with the guide button
+        if (basename_lower(module_path(m).c_str()).compare(0, 6, L"xinput") != 0) return nullptr;
+        if (numbered || strcmp(name, "XInputGetState") == 0 || strcmp(name, "XInputSetState") == 0) return reinterpret_cast<FARPROC>(&no_XInputGetState);
+        return strcmp(name, "XInputGetCapabilities") == 0 ? reinterpret_cast<FARPROC>(&no_XInputGetCapabilities) : nullptr;
+    }
+    if (!numbered && strcmp(name, "RoGetActivationFactory") == 0) {
+        real_RoGetActivationFactory = reinterpret_cast<RoGetActivationFactory_t>(f);
+        return reinterpret_cast<FARPROC>(&h_RoGetActivationFactory);
+    }
+    return nullptr;
+}
+
+void hook_joysticks(HMODULE m) {
+    if (g_joysticks) {
+        logf("[input] this computer's joysticks are left to the game");
+        return;
+    }
+    HMODULE user = GetModuleHandleW(L"user32.dll");
+    real_RegisterRawInputDevices = reinterpret_cast<decltype(real_RegisterRawInputDevices)>(GetProcAddress(user, "RegisterRawInputDevices"));
+    real_GetRawInputDeviceList = reinterpret_cast<decltype(real_GetRawInputDeviceList)>(GetProcAddress(user, "GetRawInputDeviceList"));
+    real_RegisterDeviceNotificationW = reinterpret_cast<decltype(real_RegisterDeviceNotificationW)>(GetProcAddress(user, "RegisterDeviceNotificationW"));
+    HMODULE setup = GetModuleHandleW(L"setupapi.dll");
+    real_SetupDiEnumDeviceInterfaces = setup ? reinterpret_cast<SetupDiEnumDeviceInterfaces_t>(GetProcAddress(setup, "SetupDiEnumDeviceInterfaces")) : nullptr;
+    const bool a = real_SetupDiEnumDeviceInterfaces && patch_import(m, "SetupDiEnumDeviceInterfaces", reinterpret_cast<void*>(&h_SetupDiEnumDeviceInterfaces));
+    const bool b = patch_import(m, "RegisterDeviceNotificationW", reinterpret_cast<void*>(&h_RegisterDeviceNotificationW));
+    const bool c = patch_import(m, "RegisterRawInputDevices", reinterpret_cast<void*>(&h_RegisterRawInputDevices));
+    const bool d = patch_import(m, "GetRawInputDeviceList", reinterpret_cast<void*>(&h_GetRawInputDeviceList));
+    if (!a || !b || !c || !d) logf("[input] UnityPlayer.dll does not look for joysticks as expected (%d %d %d %d): the game may see this computer's", a, b, c, d);
+}
+
 // ------------------------------------------------------------------------------- GetProcAddress hooks
 // Unity resolves Mono's API by name: wrap the two init entry points.
 FARPROC WINAPI unity_GetProcAddress(HMODULE m, LPCSTR name) {
     FARPROC f = GetProcAddress(m, name);
     if (void* z = zip_proc(m, f, name)) return reinterpret_cast<FARPROC>(z);
+    if (FARPROC j = joystick_proc(m, f, name)) return j;
     if (m && m == g_mono && f && HIWORD(reinterpret_cast<uintptr_t>(name))) {
         if (strcmp(name, "mono_jit_init_version") == 0) {
             real_mono_jit_init_version = reinterpret_cast<mono_jit_init_version_t>(f);
@@ -3041,6 +3147,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int show) {
     if (!logp.empty()) g_log = _wfopen(logp.c_str(), L"w");
     g_trace = env(L"SPOOKY_HOST_TRACE") == L"1";
     g_fps_log = env(L"SPOOKY_HOST_FPS_LOG") == L"1";
+    g_joysticks = env(L"SPOOKY_HOST_JOYSTICKS") == L"1";
     {
         const std::wstring lf = env(L"SPOOKY_HOST_LOAD_FPS");
         if (!lf.empty()) g_load_fps = _wtoi(lf.c_str());
@@ -3142,6 +3249,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int show) {
     hook_unity(g_unity);
     if (HMODULE m = GetModuleHandleW(L"mono-2.0-bdwgc.dll")) hook_mono(m);
     hook_lcd(g_unity);
+    hook_joysticks(g_unity);
 
     using UnityMain_t = int (*)(HINSTANCE, HINSTANCE, LPWSTR, int);
     auto unity_main = reinterpret_cast<UnityMain_t>(GetProcAddress(g_unity, "UnityMain"));

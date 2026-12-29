@@ -115,7 +115,9 @@ void link::close()
 	std::lock_guard<std::mutex> lk(m_mu);
 	close_socket(m_client);
 	close_socket(m_listener);
-	m_client = m_listener = k_none;
+	close_socket(m_original);
+	m_client = m_listener = m_original = k_none;
+	m_original_new = false;
 	m_in.clear();
 	m_notes.clear();
 	m_stats.up = false;
@@ -132,19 +134,40 @@ void link::note(const std::string &line)
 	m_notes.push_back(line);
 }
 
-// the first line a new connection sends must be the token; it has two seconds
-bool link::check_token(socket_t s)
+// the first line a new connection sends must begin with the token; it has two seconds
+link::caller link::check_token(socket_t s, std::string &what)
 {
+	const std::string ask = m_token + " original ";
 	std::string got;
 	const int64_t until = now_ms() + 2000;
-	while (got.size() < 128 && now_ms() < until) {
+	while (got.size() < 1024 && now_ms() < until) {
 		if (!readable(s, 50)) continue;
 		char c;
-		if (recv(native(s), &c, 1, 0) != 1) return false;
-		if (c == '\n') return got == m_token;
-		got += c;
+		if (recv(native(s), &c, 1, 0) != 1) return caller::refused;
+		if (c != '\n') {
+			got += c;
+			continue;
+		}
+		if (got == m_token) return caller::board;
+		if (got.size() <= ask.size() || got.compare(0, ask.size(), ask) != 0) return caller::refused;
+		what = got.substr(ask.size());
+		return caller::original;
 	}
-	return false;
+	return caller::refused;
+}
+
+void link::wait_answer_delay()
+{
+#ifdef _WIN32
+	// 0x00000002: CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803); a plain sleep may take 15 ms
+	static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS);
+	if (timer) {
+		LARGE_INTEGER due;
+		due.QuadPart = -int64_t(m_delay_us) * 10;
+		if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) { WaitForSingleObject(timer, INFINITE); return; }
+	}
+#endif
+	std::this_thread::sleep_for(std::chrono::microseconds(m_delay_us));
 }
 
 void link::run()
@@ -164,12 +187,37 @@ void link::run()
 			FD_SET(native(client), &rd);
 			if (int(native(client)) > top) top = int(native(client));
 		}
+		socket_t asker;
+		{
+			std::lock_guard<std::mutex> lk(m_mu);
+			asker = m_original;
+		}
+		if (asker != k_none) {
+			FD_SET(native(asker), &rd);
+			if (int(native(asker)) > top) top = int(native(asker));
+		}
 		timeval tv { 0, 20000 };
 		if (select(top + 1, &rd, nullptr, nullptr, &tv) <= 0) continue;
 		if (FD_ISSET(native(m_listener), &rd)) {
 			const socket_t s = wrap(accept(native(m_listener), nullptr, nullptr));
 			if (s != k_none) {
-				if (check_token(s)) {
+				std::string what;
+				const caller who = check_token(s, what);
+				if (who == caller::original) {
+					no_sigpipe(s);
+					socket_t old;
+					{
+						std::lock_guard<std::mutex> lk(m_mu);
+						old = m_original;
+						m_original = s;
+						m_original_what = what;
+						m_original_new = true;
+						m_notes.push_back("the game asks for its original game: " + what);
+					}
+					close_socket(old);
+					continue;
+				}
+				if (who == caller::board) {
 					int one = 1;
 					setsockopt(native(s), IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&one), sizeof one);
 					no_sigpipe(s);
@@ -192,8 +240,21 @@ void link::run()
 				m_stats.refused++;
 			}
 		}
+		if (asker != k_none && FD_ISSET(native(asker), &rd)) {
+			char c[64];
+			const int n = int(recv(native(asker), c, sizeof c, 0));
+			if (n <= 0) {
+				std::lock_guard<std::mutex> lk(m_mu);
+				if (m_original == asker) {
+					close_socket(asker);
+					m_original = k_none;
+					m_notes.push_back("the game no longer waits for its original game");
+				}
+			}
+		}
 		if (client != k_none && FD_ISSET(native(client), &rd)) {
 			const int n = int(recv(native(client), reinterpret_cast<char *>(buf.data()), int(buf.size()), 0));
+			if (n > 0 && m_delay_us) wait_answer_delay();
 			std::lock_guard<std::mutex> lk(m_mu);
 			if (m_client != client) continue;
 			if (n > 0) {
@@ -257,6 +318,45 @@ void link::send_locked(const std::vector<uint8_t> &out)
 		sent += size_t(n);
 	}
 	m_stats.bytes_out += sent;
+}
+
+bool link::original_take(std::string &what)
+{
+	std::lock_guard<std::mutex> lk(m_mu);
+	if (!m_original_new) return false;
+	m_original_new = false;
+	what = m_original_what;
+	return true;
+}
+
+bool link::original_waiting()
+{
+	std::lock_guard<std::mutex> lk(m_mu);
+	return m_original != k_none;
+}
+
+void link::original_end(int code)
+{
+	std::lock_guard<std::mutex> lk(m_mu);
+	m_original_new = false;
+	if (m_original == k_none) return;
+	const std::string line = "end " + std::to_string(code) + "\n";
+	::send(native(m_original), line.data(), int(line.size()), k_send_flags);
+	close_socket(m_original);
+	m_original = k_none;
+}
+
+void link::original_send(const std::string &line)
+{
+	std::lock_guard<std::mutex> lk(m_mu);
+	if (m_original == k_none) return;
+	const std::string out = line + "\n";
+	size_t sent = 0;
+	while (sent < out.size()) {
+		const int n = int(::send(native(m_original), out.data() + sent, int(out.size() - sent), k_send_flags));
+		if (n <= 0) break;
+		sent += size_t(n);
+	}
 }
 
 link::stats link::get_stats()

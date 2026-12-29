@@ -647,11 +647,25 @@ void at_exit(const void *fn, void *arg, void *)
 	for (;;) Sleep(1000);
 }
 
+// std::cout and its kind: GCC up to 12 has every program that uses them construct them (its own std::ios_base::Init), GCC 13
+// on leaves it to the library, whose libstdc++ does so as it loads. A program of the second kind on a set whose libstdc++ is
+// of the first would write through a stream never constructed (Predator's vidprog, its first line): for it the library's own
+// constructor, which counts its callers, so one more does nothing where the streams are up already
+void construct_iostreams(const module *p)
+{
+	const char *const ctor = "_ZNSt8ios_base4InitC1Ev";
+	for (size_t i = 1; i < p->nsyms; i++)
+		if (!strcmp(sym_name(p, p->symtab[i]), ctor)) return;   // it does so itself
+	static uint8_t init[16];
+	if (void *fn = find_symbol(nullptr, ctor)) call(fn, { uint64_t(init) });
+}
+
 // __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end)
 int libc_start_main(const void *main_fn, int argc, char **argv, const void *, const void *, const void *, void *)
 {
 	module *p = g_program;
 	char **envp = argv + argc + 1;
+	construct_iostreams(p);
 	if (p->init) call(reinterpret_cast<void *>(p->base + p->init), { uint64_t(argc), uint64_t(argv), uint64_t(envp) });
 	const uint64_t *a = reinterpret_cast<const uint64_t *>(p->base + p->init_array);
 	for (size_t i = 0; p->init_array && i < p->init_arraysz / 8; i++)

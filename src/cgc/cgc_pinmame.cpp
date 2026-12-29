@@ -1329,6 +1329,11 @@ int fh2_pinmame_gi(int n)
 	return g_machine && g_machine->fh2 ? g_machine->fh2->gi_level(n) : 0;
 }
 
+unsigned fh2_pinmame_rgb(int n)
+{
+	return g_machine && g_machine->fh2 ? unsigned(g_machine->fh2->rgb(n)) : 0;
+}
+
 unsigned fh2_pinmame_watchdogs(void)
 {
 	return g_machine && g_machine->fh2 ? unsigned(g_machine->fh2->watchdogs()) : 0;

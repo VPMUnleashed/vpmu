@@ -1,6 +1,7 @@
 // license:BSD-3-Clause
 
-// PinMAME FAST subsystem - the serial ports of a Godot game on official Godot (a GDExtension, vpmu_fast_gd.dll).
+// PinMAME FAST subsystem - the serial ports of a Godot game on official Godot (a GDExtension, vpmu_fast_gd.dll;
+// Linux: vpmu_fast_gd.so).
 //
 // Barrels of Fun build their games' engine as Godot plus one class of their own, SerialPort, which the game opens
 // the FAST Neuron's ports with. Official Godot has no such class. This library registers one with the calls the
@@ -31,8 +32,10 @@
 //
 // The game also starts Linux programs (sudo sync, mount, iwctl, ...). On Windows each would be looked for on the
 // PATH, so the engine's CreateProcessW is answered here: nothing starts, the game hears "not found", and the
-// command goes to the log.
+// command goes to the log. On Linux the library the engine is started under does that, and keeps the game's window out
+// of sight (src/spooky/host/spooky_host_linux.c).
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -42,9 +45,21 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <strings.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+#include <cerrno>
+#endif
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -53,15 +68,43 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gdextension_interface.h"
 #include "../../spooky/spooky_frames.h"   // the frame block's layout, as Spooky's host writes it
 
+#ifdef _WIN32
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "user32.lib")
+#define VPMU_GD_EXPORT __declspec(dllexport)
+#else
+#define VPMU_GD_EXPORT __attribute__((visibility("default")))
+#endif
 
 namespace {
+
+// ---------------------------------------------------------------------------------------------------- the links' sockets
+
+#ifdef _WIN32
+using socket_t = SOCKET;
+constexpr socket_t k_none = INVALID_SOCKET;
+constexpr int k_send_flags = 0;
+void close_socket(socket_t s) { closesocket(s); }
+int socket_error() { return WSAGetLastError(); }
+bool would_wait(int error) { return error == WSAEWOULDBLOCK; }
+void never_waits(socket_t s) { u_long on = 1; ioctlsocket(s, FIONBIO, &on); }
+bool same_name(const std::string &a, const std::string &b) { return _stricmp(a.c_str(), b.c_str()) == 0; }
+#else
+using socket_t = int;
+constexpr socket_t k_none = -1;
+constexpr int k_send_flags = MSG_NOSIGNAL;   // a link the library closed is an error here, no SIGPIPE
+void close_socket(socket_t s) { close(s); }
+int socket_error() { return errno; }
+bool would_wait(int error) { return error == EAGAIN || error == EWOULDBLOCK || error == EINTR; }
+void never_waits(socket_t s) { fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK); }
+bool same_name(const std::string &a, const std::string &b) { return strcasecmp(a.c_str(), b.c_str()) == 0; }
+#endif
 
 // ---------------------------------------------------------------------------------------------------- the log
 
@@ -72,9 +115,17 @@ void logf(const char *fmt, ...)
 {
 	std::lock_guard<std::mutex> lock(g_log_mutex);
 	if (!g_log) return;
+#ifdef _WIN32
 	SYSTEMTIME t;
 	GetLocalTime(&t);
 	std::fprintf(g_log, "%02u:%02u:%02u.%03u ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+#else
+	timespec now {};
+	clock_gettime(CLOCK_REALTIME, &now);
+	tm t {};
+	localtime_r(&now.tv_sec, &t);
+	std::fprintf(g_log, "%02d:%02d:%02d.%03ld ", t.tm_hour, t.tm_min, t.tm_sec, now.tv_nsec / 1000000);
+#endif
 	va_list ap;
 	va_start(ap, fmt);
 	std::vfprintf(g_log, fmt, ap);
@@ -85,10 +136,7 @@ void logf(const char *fmt, ...)
 
 double clock_ms()
 {
-	static LARGE_INTEGER freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
-	LARGE_INTEGER t;
-	QueryPerformanceCounter(&t);
-	return double(t.QuadPart) * 1000.0 / double(freq.QuadPart);
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 // ---------------------------------------------------------------------------------------------------- the engine's API
@@ -264,12 +312,19 @@ std::vector<link_spec> links()
 // the port names the game is given and which bus each is: the Neuron's USB interfaces, as Windows names them, and
 // Barrels of Fun's mech board (an Arduino, USB 2341), given only when the library has its link (Dune, Winchester).
 // Its hw_id is both forms the games look for: Dune's "PID=2341:" and Winchester's Windows one, VID_2341 ending MI_00
-// (Labyrinth takes any port ending MI_00 as NET: it never has the MECH link)
+// (Labyrinth takes any port ending MI_00 as NET: it never has the MECH link). On Linux the games look for the names a
+// cabinet has, /dev/ttyACM*, and take the first of them listed as NET and the next as EXP
 struct port_name { const char *port, *bus, *desc, *hw_id; };
 const port_name kPorts[] = {
+#ifdef _WIN32
 	{ "COM5", "NET", "FAST Neuron NET (VPMU)", "USB\\VID_2E8A&PID_103B&MI_00" },
 	{ "COM6", "EXP", "FAST Neuron EXP (VPMU)", "USB\\VID_2E8A&PID_103B&MI_02" },
 	{ "COM7", "MECH", "Mech board (VPMU)", "USB VID:PID=2341:0043 USB\\VID_2341&PID_0043&MI_00" },
+#else
+	{ "/dev/ttyACM0", "NET", "FAST Neuron NET (VPMU)", "USB VID:PID=2E8A:103B" },
+	{ "/dev/ttyACM1", "EXP", "FAST Neuron EXP (VPMU)", "USB VID:PID=2E8A:103B" },
+	{ "/dev/ttyACM2", "MECH", "Mech board (VPMU)", "USB VID:PID=2341:0043" },
+#endif
 };
 
 // a port the game may open: the link it is, the line the link starts with, the rate it is paced at (0: none)
@@ -318,7 +373,7 @@ std::vector<port_link> port_links()
 const port_link *link_for_port(const std::vector<port_link> &ls, const std::string &port)
 {
 	for (const port_link &l : ls)
-		if (_stricmp(l.port.c_str(), port.c_str()) == 0) return &l;
+		if (same_name(l.port, port)) return &l;
 	return nullptr;
 }
 
@@ -327,7 +382,7 @@ const port_link *link_for_port(const std::vector<port_link> &ls, const std::stri
 struct serial {
 	std::mutex m;            // the game writes EXP from a thread of its own
 	GDExtensionObjectPtr self = nullptr;   // the engine's object this is the instance of
-	SOCKET s = INVALID_SOCKET;
+	socket_t s = k_none;
 	std::string name;
 	std::string in;          // read from the link, not yet taken
 	int64_t baud = 9600, bytesize = 8, stopbits = 1, parity = 0, flowcontrol = 0;
@@ -347,7 +402,7 @@ struct serial {
 		drain();
 		const double over = backlog + double(n) - 4096.0;
 		if (over > 0) {
-			Sleep(DWORD(over * 1000.0 / bps));
+			std::this_thread::sleep_for(std::chrono::milliseconds(int(over * 1000.0 / bps)));
 			drain();
 		}
 		backlog += double(n);
@@ -355,22 +410,22 @@ struct serial {
 
 	void close_locked()
 	{
-		if (s != INVALID_SOCKET) {
+		if (s != k_none) {
 			logf("close %s (in %llu, out %llu bytes)", name.c_str(), (unsigned long long)bytes_in, (unsigned long long)bytes_out);
-			closesocket(s);
-			s = INVALID_SOCKET;
+			close_socket(s);
+			s = k_none;
 		}
 		in.clear();
 	}
 	void pump_locked()
 	{
-		if (s == INVALID_SOCKET) return;
+		if (s == k_none) return;
 		char buf[16384];
 		while (true) {
-			const int n = recv(s, buf, sizeof(buf), 0);
+			const int n = int(recv(s, buf, sizeof(buf), 0));
 			if (n > 0) { in.append(buf, size_t(n)); bytes_in += uint64_t(n); continue; }
 			if (n == 0) { logf("%s: the board closed the link", name.c_str()); close_locked(); }
-			else if (WSAGetLastError() != WSAEWOULDBLOCK) { logf("%s: recv error %d", name.c_str(), WSAGetLastError()); close_locked(); }
+			else if (const int e = socket_error(); !would_wait(e)) { logf("%s: recv error %d", name.c_str(), e); close_locked(); }
 			break;
 		}
 	}
@@ -469,22 +524,21 @@ void call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensio
 		const std::vector<port_link> ls = port_links();
 		const port_link *l = link_for_port(ls, p->name);
 		if (!l) { logf("open \"%s\": no such port", p->name.c_str()); ret_int(ret, 19); return; }   // ERR_CANT_OPEN
-		SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		const socket_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 		sockaddr_in a{};
 		a.sin_family = AF_INET;
-		a.sin_port = htons(u_short(l->tcp));
+		a.sin_port = htons(uint16_t(l->tcp));
 		inet_pton(AF_INET, l->host.c_str(), &a.sin_addr);
-		if (s == INVALID_SOCKET || connect(s, reinterpret_cast<sockaddr *>(&a), sizeof(a)) != 0) {
-			logf("open %s: the board's link %s:%d did not answer (%d)", p->name.c_str(), l->host.c_str(), l->tcp, WSAGetLastError());
-			if (s != INVALID_SOCKET) closesocket(s);
+		if (s == k_none || connect(s, reinterpret_cast<sockaddr *>(&a), sizeof(a)) != 0) {
+			logf("open %s: the board's link %s:%d did not answer (%d)", p->name.c_str(), l->host.c_str(), l->tcp, socket_error());
+			if (s != k_none) close_socket(s);
 			ret_int(ret, 19);
 			return;
 		}
-		BOOL nodelay = TRUE;
+		const int nodelay = 1;
 		setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&nodelay), sizeof(nodelay));
-		if (!l->hello.empty()) send(s, l->hello.data(), int(l->hello.size()), 0);
-		u_long nb = 1;
-		ioctlsocket(s, FIONBIO, &nb);
+		if (!l->hello.empty()) send(s, l->hello.data(), int(l->hello.size()), k_send_flags);
+		never_waits(s);
 		p->s = s;
 		p->bps = l->bps;
 		p->backlog = 0;
@@ -494,7 +548,7 @@ void call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensio
 		return;
 	}
 	case M_CLOSE: p->close_locked(); return;
-	case M_IS_OPEN: ret_bool(ret, p->s != INVALID_SOCKET); return;
+	case M_IS_OPEN: ret_bool(ret, p->s != k_none); return;
 	case M_AVAILABLE: p->pump_locked(); ret_int(ret, int64_t(p->in.size())); return;
 	case M_READ_STR: case M_READ_RAW: {
 		p->pump_locked();
@@ -511,14 +565,15 @@ void call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensio
 		std::vector<uint8_t> bytes;
 		if (id == M_WRITE_RAW) bytes = arg_bytes(args[0]);
 		else { const std::string s = arg_string(args[0]); bytes.assign(s.begin(), s.end()); }
-		if (p->s == INVALID_SOCKET) { ret_int(ret, 0); return; }
+		if (p->s == k_none) { ret_int(ret, 0); return; }
 		p->pace_locked(bytes.size());
 		size_t done = 0;
 		while (done < bytes.size()) {
-			const int n = send(p->s, reinterpret_cast<const char *>(bytes.data() + done), int(bytes.size() - done), 0);
+			const int n = int(send(p->s, reinterpret_cast<const char *>(bytes.data() + done), int(bytes.size() - done), k_send_flags));
 			if (n > 0) { done += size_t(n); continue; }
-			if (WSAGetLastError() == WSAEWOULDBLOCK) { Sleep(0); continue; }
-			logf("%s: send error %d", p->name.c_str(), WSAGetLastError());
+			const int e = socket_error();
+			if (would_wait(e)) { std::this_thread::yield(); continue; }
+			logf("%s: send error %d", p->name.c_str(), e);
 			p->close_locked();
 			break;
 		}
@@ -634,6 +689,7 @@ void ptrcall(void *userdata, GDExtensionClassInstancePtr instance, const GDExten
 }
 
 // ---------------------------------------------------------------------------------------------------- the Linux commands
+#ifdef _WIN32
 
 using create_process_w_fn = BOOL (WINAPI *)(LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCWSTR,
 	LPSTARTUPINFOW, LPPROCESS_INFORMATION);
@@ -793,6 +849,7 @@ void park_window()
 	logf("the game's window %s%s", made ? "is parked when made" : "NOT parked: the engine imports no CreateWindowExW",
 		g_size_w > 0 ? (", kept " + std::to_string(g_size_w) + "x" + std::to_string(g_size_h)).c_str() : "");
 }
+#endif
 
 // ---------------------------------------------------------------------------------------------------- the picture
 // The game draws all its screens in one window (Labyrinth: 1280x1110, its score screen above its playfield's). After
@@ -1216,9 +1273,11 @@ bool since(uint32_t minor) { return g_version.major > 4 || (g_version.major == 4
 void initialize(void *, GDExtensionInitializationLevel level)
 {
 	if (level != GDEXTENSION_INITIALIZATION_SCENE) return;
+#ifdef _WIN32
 	WSADATA wsa;
 	WSAStartup(MAKEWORD(2, 2), &wsa);
 	logf("Linux commands %s", guard_processes() ? "answered here (none runs)" : "NOT guarded: the engine imports no CreateProcessW");
+#endif
 
 	g_class_name = sname("SerialPort");
 	g_parent_name = sname("RefCounted");
@@ -1265,12 +1324,16 @@ void deinitialize(void *, GDExtensionInitializationLevel level)
 	g_pump = nullptr;
 	if (g_pictures) logf("the picture: %llu in all", (unsigned long long)g_pictures);
 	if (g_deliveries) logf("data_received: %llu times, %llu bytes", (unsigned long long)g_deliveries, (unsigned long long)g_delivered_bytes);
+#ifdef _WIN32
 	logf("done: %llu of the game's commands not run", (unsigned long long)g_commands.load());
+#else
+	logf("done");
+#endif
 }
 
 } // namespace
 
-extern "C" __declspec(dllexport) GDExtensionBool vpmu_fast_gd_init(GDExtensionInterfaceGetProcAddress get_proc_address,
+extern "C" VPMU_GD_EXPORT GDExtensionBool vpmu_fast_gd_init(GDExtensionInterfaceGetProcAddress get_proc_address,
 	GDExtensionClassLibraryPtr library, GDExtensionInitialization *init)
 {
 	gp = get_proc_address;
@@ -1280,7 +1343,9 @@ extern "C" __declspec(dllexport) GDExtensionBool vpmu_fast_gd_init(GDExtensionIn
 	get(godot_version, "get_godot_version");   // 4.1 on (4.5 adds a second form; this one stays)
 	if (godot_version) godot_version(&g_version);
 	logf("Godot %s", g_version.string ? g_version.string : "(version unknown)");
+#ifdef _WIN32
 	park_window();   // now: the engine makes its window before the extension's classes
+#endif
 	if (since(4)) get(classdb_register_class4, "classdb_register_extension_class4");
 	else get(classdb_register_class1, "classdb_register_extension_class");
 	get(classdb_register_method, "classdb_register_extension_class_method");

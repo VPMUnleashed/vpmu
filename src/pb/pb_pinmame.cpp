@@ -7,11 +7,13 @@
 
 #include "pb_public.h"
 #include "pb_board.h"
+#include "pb_heighway.h"
 #include "../proc/proc_game.h"
 #include "../proc/proc_link.h"
 
 #include <cstdarg>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,8 +21,11 @@
 namespace {
 
 pb_log_fn g_log = nullptr;
-std::unique_ptr<vpmu_pb::board> g_board;
+std::unique_ptr<vpmu_pb::board> g_board;         // Pinball Brothers' boards
 vpmu_proc::link g_acm, g_usb;              // the commands' line, the switch notifications' line
+std::unique_ptr<vpmu_pb::heighway> g_heighway;   // or Heighway Pinball's
+vpmu_proc::link g_line[vpmu_pb::k_hw_boards];    // and a line to each
+vpmu_pb::io_outputs *g_io = nullptr;             // whichever it is
 std::unique_ptr<vpmu_proc::game> g_game;   // when the machine gave a set
 std::vector<uint8_t> g_answers, g_notices;
 std::vector<vpmu_pb::stepper_mech> g_steppers;
@@ -43,12 +48,96 @@ void copy(const std::string &s, char *buffer, int size)
 	snprintf(buffer, size_t(size), "%s", s.c_str());
 }
 
-std::string serial() { return "/dev/ttyACM0=" + g_acm.address() + ";/dev/ttyUSB0=" + g_usb.address(); }
+std::string serial()
+{
+	if (g_heighway) {
+		std::string s;
+		for (unsigned i = 0; i < vpmu_pb::k_hw_boards; i++) s += (i ? ";/dev/ttyUSB" : "/dev/ttyUSB") + std::to_string(i) + "=" + g_line[i].address();
+		return s;
+	}
+	return "/dev/ttyACM0=" + g_acm.address() + ";/dev/ttyUSB0=" + g_usb.address();
+}
 
 void send_out()
 {
+	if (g_heighway) {
+		static std::vector<uint8_t> said;
+		for (unsigned i = 0; i < vpmu_pb::k_hw_boards; i++) {
+			said.clear();
+			g_heighway->take_notices(i, said);
+			if (!said.empty()) g_line[i].send(said);
+		}
+		return;
+	}
 	if (!g_answers.empty()) { g_acm.send(g_answers); g_answers.clear(); }
 	if (!g_notices.empty()) { g_usb.send(g_notices); g_notices.clear(); }
+}
+
+void coil_changed(unsigned coil, bool on, bool from_rule)
+{
+	if (g_logged_coils >= g_log_coils) return;
+	g_logged_coils++;
+	logf("coil %u %s%s", coil, on ? "on" : "off", from_rule ? " (the boards, from its switch)" : "");
+}
+
+bool open_boards(const pb_start_info *info, std::string &why)
+{
+	std::vector<vpmu_pb::switch_rule> rules;
+	for (const pb_rule *r = info ? info->rules : nullptr; r && r->sw >= 0; r++)
+		rules.push_back({ unsigned(r->sw), unsigned(r->coil), r->hold != 0 });
+	std::vector<vpmu_pb::stepper_mech> steppers;
+	for (const pb_stepper *m = info ? info->steppers : nullptr; m && m->travel > 0; m++)
+		steppers.push_back({ unsigned(m->gpio_enable), unsigned(m->gpio_dir), unsigned(m->gpio_step), m->travel, unsigned(m->sw),
+			m->in_zone, m->out_zone, m->start });
+	g_board.reset(new vpmu_pb::board(rules, steppers));
+	g_io = g_board.get();
+	g_steppers = steppers;
+	g_board->on_coil = coil_changed;
+	g_board->on_unknown = [](const uint8_t *f, size_t n) { logf("an opcode the boards do not know: 0x%02x (%zu bytes), acknowledged", f[1], n); };
+	g_acm.set_requests([](const uint8_t *in, size_t n, std::vector<uint8_t> &out) { return g_board->answer_requests(in, n, out); });
+	if (!g_acm.open(why) || !g_usb.open(why)) return false;
+	logf("the boards' two lines listen on 127.0.0.1: commands %s, switch notifications %s",
+		g_acm.address().substr(0, g_acm.address().find('#')).c_str(), g_usb.address().substr(0, g_usb.address().find('#')).c_str());
+	return true;
+}
+
+bool open_heighway(std::string &why)
+{
+	g_steppers = vpmu_pb::heighway_alien_steppers();
+	g_heighway.reset(new vpmu_pb::heighway(vpmu_pb::heighway_alien_banks, g_steppers));
+	g_io = g_heighway.get();
+	g_heighway->on_coil = coil_changed;
+	g_heighway->on_unknown = [](unsigned b, const std::string &line) { logf("a command the boards do not know, to board %u: \"%s\", acknowledged", b, line.c_str()); };
+	std::string all;
+	for (unsigned i = 0; i < vpmu_pb::k_hw_boards; i++) {
+		g_line[i].set_requests([i](const uint8_t *in, size_t n, std::vector<uint8_t> &out) { g_heighway->receive(i, in, n, out); return n; });
+		g_line[i].set_answer_delay(1000);   // a full-speed USB serial port's frame
+		if (!g_line[i].open(why)) return false;
+		all += (i ? ", " : "") + g_line[i].address().substr(0, g_line[i].address().find('#'));
+	}
+	logf("Heighway Pinball's four boards listen on 127.0.0.1: %s", all.c_str());
+	return true;
+}
+
+// The first start of a version that updates another: what the older one's game had written (its files/ folder: scores,
+// settings, the country) is copied, its logs not. The older version keeps its own
+void carry_over(const std::string &state, const std::string &older)
+{
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	const fs::path to = fs::path(state) / "files", from = fs::path(older) / "files";
+	if (fs::exists(to, ec) || !fs::is_directory(from / "game", ec)) return;
+	size_t copied = 0;
+	bool whole = true;
+	for (fs::recursive_directory_iterator it(from / "game", ec), end; !ec && it != end; it.increment(ec)) {
+		if (!it->is_regular_file(ec) || it->path().extension() == ".log") continue;
+		const fs::path at = to / it->path().lexically_relative(from);
+		std::error_code made;
+		fs::create_directories(at.parent_path(), made);
+		if (fs::copy_file(it->path(), at, made)) copied++;
+		else whole = false;
+	}
+	if (copied || !whole) logf("the first start of this version: %zu files of scores and settings from %s%s", copied, older.c_str(), whole ? "" : " (not all could be copied)");
 }
 
 } // namespace
@@ -60,33 +149,16 @@ void pb_pinmame_set_log(pb_log_fn log) { g_log = log; }
 int pb_pinmame_start(const pb_start_info *info, char *error, int error_size)
 {
 	pb_pinmame_stop();
-	std::vector<vpmu_pb::switch_rule> rules;
-	for (const pb_rule *r = info ? info->rules : nullptr; r && r->sw >= 0; r++)
-		rules.push_back({ unsigned(r->sw), unsigned(r->coil), r->hold != 0 });
-	std::vector<vpmu_pb::stepper_mech> steppers;
-	for (const pb_stepper *m = info ? info->steppers : nullptr; m && m->travel > 0; m++)
-		steppers.push_back({ unsigned(m->gpio_enable), unsigned(m->gpio_dir), unsigned(m->gpio_step), m->travel, unsigned(m->sw),
-			m->in_zone, m->out_zone, m->start });
-	g_board.reset(new vpmu_pb::board(rules, steppers));
-	g_steppers = steppers;
 	g_log_coils = info ? info->log_coils : 0;
 	g_logged_coils = 0;
-	g_board->on_coil = [](unsigned coil, bool on, bool from_rule) {
-		if (g_logged_coils >= g_log_coils) return;
-		g_logged_coils++;
-		logf("coil %u %s%s", coil, on ? "on" : "off", from_rule ? " (the boards, from its switch)" : "");
-	};
-	g_board->on_unknown = [](const uint8_t *f, size_t n) { logf("an opcode the boards do not know: 0x%02x (%zu bytes), acknowledged", f[1], n); };
-	g_acm.set_requests([](const uint8_t *in, size_t n, std::vector<uint8_t> &out) { return g_board->answer_requests(in, n, out); });
 	std::string why;
-	if (!g_acm.open(why) || !g_usb.open(why)) {
+	if (!(info && info->boards == PB_BOARDS_HEIGHWAY ? open_heighway(why) : open_boards(info, why))) {
 		copy("the boards' links do not open: " + why, error, error_size);
 		pb_pinmame_stop();
 		return 0;
 	}
-	logf("the boards' two lines listen on 127.0.0.1: commands %s, switch notifications %s",
-		g_acm.address().substr(0, g_acm.address().find('#')).c_str(), g_usb.address().substr(0, g_usb.address().find('#')).c_str());
 	if (info && info->set && *info->set) {
+		if (info->state && info->older) carry_over(info->state, info->older);
 		vpmu_proc::game_setup s;
 		s.set = info->set;
 		s.zip = info->zip ? info->zip : "";
@@ -111,7 +183,10 @@ void pb_pinmame_stop(void)
 	g_game.reset();   // the game first: its lines then close on boards that are still there
 	g_acm.close();
 	g_usb.close();
+	for (vpmu_proc::link &l : g_line) l.close();
+	g_io = nullptr;
 	g_board.reset();
+	g_heighway.reset();
 	g_answers.clear();
 	g_notices.clear();
 }
@@ -143,18 +218,36 @@ int pb_pinmame_sound(short *left, short *right, int frames)
 
 int pb_pinmame_serial(char *buffer, int size)
 {
-	if (!g_board || !g_acm.is_open() || !g_usb.is_open()) return 0;
+	if (g_heighway ? !g_line[0].is_open() : !g_board || !g_acm.is_open() || !g_usb.is_open()) return 0;
 	copy(serial(), buffer, size);
 	return 1;
 }
 
 void pb_pinmame_pump(double now_ms)
 {
-	if (!g_board) return;
+	if (!g_io) return;
 	if (g_game) g_game->pump();
 	// kept from call to call (1000 a second): take() swaps, so the links' readers get these back with their capacity
 	static std::vector<uint8_t> in, usb_in;
 	static std::vector<std::string> notes, usb_notes;
+	if (g_heighway) {
+		// the lines' own threads take what comes and answer it (open_heighway); what waits here came with a
+		// connection's first bytes, before the machine had heard of the connection
+		static std::vector<uint8_t> out;
+		for (unsigned i = 0; i < vpmu_pb::k_hw_boards; i++) {
+			bool fresh = false;
+			in.clear(); notes.clear(); out.clear();
+			g_line[i].take(in, fresh, notes);
+			for (const std::string &n : notes) logf("board line %u: %s", i, n.c_str());
+			if (fresh) g_heighway->restart_link(i);
+			if (!in.empty()) g_heighway->receive(i, in.data(), in.size(), out);
+			if (!out.empty()) g_line[i].send(out);
+			if (!in.empty() || fresh) g_line[i].answered(true);
+		}
+		g_heighway->tick(now_ms);
+		send_out();
+		return;
+	}
 	in.clear(); usb_in.clear(); notes.clear(); usb_notes.clear();
 	bool fresh = false, usb_fresh = false;
 	g_acm.take(in, fresh, notes);
@@ -171,35 +264,51 @@ void pb_pinmame_pump(double now_ms)
 
 void pb_pinmame_set_switch(int number, int closed, double now_ms)
 {
-	if (!g_board || number < 0) return;
-	g_board->set_switch(unsigned(number), closed != 0, now_ms, g_notices);
+	if (!g_io || number < 0) return;
+	if (g_heighway) g_heighway->set_switch(unsigned(number), closed != 0);
+	else g_board->set_switch(unsigned(number), closed != 0, now_ms, g_notices);
 	send_out();
 }
 
-int pb_pinmame_switch(int number) { return g_board && number >= 0 && g_board->switch_closed(unsigned(number)) ? 1 : 0; }
+int pb_pinmame_switch(int number) { return g_io && number >= 0 && g_io->switch_closed(unsigned(number)) ? 1 : 0; }
 
-unsigned pb_pinmame_coil(int number, double now_ms) { return g_board && number >= 0 ? g_board->coil_percent(unsigned(number), now_ms) : 0; }
-int pb_pinmame_coil_used(int number) { return g_board && number >= 0 && g_board->coil_used(unsigned(number)) ? 1 : 0; }
-int pb_pinmame_play(void) { return g_board && g_board->play_enabled() ? 1 : 0; }
+unsigned pb_pinmame_coil(int number, double now_ms) { return g_io && number >= 0 ? g_io->coil_percent(unsigned(number), now_ms) : 0; }
+int pb_pinmame_coil_used(int number) { return g_io && number >= 0 && g_io->coil_used(unsigned(number)) ? 1 : 0; }
+int pb_pinmame_play(void) { return g_io && g_io->play_enabled() ? 1 : 0; }
 
 int pb_pinmame_led(int number, unsigned char rgb[3])
 {
 	rgb[0] = rgb[1] = rgb[2] = 0;
-	if (!g_board || number < 0 || number >= int(vpmu_pb::k_leds)) return 0;
-	const vpmu_pb::rgb_led &l = g_board->led(unsigned(number));
+	if (!g_io || number < 0 || number >= int(vpmu_pb::k_leds)) return 0;
+	const vpmu_pb::rgb_led l = g_io->led(unsigned(number));
 	if (!l.used) return 0;
 	rgb[0] = l.r; rgb[1] = l.g; rgb[2] = l.b;
 	return 1;
 }
 
-int pb_pinmame_gpio(int number, double now_ms) { return g_board && number >= 0 && g_board->gpio_on(unsigned(number), now_ms) ? 1 : 0; }
-int pb_pinmame_servo(int number) { return g_board && number >= 0 ? g_board->servo_position(unsigned(number)) : -1; }
-int pb_pinmame_stepper(int number) { return g_board && number >= 0 ? g_board->stepper_position(unsigned(number)) : -1; }
-int pb_pinmame_stepper_switch(int number) { return g_board && number >= 0 && size_t(number) < g_steppers.size() ? int(g_steppers[size_t(number)].sw) : -1; }
+int pb_pinmame_gpio(int number, double now_ms) { return g_io && number >= 0 && g_io->gpio_on(unsigned(number), now_ms) ? 1 : 0; }
+int pb_pinmame_servo(int number) { return g_io && number >= 0 ? g_io->servo_position(unsigned(number)) : -1; }
+int pb_pinmame_stepper(int number) { return g_io && number >= 0 ? g_io->stepper_position(unsigned(number)) : -1; }
+int pb_pinmame_stepper_switch(int number) { return g_io && number >= 0 && size_t(number) < g_steppers.size() ? int(g_steppers[size_t(number)].sw) : -1; }
 
 void pb_pinmame_counters(char *buffer, int size)
 {
-	if (!g_board) { copy("stopped", buffer, size); return; }
+	if (!g_io) { copy("stopped", buffer, size); return; }
+	if (g_heighway) {
+		const vpmu_pb::heighway_counts c = g_heighway->counts();
+		uint64_t in = 0, out = 0;
+		unsigned up = 0;
+		for (vpmu_proc::link &l : g_line) { const auto a = l.get_stats(); in += a.bytes_in; out += a.bytes_out; up += a.up; }
+		char text[500];
+		snprintf(text, sizeof text, "%u of 4 lines up (%llu bytes in, %llu out), %u boards set up; %llu commands: %llu coils fired, %llu stopped, "
+			"%llu LEDs, %llu outputs, %llu restarts, %llu unknown; %llu switch notifications; the tongue at %d (%llu steps, %llu lost at its stops)",
+			up, (unsigned long long)in, (unsigned long long)out, g_heighway->boards_up(), (unsigned long long)c.lines, (unsigned long long)c.fires,
+			(unsigned long long)c.stops, (unsigned long long)c.leds, (unsigned long long)c.outputs, (unsigned long long)c.resets,
+			(unsigned long long)c.unknown, (unsigned long long)c.notices, g_heighway->stepper_position(0), (unsigned long long)c.steps,
+			(unsigned long long)g_heighway->stepper_lost(0));
+		copy(text, buffer, size);
+		return;
+	}
 	const vpmu_pb::board_counts &c = g_board->counts();
 	const auto a = g_acm.get_stats(), u = g_usb.get_stats();
 	char line[700];

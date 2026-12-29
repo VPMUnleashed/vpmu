@@ -72,6 +72,8 @@ extern void mech_emuExit(void);
 extern void mech_addLong(int mechNo, int sol1, int sol2, int type, int length, int steps, mech_tSwData sw[], int initialpos);
 extern void mech_add(int mechNo, mech_ptInitData id);
 extern int  mech_isSet(int mechNo); /* has a driver or a table given this mech its solenoids? */
+/*-- mech_add from a host thread (VPinMAME, libpinmame): applied on the emulation thread while a game runs (core.c) --*/
+extern void core_host_mech_add(int mechNo, mech_ptInitData id);
 extern int  mech_getPos(int mechNo);
 extern int  mech_getSpeed(int mechNo);
 extern float mech_getFloatPos(int mechNo);

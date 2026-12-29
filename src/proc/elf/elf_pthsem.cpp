@@ -1,6 +1,6 @@
 // license:BSD-3-Clause
 
-// VPMU's ELF host - GNU Pth as pthsem builds it (libpthsem.so.20), for a program whose tasks are Pth threads
+// VPMU's ELF host - GNU Pth (libpth.so.20), also as pthsem builds it (libpthsem.so.20), for a program whose tasks are Pth threads
 // (Pinball Brothers' pinprog: its rules run as Pth threads beside its pthreads io and rtt).
 //
 // Pth is cooperative: its threads take turns on one system thread and change only inside its calls (yield, nap,
@@ -246,6 +246,7 @@ void register_pthsem()
 	};
 #undef S
 	provide("libpthsem.so.20", fns, sizeof fns / sizeof fns[0]);
+	provide("libpth.so.20", fns, sizeof fns / sizeof fns[0]);   // GNU Pth itself (Predator's): the same calls
 }
 
 } // namespace elf_host

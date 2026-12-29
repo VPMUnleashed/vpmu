@@ -266,9 +266,28 @@ bool spike2_linux::load_elf(const std::vector<uint8_t> &elf, uint32_t bias, uint
 	return true;
 }
 
-
-
-
+// A program's segments at their addresses in `mem`, not run, and where its first writable one is
+static bool place_segments(const std::vector<uint8_t> &elf, spike2_memory &mem, uint32_t &data_lo, uint32_t &data_hi)
+{
+	auto u16 = [&](size_t o) { uint16_t v; std::memcpy(&v, &elf[o], 2); return v; };
+	auto u32 = [&](size_t o) { uint32_t v; std::memcpy(&v, &elf[o], 4); return v; };
+	if (elf.size() < 52 || std::memcmp(elf.data(), "\x7f" "ELF", 4) || elf[4] != 1 || elf[5] != 1 || u16(18) != 40) return false;
+	data_lo = data_hi = 0;
+	const uint32_t phoff = u32(28);
+	const uint16_t phentsize = u16(42), phnum = u16(44);
+	for (uint32_t i = 0; i < phnum; i++) {
+		const size_t o = phoff + size_t(i) * phentsize;
+		if (o + 32 > elf.size()) return false;
+		const uint32_t ptype = u32(o), offset = u32(o + 4), vaddr = u32(o + 8), filesz = u32(o + 16), memsz = u32(o + 20), flags = u32(o + 24);
+		if (ptype != 1) continue;
+		if (uint64_t(offset) + filesz > elf.size() || filesz > memsz) return false;
+		if ((flags & 2) && !data_hi) { data_lo = vaddr; data_hi = vaddr + memsz; } // the first, as load_elf has it
+		const uint32_t page = vaddr & ~(spike2_memory::PAGE_SIZE - 1);
+		if (!mem.map(page, vaddr + memsz - page, spike2_memory::PROT_READ | spike2_memory::PROT_WRITE)) return false;
+		std::memcpy(mem.host(vaddr, memsz), &elf[offset], filesz);
+	}
+	return data_hi > data_lo;
+}
 
 // The pre-ARMv6 kernel helpers (Documentation/arm/kernel_user_helpers.rst), as real code so no
 // per-instruction hook is needed. get_tls reads the word the thread switch keeps up to date
@@ -384,6 +403,8 @@ bool spike2_linux::start(const config &cfg, std::string &error)
 	// the board's writable mounts, empty on the title's image: the game keeps its NVRAM under /data
 	m_vfs.add_directory("/data");
 	m_vfs.add_directory("/tmp");
+	m_vfs.add_directory("/var/volatile"); // a tmpfs too, where the program that chooses the code leaves its choice
+	m_vfs.add_directory("/dump");         // the machine's dump partition, empty on Stern's
 	m_resolve.clear();
 	for (const auto &f : m_cfg.files) {
 		m_vfs.add_file(f.path, f.data, f.size);
@@ -484,25 +505,44 @@ bool spike2_linux::start(const config &cfg, std::string &error)
 	if (!build_stack(program_entry, phdr, phnum, interp_base, sp, error)) return false;
 	write_kuser_page();
 
+	// A program before the game (one that chooses the code) talks to the game's boards: their tables are the
+	// game's, read from its segments in a memory of their own, and its node firmware is beside it
+	std::string game_dir = m_cfg.executable.substr(0, m_cfg.executable.rfind('/'));
+	uint32_t tables_lo = m_data_lo, tables_hi = m_data_hi;
+	m_tables_mem.reset();
+	if (!m_cfg.tables_program.empty()) {
+		std::vector<uint8_t> game;
+		m_tables_mem = std::make_unique<spike2_memory>();
+		if (read_whole(m_cfg.tables_program, game) && m_tables_mem->ok() && place_segments(game, *m_tables_mem, tables_lo, tables_hi)) {
+			game_dir = m_cfg.tables_program.substr(0, m_cfg.tables_program.rfind('/'));
+			log("start: the boards are " + m_cfg.tables_program + "'s");
+		} else {
+			log("start: " + m_cfg.tables_program + " could not be read: no boards answer");
+			m_tables_mem.reset();
+			tables_lo = tables_hi = 0;
+		}
+	}
+
 	spike2_devices::config dev;
 	dev.trace = m_cfg.trace;
 	dev.log = m_cfg.log;
 	dev.wall_base_ns = m_wall_base_ns;
-	dev.data_lo = m_data_lo;
-	dev.data_hi = m_data_hi;
+	dev.data_lo = tables_lo;
+	dev.data_hi = tables_hi;
+	dev.tables_memory = m_tables_mem.get();
 	dev.balls = m_cfg.balls;
 	dev.optional_boards = m_cfg.optional_boards;
 	dev.fitted_boards = m_cfg.fitted_boards;
 	dev.cabinet_model = m_cfg.cabinet_model;
 	dev.coil_numbers = m_cfg.coil_numbers;
-	dev.text_lo = m_text_lo;
-	dev.text_hi = m_text_hi;
+	// (the factory provisioning's constants are the game's code's: not looked for in another program)
+	dev.text_lo = m_tables_mem ? 0 : m_text_lo;
+	dev.text_hi = m_tables_mem ? 0 : m_text_hi;
 	dev.fb0_width = m_cfg.display.width;
 	dev.fb0_height = m_cfg.display.height;
 	dev.fb2_width = m_cfg.display.second_width;
 	dev.fb2_height = m_cfg.display.second_height;
 	dev.plt = [this](const std::string &name) { return m_hle.plt(name); };
-	const std::string game_dir = m_cfg.executable.substr(0, m_cfg.executable.rfind('/'));
 	dev.game_files = [this, game_dir]() {
 		std::vector<std::string> names;
 		for (const auto &e : m_vfs.list(game_dir)) if (!e.directory) names.push_back(e.name);
@@ -521,6 +561,7 @@ bool spike2_linux::start(const config &cfg, std::string &error)
 		}
 	};
 	empty("/tmp");
+	empty("/var/volatile");
 
 	m_fds.clear();
 	for (int fd = 0; fd < 3; fd++) {

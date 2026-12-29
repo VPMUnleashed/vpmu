@@ -188,8 +188,30 @@ int l_xpg_strerror_r(int e, char *buf, size_t n)
 
 // ---- memory
 
-struct alloc_hdr { void *raw; size_t size; };
+struct alloc_hdr { void *raw; size_t size; }; // raw's low bit: a block of pages of its own (big_page_block)
 HANDLE heap() { static HANDLE h = GetProcessHeap(); return h; }
+
+// While a thread watches (watch_big_blocks), its big blocks are pages of their own, so that their memory can be given
+// back and taken again at the same address (elf_sdl_pictures.cpp)
+constexpr size_t k_big = 65536, k_page = 4096;
+thread_local std::vector<big_block> *t_watch = nullptr;
+std::atomic<void (*)(void *)> g_big_freed { nullptr };
+void *big_page_block(size_t n)
+{
+	uint8_t *base = static_cast<uint8_t *>(VirtualAlloc(nullptr, k_page + n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+	if (!base) return nullptr;
+	alloc_hdr *h = reinterpret_cast<alloc_hdr *>(base + k_page) - 1;
+	h->raw = base + 1;
+	h->size = n;
+	t_watch->push_back({ base + k_page, n });
+	return base + k_page;
+}
+void free_big_page_block(void *p, alloc_hdr *h)
+{
+	if (t_watch) for (size_t i = 0; i < t_watch->size(); i++) if ((*t_watch)[i].at == p) { t_watch->erase(t_watch->begin() + i); break; }
+	if (auto told = g_big_freed.load()) told(p);
+	VirtualFree(reinterpret_cast<void *>(uintptr_t(h->raw) & ~uintptr_t(1)), 0, MEM_RELEASE);
+}
 
 // Every block starts zeroed. On Linux a program's early blocks come from fresh memory, which is zero, and so do
 // the big ones (mmap); a program may count on it without knowing - one game's switches keep their last level in a
@@ -199,6 +221,7 @@ void *alloc(size_t n, size_t align, bool)
 	if (align < 16) align = 16;
 	if (align & (align - 1)) { linux_errno() = L_EINVAL; return nullptr; }
 	if (n > (size_t(1) << 46)) { linux_errno() = L_ENOMEM; return nullptr; }
+	if (t_watch && n >= k_big && align <= k_page) if (void *p = big_page_block(n)) return p;
 	uint8_t *raw = static_cast<uint8_t *>(HeapAlloc(heap(), HEAP_ZERO_MEMORY, n + align));
 	if (!raw) { linux_errno() = L_ENOMEM; return nullptr; }
 	uint8_t *user = reinterpret_cast<uint8_t *>((uintptr_t(raw) + 16 + align - 1) & ~uintptr_t(align - 1));
@@ -218,6 +241,7 @@ void l_free(void *p)
 {
 	if (!p) return;
 	alloc_hdr *h = static_cast<alloc_hdr *>(p) - 1;
+	if (uintptr_t(h->raw) & 1) { free_big_page_block(p, h); return; }
 	HeapFree(heap(), 0, h->raw);
 }
 void *l_realloc(void *p, size_t n)
@@ -262,6 +286,8 @@ char *dup_string(const char *s, size_t n)
 void *libc_malloc(size_t n) { return l_malloc(n); }
 void *libc_realloc(void *p, size_t n) { return l_realloc(p, n); }
 void libc_free(void *p) { l_free(p); }
+void watch_big_blocks(std::vector<big_block> *list) { t_watch = list; }
+void big_block_freed(void (*told)(void *at)) { g_big_freed = told; }
 
 namespace {
 
@@ -309,6 +335,7 @@ int64_t l_fdelt_chk(int64_t d)
 	return d / 64;
 }
 char *l_strtok_r(char *s, const char *delim, char **save) { return strtok_s(s, delim, save); }
+char *l_strtok(char *s, const char *delim) { static char *save = nullptr; return strtok_s(s, delim, &save); }   // one for all threads, as glibc's
 void *l_memchr(const void *s, int c, size_t n) { return const_cast<void *>(memchr(s, c, n)); }
 char *l_strchr(const char *s, int c) { return const_cast<char *>(strchr(s, c)); }
 char *l_strrchr(const char *s, int c) { return const_cast<char *>(strrchr(s, c)); }
@@ -352,6 +379,7 @@ uint64_t l_strtoull_l(const char *s, char **e, int b, void *)
 	return r;
 }
 int l_atoi(const char *s) { return atoi(s); }
+int64_t l_atol(const char *s) { return _strtoi64(s, nullptr, 10); }
 double l_atof(const char *s) { return atof(s); }
 
 // ---- character classes, the "C" locale (glibc's layout and bits)
@@ -826,6 +854,13 @@ uint64_t l_getauxval(uint64_t type)
 struct passwd_t { const char *name, *passwd; uint32_t uid, gid; const char *gecos, *dir, *shell; };
 passwd_t g_root = { "root", "x", 0, 0, "root", "/root", "/bin/sh" };
 passwd_t *l_getpwuid(uint32_t) { return &g_root; }
+int l_getpwuid_r(uint32_t, passwd_t *p, char *, size_t, passwd_t **out) { *p = g_root; *out = p; return 0; }
+int l_getpwnam_r(const char *n, passwd_t *p, char *, size_t, passwd_t **out)
+{
+	*out = nullptr;
+	if (!strcmp(n, "root")) { *p = g_root; *out = p; }
+	return 0;
+}
 passwd_t *l_getpwnam(const char *n) { return !strcmp(n, "root") ? &g_root : nullptr; }
 struct group_t { const char *name, *passwd; uint32_t gid; char **mem; };
 char *g_no_members[1] = { nullptr };
@@ -946,6 +981,16 @@ size_t format_time(char *out, size_t max, const char *fmt, const void *ltm_p)
 			if (c == 'E' || c == 'O') { c = *++p; break; }
 			c = *++p;
 		}
+		size_t width = 0;   // glibc's "%2H": at least so many characters, zeros before a number
+		while (c >= '0' && c <= '9') { width = std::min<size_t>(width * 10 + size_t(c - '0'), 255); c = *++p; }
+		if (width && c && strchr("CdeFgGHIjklmMsSuUVwWyY", c)) {
+			char one[64];
+			const char conv[3] = { '%', c, 0 };
+			const size_t n = format_time(one, sizeof one, conv, ltm_p);
+			if (n < width) f.append(width - n, c == 'e' || c == 'k' || c == 'l' ? ' ' : '0');
+			f.append(one, n);
+			continue;
+		}
 		char tmp[32];
 		switch (c) {
 		case 's': snprintf(tmp, sizeof tmp, "%lld", (long long)_mkgmtime64(&w) - (long long)l->gmtoff); f += tmp; break;
@@ -1052,6 +1097,7 @@ void register_core()
 		S("__strcat_chk", l_strcat_chk, "p:ppi"),
 		S("__fdelt_chk", l_fdelt_chk, "i:i"),
 		S("strtok_r", l_strtok_r, "p:ppp"),
+		S("strtok", l_strtok, "p:pp"),
 		S("memchr", l_memchr, "p:pii"),
 		S("strchr", l_strchr, "p:pi"),
 		S("strrchr", l_strrchr, "p:pi"),
@@ -1075,6 +1121,14 @@ void register_core()
 		S("strtol", l_strtol, "i:ppi"),
 		S("strtoll", l_strtol, "i:ppi"),
 		S("strtoul", l_strtoul, "i:ppi"),
+		S("__isoc23_strtol", l_strtol, "i:ppi"),   // C23's (glibc 2.38 on): "0b" too, which no game uses
+		S("__isoc23_strtoul", l_strtoul, "i:ppi"),
+		S("__isoc23_strtoll", l_strtol, "i:ppi"),
+		S("__isoc23_strtoull", l_strtoul, "i:ppi"),
+		S("__isoc23_strtoimax", l_strtol, "i:ppi"),
+		S("__isoc23_strtoumax", l_strtoul, "i:ppi"),
+		S("__isoc23_strtoll_l", l_strtoll_l, "i:ppip"),
+		S("__isoc23_strtoull_l", l_strtoull_l, "i:ppip"),
 		S("strtoull", l_strtoul, "i:ppi"),
 		S("strtod_l", l_strtod_l, "d:ppp"),
 		S("strtoll_l", l_strtoll_l, "i:ppip"),
@@ -1088,6 +1142,8 @@ void register_core()
 		S("strtold_l", l_strtod_l, "L:ppp"),
 		S("__strtof_l", l_strtof_l, "f:ppp"),
 		S("atoi", l_atoi, "i:p"),
+		S("atol", l_atol, "i:p"),
+		S("atoll", l_atol, "i:p"),
 		S("atof", l_atof, "d:p"),
 		S("__ctype_b_loc", l_ctype_b_loc, "p:"),
 		S("__ctype_tolower_loc", l_ctype_tolower_loc, "p:"),
@@ -1157,6 +1213,8 @@ void register_core()
 		S("bsearch", l_bsearch, "p:ppiip"),
 		S("rand", l_rand, "i:"),
 		S("srand", l_srand, "v:i"),
+		S("random", l_rand, "i:"),       // glibc's rand is its random
+		S("srandom", l_srand, "v:i"),
 		S("arc4random", l_arc4random, "i:"),
 		S("getrandom", l_getrandom, "i:pii"),
 		S("getentropy", l_getentropy, "i:pi"),
@@ -1175,6 +1233,8 @@ void register_core()
 		S("getauxval", l_getauxval, "i:i"),
 		S("getpwuid", l_getpwuid, "p:i"),
 		S("getpwnam", l_getpwnam, "p:p"),
+		S("getpwuid_r", l_getpwuid_r, "i:ippip"),
+		S("getpwnam_r", l_getpwnam_r, "i:pppip"),
 		S("getgrgid", l_getgrgid, "p:i"),
 		S("getgrnam", l_getgrnam, "p:p"),
 		S("time", l_time, "i:p"),
@@ -1229,6 +1289,7 @@ void register_libc()
 	register_io();
 	register_ftdi();
 	register_more();
+	register_newer();
 	register_pthsem();
 	for (const char *n : { "libpthread.so.0", "librt.so.1", "libutil.so.1", "libanl.so.1", "libresolv.so.2", "libmvec.so.1" }) provide(n, nullptr, 0);
 }

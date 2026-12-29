@@ -13,8 +13,9 @@
 // rows down its screen: only the part the screen shows); VPMU's block for it is the one of that size.
 // The calls here go first (a module of ours, searched before the image's libraries, as LD_PRELOAD would put it):
 // SDL_Init and SDL_InitSubSystem (video off), SDL_WasInit, the windows, the renderers, the displays (the
-// cabinet's, VPMU_ELF_SCREENS), SDL_ShowCursor, SDL_UpdateTexture (a video frame's pitch); for a program that uses
-// SDL2 only (SDL 1.2 has SDL_Init too).
+// cabinet's, VPMU_ELF_SCREENS), SDL_ShowCursor, SDL_UpdateTexture (a video frame's pitch), IMG_LoadTexture and the
+// draws of a texture (the game's pictures, packed while not drawn: elf_sdl_pictures.cpp); for a program that uses SDL2
+// only (SDL 1.2 has SDL_Init too).
 // VPMU_ELF_SDL_LOG=1 logs each window's first frames; =2 tallies what the game draws, every 10 s.
 
 #include "elf_host.h"
@@ -278,8 +279,9 @@ void *create_renderer(void *p, int index, uint32_t flags)
 	(void)blits;
 	window *win = as_window(p);
 	if (!win) { set_error("Invalid window"); return nullptr; }
-	void *surface = reinterpret_cast<void *>(call(real("SDL_CreateRGBSurfaceWithFormat"),
-		{ 0, uint64_t(win->w), uint64_t(win->h), 32, k_argb8888 }));
+	// ARGB8888 by its masks: SDL 2.0.1 (Heighway's Alien) has no SDL_CreateRGBSurfaceWithFormat
+	void *surface = reinterpret_cast<void *>(call(real("SDL_CreateRGBSurface"),
+		{ 0, uint64_t(win->w), uint64_t(win->h), 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000 }));
 	void *r = surface ? reinterpret_cast<void *>(call(real("SDL_CreateSoftwareRenderer"), { uint64_t(surface) })) : nullptr;
 	if (!r && surface) call(real("SDL_FreeSurface"), { uint64_t(surface) });
 	bool pace = false;
@@ -323,9 +325,15 @@ void present(void *r)
 	}
 	const int w = v.w, h = v.h;
 	if (to) {
+		// what is queued first, outside the block's write: a frame of large layers takes longer to draw than its reader
+		// waits, and a block being written most of the time shows nobody a picture (Predator's panel: 14 drawn a second,
+		// fewer than one seen)
+		// (an SDL before 2.0.10 has no queue, and no SDL_RenderFlush)
+		static void *const flush = find_symbol(g_sdl, "SDL_RenderFlush");
+		if (flush) call(flush, { uint64_t(r) });
 		spooky_frames::Writer out(to->map.header());
 		if (uint8_t *px = out.begin(uint32_t(w), uint32_t(h), uint32_t(w) * 4, 0)) {
-			// the game's drawing so far, the part its screen shows (SDL_RenderReadPixels runs what is queued first)
+			// the game's drawing so far, the part its screen shows
 			const int e = int(call(real("SDL_RenderReadPixels"), { uint64_t(r), uint64_t(&v), k_argb8888, uint64_t(px), uint64_t(w) * 4 }));
 			out.commit();
 			if (++to->frames <= 3 && g_trace)
@@ -334,6 +342,7 @@ void present(void *r)
 	}
 	// a software renderer with no window: its present shows nothing; the game's next frame starts
 	call(real("SDL_RenderPresent"), { uint64_t(r) });
+	pictures_after_present(r);
 	if (rr && rr->vsync) {
 		const uint64_t now = now_ns_monotonic();
 		if (!rr->next_ns || now > rr->next_ns + 4 * k_frame_ns) rr->next_ns = now;
@@ -393,7 +402,55 @@ void tally(void *t, const int *src, const int *dst, void *r)
 int render_copy(void *r, void *t, const int *src, const int *dst)
 {
 	if (draw_log()) tally(t, src, dst, r);
+	picture_drawn(t);
 	return int(call(real("SDL_RenderCopy"), { uint64_t(r), uint64_t(t), uint64_t(src), uint64_t(dst) }));
+}
+int render_copy_ex(void *r, void *t, const int *src, const int *dst, double angle, const int *center, int flip)
+{
+	if (draw_log()) tally(t, src, dst, r);
+	picture_drawn(t);
+	const double angles[] = { angle };
+	const uint64_t args[] = { uint64_t(r), uint64_t(t), uint64_t(src), uint64_t(dst), uint64_t(center), uint64_t(flip) };
+	return int(call_v(real("SDL_RenderCopyEx"), args, 6, angles, 1));
+}
+// the other draws of a texture (SDL 2.0.10's and later)
+int render_copy_f(void *r, void *t, const int *src, const float *dst)
+{
+	picture_drawn(t);
+	return int(call(real("SDL_RenderCopyF"), { uint64_t(r), uint64_t(t), uint64_t(src), uint64_t(dst) }));
+}
+int render_copy_ex_f(void *r, void *t, const int *src, const float *dst, double angle, const float *center, int flip)
+{
+	picture_drawn(t);
+	const double angles[] = { angle };
+	const uint64_t args[] = { uint64_t(r), uint64_t(t), uint64_t(src), uint64_t(dst), uint64_t(center), uint64_t(flip) };
+	return int(call_v(real("SDL_RenderCopyExF"), args, 6, angles, 1));
+}
+int render_geometry(void *r, void *t, const void *vertices, int n, const int *indices, int count)
+{
+	picture_drawn(t);
+	return int(call(real("SDL_RenderGeometry"), { uint64_t(r), uint64_t(t), uint64_t(vertices), uint64_t(n), uint64_t(indices), uint64_t(count) }));
+}
+int render_geometry_raw(void *r, void *t, const float *xy, int xy_stride, const void *colour, int colour_stride,
+	const float *uv, int uv_stride, int n, const void *indices, int count, int index_size)
+{
+	picture_drawn(t);
+	const uint64_t args[] = { uint64_t(r), uint64_t(t), uint64_t(xy), uint64_t(xy_stride), uint64_t(colour), uint64_t(colour_stride),
+		uint64_t(uv), uint64_t(uv_stride), uint64_t(n), uint64_t(indices), uint64_t(count), uint64_t(index_size) };
+	return int(call_v(real("SDL_RenderGeometryRaw"), args, 12));
+}
+// a texture from a picture file: SDL2_image's own, its memory looked after by us
+void *load_texture(void *r, const char *path)
+{
+	static module *image = nullptr;
+	if (!image) {
+		std::string e;
+		image = load_library("libSDL2_image-2.0.so.0", e);
+		if (!image) fatal("[elf] SDL2_image is not there: %s", e.c_str());
+	}
+	void *create = find_symbol(image, "IMG_LoadTexture");
+	if (!create) fatal("[elf] SDL2_image has no IMG_LoadTexture");
+	return picture_from_file(create, real("SDL_QueryTexture"), r, path);
 }
 // A frame of a video into a YUV texture. The software renderer has no YUV textures, so SDL converts them itself, and
 // SDL 2.0.10 (the image's) copies an update of a whole IYUV or YV12 texture in one piece, as if its rows were the
@@ -404,6 +461,7 @@ int render_copy(void *r, void *t, const int *src, const int *dst)
 constexpr uint32_t k_iyuv = 0x56555949, k_yv12 = 0x32315659;   // SDL_PIXELFORMAT_IYUV, _YV12
 int update_texture(void *t, const int *area, const void *pixels, int pitch)
 {
+	picture_written(t);
 	uint32_t format = 0;
 	int w = 0, h = 0;
 	call(real("SDL_QueryTexture"), { uint64_t(t), uint64_t(&format), 0, uint64_t(&w), uint64_t(&h) });
@@ -450,6 +508,12 @@ void register_sdl()
 		{ "SDL_DestroyRenderer", reinterpret_cast<void *>(destroy_renderer), "v:p" },
 		{ "SDL_RenderPresent", reinterpret_cast<void *>(present), "v:p" },
 		{ "SDL_RenderCopy", reinterpret_cast<void *>(render_copy), "i:pppp" },
+		{ "SDL_RenderCopyEx", reinterpret_cast<void *>(render_copy_ex), "i:ppppdpi" },
+		{ "SDL_RenderCopyF", reinterpret_cast<void *>(render_copy_f), "i:pppp" },
+		{ "SDL_RenderCopyExF", reinterpret_cast<void *>(render_copy_ex_f), "i:ppppdpi" },
+		{ "SDL_RenderGeometry", reinterpret_cast<void *>(render_geometry), "i:pppipi" },
+		{ "SDL_RenderGeometryRaw", reinterpret_cast<void *>(render_geometry_raw), "i:pppipipiipii" },
+		{ "IMG_LoadTexture", reinterpret_cast<void *>(load_texture), "p:pp" },
 		{ "SDL_SetRenderTarget", reinterpret_cast<void *>(set_target), "i:pp" },
 		{ "SDL_UpdateTexture", reinterpret_cast<void *>(update_texture), "i:pppi" },
 	};

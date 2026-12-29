@@ -44,6 +44,7 @@ struct Spike2Set
    const char* title;
    KnownFile kernel;
    std::span<const KnownFile> own;
+   const char* also = nullptr;   // another set the same card plays (these ROMs, another model): "set (title)"
 };
 extern const std::span<const KnownFile> spike2_root;
 extern const Spike2Set spike2_sets[];
@@ -153,23 +154,25 @@ extern const std::span<const KnownFile> totan_files;
 #define VPMU_FAST 0
 #endif
 
-// The official Godot that runs a game made with Godot, on Windows: Godot's release build for Windows of the game's
-// version, out of Godot's export templates of that version (a zip of every platform's builds, over 1 GB, which Godot
-// publishes on GitHub): only its local header and data are read, where its directory says (package.h). The builder
-// installs it once in VPMU's folder (godot/<version>/, Builder::godot_dir), for every game of that version, in no set;
-// VPMU ships no part of Godot
+// The official Godot that runs a game made with Godot: Godot's release build of the game's version for this system
+// (Windows or Linux), out of Godot's export templates of that version (a zip of every platform's builds, over 1 GB,
+// which Godot publishes on GitHub): only its local header and data are read, where its directory says (package.h). The
+// builder installs it once in VPMU's folder (godot/<version>/, Builder::godot_dir), for every game of that version, in
+// no set; VPMU ships no part of Godot. A game runs on the systems its version has a row for
 struct GodotEngine
 {
    const char* version;        // "4.4.1"
    const char* templates;      // the export templates' file: its name, where Godot publishes it, its size
    const char* url;
    int64_t templates_size;
-   const char* member;         // the release build for Windows in it: its path,
+   const char* member;         // the release build in it: its path,
    int64_t header_at, packed;  // where its local header is, and its data's size there,
    uint16_t method;            // packed so (0 stored, 8 Deflate),
    int64_t size;               // its size, CRC-32 and SHA-256
    uint32_t crc;
    const char* sha256;
+   bool on_linux = false;      // it is the one for Linux, not Windows
+   bool here() const;          // it is this system's (none is a Mac's)
 };
 extern const GodotEngine godot_engines[];
 extern const size_t godot_engine_count;
@@ -180,7 +183,7 @@ bool godot_is_templates(const std::string& name);   // Godot's export templates 
 // files of it the row names, under their paths in the tar, stored, in a zip whose comment is a pack trailer: the game's
 // program ends with its Godot pack, and the trailer says where that pack is in the zip, so that Godot opens the set
 // itself as the game's pack. The update's other files are left out: the cabinet's own updater, of no use here. It runs on
-// Godot's release build for Windows of the game's version (GodotEngine). Windows only for now (not_on_this_system).
+// Godot's release build of the game's version (GodotEngine), where that has one (not_on_this_system).
 //
 // From Dune on the pack opens in its maker's own build of Godot alone, its directory encrypted (GodotUnlocked, package.h):
 // the build asks the user for that key too, after the passphrase, and the set holds the pack alone, unlocked - its header
@@ -303,13 +306,12 @@ bool spooky_is_godot_update(const std::string& name);   // a Spooky game on Godo
 // beside VPMU, as for spooky_games; on Linux on the display's own Linux player, in the update.
 // The game runs on Python 2.7 with the packages it imports, made of their makers' own files (KitPart). On Windows that
 // is VPMU's own, installed once in VPMU's folder (python/, Builder::python_dir) for every such game, in no set; a game
-// made for Python 3.14 (ProcGame::python) has VPMU's Python 3.14 the same way, in python3.14/ beside it, on Windows
-// only: elsewhere the builder refuses such a game. On Linux Python 2.7 is in the set, under player/linux/python/, for
-// every such game, and a Mac makes none yet
+// made for Python 3.14 (ProcGame::python) has VPMU's Python 3.14 the same way, in python3.14/ beside it. On Linux the
+// game's Python, of either version, is in its set, under player/linux/python/, and a Mac makes none yet
 //
 // A file VPMU's Python is made of, as its maker publishes it: given beside the update or fetched from its maker,
 // and taken only when its SHA-256 is this one. What VPMU's Python takes from it, by kind (Linux's site-packages are
-// in lib/python2.7/):
+// in lib/python2.7/ or lib/python3.14/):
 //  - python_msi: Python's Windows installer: python.exe, pythonw.exe, python27.dll, the C runtime Python's
 //    installer puts beside them (msvcr90.dll and its manifest), LICENSE.txt, DLLs/ and Lib/ but its tests and IDLE
 //  - wheel: every file but its .data folder, into Lib/site-packages
@@ -325,13 +327,16 @@ bool spooky_is_godot_update(const std::string& name);   // a Spooky game on Godo
 //  - wheel_modules: its compiled modules (.pyd) alone, into Lib/site-packages
 //  - sdist_folders: the folders `take` names (a space between them), all their files, into Lib/site-packages; and
 //    `licence`, into Lib/site-packages/licences
+// and a Pinball Brothers game's libraries (PbGame::packages, below):
+//  - deb: a Debian package: the files `take` names (a space between them), each by its path below the set's library
+//    folder, with "=" and the file's own name in the package where the programs open it by a link's
 struct KitPart
 {
    // python_msi: python.org's installer (Windows); python_embed: python.org's embeddable zip (Windows, Python 3);
    // python_zip: VPMU's own build of Python, its folder (Linux);
    // wheel; sdist: a source package's folder `take`; sdl: libsdl-org's zip of DLLs (Windows); sdl_wheel: pysdl2-dll's
    // wheel of SDL2's libraries (Linux), each under the name PySDL2 or the other libraries load it by
-   enum Kind { python_msi, wheel, sdist, sdl, python_zip, sdl_wheel, python_embed, python3_msi, wheel_data, wheel_modules, sdist_folders };
+   enum Kind { python_msi, wheel, sdist, sdl, python_zip, sdl_wheel, python_embed, python3_msi, wheel_data, wheel_modules, sdist_folders, deb };
    const char* file;
    const char* maker;   // who publishes it, for the question
    const char* url;
@@ -393,9 +398,10 @@ struct ProcGame
    const char* full_version = nullptr;
    // the maker's own PinMAME, which the game's menu runs for the original game (Bride of Pinbot 2.0's 1991 one): its
    // path in the version folder, one of `roms` ("pinmame/pinmamep.exe"). Installed beside VPMU (Builder::pinmame_dir)
+   // on Windows; elsewhere the host's own PinMAME plays that game (src/proc/proc_original.h)
    const char* maker_pinmame = nullptr;
-   // the Python the game is made for, VPMU's own in python<version>/ beside VPMU ("3.14": Galactic Tank Force's .pyc are
-   // 3.14's), as the game's entry in src/wpc/proc.c says; nullptr: Python 2.7, in python/
+   // the Python the game is made for, VPMU's own in python<version>/ beside VPMU, or in the set on Linux ("3.14":
+   // Galactic Tank Force's .pyc are 3.14's), as the game's entry in src/wpc/proc.c says; nullptr: Python 2.7, in python/
    const char* python = nullptr;
    // a game whose set is the root file system of the maker's installer image with the update over it (ProcImage),
    // which runs under VPMU's ELF host and needs neither Python nor Unity: its image; nullptr: none
@@ -407,9 +413,14 @@ extern const size_t proc_game_count;
 // Pinball Brothers' games (src/wpc/pb.c): a PC in the backbox runs two Linux programs, pinprog (the game, its sound)
 // and vidprog (both screens), which VPMU runs under its ELF host, Windows only for now (VPMU_SPOOKY_PROC). The set is
 // what they read, out of the machine's root file system on the maker's restore image, a Clonezilla Live .iso: its
-// root partition's backup is a raw image packed with gzip (Clonezilla's dd mode). The folders and the files the game
+// root partition's backup is a raw image packed with gzip (Clonezilla's dd mode). Heighway Pinball's Alien, the same
+// game's first maker's, comes as the image of its whole disk, packed with gzip (`disk`: its MBR's signature, by which
+// it is told; its root is the partition `root`, counted from 1). The folders and the files the game
 // says (`trees`, `files`: the libraries by the names the programs open, their links followed), each under game/root/
-// at its path on the machine. Not /etc: it holds the machine's password hashes, and neither program reads it
+// at its path on the machine. Not /etc: it holds the machine's password hashes, and neither program reads it.
+// A newer version is the maker's update (.upd, a gzipped tar the machine unpacks over its root from a USB stick) over
+// the version its row says (`over`): the set is that version's files, from its set or the restore image, with the
+// update's over them; its trees, files and image are that row's
 struct PbGame
 {
    const char* name;     // "Alien"
@@ -417,10 +428,21 @@ struct PbGame
    const char* title;
    const char* version;  // the game's, as the image installs it ("4.0")
    const char* image;    // the maker's name for its restore image
-   const char* backup;   // the root partition's backup on it
+   const char* backup;   // the root partition's backup on it; nullptr: the image is the whole disk's
    std::span<const char* const> trees;
    std::span<const char* const> files;
    std::span<const KnownFile> roms;   // the driver's ROMs and the files that tell the version, by their paths in the set
+   const char* update = nullptr;      // the maker's name for the update that makes this version; nullptr: the image has it
+   const char* over = nullptr;        // the set the update goes over
+   const char* maker = "Pinball Brothers";
+   uint32_t disk = 0;
+   int root = 0;
+   // a game whose maker gives out no image, but updates of which one holds the whole game: `image` is that one, `whole`
+   // the size of the game's program in it (its first file, by which it is told), and the set that one's files with
+   // `update`'s over them. The machine's system comes in neither: the libraries the programs open are Debian's, out
+   // of these packages (KitPart::deb), which the builder fetches from Debian when the user agrees
+   int64_t whole = 0;
+   std::span<const KitPart> packages = {};
 };
 extern const PbGame pb_games[];
 extern const size_t pb_game_count;

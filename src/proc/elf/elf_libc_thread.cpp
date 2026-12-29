@@ -218,10 +218,15 @@ int p_setschedparam(uint64_t th, int policy, const int *param)
 
 } // namespace
 
+bool cancel_asked()
+{
+	const lthread *t = t_self;
+	return t && t->cancel && !t->no_cancel && !t->finished;
+}
 void cancel_point()
 {
+	if (!cancel_asked()) return;
 	lthread *t = t_self;
-	if (!t || !t->cancel || t->no_cancel || t->finished) return;
 	t->no_cancel = true; // its destructors' own waits
 	log("[elf] pthread_cancel: thread %lu ends", GetCurrentThreadId());
 	p_exit(reinterpret_cast<void *>(-1)); // PTHREAD_CANCELED
@@ -307,6 +312,9 @@ int m_unlock(lmutex *m)
 {
 	if ((m->kind & 3) == 1 && m->count) { m->count--; return 0; }
 	if ((m->kind & 3) == 2 && m->owner != GetCurrentThreadId()) return L_EPERM;
+	// one nobody holds: glibc's stays free (Heighway Pinball's pinprog does it once, at its start); a release would
+	// leave Windows' lock broken, and every later lock of it waiting for good
+	if (!m->owner) return 0;
 	m->owner = 0;
 	ReleaseSRWLockExclusive(&m->srw);
 	return 0;
@@ -336,6 +344,8 @@ int rw_init(lrw *r, const void *) { memset(r, 0, sizeof *r); return 0; }
 int rw_destroy(lrw *) { return 0; }
 int rw_rdlock(lrw *r) { AcquireSRWLockShared(&r->srw); return 0; }
 int rw_wrlock(lrw *r) { AcquireSRWLockExclusive(&r->srw); r->writer = GetCurrentThreadId(); return 0; }
+int rw_tryrdlock(lrw *r) { return TryAcquireSRWLockShared(&r->srw) ? 0 : L_EBUSY; }
+int rw_trywrlock(lrw *r) { if (!TryAcquireSRWLockExclusive(&r->srw)) return L_EBUSY; r->writer = GetCurrentThreadId(); return 0; }
 int rw_unlock(lrw *r)
 {
 	if (r->writer == GetCurrentThreadId()) { r->writer = 0; ReleaseSRWLockExclusive(&r->srw); }
@@ -392,6 +402,7 @@ int sched_getaffinity_(int, size_t n, uint8_t *mask)
 	return 0;
 }
 int sched_cpucount_(size_t n, const uint8_t *mask) { int c = 0; for (size_t i = 0; i < n; i++) c += __popcnt(mask[i]); return c; }
+int pthread_getaffinity_(uint64_t, size_t n, uint8_t *mask) { return sched_getaffinity_(0, n, mask) < 0 ? L_EINVAL : 0; }
 int setpriority_(int, int, int) { return 0; }
 
 void sleep_ns(int64_t ns)
@@ -503,6 +514,9 @@ int sigaction_(int sig, const lsigaction *act, lsigaction *old)
 	return 0;
 }
 int sigemptyset_(uint64_t *set) { memset(set, 0, 128); return 0; }
+int sigfillset_(uint64_t *set) { memset(set, 0xff, 128); return 0; }
+int sigdelset_(uint64_t *set, int sig) { if (sig < 1 || sig > 64) return fail(L_EINVAL); set[0] &= ~(1ull << (sig - 1)); return 0; }
+int sigismember_(const uint64_t *set, int sig) { if (sig < 1 || sig > 64) return fail(L_EINVAL); return int((set[0] >> (sig - 1)) & 1); }
 int sigaddset_(uint64_t *set, int sig) { if (sig < 1 || sig > 64) return fail(L_EINVAL); set[0] |= 1ull << (sig - 1); return 0; }
 int sigprocmask_(int, const void *, void *old) { if (old) memset(old, 0, 128); return 0; }
 int raise_(int sig)
@@ -588,6 +602,8 @@ void register_thread()
 		S("pthread_rwlock_destroy", rw_destroy, "i:p"),
 		S("pthread_rwlock_rdlock", rw_rdlock, "i:p"),
 		S("pthread_rwlock_wrlock", rw_wrlock, "i:p"),
+		S("pthread_rwlock_tryrdlock", rw_tryrdlock, "i:p"),
+		S("pthread_rwlock_trywrlock", rw_trywrlock, "i:p"),
 		S("pthread_rwlock_unlock", rw_unlock, "i:p"),
 		S("sem_init", s_init, "i:pii"),
 		S("sem_destroy", s_destroy, "i:p"),
@@ -598,6 +614,7 @@ void register_thread()
 		S("sem_getvalue", s_getvalue, "i:pp"),
 		S("sched_yield", sched_yield_, "i:"),
 		S("sched_getaffinity", sched_getaffinity_, "i:iip"),
+		S("pthread_getaffinity_np", pthread_getaffinity_, "i:iip"),
 		S("__sched_cpucount", sched_cpucount_, "i:ip"),
 		S("setpriority", setpriority_, "i:iii"),
 		S("nanosleep", nanosleep_, "i:pp"),
@@ -609,6 +626,9 @@ void register_thread()
 		S("sigaction", sigaction_, "i:ipp"),
 		S("sigemptyset", sigemptyset_, "i:p"),
 		S("sigaddset", sigaddset_, "i:pi"),
+		S("sigfillset", sigfillset_, "i:p"),
+		S("sigdelset", sigdelset_, "i:pi"),
+		S("sigismember", sigismember_, "i:pi"),
 		S("sigprocmask", sigprocmask_, "i:ipp"),
 		S("raise", raise_, "i:i"),
 		S("kill", kill_, "i:ii"),

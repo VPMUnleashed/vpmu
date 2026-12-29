@@ -32,7 +32,10 @@
 #  On Linux libpinproc calls libftdi1: VPMU's stand-in for it (src/proc/ftdi)
 #  is built into pinproc.so, against PINMAME_PROC_PYTHON27, VPMU's own build of
 #  Python 2.7 (python.org publishes none for Linux; include/python2.7/), and
-#  without one there is no pinproc.so. On Linux the video decoder is
+#  without one there is no pinproc.so. A Python 3 game's module there is
+#  pinproc.cpython-314-x86_64-linux-gnu.so, against PINMAME_PROC_PYTHON314,
+#  VPMU's own build of Python 3.14 (include/python3.14/; without one there is
+#  none). scripts/proc has the two builds. On Linux the video decoder is
 #  FFmpeg's, looked up when a video plays (nothing linked): libvpmu_video.so
 #  holds it for a game that shows its videos itself, beside the library. Its
 #  headers: the system's libavcodec, libavutil and libswscale (their -dev
@@ -52,7 +55,7 @@
 option(PINMAME_PROC "Build the P-ROC subsystem (src/proc)" OFF)
 set(PINMAME_PROC_PYTHON27 "" CACHE PATH "A Python 2.7 (64-bit) for pinproc: Windows, one holding include/ and libs/python27.lib (empty: python.org's installer's); Linux, VPMU's own build holding include/python2.7/ (empty: no pinproc.so)")
 set(PINMAME_PROC_PYTHON27_MSI "" CACHE FILEPATH "python-2.7.18.amd64.msi, already downloaded; empty: fetched from python.org")
-set(PINMAME_PROC_PYTHON314 "" CACHE PATH "A Python 3.14 (64-bit, Windows) holding include/ and libs/python314.lib, for a Python 3 game's pinproc (empty: python.org's dev.msi's)")
+set(PINMAME_PROC_PYTHON314 "" CACHE PATH "A Python 3.14 (64-bit) for a Python 3 game's pinproc: Windows, one holding include/ and libs/python314.lib (empty: python.org's dev.msi's); Linux, VPMU's own build holding include/python3.14/ (empty: no module for Python 3)")
 set(PINMAME_PROC_PYTHON314_MSI "" CACHE FILEPATH "Python 3.14.11's dev.msi (amd64), already downloaded; empty: fetched from python.org")
 
 set(PINMAME_PROC_FFMPEG_TARBALL "" CACHE FILEPATH "Linux: ffmpeg-7.1.5.tar.xz, already downloaded (libavformat's headers, for the video decoder); empty: fetched from ffmpeg.org")
@@ -138,8 +141,9 @@ function(_pinmame_proc_add_libraries reference_target)
          add_executable(proc_elf_host ${_elf}/elf_main.cpp ${_elf}/elf_loader.cpp ${_elf}/elf_thunk.cpp ${_elf}/elf_abi.asm
             ${_elf}/elf_libc_core.cpp ${_elf}/elf_libc_math.cpp ${_elf}/elf_libc_thread.cpp ${_elf}/elf_files.cpp
             ${_elf}/elf_stdio.cpp ${_elf}/elf_ftdi.cpp ${_elf}/elf_sdl.cpp ${_elf}/elf_dsp.cpp
-            ${_elf}/elf_libc_more.cpp ${_elf}/elf_pthsem.cpp ${_elf}/elf_pth_time.asm ${_elf}/elf_profile.cpp
-            ${_elf}/elf_sdl_blit.cpp)
+            ${_elf}/elf_libc_more.cpp ${_elf}/elf_libc_newer.cpp ${_elf}/elf_pthsem.cpp ${_elf}/elf_pth_time.asm ${_elf}/elf_profile.cpp
+            ${_elf}/elf_sdl_blit.cpp
+            ${_elf}/elf_sdl_pictures.cpp)
          set_target_properties(proc_elf_host PROPERTIES
             OUTPUT_NAME elf_host
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
@@ -352,6 +356,17 @@ function(_pinmame_proc_add_pinproc)
       add_custom_target(proc_python314 DEPENDS ${_py3}/include/Python.h ${_py3}/libs/python314.lib)
    endif()
 
+   set(_with_py3 ${WIN32})
+   if(NOT WIN32 AND PINMAME_PROC_PYTHON314)   # Linux: VPMU's own build of Python 3.14, its headers
+      set(_py3 ${PINMAME_PROC_PYTHON314})
+      if(NOT EXISTS ${_py3}/include/python3.14/Python.h)
+         message(FATAL_ERROR "PINMAME_PROC_PYTHON314 (${_py3}) has no include/python3.14/Python.h")
+      endif()
+      set(_with_py3 ON)
+   elseif(NOT WIN32)
+      message(STATUS "P-ROC: no PINMAME_PROC_PYTHON314 (VPMU's Python 3.14 for Linux), so no pinproc for it: Galactic Tank Force finds no board")
+   endif()
+
    # libpinproc, its FTDI calls to our ftd2xx.dll (Windows) or our libftdi1 stand-in (Linux)
    add_library(proc_libpinproc STATIC ${_lp}/src/pinproc.cpp ${_lp}/src/PRDevice.cpp ${_lp}/src/PRHardware.cpp)
    # pypinproc, the module
@@ -378,9 +393,10 @@ function(_pinmame_proc_add_pinproc)
       target_compile_options(proc_libpinproc PRIVATE -Wno-write-strings -Wno-unused-result)
       target_compile_options(proc_pinproc PRIVATE -Wno-write-strings -Wno-unused-result -fno-strict-aliasing)
    endif()
-   if(WIN32)
+   if(_with_py3)
       # the same module for a Python 3 game: pypinproc's source, with pinproc3.h before each of its C++ files and
-      # pinproc3.cpp's start. Python 3 looks for pinproc.cp314-win_amd64.pyd before pinproc.pyd
+      # pinproc3.cpp's start. Python 3 looks for pinproc.cp314-win_amd64.pyd before pinproc.pyd (Linux:
+      # pinproc.cpython-314-x86_64-linux-gnu.so before pinproc.so)
       # Its two C++ files are copied here with what no name can stand in for written as Python 3 writes it: a
       # type's head (PyVarObject_HEAD_INIT, where Python 2's PyObject_HEAD_INIT is followed by ob_size) and an
       # object's type (Py_TYPE). Each change is where it was, or the build stops
@@ -405,13 +421,25 @@ function(_pinmame_proc_add_pinproc)
          endif()
       endforeach()
       add_library(proc_pinproc314 MODULE ${_pp3}/pypinproc.cpp ${_pp3}/dmdutil.cpp ${_pp}/dmd.c ${_src}/proc/pinproc3/pinproc3.cpp)
-      add_dependencies(proc_pinproc314 proc_python314)
-      target_include_directories(proc_pinproc314 PRIVATE ${_py3}/include ${_src}/proc/pinproc3 ${_pp})
-      target_link_directories(proc_pinproc314 PRIVATE ${_py3}/libs)   # pyconfig.h asks for python314.lib
-      target_link_libraries(proc_pinproc314 PRIVATE proc_libpinproc proc_ftd2xx)
-      target_compile_options(proc_pinproc314 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/FI${_src}/proc/pinproc3/pinproc3.h>)
+      target_include_directories(proc_pinproc314 PRIVATE ${_src}/proc/pinproc3 ${_pp})
+      if(WIN32)
+         set(_module3 pinproc.cp314-win_amd64.pyd)
+         add_dependencies(proc_pinproc314 proc_python314)
+         target_include_directories(proc_pinproc314 PRIVATE ${_py3}/include)
+         target_link_directories(proc_pinproc314 PRIVATE ${_py3}/libs)   # pyconfig.h asks for python314.lib
+         target_link_libraries(proc_pinproc314 PRIVATE proc_libpinproc proc_ftd2xx)
+         target_compile_options(proc_pinproc314 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/FI${_src}/proc/pinproc3/pinproc3.h>)
+      else()
+         # Python's own functions come from the program that loads the module, as pinproc.so's do
+         set(_module3 pinproc.cpython-314-x86_64-linux-gnu.so)
+         target_include_directories(proc_pinproc314 PRIVATE ${_py3}/include/python3.14)
+         target_link_libraries(proc_pinproc314 PRIVATE proc_libpinproc proc_ftdi)
+         target_compile_options(proc_pinproc314 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${_src}/proc/pinproc3/pinproc3.h>"
+            -Wno-write-strings -Wno-unused-result -fno-strict-aliasing)
+      endif()
+      string(REPLACE "pinproc" "" _suffix3 ${_module3})
       set_target_properties(proc_pinproc314 PROPERTIES
-         OUTPUT_NAME pinproc PREFIX "" SUFFIX .cp314-win_amd64.pyd ARCHIVE_OUTPUT_NAME pinproc314 PDB_NAME pinproc314
+         OUTPUT_NAME pinproc PREFIX "" SUFFIX ${_suffix3} ARCHIVE_OUTPUT_NAME pinproc314 PDB_NAME pinproc314
          LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
          RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
       )
@@ -423,7 +451,7 @@ function(_pinmame_proc_add_pinproc)
       RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
    )
    set(_targets proc_libpinproc proc_pinproc)
-   if(WIN32)
+   if(_with_py3)
       list(APPEND _targets proc_pinproc314)
    endif()
    foreach(_t ${_targets})
@@ -455,13 +483,13 @@ function(_pinmame_proc_add_pinproc)
    add_custom_command(TARGET proc_pinproc POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/_deps/${_module}.LICENSE.txt $<TARGET_FILE_DIR:proc_pinproc>
       VERBATIM)
-   if(WIN32)
-      file(WRITE ${CMAKE_BINARY_DIR}/_deps/pinproc.cp314-win_amd64.pyd.LICENSE.txt
-         "pinproc.cp314-win_amd64.pyd is libpinproc (https://github.com/preble/libpinproc, bd0046c) and pypinproc\n"
+   if(_with_py3)
+      file(WRITE ${CMAKE_BINARY_DIR}/_deps/${_module3}.LICENSE.txt
+         "${_module3} is libpinproc (https://github.com/preble/libpinproc, bd0046c) and pypinproc\n"
          "(https://github.com/preble/pypinproc, 9f6c0d7), built for Python 3: VPMU's src/proc/pinproc3 names the Python 2\n"
          "calls pypinproc makes as Python 3 names them, and its types' heads are written as Python 3 writes them.\n\nlibpinproc:\n\n${_lp_notice}\n\npypinproc:\n\n${_pp_notice}")
       add_custom_command(TARGET proc_pinproc314 POST_BUILD
-         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/_deps/pinproc.cp314-win_amd64.pyd.LICENSE.txt
+         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/_deps/${_module3}.LICENSE.txt
             $<TARGET_FILE_DIR:proc_pinproc314>
          VERBATIM)
    endif()
@@ -492,8 +520,10 @@ function(pinmame_enable_proc target)
    endif()
    # src/wpc/proc.c is PinMAME's half - machine driver, CPU interface, game data, I/O - built with the
    # consumer's own settings, wrapped in #if HAS_PROC as src/wpc/driver.c and src/cpuintrf.c test as well
+   # src/proc/proc_original.cpp is built with them too: it speaks VPX's plugin API, whose headers need the library's C++
    target_sources(${target} PRIVATE
       ${_PINMAME_PROC_LIST_DIR}/../src/wpc/proc.c
+      ${_PINMAME_PROC_LIST_DIR}/../src/proc/proc_original.cpp
       $<TARGET_OBJECTS:proc>
    )
    # the game's Python host, beside the library that starts it: when the library is built, and again whenever
@@ -536,6 +566,9 @@ function(pinmame_enable_proc target)
       endif()
       if(TARGET proc_pinproc)
          add_dependencies(${target} proc_pinproc)
+      endif()
+      if(TARGET proc_pinproc314)
+         add_dependencies(${target} proc_pinproc314)
       endif()
       if(NOT PINMAME_SPOOKY)
          message(WARNING "PINMAME_PROC without PINMAME_SPOOKY: no libspooky_host.so, so a P-ROC game's Unity display does not start")

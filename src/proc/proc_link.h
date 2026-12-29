@@ -58,16 +58,30 @@ public:
 	using request_fn = std::function<size_t(const uint8_t *in, size_t n, std::vector<uint8_t> &out)>;
 	void set_requests(request_fn fn) { m_requests = std::move(fn); }
 	void answered(bool whole);
+	// how long what came waits before it is answered, as on a serial line, whose bytes take time each way. A program
+	// may count on it: Heighway Pinball's sends its question first and then says where the answer goes. Before open()
+	void set_answer_delay(unsigned us) { m_delay_us = us; }
+
+	// The original game that a game's menu offers (proc_original.h). The game's process asks for it over a connection of
+	// its own, whose first line is "<token> original <what>", and waits there until it is told "end <code>"; when it
+	// goes away instead, it no longer wants it. Below: a new ask, once; whether the asker still waits; the answer,
+	// which closes its connection; and a line for it while it waits (the original game's display, "seg ...")
+	bool original_take(std::string &what);
+	bool original_waiting();
+	void original_end(int code);
+	void original_send(const std::string &line);
 
 private:
 	using socket_t = intptr_t;
 	static constexpr socket_t k_none = -1;
 
 	void run();
-	bool check_token(socket_t s);
+	enum class caller { refused, board, original };
+	caller check_token(socket_t s, std::string &what);   // who connects, by the first line; an ask's <what>
 	void note(const std::string &line);
 	void send_locked(const std::vector<uint8_t> &out);
 	void do_requests_locked();
+	void wait_answer_delay();
 
 	socket_t m_listener = k_none;
 	socket_t m_client = k_none;   // the game's, once it gave the token
@@ -79,6 +93,10 @@ private:
 	bool m_fresh = false;
 	bool m_taken = false;          // the machine took bytes and has not answered them all
 	request_fn m_requests;
+	unsigned m_delay_us = 0;
+	socket_t m_original = k_none;  // the one waiting for its original game's end
+	std::string m_original_what;
+	bool m_original_new = false;
 	std::vector<uint8_t> m_request_out;
 	stats m_stats;
 	std::atomic<bool> m_run { false };

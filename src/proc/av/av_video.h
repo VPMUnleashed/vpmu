@@ -7,7 +7,7 @@
 // graphics card where it can (av_video_gpu.h), the others and the planes on the processor. A WebM's
 // transparency (AlphaMode 1: a picture of it a frame, which Windows' WebM reader leaves out) is read from the file
 // and decoded too: its RGB frames are then premultiplied ARGB. Linux: FFmpeg 7, its libraries looked up when the
-// first video plays (av_video_ffmpeg.cpp); a WebM's transparency is not decoded there yet. Elsewhere none.
+// first video plays (av_video_ffmpeg.cpp); a WebM's transparency needs an FFmpeg with libvpx there. Elsewhere none.
 
 #ifndef VPMU_PROC_AV_VIDEO_H
 #define VPMU_PROC_AV_VIDEO_H

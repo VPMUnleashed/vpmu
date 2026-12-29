@@ -7,6 +7,7 @@
 #include "sets.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace rombuild
 {
@@ -15,8 +16,8 @@ namespace
 {
 
 // Where a game's set can be made and played: on every system VPMU runs on; on those that run Spooky Pinball's and the
-// P-ROC games (VPMU_SPOOKY_PROC, sets.h); on Windows
-enum class On { every_system, spooky_proc, windows };
+// P-ROC games (VPMU_SPOOKY_PROC, sets.h); on Windows and Linux; on Windows
+enum class On { every_system, spooky_proc, windows_linux, windows };
 
 struct Game
 {
@@ -48,16 +49,20 @@ std::vector<Game> all_games()
       games.push_back({ "Spooky Pinball", g.name, ".looney", On::windows });
    for (size_t i = 0; i < proc_game_count; i++)
    {
-      // Windows only: a game whose menu runs the maker's own PinMAME, one made for a Python VPMU has for Windows, one
-      // that is a Linux program of the maker's (Builder::build_proc)
+      // Windows only: a game that is a Linux program of the maker's (Builder::build_proc)
       const ProcGame& g = proc_games[i];
-      games.push_back({ g.maker, g.name, extension_of(g.package), g.maker_pinmame || g.python || g.image ? On::windows : On::spooky_proc });
+      games.push_back({ g.maker, g.name, extension_of(g.package), g.image ? On::windows : On::spooky_proc });
    }
    for (size_t i = 0; i < pb_game_count; i++)
-      games.push_back({ "Pinball Brothers", pb_games[i].name, extension_of(pb_games[i].image), On::windows });
+      if (!pb_games[i].over)   // a newer version, of the same name
+         games.push_back({ pb_games[i].maker, pb_games[i].name, extension_of(pb_games[i].image), On::windows });
 #if VPMU_FAST
    for (size_t i = 0; i < fast_game_count; i++)
-      games.push_back({ "Barrels of Fun", fast_games[i].name, ".fun", On::windows });
+   {
+      const bool linux_too = std::any_of(godot_engines, godot_engines + godot_engine_count,
+         [i](const GodotEngine& e) { return e.on_linux && std::strcmp(e.version, fast_games[i].godot) == 0; });
+      games.push_back({ "Barrels of Fun", fast_games[i].name, ".fun", linux_too ? On::windows_linux : On::windows });
+   }
    for (size_t i = 0; i < mpf_game_count; i++)
       games.push_back({ mpf_games[i].maker, mpf_games[i].name, ".iso", On::windows });
 #endif
@@ -70,6 +75,10 @@ bool here(On on)
    (void)on;
    return true;
 #else
+#ifdef __linux__
+   if (on == On::windows_linux)
+      return true;
+#endif
    return on == On::every_system || (on == On::spooky_proc && VPMU_SPOOKY_PROC);
 #endif
 }
@@ -98,11 +107,16 @@ std::vector<Choice> add_game_choices()
       { "Dutch Pinball", "the game's set (tbl_115.zip, bop2_121.zip) if you have it; else the newest update (.zip) and a zip of the machine's "
         "game folder (Bride of Pinbot 2.0: or the full version 1.16's update)", "" },
 #else
-      { "Dutch Pinball", "the game's set (tbl_115.zip) if you have it; else the newest update (.zip) and a zip of the machine's game folder",
-        "the game's set, or the newest update and a zip of the machine's game folder" },
+      // a set made on Windows holds no Python for this system
+      { "Dutch Pinball", "the newest update (.zip) and a zip of the machine's game folder (Bride of Pinbot 2.0: or the full version 1.16's "
+        "update); or the game's set (tbl_115.zip, bop2_121.zip) if you have made it on this system",
+        "the newest update and a zip of the machine's game folder" },
 #endif
-      { "Pinball Brothers", "the game's set (alien_40.zip) if you have it; else the maker's restore image (clonezilla-live-alien40.iso)",
-        "the game's set, or the maker's restore image" },
+      { "Pinball Brothers", "the game's set (alien_40.zip) if you have it; else the maker's restore image (clonezilla-live-alien40.iso). For a newer "
+        "version, the maker's update (pbap414.upd) with either of them. Predator: its whole update (pbpp_predator_game_1_0.upd) and the newest "
+        "(pbpp_predator_game_1_0_2.upd) together", "the game's set, or the maker's restore image; and its update" },
+      { "Heighway Pinball", "the game's set (alienh_14.zip) if you have it; else the image of the machine's disk (hpa14.img.gz). For a newer "
+        "version, its update (hpa18.upd) with either of them", "the game's set, or the image of the machine's disk; and its update" },
       { "Barrels of Fun", "the game's update", "the game's update", true },
       { "Haggis Pinball", "the game's update for the machine", "the game's update", true },
    };
@@ -132,6 +146,9 @@ std::vector<Choice> add_game_choices()
 std::string software_extensions()
 {
    std::string list = "zip;7z;iso;spk;bin;img;raw";
+   for (size_t i = 0; i < pb_game_count; i++)
+      if (pb_games[i].update && (";" + list + ";").find(";" + extension_of(pb_games[i].update).substr(1) + ";") == std::string::npos)
+         list += ";" + extension_of(pb_games[i].update).substr(1);
    for (const Game& g : all_games())
       if (g.extension.size() > 1 && (";" + list + ";").find(";" + g.extension.substr(1) + ";") == std::string::npos)
          list += ";" + g.extension.substr(1);

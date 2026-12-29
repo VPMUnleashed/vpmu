@@ -43,6 +43,10 @@ public:
 		std::string root;
 		std::vector<memory_file> files;
 		std::string executable;  // guest path of the game program, e.g. /games/<name>/game
+		// The game's program when `executable` is another one that runs before it - one that chooses the
+		// code, which reads the flippers and START through the game's boards: the boards are this program's,
+		// from its tables (guest path; empty: the executable's)
+		std::string tables_program;
 		std::vector<uint8_t> nvram;
 		std::vector<std::string> environment;
 		uint32_t clock_hz = 1000000000; // a Cortex-A9 at 1 GHz, one instruction a cycle
@@ -150,6 +154,7 @@ private:
 	spike2_memory &m_mem;
 	spike2_devices m_devices;
 	spike2_hle m_hle;
+	std::unique_ptr<spike2_memory> m_tables_mem; // config::tables_program's segments, where its tables are read
 	spike1_vfs m_vfs;
 	// the files whose `data` only leads to their bytes (memory_file::resolve), by guest path
 	std::map<std::string, const uint8_t *(*)(const uint8_t *)> m_resolve;

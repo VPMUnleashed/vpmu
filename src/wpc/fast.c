@@ -1,8 +1,8 @@
 // license:BSD-3-Clause
 
 /************************************************************************************************
-  The PC games on FAST Pinball's boards: Barrels of Fun's (Labyrinth, Dune, Winchester Mystery House), and Haggis
-  Pinball's MPF game (Fathom Revisited)
+  The PC games on FAST Pinball's boards: Barrels of Fun's (Labyrinth, Dune, Winchester Mystery House), Haggis
+  Pinball's MPF game (Fathom Revisited), and Pinball Brothers' Predator, the maker's own Linux programs
 
   A Godot game (Barrels of Fun's): the game is a Godot program for Linux on a PC in the cabinet; it drives the
   playfield through a FAST Neuron controller (its NET bus: the I/O loop, switches and drivers; its EXP bus: LEDs
@@ -34,6 +34,12 @@
   which our launcher keeps out of sight and takes each picture of, as the extension does a Godot game's: PinMAME's
   screen shows them below the segment displays.
 
+  A program game (Predator): the maker's own Linux programs, as shipped, under VPMU's ELF host (elf_host.exe,
+  beside this library), as Pinball Brothers' Alien (pb.c): the game with its rules and sound, and the program that
+  draws its screen. Its two serial lines, /dev/ttyACM0 and 1, are the board's NET and EXP. The set is <set>.zip or a
+  folder <set>/ of the user's own: the machine's root as game/root/. What the game writes goes in nvram/<set>/files by
+  its path, the host's logs in nvram/<set>/vpmu. Its sound is PinMAME's. In builds with P-ROC's subsystem only.
+
   PinMAME numbers are the game's own (FAST's: its switch, driver and servo numbers):
     switches 0-103    the I/O loop's switches, as the game sees them: active is a ball on it, a button in, an
                       opto's beam broken (the board keeps the line the way round the game sets it, so a
@@ -42,7 +48,8 @@
                       (Dune's 49-52, Winchester's 96-102) are among them, by the game's numbers too
     solenoids 1-32    drivers 0-31, as driver + 1
     solenoids 51-72   drivers 32-53
-    solenoids 73-80   the mech board's magnets, coils and flashers, as each game's list below has them
+    solenoids 73-80   the mech board's magnets, coils and flashers, as each game's list below has them; a
+                      program game's DC motors and shaker, on while they run
     lamps 1-960       the RGB LEDs' channels, by board: LED k on the Neuron's own (EXP 48, k 0-63) is lamps
                       3k+1, 3k+2, 3k+3 (red, green, blue); LED k on the second board (b4, k 0-127) is lamps
                       193+3k, 194+3k, 195+3k; LED k on the topper's (b5, k 0-127) is lamps 577+3k, 578+3k,
@@ -50,7 +57,8 @@
                       (Fathom) has its LEDs instead: LED k (k 0-255) is lamps 3k+1, 3k+2, 3k+3
     lamps 1-2304      Dune's and Winchester's six LED boards, 128 LEDs (384 lamps) each: 48 from lamp 1, b4 from
                       385, 84 from 769, its breakout 841 from 1153, 86 from 1537, its breakout 861 from 1921: LED k
-                      is the board's first + 3k, 3k+1, 3k+2. The game's groups of LEDs light the LEDs they hold
+                      is the board's first + 3k, 3k+1, 3k+2. The game's groups of LEDs light the LEDs they hold.
+                      Predator's three, 48, b4 and d0, likewise: from lamp 1, 385 and 769
     mech 0-7          the second board's servos (b4), 8-15 the topper's: their position, 0-255; -1 before
                       the game set one
     mech 16-17        the mech board's steppers (Dune: 16 the worm's body, 17 its mouth; Winchester: 16 the hall's
@@ -119,7 +127,11 @@ typedef struct {
                                                                game's file in its machine folder that tells its version */
   int leds[7];           /* the LEDs of each expansion board that are lamps, in the board model's order (0: no more) */
   struct { char kind; int id; } mechOut[FAST_MECHOUTS];   /* the mech board's outputs that are solenoids 73 on: 'C' a coil,
-                                                             'M' a magnet, 'F' a flasher, by its own ids (kind 0: none) */
+                                                             'M' a magnet, 'F' a flasher, by its own ids (kind 0: none);
+                                                             or a DC motor of the EXP boards, 8 x board + motor: 'D' on
+                                                             while it runs forward, 'R' back */
+  const char *start;     /* a program game: its programs as the cabinet starts them (fast_public.h); NULL for the others */
+  const char *windows;   /* and its windows, a screen each */
 } fast_tGameData;
 
 static const fast_tGameData *fast_game(void) { return (const fast_tGameData *)core_gameData; }
@@ -300,6 +312,10 @@ static int fast_output(int n, double now, int *on)   /* output n: is it on; has 
   } else {
     const char kind = fast_game()->mechOut[n - FAST_DRIVERS].kind;
     const int id = fast_game()->mechOut[n - FAST_DRIVERS].id;
+    if (kind == 'D' || kind == 'R') { /* a motor: no pulses, its running alone */
+      *on = fast_pinmame_motor_run(id / 8, id % 8, now) == (kind == 'D' ? 1 : -1);
+      return 0;
+    }
     *on = kind ? fast_pinmame_mech_on(kind, id, now) : 0;
     return kind ? fast_pinmame_mech_fires(kind, id) != 0 : 0;
   }
@@ -335,12 +351,29 @@ static void fast_sync_coils(double now)
   coreGlobals.solenoids2 = sols2;
 }
 
+/* a switch the machine's own mechanism closes is the board's: PinMAME shows it as the board has it, and a table's sets of
+   it are undone (as the Pinball Brothers boards' steppers') */
+static void fast_sync_own_switches(void)
+{
+  int i, sw;
+  for (i = 0; (sw = fast_pinmame_own_switch(i)) >= 0; i++) {
+    int active;
+    if (sw >= FAST_SWITCHES) continue;
+    active = fast_pinmame_switch(sw);
+    if ((core_getSw(sw) ? 1 : 0) != active) core_setSw(sw, active);
+    locals.swState[sw] = (UINT8)active;
+    locals.swSeen[sw] = fast_swChanges[fast_sw2m(sw) & 127];
+    locals.swAgain[sw] = 0;
+  }
+}
+
 static INTERRUPT_GEN(fast_io)
 {
   if (locals.running) {
     const double now = fast_now();
     fast_sync_switches(now);
     fast_pinmame_pump(now);
+    fast_sync_own_switches();
     fast_sync_coils(now);
   }
 }
@@ -445,6 +478,8 @@ static INTERRUPT_GEN(fast_vblank)
       snprintf(line, sizeof(line), "drivers on since the last line (driver x times): %s", at ? tally : "none");
       fast_log(line);
     }
+    if (locals.frames % 60 == 1 && fast_pinmame_preparing(reason, sizeof(reason)) >= 0)
+      usrintf_showmessage_secs(2, "FAST: %s", reason);
     if (!locals.warned && !fast_pinmame_running(reason, sizeof(reason))) {
       locals.warned = 1;
       usrintf_showmessage_secs(30, "FAST: %s", reason);
@@ -569,9 +604,23 @@ static int fast_folder_program(const char *folder)
   return size == g->program.size && ~crc == g->program.crc;
 }
 
+/* a program game's set: its zip, its folder, or both; the folder is named even when it is not there yet (the zip is
+   unpacked there), as P-ROC's. PinMAME's loader has checked its programs (the ROMs) */
+static int fast_find_program(char *folder, int folder_size, char *zip, int zip_size)
+{
+  int path = 0;
+  fast_find_folder(folder, folder_size);
+  fast_find_set(zip, zip_size, &path);
+  if (!folder[0] && zip[0] && (int)strlen(zip) < folder_size) {
+    strcpy(folder, zip);
+    folder[strlen(folder) - 4] = 0;
+  }
+  return folder[0] != 0;
+}
+
 static MACHINE_INIT(fast)
 {
-  static char set[1024], state[1024];
+  static char set[1024], state[1024], folder[1024];
   fast_start_info info;
   char error[256];
   int i, path = 0;
@@ -579,7 +628,15 @@ static MACHINE_INIT(fast)
   memset(&locals, 0, sizeof(locals));
   for (i = 0; i < FAST_SERVOS; i++) locals.mech[i] = -1;
   fast_pinmame_set_log(fast_log);
-  if (fast_game()->mpf && fast_find_folder(set, sizeof(set))) {
+  if (fast_game()->start) {
+    if (!fast_find_program(folder, sizeof(folder), set, sizeof(set))) {
+      usrintf_showmessage_secs(30, "FAST: the set %s is not on the ROM path (a folder or a zip)", Machine->gamedrv->name);
+      fast_log("the set is not on the ROM path (a folder or a zip)");
+      return;
+    }
+    fast_log(folder);
+    if (set[0]) fast_log(set);
+  } else if (fast_game()->mpf && fast_find_folder(set, sizeof(set))) {
     fast_log(set);
     fast_log("the set: a folder of the user's own, used as it is in place of the zip");
     if (!fast_folder_program(set)) {
@@ -627,7 +684,10 @@ static MACHINE_INIT(fast)
 
   memset(&info, 0, sizeof(info));
   info.machine = fast_game()->machine;
-  info.pack = set;
+  info.pack = set[0] ? set : NULL;
+  info.set = fast_game()->start ? folder : NULL;
+  info.start = fast_game()->start;
+  info.windows = fast_game()->windows;
   info.state = state[0] ? state : NULL;
   info.godot = fast_game()->godot;
   info.mpf = fast_game()->mpf;
@@ -871,5 +931,99 @@ ROM_START(fathomr_240529)
   ROM_REGION(0x00001000, REGION_USER1, 0)
 ROM_END
 CORE_GAMEDEF(fathomr, 240529, "Fathom Revisited (2024.05.29)", 2024, "Haggis Pinball", fastfathom, 0)
+
+#if HAS_PROC
+/*-------------------------------------------------
+/  a program game's sound: its mix (SDL2 into /dev/dsp, 44.1 kHz stereo), from VPMU's sound ring (fast_pinmame_sound)
+/-------------------------------------------------*/
+#define FAST_AUDIO_RATE 44100
+static int fast_stream = -1;
+
+static void fast_snd_update(int num, INT16 **buffer, int length)
+{
+  (void)num;
+  if (length <= 0) return;
+  if (!fast_pinmame_sound(buffer[0], buffer[1], length)) {
+    memset(buffer[0], 0, (size_t)length * sizeof(INT16));
+    memset(buffer[1], 0, (size_t)length * sizeof(INT16));
+  }
+}
+
+static int fast_sh_start(const struct MachineSound *msound)
+{
+  const char *names[] = { "FAST Left", "FAST Right" };
+  const int vol[2] = { MIXER(100, MIXER_PAN_LEFT), MIXER(100, MIXER_PAN_RIGHT) };
+  (void)msound;
+  fast_stream = stream_init_multi(2, names, vol, FAST_AUDIO_RATE, 0, fast_snd_update);
+  return fast_stream < 0;
+}
+
+static void fast_sh_stop(void) { fast_stream = -1; }
+
+static struct CustomSound_interface fast_sndInt = { fast_sh_start, fast_sh_stop, 0 };
+
+/*-------------------------------------------------------------------
+/ Predator (Pinball Brothers)
+/ Two Linux programs in /opt/game, for the maker's Yocto system: pinprog, the rules, the sound and the boards, and vidprog,
+/ which draws its one 1920x1080 screen (display 0) and takes its commands from pinprog over 127.0.0.1. A FAST Neuron with
+/ four I/O boards in its loop (FP-I/O-0024, 3208, 1616, 3208: 104 switches, 40 drivers), its own LEDs, two boards of LEDs and
+/ motors (b4, d0) and the shaker's (30). The names are the game's own (its switch, driver and motor tables).
+/ Switches: the service buttons 0-3 (escape, down, up, enter), 4 the coin door's interlock (active while closed), the coins
+/ 5-7 (COIN 2-4), 10 start, 11 tilt, 14 the lock down bar, 18 launch; the flipper buttons 8 (left), 16 (right), 17 (upper
+/ right: its second stage) and 9 (upper left: no flipper), their EOS 36, 54, 67. The trough's six optos 24-29, 30 its jam, 31
+/ the shooter lane; six balls: at rest on 24-29. Optos (a table sets them active with a ball there, as all): 24-30, 41,
+/ 42, 48, 49, 52, 53, 65, 66, 73, 80, 81, 83-91, 96-98.
+/ Drivers (solenoid = driver + 1 to 32, driver + 19 from 32 on): 9 + 11 the left flipper (power, hold), 8 + 10 the right one's,
+/ 20 + 21 the upper right one's; 17 the trough's release, 16 the auto launch; 13 and 12 the slingshots (left, right), 31 and
+/ 30 the pop bumpers; 7 the knocker; 22 the scoop, 14 the minigun's kicker, 19 its loader; 23, 24, 28 the drop targets' resets
+/ (left bank, single, top bank); the up posts 15 (inlane), 18 (minigun), 25 (under the ramp), 27 (left orbit), 29
+/ (helicopter); 26 the ramp's diverter; 38 and 39 the magnets (lock, orbit); 0-6 the cabinet's lamps and grounds (2 start,
+/ 4 launch, 5 the backbox).
+/ The Predator figure has a controller of its own, which the board model has (fast_board.h's positioner): drivers 32-36 send
+/ it up, down, right, to the centre and left, 37 stops it or slows its next move; its switches 80 and 83-87 are the board's.
+/ Motors: the helicopter's servo is mech 0 (0-255); solenoid 73 is the minigun's motor forward, 74 back, 75 the shaker.
+/ Lamps: 128 LEDs each of 48 (from lamp 1), b4 (385) and d0 (769); d0's LEDs 64-87 are the apron's Yautja numerals.
+/ The set: the root of the machine as the maker's updates make it (1.0's files with 1.0.2's over them) as game/root, with
+/ the system libraries the two programs load
+/-------------------------------------------------------------------*/
+#define FAST_HDW 1920
+#define FAST_HDH 1080
+static core_tLCDLayout predator_disp[] = {
+  {0, 0, FAST_HDH, FAST_HDW, CORE_VIDEO, (genf *)fast_video0, NULL},
+  {0}
+};
+MACHINE_DRIVER_START(fastpredator)
+  MDRV_IMPORT_FROM(fastcore)
+  MDRV_SCREEN_SIZE(FAST_HDW, FAST_HDH)
+  MDRV_VISIBLE_AREA(0, FAST_HDW - 1, 0, FAST_HDH - 1)
+  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN)
+  MDRV_SOUND_ADD(CUSTOM, fast_sndInt)
+  MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
+MACHINE_DRIVER_END
+
+FAST_INPUT_PORTS(predator)
+static fast_tGameData predatorGameData = {
+  { GEN_FAST, predator_disp,
+    { FLIP_SW(FLIP_L | FLIP_U) | FLIP_SOL(FLIP_L | FLIP_UR), 1, FAST_LAMPCOLS(3 * 3 * 128), FAST_NCUSTSOLS + FAST_MECHOUTS, 0, 0, 0, 0,
+      fast_getSol, NULL, fast_getMech } },
+  "predator", NULL, NULL, FAST_HDW, FAST_HDH, 1, { { 0, 0, FAST_HDW, FAST_HDH } },
+  { { 8, 16, 36, 54, 9, 17, -1, 67 }, 5, 10, 18, 11, { 0, 1, 2, 3 } },
+  { { 9, 11 }, { 8, 10 }, { 20, 21 }, { -1, -1 } },
+  "4 24 25 26 27 28 29",
+  { NULL, 0, 0 },
+  { 128, 128, 128, 0 },
+  { { 'D', 2 * 8 + 1 }, { 'R', 2 * 8 + 1 }, { 'D', 3 * 8 + 0 } },
+  "SDL_AUDIODRIVER=dsp /opt/game/pinprog ; VPMU_ELF_SCREENS=1920x1080 GST_REGISTRY_FORK=no GST_PLUGIN_PATH=/lib/gstreamer-1.0 "
+    "/opt/game/vidprog",
+  "1920x1080"
+};
+static void init_predator(void) { core_gameData = &predatorGameData.core; }
+ROM_START(predator_102)
+  ROM_REGION(0x00500000, REGION_USER1, 0)
+    ROM_LOAD("game/root/opt/game/pinprog", 0x00000000, 3963688, CRC(2e9f6517) SHA1(5aebd9f61988a37936be3302fd29036c1fabe623))
+    ROM_LOAD("game/root/opt/game/vidprog", 0x00400000, 827784, CRC(33a7ba46) SHA1(aaf4e21d3b5828f1f63ae9074dc7fb42e914b7d5))
+ROM_END
+CORE_GAMEDEF(predator, 102, "Predator (1.0.2)", 2026, "Pinball Brothers", fastpredator, 0)
+#endif /* HAS_PROC */
 
 #endif /* HAS_FAST */

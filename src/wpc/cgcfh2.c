@@ -48,6 +48,10 @@
                             Dummy Eject. The ramp diverter (2) the board fires itself when the game
                             has armed it and the ball reaches the upper ramp switch (16)
     lamps 11-88             the WPC lamp matrix: FAST lamp w is lamp (w / 8 + 1) x 10 + w % 8 + 1
+    lamps 91-363            the topper's LEDs (the FAST expansion board's), three lamps each, red,
+                            green, blue: levels only, for a table that takes lamp levels
+                            (src/cgc/FH2_LAMPS.md). They show what the board was last told, in
+                            either game
     GI 0-4                  the five GI strings, FAST GI 0-4; FAST GI 7 is the flipper relay,
                             which enables the flippers as on a WPC-89 machine
 
@@ -72,6 +76,12 @@
 
 #define FH2_NSOL     28
 #define FH2_NLAMPS   64
+/* the topper: the colours of the LEDs the program lights on the FAST expansion board (/dev/ttyACM2),
+   three lamps each, red, green and blue, in fh2_topper's order (tables: src/cgc/FH2_LAMPS.md) */
+#define FH2_TOPPER_LEDS  73
+#define FH2_LAMP_TOPPER  FH2_NLAMPS /* the first one's index; index i is lamp (i / 8 + 1) x 10 + i % 8 + 1 */
+#define FH2_ALL_LAMPS    (FH2_LAMP_TOPPER + 3 * FH2_TOPPER_LEDS)
+#define FH2_LAMPCOLS     ((FH2_ALL_LAMPS + 7) / 8 - CORE_CUSTLAMPCOL)
 #define FH2_NGI      5
 #define FH2_FLIPREL  7   /* FAST GI 7: the flipper relay */
 #define FH2_NV_MAX   (256 * 1024)
@@ -220,10 +230,15 @@ static INTERRUPT_GEN(cgcfh2_io)
   if (locals.running) fh2_sync_switches_coils();
 }
 
+/* the topper's LEDs by the number on the wire: Rudy 32-47, the monkey 64-79, the sausage 80-95, the
+   flames 96-119 (the program's own groups), then 31, which only its light shows light */
+static const struct { UINT8 first, last; } fh2_topper[] = { { 32, 47 }, { 64, 119 }, { 31, 31 } };
+
 static void fh2_sync_frame(void)
 {
   UINT8 matrix[CORE_MAXLAMPCOL];
-  int n;
+  unsigned i;
+  int n, k, c;
   memset(matrix, 0, sizeof(matrix));
   for (n = 0; n < FH2_NLAMPS; n++) {
     /* the same matrix either way: FAST lamp n, or the classic game's column n / 8 + 1, row n % 8 + 1 */
@@ -233,6 +248,15 @@ static void fh2_sync_frame(void)
   }
   /* each column written once: a table reads them from its own thread, and must not see lit lamps go off in between */
   for (n = 0; n < CORE_MAXLAMPCOL; n++) coreGlobals.lampMatrix[n] = matrix[n];
+  /* the topper's colours: levels alone, never in the lamp matrix (as Arabian Nights' are). On or off is
+     no colour, and a table that asks for no levels was written for the Williams game's lamps: its
+     arrays may end there */
+  for (i = 0, k = 0; i < sizeof(fh2_topper) / sizeof(fh2_topper[0]); i++)
+    for (n = fh2_topper[i].first; n <= fh2_topper[i].last; n++, k++) {
+      const unsigned rgb = fh2_pinmame_rgb(n);
+      for (c = 0; c < 3; c++)
+        coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + FH2_LAMP_TOPPER + 3 * k + c].value = ((rgb >> (16 - 8 * c)) & 0xff) / 255.0f;
+    }
   for (n = 0; n < FH2_NGI; n++) {
     if (locals.classic) { /* a triac's part of the half wave, 0-8 */
       const int level = fh2_pinmame_classic_gi(n);
@@ -426,7 +450,7 @@ static MACHINE_INIT(cgcfh2)
     fh2_pinmame_set_switch(fh2_sw[i].roster, no == FH2_ALWAYS_CLOSED ? 1 : locals.swState[i] ^ fh2_sw[i].opto);
   }
   core_swChangedHook = fh2_swChanged;
-  coreGlobals.nLamps = FH2_NLAMPS;
+  coreGlobals.nLamps = FH2_ALL_LAMPS;
   coreGlobals.nSolenoids = CORE_MAXSOL;
   coreGlobals.nGI = FH2_NGI;
   core_set_pwm_output_type(CORE_MODOUT_LAMP0, coreGlobals.nLamps, CORE_MODOUT_NONE);
@@ -494,7 +518,7 @@ INPUT_PORTS_END
 
 static core_tGameData fh2GameData = {
   GEN_CGC, fh2_disp,
-  { FLIP_SWNO(12, 11), 0, 0, 0, 0, 0, 0, 0, fh2_getSol, NULL, NULL }
+  { FLIP_SWNO(12, 11), 0, FH2_LAMPCOLS, 0, 0, 0, 0, 0, fh2_getSol, NULL, NULL }
 };
 static void init_fh2(void) { core_gameData = &fh2GameData; }
 

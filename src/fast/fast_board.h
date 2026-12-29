@@ -129,6 +129,18 @@ struct mech_board {
 	double after_id_ms = 0;
 };
 
+// A mechanism with a controller of its own between the FAST board and its motor: the game pulses the driver of the
+// place it wants, and a switch says the mechanism is there (Predator's figure). A pulse of its option driver stops it
+// where it is, and makes a move asked for right after a slow one. The table shows it (it has the drivers); the model
+// answers for its switches, so a table need not. How long a move takes is ours: no document of the maker's says
+struct positioner {
+	struct place { int driver, sw; };
+	std::vector<place> places;     // the first is where it is at power-on
+	int option = -1;               // the stop / slow driver
+	int busy_sw = -1;              // active while it moves
+	double move_ms = 600, slow_ms = 1500;
+};
+
 struct machine {
 	std::string controller = "FP-CPU-2000";
 	std::string firmware;          // the NET firmware ID: reports
@@ -137,6 +149,9 @@ struct machine {
 	rgb_board rgb;
 	seg_board seg;
 	mech_board mech;
+	std::vector<int> optos;        // switches whose line is lit (closed) at rest, for a game that reads SA: before its SL:s
+	bool exp_confirms = false;     // the EXP boards answer BR:, EM: and MF: with a P (Predator waits for each)
+	std::vector<positioner> positioners;
 };
 
 class board {
@@ -158,6 +173,11 @@ public:
 	std::string rgb_take();
 	std::string seg_take();
 	std::string mech_take(double now_ms);   // and a line due by now (mech_board::after_id)
+	// what the machine's own mechanisms have done by now (machine::positioners): call it with each pump, before the takes
+	void tick(double now_ms);
+	// a positioner's place, an index of its places; -1 while it is between two
+	int position(int which) const { return which >= 0 && which < int(m_pos.size()) ? m_pos[size_t(which)].at : -1; }
+	int own_switch(int i) const;   // the i-th of the switches they close, -1 past the last
 	bool has_rgb() const { return !m_machine.rgb.model.empty(); }
 	bool has_seg() const { return !m_machine.seg.model.empty(); }
 	bool has_mech() const { return !m_machine.mech.id.empty(); }
@@ -186,6 +206,7 @@ public:
 	int exp_motors(int board) const { return board >= 0 && board < exp_boards() ? int(m_exp[size_t(board)].motor.size()) : 0; }
 	uint32_t led(int board, int index) const;           // 0xRRGGBB, the colour it is fading to
 	int motor(int board, int index) const;               // the last MP: position 0-255, -1 before any
+	int motor_run(int board, int index, double now_ms) const;   // a DC motor or shaker: 1 forward (MF:), -1 back (MR:), 0 still
 	int exp_index(const std::string &address) const;     // machine::exp index of an address, -1 if none
 	// the legacy RGB processor's LEDs (0xRRGGBB); the segment displays, a digit at a time
 	int rgb_leds() const { return int(m_rgb_led.size()); }
@@ -239,6 +260,8 @@ private:
 		std::vector<int> motor;
 		std::map<unsigned, std::vector<unsigned>> group;   // LM: an index of 80 on, its LEDs
 		uint32_t fade_ms = 0;
+		struct running { int way = 0; double until_ms = 0; };
+		std::vector<running> run;                          // MF:/MR:'s way and when it ends
 		void set_led(unsigned index, uint32_t rgb);
 	};
 
@@ -290,6 +313,10 @@ private:
 	double m_mech_after_at = -1;     // when after_id is due (-1: not yet asked, or said)
 	bool m_mech_after_done = false;
 
+	struct pos_state { int at = 0, to = -1; double due_ms = 0, option_ms = -1e9; bool told = false; };
+	std::vector<pos_state> m_pos;    // in machine::positioners order
+	void position_command(int driver, double now_ms);
+
 	bool m_configured = false;       // CH: accepted
 	uint32_t m_platform = 0, m_ch_flags = 0;
 	bool m_wd_disabled = true;
@@ -322,6 +349,15 @@ machine fathom_machine();
 // has answered)
 machine dune_machine();
 machine winchester_machine();
+
+// Pinball Brothers' Predator (1.0.2), as its program sets its boards up (raven_fast_config): the loop 0024, 3208, 1616,
+// 3208 (104 switches, 40 drivers); EXP 48 (the Neuron's own), b4 (0071: LEDs, four motors, the helicopter's servo the
+// first), d0 (0051: LEDs, two motors; its LEDs 64-87 are the apron's Yautja numerals, one a segment) and 30 (1313: the
+// shaker). The game asks every node's name and version and logs them; it checks none
+machine predator_machine();
+
+// a machine by the name its driver gives ("labyrinth", "predator" ...); false for one that is not here
+bool machine_named(const std::string &name, machine &out);
 
 } // namespace fast
 

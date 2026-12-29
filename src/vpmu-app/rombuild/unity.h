@@ -55,6 +55,7 @@ struct PlayerFile
 {
    std::string path;
    std::vector<uint8_t> data;
+   bool program = false;   // one that is started: installed so that it can be (off Windows, its permission)
 };
 
 struct UnityPlayerRequest

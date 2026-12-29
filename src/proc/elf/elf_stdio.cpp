@@ -114,6 +114,14 @@ size_t put_locked(lfile *f, const char *p, size_t n)
 	return n;
 }
 
+// a thread cancelled while it waits for a serial line's input ends without the stream's lock, as glibc leaves it: who
+// cancelled it closes the stream next (Heighway Pinball's pinprog, whose board stopped answering)
+void let_cancel(lfile *f)
+{
+	if (input_or_cancel(f->fd)) return;
+	f->lock.unlock();
+	cancel_point();
+}
 bool fill(lfile *f)
 {
 	if (f->eof) return false;
@@ -127,6 +135,7 @@ bool fill(lfile *f)
 	if (!f->can_read) { f->err = true; return false; }
 	flush_locked(f);
 	f->rbuf.resize(16384);
+	let_cancel(f);
 	const int64_t r = fd_read(f->fd, f->rbuf.data(), f->rbuf.size());
 	if (r <= 0) { f->rbuf.clear(); f->rpos = 0; if (r < 0) f->err = true; else f->eof = true; return false; }
 	f->rbuf.resize(size_t(r));
@@ -163,6 +172,13 @@ int open_flags(const char *mode, bool &r, bool &w)
 	return flags;
 }
 
+// a file on a number: a terminal's is written a line at a time, as glibc has it (a board's serial line is one)
+lfile *fd_file(int fd, bool r, bool w)
+{
+	lfile *f = new_file(fd, r, w);
+	if (fd_is_tty(fd)) f->buffering = 1;
+	return f;
+}
 lfile *l_fopen(const char *path, const char *mode)
 {
 	bool r = false, w = false;
@@ -170,14 +186,14 @@ lfile *l_fopen(const char *path, const char *mode)
 	if (flags < 0) { linux_errno() = L_EINVAL; return nullptr; }
 	const int fd = fd_open(path, flags);
 	if (fd < 0) return nullptr;
-	return new_file(fd, r, w);
+	return fd_file(fd, r, w);
 }
 lfile *l_fdopen(int fd, const char *mode)
 {
 	if (!fd_valid(fd)) { linux_errno() = L_EBADF; return nullptr; }
 	bool r = false, w = false;
 	if (open_flags(mode, r, w) < 0) { linux_errno() = L_EINVAL; return nullptr; }
-	return new_file(fd, r, w);
+	return fd_file(fd, r, w);
 }
 int l_fclose(lfile *f)
 {
@@ -221,6 +237,7 @@ size_t l_fread(void *p, size_t size, size_t n, lfile *f)
 		if (f->rpos >= f->rbuf.size()) {
 			if (want - got >= 16384 && !f->from_string && f->can_read && !f->eof) { // a big read: straight through
 				flush_locked(f);
+				let_cancel(f);
 				const int64_t r = fd_read(f->fd, out + got, want - got);
 				if (r <= 0) { if (r < 0) f->err = true; else f->eof = true; break; }
 				got += size_t(r);
@@ -260,7 +277,7 @@ char *l_fgets(char *s, int n, lfile *f)
 	s[i] = 0;
 	return s;
 }
-int64_t l_getline(char **line, size_t *cap, lfile *f)
+int64_t l_getdelim(char **line, size_t *cap, int end, lfile *f)
 {
 	std::lock_guard<std::recursive_mutex> l(f->lock);
 	std::string s;
@@ -268,7 +285,7 @@ int64_t l_getline(char **line, size_t *cap, lfile *f)
 		const int c = getc_locked(f);
 		if (c < 0) break;
 		s += char(c);
-		if (c == '\n') break;
+		if (c == end) break;
 	}
 	if (s.empty()) return -1;
 	if (!*line || *cap < s.size() + 1) {
@@ -280,6 +297,7 @@ int64_t l_getline(char **line, size_t *cap, lfile *f)
 	memcpy(*line, s.c_str(), s.size() + 1);
 	return int64_t(s.size());
 }
+int64_t l_getline(char **line, size_t *cap, lfile *f) { return l_getdelim(line, cap, '\n', f); }
 int l_fputc(int c, lfile *f) { const char ch = char(c); std::lock_guard<std::recursive_mutex> l(f->lock); return put_locked(f, &ch, 1) ? uint8_t(ch) : -1; }
 int l_fputs(const char *s, lfile *f) { std::lock_guard<std::recursive_mutex> l(f->lock); const size_t n = strlen(s); return put_locked(f, s, n) == n ? 1 : -1; }
 int l_puts(const char *s)
@@ -530,6 +548,30 @@ int l_vfprintf(lfile *f, const char *fmt, sysv_va *va_in)
 }
 int l_fprintf(lfile *f, const char *fmt, sysv_va *va) { return l_vfprintf(f, fmt, va); }
 int l_printf(const char *fmt, sysv_va *va) { return l_vfprintf(g_stdout, fmt, va); }
+// glibc's fortified forms (-D_FORTIFY_SOURCE): a flag, and the room there is
+int l_vsprintf_chk(char *buf, int flag, size_t slen, const char *fmt, sysv_va *va) { return l_sprintf_chk(buf, flag, slen, fmt, va); }
+int l_snprintf_chk(char *buf, size_t n, int, size_t slen, const char *fmt, sysv_va *va)
+{
+	if (n > slen) fatal("[elf] __snprintf_chk: %zu characters into %zu", n, slen);
+	return l_vsnprintf(buf, n, fmt, va);
+}
+int l_vsnprintf_chk(char *buf, size_t n, int, size_t slen, const char *fmt, sysv_va *va)
+{
+	if (n > slen) fatal("[elf] __vsnprintf_chk: %zu characters into %zu", n, slen);
+	return l_vsnprintf(buf, n, fmt, va);
+}
+int l_vasprintf_chk(char **out, int, const char *fmt, sysv_va *va) { return l_vasprintf(out, fmt, va); }
+int l_vprintf(const char *fmt, sysv_va *va) { return l_vfprintf(g_stdout, fmt, va); }
+// a program's own conversions (GStreamer 0.10's, for its debug lines): taken, and never asked for - no line of
+// theirs is printed, as its debugging is off
+int l_register_printf(int, void *, void *) { return 0; }
+int l_vfprintf_chk(lfile *f, int, const char *fmt, sysv_va *va) { return l_vfprintf(f, fmt, va); }
+int l_printf_chk(int, const char *fmt, sysv_va *va) { return l_vfprintf(g_stdout, fmt, va); }
+size_t l_fread_chk(void *p, size_t room, size_t size, size_t n, lfile *f)
+{
+	if (size && n > room / size) fatal("[elf] __fread_chk: %zu x %zu bytes into %zu", n, size, room);
+	return l_fread(p, size, n, f);
+}
 void l_syslog_chk(int pri, int, const char *fmt, sysv_va *va)
 {
 	sysv_va v = *va;
@@ -839,18 +881,24 @@ void register_stdio()
 		S("fread", l_fread, "i:piip"),
 		S("fgetc", l_fgetc, "i:p"),
 		S("getc", l_fgetc, "i:p"),
+		S("_IO_getc", l_fgetc, "i:p"),
+		S("getc_unlocked", l_fgetc, "i:p"),
 		S("ungetc", l_ungetc, "i:ip"),
 		S("fgets", l_fgets, "p:pip"),
 		S("getline", l_getline, "i:ppp"),
+		S("__getdelim", l_getdelim, "i:ppip"),
 		S("fputc", l_fputc, "i:ip"),
 		S("putc", l_fputc, "i:ip"),
+		S("_IO_putc", l_fputc, "i:ip"),
 		S("fputs", l_fputs, "i:pp"),
 		S("puts", l_puts, "i:p"),
 		S("putchar", l_putchar, "i:i"),
 		S("fseek", l_fseek, "i:pii"),
 		S("fseeko64", l_fseek, "i:pii"),
+		S("fseeko", l_fseek, "i:pii"),
 		S("ftell", l_ftell, "i:p"),
 		S("ftello64", l_ftell, "i:p"),
+		S("ftello", l_ftell, "i:p"),
 		S("feof", l_feof, "i:p"),
 		S("ferror", l_ferror, "i:p"),
 		S("clearerr", l_clearerr, "v:p"),
@@ -861,25 +909,46 @@ void register_stdio()
 		S("__fsetlocking", l_fsetlocking, "i:pi"),
 		S("open_memstream", l_open_memstream, "p:pp"),
 		S("mkstemp64", l_mkstemp, "i:p"),
+		S("mkstemp", l_mkstemp, "i:p"),
 		S("mkostemp64", l_mkostemp, "i:pi"),
+		S("mkostemp", l_mkostemp, "i:pi"),
 		S("vsnprintf", l_vsnprintf, "i:pipp"),
 		S("vsprintf", l_vsprintf, "i:ppp"),
 		S("snprintf", l_snprintf, "i:pip."),
 		S("sprintf", l_sprintf, "i:pp."),
 		S("__sprintf_chk", l_sprintf_chk, "i:piip."),
+		S("__vsprintf_chk", l_vsprintf_chk, "i:piipp"),
+		S("__snprintf_chk", l_snprintf_chk, "i:piiip."),
+		S("__vsnprintf_chk", l_vsnprintf_chk, "i:piiipp"),
+		S("__fprintf_chk", l_vfprintf_chk, "i:pip."),
+		S("__vfprintf_chk", l_vfprintf_chk, "i:pipp"),
+		S("__printf_chk", l_printf_chk, "i:ip."),
+		S("__fread_chk", l_fread_chk, "i:piiip"),
+		S("__vasprintf_chk", l_vasprintf_chk, "i:pipp"),
+		S("__asprintf_chk", l_vasprintf_chk, "i:pip."),
 		S("vasprintf", l_vasprintf, "i:ppp"),
 		S("asprintf", l_asprintf, "i:pp."),
 		S("vfprintf", l_vfprintf, "i:ppp"),
 		S("fprintf", l_fprintf, "i:pp."),
 		S("printf", l_printf, "i:p."),
+		S("vprintf", l_vprintf, "i:pp"),
+		S("register_printf_specifier", l_register_printf, "i:ipp"),
+		S("register_printf_function", l_register_printf, "i:ipp"),
 		S("__syslog_chk", l_syslog_chk, "v:iip."),
+		S("__vsyslog_chk", l_syslog_chk, "v:iipp"),
 		S("perror", l_perror, "v:p"),
+		S("vsscanf", l_vsscanf, "i:ppp"),
+		S("sscanf", l_sscanf, "i:pp."),
 		S("__isoc99_vsscanf", l_vsscanf, "i:ppp"),
 		S("__isoc99_sscanf", l_sscanf, "i:pp."),
 		S("__isoc99_vfscanf", l_vfscanf, "i:ppp"),
 		S("vfscanf", l_vfscanf, "i:ppp"),
 		S("fscanf", l_fscanf, "i:pp."),
 		S("__isoc99_fscanf", l_fscanf, "i:pp."),
+		S("__isoc23_vsscanf", l_vsscanf, "i:ppp"),   // C23's: "0b" in %i too
+		S("__isoc23_sscanf", l_sscanf, "i:pp."),
+		S("__isoc23_vfscanf", l_vfscanf, "i:ppp"),
+		S("__isoc23_fscanf", l_fscanf, "i:pp."),
 		S("system", l_system, "i:p"),
 		S("popen", l_popen, "p:pp"),
 		S("pclose", l_pclose, "i:p"),

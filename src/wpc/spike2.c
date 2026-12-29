@@ -1094,11 +1094,12 @@ static void spike2_devices_start(void)
 
 /* The ROM set on PinMAME's ROM path, where PinMAME's loader looks: the folder <set>/, else <set>.zip.
    Its small files are ROMs, loaded above; the subsystem maps the rest from it - clips, scenes and
-   image.bin, gigabytes the game reads as it goes - so the machine starts in seconds */
-static int spike2_find_set(char *path, int size)
+   image.bin, gigabytes the game reads as it goes - so the machine starts in seconds. A clone whose
+   ROM list is its parent's (Batman 66's SLE, bm66_114s: the LE's card, another model) has the
+   parent's card: without files of its own it plays from the parent's, as the loader found its ROMs */
+static int spike2_find_set_named(const char *set, char *path, int size)
 {
   char zip[64];
-  const char *set = Machine->gamedrv->name;
   int i, n = osd_get_path_count(FILETYPE_ROM);
   snprintf(zip, sizeof(zip), "%s.zip", set);
   for (i = 0; i < n; i++) {
@@ -1106,6 +1107,14 @@ static int spike2_find_set(char *path, int size)
     if (osd_get_path_info(FILETYPE_ROM, i, zip) == PATH_IS_FILE && !osd_get_full_path(FILETYPE_ROM, i, zip, path, size)) return 1;
   }
   return 0;
+}
+
+static int spike2_find_set(char *path, int size)
+{
+  const struct GameDriver *parent = Machine->gamedrv->clone_of;
+  if (spike2_find_set_named(Machine->gamedrv->name, path, size)) return 1;
+  return parent && !(parent->flags & NOT_A_DRIVER) && parent->rom == Machine->gamedrv->rom
+      && spike2_find_set_named(parent->name, path, size);
 }
 
 /* The game's memory, for libpinmame's memory maps and PinmameReadMainCPUMemory: the game program's
@@ -4996,13 +5005,19 @@ CORE_CLONEDEF(mtlr, 105h, 104h, "Metallica Remastered (Limited Edition 1.05.0)",
 / The crane and the turntable are motor channels of node 9: PinMAME's mech 0 (the crane's drive,
 / -1 toward Crane Pos. #1 Home 59, +1 toward #6 Away 54) and 1 (the turntable's, -1 toward
 / Turntable Pos. #1 Home 64, +1 toward #3 Away 66); the table moves them and closes their
-/ position switches. Lamps to 150; the optional boards' LEDs are not lamps: the topper and
-/ speaker lights (nodes 12, 13). Villain Vision is PinMAME's display 1, 320x240, its stills from
+/ position switches. Lamps to 218: the playfield's and cabinet's to 150, then the LE/SLE Topper,
+/ which the LE and the SLE have (node 13, the program's "LE/SLE Topper (Optional)", fitted since
+/ 2026-12-28): Bat Signal 176, Logo 177, Left/Right Beacon 178/179, Mars Lights 180-191, Robin GI
+/ 192-197, Batman GI 199-204 and its speaker lights 208-212, 215-218. The Accessory Topper (node
+/ 12: Bat Signal 160, Topper GI 167/168, speaker lights 208-219) is not fitted: its LEDs are not
+/ lamps. With the topper the LE's NVRAM differs in 14 counter-like bytes; an older .nv still keeps
+/ its settings, with no update screen or alert.
+/ Villain Vision is PinMAME's display 1, 320x240, its stills from
 / the folder bm66_114h_tv beside the set (<number>.ppm). The program serves every model and calls
 / itself BATMAN PRE; a blank cabinet record gets the LE's model code, I0 (the owner's table is an
 / LE). 5.7 GB in 6599 files, 44 of them ROMs: bm66_114h/ or a zip, with boot/zImage
 /-------------------------------------------------------------------*/
-SPIKE2_INIT_TV(bm66, "batman", "I0", 150, FLIP_L, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 0, 0, 0, 85, 86, 87, 88, 90, 93), 0)
+SPIKE2_INIT_TV(bm66, "batman", "I0", 218, FLIP_L, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 0, 0, 0, 85, 86, 87, 88, 90, 93), SPIKE2_BOARD(13))
 ROM_START(bm66_114h)
   ROM_REGION(0x01000000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(ddd76add) SHA1(94d2e37012eec7950a141ef523997963188aefb2))
@@ -5111,6 +5126,21 @@ ROM_START(bm66_113h)
     ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00f34000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
 ROM_END
 CORE_CLONEDEF(bm66, 113h, 114h, "Batman 66 (Limited Edition 1.13.0)", 2016, "Stern", spike2_tv, 0)
+
+/*-------------------------------------------------------------------
+/ Batman 66 (Stern, 2016) - Super Limited Edition, 1.14.0
+/ The LE's card, files and machine (the SLE manual's boards, switches, coils and lamps are the
+/ LE's, with the LE/SLE Topper, node 13): only the cabinet's records differ. A blank cabinet record
+/ gets the SLE's model code, I3, so the program calls itself BATMAN SLE; a blank edition record a
+/ unit (spike2_devices: provision_edition_record), so its SLE speech, a first name the adjustment
+/ SLE Custom Speech picks, can play.
+/ Its ROM list is 1.14.0's, so it plays from bm66_114h's files (spike2_find_set) and Villain
+/ Vision's stills of bm66_114h_tv; a bm66_114s/ folder or zip of its own goes first. Its NVRAM
+/ is its own (bm66_114s.nv): the LE's keeps the LE's record
+/-------------------------------------------------------------------*/
+SPIKE2_INIT_TV(bm66_114s, "batman", "I3", 218, FLIP_L, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 0, 0, 0, 85, 86, 87, 88, 90, 93), SPIKE2_BOARD(13))
+#define rom_bm66_114s rom_bm66_114h
+CORE_CLONEDEFNV(bm66_114s, bm66_114h, "Batman 66 (Super Limited Edition 1.14.0)", 2016, "Stern", spike2_tv, 0)
 
 /*-------------------------------------------------------------------
 / Avengers: Infinity Quest (Stern, 2020) - Premium / Limited Edition

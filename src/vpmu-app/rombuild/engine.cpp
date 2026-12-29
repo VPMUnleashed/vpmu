@@ -14,6 +14,7 @@
 #include <cstring>
 #include <ctime>
 #include <thread>
+#include <tuple>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -714,6 +715,40 @@ void Builder::read_link(const std::shared_ptr<Partition>& p, const Bytes& inode,
    });
 }
 
+void Builder::read_small(const std::shared_ptr<Partition>& p, const Bytes& inode, OnBytes done)
+{
+   const int64_t size = size_of(inode);
+   if ((U16(inode, 0) & 0xF000) != 0x8000 || size > (1 << 20))
+      return;
+   map_blocks(p, inode, [this, p, size, done = std::move(done)](std::vector<uint32_t>& blocks) {
+      struct Gather
+      {
+         Bytes data;
+         int left = 1;
+         OnBytes done;
+      };
+      auto g = std::make_shared<Gather>();
+      g->data.assign(static_cast<size_t>(size), 0);   // a hole reads as zeros
+      g->done = done;
+      const int64_t bs = p->block_size;
+      for (size_t b = 0; b < blocks.size() && static_cast<int64_t>(b) * bs < size; b++)
+      {
+         if (blocks[b] == 0)
+            continue;
+         const int64_t at = static_cast<int64_t>(b) * bs;
+         g->left++;
+         read(p->nest, p->start + static_cast<int64_t>(blocks[b]) * bs, static_cast<int>(bs), [g, at](Bytes& d) {
+            std::memcpy(g->data.data() + at, d.data(), static_cast<size_t>(std::min<int64_t>(static_cast<int64_t>(d.size()),
+               static_cast<int64_t>(g->data.size()) - at)));
+            if (--g->left == 0)
+               g->done(g->data);
+         });
+      }
+      if (--g->left == 0)
+         g->done(g->data);
+   });
+}
+
 // The inode a path names, the symbolic links on its way followed (a library is a link to the file that carries its
 // version). A path that names nothing is never found
 void Builder::resolve(const std::shared_ptr<Partition>& p, const std::string& path, int depth, OnInode found)
@@ -985,6 +1020,187 @@ void Builder::add_tree(const std::shared_ptr<Partition>& p, uint32_t dir, const 
          }
       });
    });
+}
+
+// ---------- which files are the same
+
+// A file's digest: the SHA-256 of its pieces' SHA-256s, each 64 KB of the file in order. Its bytes come in the order
+// they lie on the input, not the file's: a piece cut where the file's blocks lie apart is finished when its last part
+// comes. Files of the same blocks (hard links) are read once. Each input is read once, front to back
+std::vector<std::string> Builder::digest_files(const std::vector<std::shared_ptr<FoundFile>>& files)
+{
+   static constexpr int64_t Piece = 1 << 16;
+   struct Digest
+   {
+      std::shared_ptr<FoundFile> f;
+      std::vector<std::string> pieces;
+      std::map<int64_t, std::pair<Bytes, int64_t>> partial;   // a piece's bytes so far, and how many
+      bool broken = false;
+   };
+   std::vector<Digest> digests;
+   std::vector<size_t> of(files.size());
+   using Key = std::tuple<int, int64_t, int64_t, const Nest*, std::vector<uint32_t>>;   // a file's place: its input, blocks
+   std::map<Key, size_t> same;
+   for (size_t i = 0; i < files.size(); i++)
+   {
+      const FoundFile& f = *files[i];
+      const Key key { f.input, f.source >= 0 ? f.source : f.part_start, f.size, f.nest.get(), f.source >= 0 ? std::vector<uint32_t>() : f.blocks };
+      const auto it = same.find(key);
+      if (it != same.end())
+      {
+         of[i] = it->second;
+         continue;
+      }
+      of[i] = digests.size();
+      same.emplace(key, digests.size());
+      Digest d;
+      d.f = files[i];
+      d.pieces.resize(static_cast<size_t>((f.size + Piece - 1) / Piece));
+      digests.push_back(std::move(d));
+   }
+
+   auto feed = [](Digest& d, int64_t from, const uint8_t* p, int64_t n) {
+      while (n > 0)
+      {
+         const int64_t k = from / Piece, start = k * Piece, len = std::min(Piece, d.f->size - start), off = from - start;
+         const int64_t take = std::min(n, len - off);
+         if (take <= 0)
+            return;   // past the file's end
+         if (off == 0 && take == len)
+            d.pieces[static_cast<size_t>(k)] = sha256_hex(std::string_view(reinterpret_cast<const char*>(p), static_cast<size_t>(take)));
+         else
+         {
+            auto& part = d.partial[k];
+            if (part.first.empty())
+               part.first.resize(static_cast<size_t>(len));
+            std::memcpy(part.first.data() + off, p, static_cast<size_t>(take));
+            part.second += take;
+            if (part.second >= len)
+            {
+               d.pieces[static_cast<size_t>(k)] = sha256_hex(std::string_view(reinterpret_cast<const char*>(part.first.data()), part.first.size()));
+               d.partial.erase(k);
+            }
+         }
+         from += take;
+         p += take;
+         n -= take;
+      }
+   };
+
+   struct Run
+   {
+      int64_t input, at, len;
+      size_t d;
+      int64_t from;   // where in the file
+   };
+   std::vector<Run> runs;
+   const Bytes zeros(static_cast<size_t>(Piece), 0);
+   auto zero_fill = [&](Digest& d, int64_t from, int64_t len) {
+      for (int64_t left = len; left > 0;)
+      {
+         const int64_t n = std::min<int64_t>(left, Piece);
+         feed(d, from, zeros.data(), n);
+         from += n;
+         left -= n;
+      }
+   };
+   for (size_t i = 0; i < digests.size(); i++)
+   {
+      Digest& d = digests[i];
+      const FoundFile& f = *d.f;
+      if (f.source >= 0)
+      {
+         if (f.size > 0)
+            runs.push_back({ f.input, f.source, f.size, i, 0 });
+         continue;
+      }
+      const int64_t bs = f.block_size, n_blocks = static_cast<int64_t>(f.blocks.size());
+      if (bs <= 0)
+      {
+         d.broken = true;
+         continue;
+      }
+      for (int64_t b = 0; b < n_blocks && b * bs < f.size;)
+      {
+         int64_t e = b + 1;
+         if (f.blocks[static_cast<size_t>(b)] == 0)
+         {
+            zero_fill(d, b * bs, std::min(bs, f.size - b * bs));   // a hole reads as zeros
+            b = e;
+            continue;
+         }
+         while (e < n_blocks && f.blocks[static_cast<size_t>(e)] == f.blocks[static_cast<size_t>(e - 1)] + 1)
+            e++;
+         const int64_t len = std::min((e - b) * bs, f.size - b * bs), from = b * bs;
+         const int64_t at = f.part_start + static_cast<int64_t>(f.blocks[static_cast<size_t>(b)]) * bs;
+         if (!f.nest)
+            runs.push_back({ f.input, at, len, i, from });
+         else
+            f.nest->each(at, len, [&](int64_t outer, int64_t into, int64_t n) { runs.push_back({ f.input, outer, n, i, from + into }); });
+         b = e;
+      }
+      if (n_blocks * bs < f.size)
+         zero_fill(d, n_blocks * bs, f.size - n_blocks * bs);
+   }
+   std::sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.input != b.input ? a.input < b.input : a.at < b.at; });
+   int64_t total = 0, done = 0;
+   for (const Run& r : runs)
+      total += r.len;
+   const std::string stage_name = "Comparing the codes' files";
+   Bytes buf(1 << 20);
+   for (size_t r = 0; r < runs.size();)
+   {
+      const int64_t input = runs[r].input;
+      std::unique_ptr<ForwardReader> reader = m_inputs[static_cast<size_t>(input)]();
+      const int64_t end = [&] {
+         int64_t e = 0;
+         for (size_t j = r; j < runs.size() && runs[j].input == input; j++)
+            e = std::max(e, runs[j].at + runs[j].len);
+         return e;
+      }();
+      for (; r < runs.size() && runs[r].input == input; r++)
+      {
+         const Run& run = runs[r];
+         if (run.at < reader->position)
+         {
+            digests[run.d].broken = true;   // its blocks where another file's lie
+            continue;
+         }
+         advance(*reader, run.at, stage_name, end);
+         for (int64_t left = run.len, from = run.from; left > 0;)
+         {
+            check();
+            const size_t n = static_cast<size_t>(std::min<int64_t>(left, static_cast<int64_t>(buf.size())));
+            reader->read_exactly(buf.data(), n);
+            feed(digests[run.d], from, buf.data(), static_cast<int64_t>(n));
+            from += static_cast<int64_t>(n);
+            left -= static_cast<int64_t>(n);
+            done += static_cast<int64_t>(n);
+            stage(stage_name, static_cast<double>(done) / static_cast<double>(std::max<int64_t>(1, total)));
+         }
+      }
+   }
+
+   std::vector<std::string> out(files.size());
+   std::vector<std::string> whole(digests.size());
+   for (size_t i = 0; i < digests.size(); i++)
+   {
+      const Digest& d = digests[i];
+      if (d.broken || !d.partial.empty())
+         continue;
+      std::string all;
+      bool complete = true;
+      for (const std::string& piece : d.pieces)
+      {
+         complete = complete && !piece.empty();
+         all += piece;
+      }
+      if (complete)
+         whole[i] = sha256_hex(all) + ":" + std::to_string(d.f->size);
+   }
+   for (size_t i = 0; i < files.size(); i++)
+      out[i] = whole[of[i]];
+   return out;
 }
 
 // ---------- a .spk package
@@ -1647,6 +1863,8 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
       else if (fast_is_update(name) && openpgp_is_passphrase_file(path))
          found.push_back(path);
 #endif
+      else if ((pb_is_update(path) && !pb_goes_with_another(path)) || (ends_with_i(name, ".gz") && pb_game_of_image(path)))
+         found.push_back(path);
       else if (ends_with_i(name, ".7z"))
       {
          if (holds_image(path))
@@ -1683,7 +1901,8 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
 // (a whole card or eMMC image, not a partition image or a game's own image.bin); a .7z whose largest file is such an
 // image (or that can not be listed: its build says why); each Pedretti kit's files once for a folder, the build finding
 // the others beside the one given; a Spooky Pinball game's package (its build takes Unity's installer from beside
-// it, when it is there); a Pinball Brothers game's restore image (.iso); a Barrels of Fun game's update (VPMU_FAST; its
+// it, when it is there); a Pinball Brothers game's restore image (.iso, .img.gz) or update (.upd: its build takes the game it
+// goes over from beside it); a Barrels of Fun game's update (VPMU_FAST; its
 // build takes Godot's export templates from beside it); an MPF game's update (VPMU_FAST): a Clonezilla Live .iso, or the
 // game partition's file of it. Links to other folders and the system's hidden folders are not followed
 std::vector<fs::path> Builder::find_software(const fs::path& folder)
@@ -1967,6 +2186,13 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
          throw SetSkipped(why);
       throw BuildError(why);
    }
+   // A Pinball Brothers game's update, over the game's set or its maker's restore image
+   if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) { return pb_is_update(in); }))
+      return build_pb_update(inputs, out_dir);
+   // its set made already (shared, or from another computer)
+   if (inputs.size() == 1)
+      if (const PbGame* pb = pb_game_of_set(inputs[0]))
+         return build_pb_set(*pb, inputs[0], out_dir);
    // A P-ROC game's set made already (shared, downloaded): where a build puts it, with what it runs on
    if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) { return ends_with_i(name_of(in), ".zip") && proc_game_of_set(in); }))
       return build_proc_set(inputs, out_dir);
@@ -2002,7 +2228,7 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
    refuse_zipped_package(input);
    if (spike2_is_download(u8(input)))
       return build_spike2(input, out_dir);
-   // A Pinball Brothers game: the maker's restore image, by the backup in it
+   // A Pinball Brothers game: the maker's restore image, by the backup in it or its disk
    if (const PbGame* pb = pb_game_of_image(input))
       return build_pb(*pb, input, out_dir);
    // A Chicago Gaming game by its name: the file's, or for a .7z or a .zip the card image's inside it

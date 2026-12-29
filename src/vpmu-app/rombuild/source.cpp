@@ -986,4 +986,70 @@ std::unique_ptr<ForwardReader> ImageSource::open() const
       + ") this builder does not read: unpack the .zip and choose " + entry_name + ".");
 }
 
+// ---------- xz, its container read here and its data through the LZMA SDK
+
+std::vector<uint8_t> unxz(const uint8_t* d, size_t n, size_t limit)
+{
+   const auto bad = [] { return InvalidData("The .xz data is damaged, or packed in a way this builder does not read."); };
+   static const uint8_t magic[6] = { 0xFD, '7', 'z', 'X', 'Z', 0 };
+   static const size_t check_size[16] = { 0, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64 };
+   if (n < 24 || !std::equal(magic, magic + 6, d) || d[6] != 0 || d[7] > 15)
+      throw bad();
+   const size_t check = check_size[d[7]];
+   std::vector<uint8_t> out;
+   // blocks follow the 12-byte header; a header size of 0 is the index, after the last one
+   for (size_t at = 12; at < n && d[at] != 0;)
+   {
+      const size_t block_end = at + (size_t(d[at]) + 1) * 4;
+      if (block_end > n)
+         throw bad();
+      const uint8_t flags = d[at + 1];
+      size_t p = at + 2;
+      const auto number = [&]() {
+         uint64_t v = 0;
+         for (int shift = 0; shift < 63; shift += 7)
+         {
+            if (p >= block_end)
+               break;
+            const uint8_t b = d[p++];
+            v |= uint64_t(b & 0x7F) << shift;
+            if (!(b & 0x80))
+               return v;
+         }
+         throw bad();
+      };
+      if (flags & 0x40)
+         number();   // the packed size
+      if (flags & 0x80)
+         number();   // and the unpacked one: the data's own end mark is enough
+      if ((flags & 3) != 0 || number() != 0x21 || number() != 1 || p >= block_end)
+         throw bad();   // LZMA2 alone
+      const Byte prop = d[p];
+      CLzma2Dec dec;
+      Lzma2Dec_CONSTRUCT(&dec);
+      if (Lzma2Dec_Allocate(&dec, prop, &g_Alloc) != SZ_OK)
+         throw bad();
+      struct Free { CLzma2Dec& d; ~Free() { Lzma2Dec_Free(&d, &g_Alloc); } } free_it { dec };
+      Lzma2Dec_Init(&dec);
+      size_t in_at = block_end;
+      for (ELzmaStatus status = LZMA_STATUS_NOT_SPECIFIED; status != LZMA_STATUS_FINISHED_WITH_MARK;)
+      {
+         const size_t was = out.size();
+         if (was >= limit)
+            throw bad();
+         out.resize(std::min(limit, was + (size_t(1) << 20)));
+         SizeT room = out.size() - was, in = n - in_at;
+         const SRes r = Lzma2Dec_DecodeToBuf(&dec, out.data() + was, &room, d + in_at, &in, LZMA_FINISH_ANY, &status);
+         in_at += in;
+         out.resize(was + room);
+         if (r != SZ_OK || (room == 0 && in == 0 && status != LZMA_STATUS_FINISHED_WITH_MARK))
+            throw bad();
+      }
+      at = block_end + (in_at - block_end + 3) / 4 * 4 + check;
+      if (at >= n)
+         throw bad();
+   }
+   return out;
+}
+
 } // namespace rombuild

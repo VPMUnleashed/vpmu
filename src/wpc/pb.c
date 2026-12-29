@@ -37,6 +37,18 @@
     mech 16-19        the steppers the boards model with their mechanisms (Alien: 16, the xeno head's tongue),
                       steps from the in stop (0 when none); the switch a mechanism closes (Alien's TONGUE MICRO,
                       switch 0) is the boards': PinMAME shows it as they have it and a table's sets of it are ignored
+
+  Heighway Pinball's Alien (2017), whose rights Pinball Brothers took over, is the same pair of programs on other
+  boards: four, a USB serial line each, that speak text (src/pb/pb_heighway.h) and fire nothing themselves - the
+  game fires its flippers, slings and jets from the switches it hears of. The numbers above hold, with these
+  differences:
+    switches 0-95     its optos (the trough's, the drop targets') read closed with nothing there: here such a switch
+                      is on when the ball or the target's drop makes it, and the driver turns it over for the boards
+    solenoid 33       on once the boards' coils have their power (the game keeps it on)
+    solenoids 51-66   the outputs: 51-58 board 0's (the xenomorph: 51, 52 its jaw, 54-56 its tongue's motor), 59-66
+                      board 3's lamps (59 START, 60 BUY-IN, 61 LAUNCH, 62 AUX LAUNCH, 63 COIN DOOR)
+    lamps 1-600       the LEDs by the game's light numbers 0-199
+    mech 16           the tongue
 ************************************************************************************************/
 
 #include "driver.h"
@@ -87,6 +99,9 @@ typedef struct {
   const pb_rule *rules;  /* the switches the boards fire coils from, a sw of -1 ends */
   const pb_stepper *steppers; /* the boards' steppers and their mechanisms, a travel of 0 ends; NULL: none */
   int leds;              /* its RGB LEDs: 0 to leds - 1 */
+  int boards;            /* whose boards: PB_BOARDS_ (pb_public.h) */
+  const int *optos;      /* switches that read closed at rest, -1 ends; NULL: none */
+  int door;              /* the coin door's switch, closed from the start (0: none) */
 } pb_tGameData;
 
 static const pb_tGameData *pb_game(void) { return (const pb_tGameData *)core_gameData; }
@@ -96,6 +111,7 @@ static struct {
   UINT8 swState[PB_SWITCHES];
   UINT32 swSeen[PB_SWITCHES];
   UINT8 swAgain[PB_SWITCHES];
+  UINT8 opto[PB_SWITCHES];
   int mech[PB_SERVOS + PB_STEPPERS];
   UINT32 coilPulses[PB_COILS];
   UINT8 coilWasOn[PB_COILS];
@@ -175,20 +191,27 @@ static int pb_flipSlot(int k)
   return pb_game()->sw.flip[slot[k]];
 }
 
-static int pb_swap(int n)
+/* one trade after the other: a title's flipper switch may itself be one of 88-95 (Heighway's right buttons) */
+static UINT8 pb_toMatrix[PB_SWITCHES], pb_toSwitch[PB_SWITCHES];
+static void pb_swaps(void)
 {
-  int k;
+  static const pb_tGameData *made = NULL;
+  int k, m;
+  if (made == pb_game()) return;
+  made = pb_game();
+  for (m = 0; m < PB_SWITCHES; m++) pb_toMatrix[m] = pb_toSwitch[m] = (UINT8)m;
   for (k = 0; k < 8; k++) {
-    const int flip = pb_flipSlot(k);
+    const int flip = pb_flipSlot(k), there = pb_toSwitch[88 + k];
+    int from;
     if (flip < 0) continue;
-    if (n == flip) return 88 + k;
-    if (n == 88 + k) return flip;
+    from = pb_toMatrix[flip];
+    pb_toSwitch[88 + k] = (UINT8)flip; pb_toMatrix[flip] = (UINT8)(88 + k);
+    pb_toSwitch[from] = (UINT8)there; pb_toMatrix[there] = (UINT8)from;
   }
-  return n;
 }
 
-static int pb_sw2m(int no) { return no >= 0 && no < PB_SWITCHES ? pb_swap(no) : 127; }
-static int pb_m2sw(int col, int row) { const int m = col * 8 + row; return m < PB_SWITCHES ? pb_swap(m) : -1; }
+static int pb_sw2m(int no) { pb_swaps(); return no >= 0 && no < PB_SWITCHES ? pb_toMatrix[no] : 127; }
+static int pb_m2sw(int col, int row) { const int m = col * 8 + row; pb_swaps(); return m < PB_SWITCHES ? pb_toSwitch[m] : -1; }
 
 /* lamp n <-> matrix entry n - 1; the core passes and expects matrix columns counted from 1 */
 static int pb_lamp2m(int no) { return no + 7; }
@@ -235,7 +258,7 @@ static void pb_swChanged(int m)
 
 static void pb_board_switch(int i, int closed, double now)
 {
-  if (i < PB_BOARDSWITCHES) pb_pinmame_set_switch(i, closed, now);
+  if (i < PB_BOARDSWITCHES) pb_pinmame_set_switch(i, closed != locals.opto[i], now);
 }
 
 static void pb_sync_switches(double now)
@@ -477,6 +500,15 @@ static core_tLCDLayout pb_lcd[] = {
   {0}
 };
 
+/* Heighway's Alien: a taller backbox screen */
+#define HW_WIDTH  1280
+#define HW_HEIGHT 800
+static core_tLCDLayout hw_lcd[] = {
+  {0, 0, HW_HEIGHT, HW_WIDTH, CORE_VIDEO, (genf *)pb_video, NULL},
+  {HW_HEIGHT, 0, PB_HEIGHT2, PB_WIDTH2, CORE_VIDEO, (genf *)pb_video2, NULL},
+  {0}
+};
+
 /*-------------------------------------------------
 /  the machine
 /-------------------------------------------------*/
@@ -502,7 +534,7 @@ static int pb_find_set(char *folder, int folder_size, char *zip, int zip_size)
 
 static MACHINE_INIT(pb)
 {
-  static char set[1024], zip[1024], state[1024];
+  static char set[1024], zip[1024], state[1024], older[1024];
   const pb_tGameData *g = pb_game();
   pb_start_info info;
   char error[256];
@@ -521,6 +553,10 @@ static MACHINE_INIT(pb)
   if (zip[0]) pb_log(zip);
   /* what the game writes: a folder of its own in PinMAME's NVRAM folder */
   if (osd_get_full_path(FILETYPE_NVRAM, 0, Machine->gamedrv->name, state, sizeof(state))) state[0] = 0;
+  /* an update keeps the machine's scores and settings: the version it goes over is the set's parent */
+  older[0] = 0;
+  if (Machine->gamedrv->clone_of && !(Machine->gamedrv->clone_of->flags & NOT_A_DRIVER)
+    && osd_get_full_path(FILETYPE_NVRAM, 0, Machine->gamedrv->clone_of->name, older, sizeof(older))) older[0] = 0;
   /* the core counts lamps in whole columns: the LEDs' channels. Past the core's last lamp output are its solenoids' */
   coreGlobals.nLamps = 8 * (CORE_CUSTLAMPCOL + core_gameData->hw.lampCol);
   if (coreGlobals.nLamps > CORE_MODOUT_LAMP_MAX) {
@@ -531,6 +567,8 @@ static MACHINE_INIT(pb)
   /* the boards only report levels, which the I/O writes as the outputs' values: no integrator */
   core_set_pwm_output_driver_value(CORE_MODOUT_LAMP0, coreGlobals.nLamps);
   core_set_pwm_output_driver_value(CORE_MODOUT_SOL0, coreGlobals.nSolenoids);
+  for (i = 0; g->optos && g->optos[i] >= 0; i++) locals.opto[g->optos[i]] = 1;
+  if (g->door) core_setSw(g->door, 1);
   /* what is closed at rest - the trough's balls - starts so in PinMAME's matrix too: a table sets it */
   for (i = 0; i < PB_BOARDSWITCHES; i++) {
     locals.swState[i] = core_getSw(i) ? 1 : 0;
@@ -542,10 +580,12 @@ static MACHINE_INIT(pb)
   info.set = set;
   info.zip = zip[0] ? zip : NULL;
   info.state = state[0] ? state : NULL;
+  info.older = older[0] ? older : NULL;
   info.start = g->start;
   info.screens = g->screens;
   info.rules = g->rules;
   info.steppers = g->steppers;
+  info.boards = g->boards;
   info.log_coils = 40;
   if (!pb_pinmame_start(&info, error, sizeof(error))) {
     usrintf_showmessage_secs(30, "Pinball Brothers: %s", error);
@@ -612,6 +652,12 @@ MACHINE_DRIVER_START(pb)
   MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
 MACHINE_DRIVER_END
 
+MACHINE_DRIVER_START(pb_heighway)
+  MDRV_IMPORT_FROM(pb)
+  MDRV_SCREEN_SIZE(HW_WIDTH, HW_HEIGHT + PB_HEIGHT2)
+  MDRV_VISIBLE_AREA(0, HW_WIDTH - 1, 0, HW_HEIGHT + PB_HEIGHT2 - 1)
+MACHINE_DRIVER_END
+
 /*-------------------------------------------------
 /  the games
 /-------------------------------------------------*/
@@ -669,5 +715,45 @@ ROM_START(alien_40)
     ROM_LOAD("game/root/game/alien/vidprog", 0x000c4000, 0x0006b018, CRC(2a680a76) SHA1(d177649e1a4aa7f3efc879dfcf12a1825072e551))
 ROM_END
 CORE_GAMEDEF(alien, 40, "Alien (4.0)", 2023, "Pinball Brothers", pb, 0)
+/* 4.14: the maker's update pbap414.upd over 4.0. Its pinprog's maps of the switches, the coils and the LEDs
+   (defaultSwitchMap, defaultCoilMap, defaultLedTable: this one has its symbols) are 4.0's, byte for byte */
+ROM_START(alien_414)
+  ROM_REGION(0x00dd0000, REGION_USER1, 0)
+    ROM_LOAD("game/root/game/alien/pinprog", 0x00000000, 0x00562b30, CRC(a5601608) SHA1(39e5267a220812aef14ea6bc2a4148a03191dbb7))
+    ROM_LOAD("game/root/game/alien/vidprog", 0x00570000, 0x0085f818, CRC(8bfdfd22) SHA1(2be9629d89c96fd6ca12e94975bc0e740b4cb24d))
+ROM_END
+CORE_CLONEDEF(alien, 414, 40, "Alien (4.14)", 2026, "Pinball Brothers", pb, 0)
+
+/*-------------------------------------------------------------------
+/ Alien (Heighway Pinball, 2017), the game Pinball Brothers' came from: numbers read from its pinprog (its tables of
+/ names and of the boards' lights, the same in 1.4 and 1.8). Flippers: left button 72 (coil 20), right 88 (19), upper
+/ left 73 (21), upper right 89 (9); EOS 65, 66, 37, 38. Slings 17, 18, jets 0 (left), 2 (bottom), 4 (right). Coin 84
+/ (COIN 1; 2-4 are 85-87), start 75, buy-in 76, launch 91, tilt 82, the coin door 83 (closed when shut); the
+/ service buttons escape 80, down 79, up 78, enter 77. Optos: the drop targets 31-33, the trough 54-60 (TROUGH 1 59,
+/ 2 57, 3 58, 4 54, 5 56, 6 55; its jam 60).
+/ 1.4 is the maker's machine image (hpa14.img), 1.8 an update over it (hpa18.upd): the same two programs with code
+/ added to them. They start as the machine's init starts them; the screens are 1280x800 and 800x480.
+/-------------------------------------------------------------------*/
+static const int hw_optos[] = { 31, 32, 33, 54, 55, 56, 57, 58, 59, 60, -1 };
+PB_INPUT_PORTS(alienh)
+static pb_tGameData alienhGameData = {
+  { GEN_PB, hw_lcd, { FLIP_SW(FLIP_L | FLIP_U) | FLIP_SOL(FLIP_L), 0, PB_LAMPCOLS(200), PB_GPIOS, 0, 0, 0, 0, pb_getSol, NULL, pb_getMech } },
+  "SDL_AUDIODRIVER=dsp /game/alien/pinprog -o /var/log/pinprog.log ; VPMU_ELF_SCREENS=1280x800,800x480 GST_REGISTRY_FORK=no /game/alien/vidprog -2 -o /var/log/vidprog.log",
+  "1280x800 800x480",
+  { { 72, 88, 65, 66, 73, 89, 37, 38 }, { 20, 19, 21, 9 }, 84, 75, 91, 82, { 80, 79, 78, 77 } },
+  NULL, NULL, 200, PB_BOARDS_HEIGHWAY, hw_optos, 83 };
+static void init_alienh(void) { core_gameData = &alienhGameData.core; }
+ROM_START(alienh_14)
+  ROM_REGION(0x00540000, REGION_USER1, 0)
+    ROM_LOAD("game/root/game/alien/pinprog", 0x00000000, 0x00100be8, CRC(dacf3be2) SHA1(e2845196e278714f2bbc172c48717c38b2a37e83))
+    ROM_LOAD("game/root/game/alien/vidprog", 0x00101000, 0x004353e8, CRC(d059dbfd) SHA1(dfd6de44caebdc130f893d7fefa140420ec24fae))
+ROM_END
+CORE_GAMEDEF(alienh, 14, "Alien (Heighway 1.4)", 2017, "Heighway Pinball", pb_heighway, 0)
+ROM_START(alienh_18)
+  ROM_REGION(0x00740000, REGION_USER1, 0)
+    ROM_LOAD("game/root/game/alien/pinprog", 0x00000000, 0x00201400, CRC(126151af) SHA1(ad80253ad6eedc34be7258b41711e23a6c2f6565))
+    ROM_LOAD("game/root/game/alien/vidprog", 0x00202000, 0x00536000, CRC(19b28969) SHA1(f262c0b726b5fcaa3c94b00848af698e2ea41c22))
+ROM_END
+CORE_CLONEDEF(alienh, 18, 14, "Alien (Heighway 1.8)", 2026, "Heighway Pinball", pb_heighway, 0)
 
 #endif /* HAS_PB */

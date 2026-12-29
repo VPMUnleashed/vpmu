@@ -21,8 +21,10 @@ namespace {
 #define F2(n) float m_##n(float x, float y) { return ::n(x, y); }
 D1(acos) F1(acosf) D1(asin) F1(asinf) D1(atan) F1(atanf) D2(atan2) F2(atan2f) D1(cbrt) F1(cbrtf) D1(ceil) F1(ceilf)
 D1(cos) F1(cosf) D1(cosh) D1(exp) D1(exp2) F1(exp2f) F1(expf) D1(fabs) D1(floor) F1(floorf) D2(fmod) F2(fmodf)
-D2(hypot) D1(log) D1(log10) F1(log10f) D1(log2) F1(log2f) F1(logf) D2(pow) F2(powf) D1(rint) D1(round) F1(roundf)
+D2(hypot) F2(hypotf) D1(log) D1(log10) F1(log10f) D1(log2) F1(log2f) F1(logf) D2(pow) F2(powf) D1(rint) F1(rintf) D1(round) F1(roundf)
 D1(sin) F1(sinf) D1(sinh) D1(sqrt) F1(sqrtf) D1(tan) F1(tanf) D1(tanh) D1(trunc) F1(truncf)
+double m_exp10(double x) { return ::pow(10.0, x); }
+float m_fminf(float x, float y) { return ::fminf(x, y); }
 double m_frexp(double x, int *e) { return frexp(x, e); }
 double m_frexpl(double x, int *e) { return frexp(x, e); }
 double m_ldexp(double x, int e) { return ldexp(x, e); }
@@ -31,6 +33,8 @@ double m_scalbn(double x, int e) { return scalbn(x, e); }
 float m_scalbnf(float x, int e) { return scalbnf(x, e); }
 double m_modf(double x, double *i) { return modf(x, i); }
 int64_t m_lrint(double x) { return llrint(x); }
+int64_t m_llrint(double x) { return llrint(x); }
+int64_t m_lrintf(float x) { return llrintf(x); }
 int64_t m_lround(double x) { return llround(x); }
 int64_t m_lroundf(float x) { return llroundf(x); }
 void m_sincos(double x, double *s, double *c) { *s = sin(x); *c = cos(x); }
@@ -59,12 +63,12 @@ void register_math()
 		M(cos, "d:d"), M(cosf, "f:f"), M(cosh, "d:d"), M(exp, "d:d"), M(exp2, "d:d"), M(exp2f, "f:f"),
 		M(expf, "f:f"), M(fabs, "d:d"), M(floor, "d:d"), M(floorf, "f:f"), M(fmod, "d:dd"), M(fmodf, "f:ff"),
 		M(hypot, "d:dd"), M(log, "d:d"), M(log10, "d:d"), M(log10f, "f:f"), M(log2, "d:d"), M(log2f, "f:f"),
-		M(logf, "f:f"), M(pow, "d:dd"), M(powf, "f:ff"), M(rint, "d:d"), M(round, "d:d"), M(roundf, "f:f"),
+		M(logf, "f:f"), M(pow, "d:dd"), M(powf, "f:ff"), M(rint, "d:d"), M(rintf, "f:f"), M(round, "d:d"), M(roundf, "f:f"),
 		M(sin, "d:d"), M(sinf, "f:f"), M(sinh, "d:d"), M(sqrt, "d:d"), M(sqrtf, "f:f"), M(tan, "d:d"),
 		M(tanf, "f:f"), M(tanh, "d:d"), M(trunc, "d:d"), M(truncf, "f:f"), M(frexp, "d:dp"), M(frexpl, "L:Lp"),
 		M(ldexp, "d:di"), M(ldexpf, "f:fi"), M(scalbn, "d:di"), M(scalbnf, "f:fi"), M(modf, "d:dp"),
-		M(lrint, "i:d"), M(lround, "i:d"), M(lroundf, "i:f"), M(sincos, "v:dpp"), M(sincosf, "v:fpp"),
-		M(fegetround, "i:"), M(fesetround, "i:i"),
+		M(lrint, "i:d"), M(llrint, "i:d"), M(lrintf, "i:f"), M(hypotf, "f:ff"), M(lround, "i:d"), M(lroundf, "i:f"), M(sincos, "v:dpp"), M(sincosf, "v:fpp"),
+		M(fegetround, "i:"), M(fesetround, "i:i"), M(exp10, "d:d"), M(fminf, "f:ff"),
 	};
 #undef M
 	provide("libm.so.6", fns, sizeof fns / sizeof fns[0]);

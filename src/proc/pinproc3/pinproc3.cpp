@@ -1,7 +1,8 @@
 // license:BSD-3-Clause
 
-// pinproc.cp314-win_amd64.pyd's start: Python 3 calls PyInit_pinproc, which runs pypinproc's own initpinproc()
-// (pinproc3.h names Python 2's Py_InitModule as vpmu_pinproc_module) and returns the module that made
+// The start of pinproc for Python 3 (pinproc.cp314-win_amd64.pyd; Linux: pinproc.cpython-314-x86_64-linux-gnu.so).
+// Python 3 calls PyInit_pinproc, which runs pypinproc's own initpinproc() (pinproc3.h names Python 2's Py_InitModule
+// as vpmu_pinproc_module) and returns the module that made
 #include "pinproc3.h"
 
 extern "C" void initpinproc();
@@ -19,7 +20,13 @@ extern "C" PyObject *vpmu_pinproc_module(const char *name, PyMethodDef *methods)
 	return module;
 }
 
-extern "C" __declspec(dllexport) PyObject *PyInit_pinproc(void)
+#ifdef _WIN32
+#define VPMU_PINPROC3_EXPORT __declspec(dllexport)
+#else
+#define VPMU_PINPROC3_EXPORT __attribute__((visibility("default")))   // the library is built with hidden symbols
+#endif
+
+extern "C" VPMU_PINPROC3_EXPORT PyObject *PyInit_pinproc(void)
 {
 	module = nullptr;
 	initpinproc();

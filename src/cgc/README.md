@@ -45,6 +45,7 @@ Linux is emulated at the system-call level. Each game uses its own libraries fro
 | `PF_LAMPS.md` | Pulp Fiction's lamps: PinMAME's numbers against the manual's lamp IDs, and how fades reach a table |
 | `PF_DISPLAYS.md` | Pulp Fiction's displays: what the game sends, its effects, and what PinMAME shows |
 | `TOTAN_LAMPS.md` | Tales of the Arabian Nights' LEDs: which lamps carry the colour of which LED |
+| `FH2_LAMPS.md` | FunHouse 2.0's topper: which lamps carry the colour of which of its LEDs |
 | `CC_Z5.md` | Cactus Canyon: the Z5 engine's start-up, the cape's protocols, the switch map, the Saloon |
 
 `src/wpc/cgcpf.c` is Pulp Fiction's driver: switches, solenoids, lamps, the displays, sound and the
@@ -52,9 +53,10 @@ FRAM as NVRAM. Its header comment lists PinMAME's numbering of switches, solenoi
 briefcase mech. `src/wpc/cgccc.c` is Cactus Canyon's (`ccr_115`): switches, coils, flashers,
 motors and lamps in the Williams game's numbers (its header comment lists them), the GI from its
 RGB zones, its other outputs as extra lamps and mechs, the colour DMD, sound and the FRAM.
-`src/wpc/cgcfh2.c` is FunHouse 2.0's: switches, solenoids, lamps and GI, the two LCD panels as
-video displays, the PinSound board's sound, and the EEPROM files as NVRAM; its header comment
-lists PinMAME's numbering. `src/wpc/cgcww.c` is Whirlwind: Total Chaos's (`whirltc_070`): switches,
+`src/wpc/cgcfh2.c` is FunHouse 2.0's: switches, solenoids, lamps and GI, the topper's LEDs' colours
+as extra lamps, the two LCD panels as video displays, the PinSound board's sound, and the EEPROM
+files as NVRAM; its header comment lists PinMAME's numbering. `src/wpc/cgcww.c` is Whirlwind:
+Total Chaos's (`whirltc_070`): switches,
 solenoids and lamps in `whirl_l3`'s numbers, the LCD panel, the PinSound board's sound and the EEPROM
 files as NVRAM. Its Original game is the 1990 Whirlwind (L-3), which the kit plays on a System 11B
 emulation board of its own: `cgc_s11b` is that board, its ROMs out of the board's firmware in the set

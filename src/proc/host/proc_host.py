@@ -1177,7 +1177,9 @@ def ssl_standin():
 #     maker's PinMAME (windows true): what the game takes its window's picture with each frame (Bride of Pinbot 2.0's
 #     AlphaNumeric mode): FindWindow(None, 'PINMAME') finds that PinMAME's window (on the cabinet the maker's script
 #     names it so), and the device context and bitmap calls are GDI's, as pywin32's are; GetBitmapBits(False) gives the
-#     bytes as pywin32 does, each a C char (signed)
+#     bytes as pywin32 does, each a C char (signed). Linux: that game is one made for Windows and imports the same
+#     modules as it starts, but there is no window of that PinMAME (original_display); a game made for Linux (The Big
+#     Lebowski) gets none
 def win32_standins(windows=False):
     import ctypes
     have = []
@@ -1193,6 +1195,9 @@ def win32_standins(windows=False):
         sys.modules[name] = m
         have.append(name)
     def free_space(path=None):
+        if not WINDOWS:
+            st = os.statvfs(STATE)
+            return 1, st.f_frsize, st.f_bavail, st.f_blocks
         sectors, size, free, total = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_ulong()
         ctypes.windll.kernel32.GetDiskFreeSpaceW(ctypes.c_wchar_p(os.path.splitdrive(STATE)[0] + '\\'), ctypes.byref(sectors),
                                                  ctypes.byref(size), ctypes.byref(free), ctypes.byref(total))
@@ -1204,6 +1209,10 @@ def win32_standins(windows=False):
         gui, ui = window_picture_standins()
         module('win32gui', **gui)
         module('win32ui', **ui)
+    elif not WINDOWS:
+        class error(Exception): pass
+        module('win32gui', FindWindow=lambda *a: 0, GetWindowDC=lambda *a: 0, ReleaseDC=lambda *a: None, error=error)
+        module('win32ui', error=error)
     module('win32process', SetPriorityClass=lambda *a: None, HIGH_PRIORITY_CLASS=0x80, NORMAL_PRIORITY_CLASS=0x20)
     module('win32file', GetDiskFreeSpace=free_space, GetDriveType=lambda *a: 3, DRIVE_REMOVABLE=2, DRIVE_FIXED=3)
     if have: note('pywin32 stands in: ' + ', '.join(have))
@@ -1536,6 +1545,108 @@ def _copy_from_set(a, o):
         f.close()
     return True
 
+# --- the original game off Windows, where the maker's PinMAME does not run (src/proc/proc_original.h): VPX's PinMAME
+#     plugin plays the ROM instead. The game's os.system waits here as it waits for the maker's program: VPMU is asked on
+#     the board's link, "<token> original <rom> <its zip in the set, or -> <ms>", and says "end <code>" when it is over.
+#     What to play is on the game's own command line (-rp <ROMs' folder> <rom>); how long Start is held to end it is in
+#     the maker's settings file named there (-p-roc <file>: exitButtonHoldTime)
+_PINMAME_VALUES = ('-rp', '-rompath', '-p-roc', '-sound_mode', '-audio_latency', '-dmd_red', '-dmd_green', '-dmd_blue',
+                   '-volume', '-inipath', '-cfg_directory', '-nvram_directory')     # its options that take a value
+
+#     Meanwhile the game's AlphaNumeric mode shows the 1991 game's display on the machine's own. On the cabinet it takes
+#     a picture of PinMAME's window each frame, 191x38 bytes (a lit pixel -1), and looks at one point for each segment:
+#     2 rows of 16 characters, a cell of 12x26 each. Pixel (190, 9), on the window's frame, is 49 when it is that
+#     window. Here VPMU sends the segments ("seg", 4 hex digits a character) and the picture is made of them
+_PICTURE_W, _PICTURE_H, _PICTURE_FRAME = 191, 38, (190, 9, 49)
+_CELL_W, _CELL_H, _CELLS_A_ROW = 12, 26, 16
+_SEGMENT_AT = {0: (1, 0), 5: (0, 1), 8: (1, 1), 9: (4, 1), 10: (7, 1), 1: (8, 1), 6: (1, 5), 11: (5, 5), 4: (0, 6),
+               14: (3, 6), 13: (4, 6), 12: (5, 6), 2: (8, 6), 3: (1, 10), 7: (10, 10), 15: (9, 11)}
+_NO_PICTURE = (0,) * (_PICTURE_W * _PICTURE_H)     # no PinMAME's window: the game leaves it undrawn
+_ORIGINAL = {'segments': None, 'drawn': None, 'picture': _NO_PICTURE}     # segments: None while no original game plays
+
+def original_picture(segments):
+    px = [0] * (_PICTURE_W * _PICTURE_H)
+    x, y, value = _PICTURE_FRAME
+    px[y * _PICTURE_W + x] = value
+    for n, lit in enumerate(segments[:2 * _CELLS_A_ROW]):
+        row, col = divmod(n, _CELLS_A_ROW)
+        for bit, (x, y) in _SEGMENT_AT.items():
+            if (lit >> bit) & 1: px[(y + _CELL_H * row) * _PICTURE_W + x + _CELL_W * col] = -1
+    return tuple(px)
+
+def original_display():
+    """game.modes.alphanumeric is imported: its picture is made of what VPMU sends, not taken from a window"""
+    cls = getattr(sys.modules.get('game.modes.alphanumeric'), 'AlphaNumeric', None)
+    if not hasattr(cls, 'enter_frame'): return
+    def enter_frame(self, *a, **k):
+        segments = _ORIGINAL['segments']
+        if segments is not None and segments != _ORIGINAL['drawn']:
+            _ORIGINAL['drawn'], _ORIGINAL['picture'] = segments, original_picture(segments)
+        self.alphanumeric_pixels = _NO_PICTURE if segments is None else _ORIGINAL['picture']
+    cls.enter_frame = enter_frame
+    note("the original game's display comes from VPX's PinMAME plugin")
+
+def hold_time(path):
+    """the ms Start is held to end the original game, by the maker's settings file; 0: not said"""
+    import re
+    try:
+        entry = SET.entry(path) if SET is not None else None
+        if entry is not None: data = SET.read(entry)
+        else:
+            f = _open(path, 'rb')
+            try: data = f.read()
+            finally: f.close()
+    except (IOError, OSError) as e:
+        note("the settings of the game's PinMAME (%s): %s" % (path, e))
+        return 0
+    m = re.search(br'exitButtonHoldTime\s*:\s*([0-9]+)', data)
+    return int(m.group(1)) if m else 0
+
+def original_game(args):
+    import re, socket
+    rom, roms, settings, i = None, 'roms', None, 0
+    while i < len(args):
+        word, value = args[i], args[i + 1] if i + 1 < len(args) else None
+        i += 1
+        if word[:1] == '>' or word[1:2] == '>': continue     # cmd.exe's redirections (>nul 2>&1)
+        if word.lower() in _PINMAME_VALUES and value is not None:
+            if word.lower() in ('-rp', '-rompath'): roms = value
+            if word.lower() == '-p-roc': settings = value
+            i += 1
+        elif word[:1] != '-' and rom is None: rom = word
+    link = re.match(r'tcp:([0-9.]+):([0-9]+)#([0-9a-f]+)$', os.environ.get('VPMU_PROC_LINK', ''))
+    if not rom or not link:
+        note("the original game: %s; not played" % ('no board link to ask VPMU on' if rom else 'no ROM on the command line'))
+        return 1
+    # by the game's working folder: it goes into pinmame/ first
+    here = where(CWD[0] if SET is not None else _getcwd())[0]
+    in_code = code_part(os.path.normpath(os.path.join(here, roms.replace('\\', '/'), rom + '.zip')))
+    in_set = '/'.join(['game'] + CODE_PARTS + in_code.split(os.sep)) if in_code else '-'
+    hold = hold_time(for_read(os.path.normpath(os.path.join(here, settings.replace('\\', '/'))))) if settings else 0
+    note("the original game: VPMU is asked to play %s (%s), Start held for %d ms ends it" % (rom, in_set, hold))
+    started, answer, rest = time.time(), None, b''
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.connect((link.group(1), int(link.group(2))))
+        s.sendall(('%s original %s %s %d\n' % (link.group(3), rom, in_set, hold)).encode('ascii'))
+        _ORIGINAL['segments'] = [0] * (2 * _CELLS_A_ROW)
+        while answer is None:
+            got = s.recv(4096)
+            if not got: break
+            lines = (rest + got).split(b'\n')
+            rest = lines.pop()
+            for words in [line.split() for line in lines]:
+                if words[:1] == [b'end']: answer = int(words[1])
+                elif words[:1] == [b'seg']: _ORIGINAL['segments'] = [int(x, 16) for x in words[1:]]
+    except (socket.error, ValueError) as e:
+        note('the original game: the board link: %s' % e)
+    finally:
+        _ORIGINAL['segments'] = None
+        s.close()
+    code = 1 if answer is None else answer
+    note('the original game ended (%d) after %.0f s: the menu is back' % (code, time.time() - started))
+    return code
+
 def maker_pinmame(cmd):
     """the game's os.system: its PinMAME, or the maker's window script; None: neither (refused)"""
     import shlex, threading
@@ -1544,6 +1655,7 @@ def maker_pinmame(cmd):
         note("the game's os.system %r: the maker's script that names and places PinMAME's window; VPMU places it (not run)" % cmd)
         return 0
     if not words or os.path.basename(words[0].replace('\\', '/')).lower() != 'pinmamep.exe': return None
+    if not WINDOWS: return original_game(words[1:])
     # cmd.exe's redirections (>nul 2>&1): PinMAME's output goes to a log of its own
     args = [w for w in words[1:] if not (w[:1] == '>' or w[1:2] == '>')]
     program, _ = where(words[0])
@@ -1622,11 +1734,20 @@ def multiprocessing_standins():
     from collections import deque
 
     class Box(object):
-        """what one end sends and the other receives, in order"""
+        """what one end sends and the other receives, in order. As a pipe between processes does, it holds only so much:
+        the sender waits for the receiver then (Bride of Pinbot 2.0's display is sent a frame a tick; where it draws
+        slower than that, it would fall further and further behind). After a second it no longer does"""
+        LIMIT, WAIT = 4, 1.0
         def __init__(self):
             self.items, self.changed = deque(), threading.Condition()
         def put(self, data):
             with self.changed:
+                if len(self.items) >= Box.LIMIT:
+                    until = time.time() + Box.WAIT
+                    while len(self.items) >= Box.LIMIT:
+                        left = until - time.time()
+                        if left <= 0: break
+                        self.changed.wait(min(left, 0.05))
                 self.items.append(data)
                 self.changed.notify_all()
         def ready(self, wait):
@@ -1637,7 +1758,9 @@ def multiprocessing_standins():
         def take(self):
             with self.changed:
                 while not self.items: self.changed.wait()
-                return self.items.popleft()
+                data = self.items.popleft()
+                self.changed.notify_all()
+                return data
 
     class Connection(object):
         """an end of multiprocessing.Pipe"""
@@ -2391,7 +2514,8 @@ def main():
     sys.meta_path[0:0] = [AfterImport('pygame', pygame_sounds, *([pygame_files, pygame_windows] if 'pygame' in standins else []))]
     sys.meta_path.insert(0, AfterImport('numpy', numpy_files) if 'numpy' in standins else Hidden('numpy'))
     if 'sqlite' in standins: sys.meta_path.insert(0, AfterImport('sqlite3', sqlite_paths))
-    if WINDOWS and 'pywin32' in standins: win32_standins('pinmame' in standins)
+    if 'pywin32' in standins and (WINDOWS or 'pinmame' in standins): win32_standins(WINDOWS and 'pinmame' in standins)
+    if 'pinmame' in standins and not WINDOWS: sys.meta_path.insert(0, AfterImport('game.modes.alphanumeric', original_display))
     if not WINDOWS: ssl_standin()
     if 'multiprocessing' in standins: multiprocessing_standins()
     for var, setup in (('VPMU_PROC_CONFIG', cabinet_config), ('VPMU_PROC_FILES', made_files), ('VPMU_PROC_FRAMES', screens),

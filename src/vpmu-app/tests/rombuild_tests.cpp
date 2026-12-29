@@ -9,7 +9,8 @@
 //  - a Stern Spike 1 and a Spike 2 card (ext2 disks the tests make; their own rows): the set when VPMU has one for the
 //    card's version; else, and for a package of no set, no zip and why (passed over in a folder's build), the zip
 //    already in the output folder left as it was; a Spike 2 card that keeps another game's worth in its extended
-//    partition, the set and a line that says which game it is
+//    partition, the set and a line that says which game it is; a Spike 2 card with a program that chooses the code,
+//    the set with it and each code's own files (the same file told across files whose blocks lie apart)
 //  - a folder's build and what it finds, in folders of UTF-8 names
 //  - the keys a user types: an encrypted update's (.pkg) and a Spike 1 game's videos', as they are pasted; the update
 //    opened with its key, asked for again when it is wrong, in a folder's build too
@@ -43,6 +44,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -1683,6 +1685,14 @@ void test_ready_set_bop2(const fs::path& dir)
             != std::string::npos,
          "Bride of Pinbot 2.0's set, with a file that is no part of it: refused");
    }
+#elif VPMU_SPOOKY_PROC
+   {
+      // Linux: the game runs here too, on the set's own Python, which a set made on Windows does not hold
+      Log log;
+      check(build({ given }, out, vpmu / "pinmame", log).find("holds no Python for this system") != std::string::npos
+            && log.has("played by VPX's own PinMAME") && !fs::exists(target, ec),
+         "Bride of Pinbot 2.0's set made already on Windows, given on Linux: refused for its Python, nothing written");
+   }
 #else
    {
       Log log;
@@ -1693,8 +1703,8 @@ void test_ready_set_bop2(const fs::path& dir)
 }
 
 // Galactic Tank Force's set made already (tank_260727b.zip): known by its files, and made for Python 3.14
-// (ProcGame::python), which VPMU has for Windows only: off Windows it is refused before anything is written, as Bride of
-// Pinbot 2.0's is (test_ready_set_bop2)
+// (ProcGame::python). A set made on Windows holds no Python: off Windows it is refused before anything is written, as
+// Bride of Pinbot 2.0's is (test_ready_set_bop2)
 void test_ready_set_gtf(const fs::path& dir)
 {
    const rombuild::ProcGame* gtf = nullptr;
@@ -1735,7 +1745,8 @@ void test_ready_set_gtf(const fs::path& dir)
       r = x.what();
    }
    std::error_code ec;
-   check(r.find("Windows only for now") != std::string::npos && !fs::exists(out / "tank_260727b.zip", ec)
+   const char* const why = VPMU_SPOOKY_PROC ? "holds no Python for this system" : "Windows only for now";
+   check(r.find(why) != std::string::npos && !fs::exists(out / "tank_260727b.zip", ec)
          && !fs::exists(out / "tank_260727b.zip.partial", ec),
       "Galactic Tank Force's set made already off Windows: refused, nothing written: " + r);
 #endif
@@ -2295,8 +2306,8 @@ rombuild::ReadAt read_of(const Bytes& b)
 }
 
 // A game's pack at its program's end, the trailer that has Godot open a set as the pack, Godot's release build out of
-// export templates; with VPMU_FAST on Windows, a set from a test game's update (the tests' own rows) and the engine
-// installed beside VPMU from templates beside the update
+// export templates; with VPMU_FAST on Windows and Linux, a set from a test game's update (the tests' own rows) and the
+// engine installed beside VPMU from templates beside the update
 void test_fast(const fs::path& dir)
 {
    const Bytes program = godot_program(20000, "9.9.1", 2, 31);
@@ -2313,7 +2324,7 @@ void test_fast(const fs::path& dir)
    const Bytes trailer = rombuild::godot_pack_trailer(100, 1100);
    check(trailer.size() == 12 && get64(trailer, 0) == 1000 && get32(trailer, 8) == 0x43504447, "a pack's trailer");
 
-   // Godot's release build for Windows out of its export templates (Deflate, read in parts of 8 MB)
+   // Godot's release build out of its export templates (Deflate, read in parts of 8 MB)
    Bytes exe;
    put(exe, std::string("MZ a made-up release build of Godot\n"));
    put(exe, noise(9 << 20, 41));
@@ -2326,6 +2337,9 @@ void test_fast(const fs::path& dir)
    rombuild::GodotEngine engine { "9.9.1", "Godot_v9.9.1-stable_export_templates.tpz", "https://example.invalid/templates.tpz",
       static_cast<int64_t>(templates.size()), "templates/windows_release_x86_64.exe", 0, 0, 8, static_cast<int64_t>(exe.size()),
       crc_of(exe), exe_sha.c_str() };
+#ifndef _WIN32
+   engine.on_linux = true;   // this system's: the row a build here takes
+#endif
    for (const Entry& en : entries)
       if (en.name == engine.member)
       {
@@ -2373,6 +2387,26 @@ void test_fast(const fs::path& dir)
    }
    check(spooky_pinned, "every Spooky game on Godot has its version's release build pinned");
 
+#if VPMU_FAST
+   // Which of them can be made here: on Windows all, on Linux those whose Godot has a release build for it, on a Mac none
+   {
+      bool as_told = true;
+      for (size_t i = 0; i < rombuild::fast_game_count; i++)
+      {
+         const rombuild::FastGame& g = rombuild::fast_games[i];
+         const std::string why = rombuild::Builder::not_on_this_system({ fs::path(std::string(g.package) + "_1.fun") });
+#if defined(_WIN32)
+         as_told = as_told && why.empty();
+#elif defined(__linux__)
+         as_told = as_told && (std::strcmp(g.set, "labyrinth_260130") == 0 ? why.empty() : why.find(std::string(g.name) + " runs on Windows only") == 0);
+#else
+         as_told = as_told && why.find("macOS") != std::string::npos;
+#endif
+      }
+      check(as_told, "Barrels of Fun's games: made where their Godot has a release build, refused by name elsewhere");
+   }
+#endif
+
    // A Barrels of Fun game's set from its update, as `VPMU --build` makes it
    const std::string passphrase = "A made-up passphrase for a Godot game";
    const fs::path updates = dir / "fast", out = dir / "fast-out", godot = dir / "fast-godot";
@@ -2410,7 +2444,7 @@ void test_fast(const fs::path& dir)
       }
       return std::string();
    };
-#if VPMU_FAST && defined(_WIN32)
+#if VPMU_FAST && !defined(__APPLE__)
    const auto no_passphrase = [&passphrase](const Log& log) {
       return std::none_of(log.lines.begin(), log.lines.end(), [&passphrase](const std::string& l) { return l.find(passphrase) != std::string::npos; });
    };
@@ -2592,8 +2626,8 @@ void test_fast(const fs::path& dir)
       Log log;
       rombuild::Builder b;
       answers = { passphrase };
-      check(build(update, out, log, b, game).find("Windows only") != std::string::npos && asked.empty(),
-         "a Godot game off Windows: refused before a passphrase is asked for");
+      check(build(update, out, log, b, game).find("macOS") != std::string::npos && asked.empty(),
+         "a Godot game on a Mac: refused before a passphrase is asked for");
    }
 #else
    {
@@ -2885,8 +2919,9 @@ void put_at32(Bytes& b, size_t o, uint32_t v) { for (int i = 0; i < 4; i++) b[o 
 
 // An ext2 file system as the builder reads one: 1 KB blocks, one group, 64 inodes of 128 bytes, file types in its
 // directories (a block each), files in direct blocks and one indirect block. `folders` end in '/', parents first.
-// `used`: the blocks it uses, all at its start
-Bytes ext2_image(const std::vector<std::string>& folders, const std::vector<std::pair<std::string, Bytes>>& files, int blocks_total, int& used)
+// `used`: the blocks it uses, all at its start. `gap_after`: a file of more blocks lies in two runs, a block apart
+Bytes ext2_image(const std::vector<std::string>& folders, const std::vector<std::pair<std::string, Bytes>>& files, int blocks_total, int& used,
+   size_t gap_after = 0)
 {
    const size_t bs = 1024;
    Bytes img(static_cast<size_t>(blocks_total) * bs, 0);
@@ -2929,6 +2964,8 @@ Bytes ext2_image(const std::vector<std::string>& folders, const std::vector<std:
       std::vector<uint32_t> blocks;
       for (size_t k = 0; k < count; k++)
       {
+         if (gap_after && k == gap_after)
+            next_block++;
          blocks.push_back(next_block);
          std::memcpy(&img[next_block * bs], content.data() + k * bs, std::min(bs, content.size() - k * bs));
          next_block++;
@@ -3203,6 +3240,79 @@ void test_spike_cards(const fs::path& dir)
         "The card holds more than this game: 2 MB in use in another partition (2 MB, in its extended partition), which the "
         "build does not read. A game kept there is not built; the set is the game in /vpmu_s2, on the games partition." },
       { "1 MB in use" } });
+   // A card with a program that chooses the code, as one that holds several codes of the game: the root partition has
+   // it (/usr/local/codeselect: the program, its list of codes, a font and a picture, and what the set leaves out - a
+   // script and a code's own modes) and the linker it names; the games partition the first code; the extended
+   // partition the settings and the other codes' game folders, in img1/ and img2/. The list's fourth code is not on
+   // the card, nor is its fifth's partition. The set: the first code, the program, and of each
+   // other code the files the first does not have the same of - a file both have the same of once. The first code's
+   // big.bin and code 1's are the same, code 1's in two runs: told the same all the same
+   {
+      const Bytes m_prog = noise(6000, 61), m_font = noise(1500, 62), m_pic = noise(2500, 63), m_ld = noise(2000, 64);
+      const std::string conf_text = "# the codes\ndefault=0\ntimeout=10\nimage=/dev/mmcblk0p2|First|one|a.png||\n"
+                                    "image=/dev/mmcblk0p6:img1|Second|two|a.png||\r\n  image=/dev/mmcblk0p6:img2|Third|three|a.png||\n"
+                                    "image=/dev/mmcblk0p6:img3|Fourth|four||\nimage=/dev/mmcblk0p9:img1|Fifth|five||\n";
+      const Bytes m_conf(conf_text.begin(), conf_text.end());
+      const Bytes menu_root = ext2_image({ "etc/", "lib/", "usr/", "usr/local/", "usr/local/codeselect/", "usr/local/codeselect/media/",
+                                           "usr/local/codeselect/modes/", "usr/local/codeselect/modes/img1/" },
+         { { "etc/vpmu.conf", s2_conf }, { "lib/ld-linux-armhf.so.3", m_ld }, { "usr/local/codeselect/codeselect", m_prog },
+           { "usr/local/codeselect/font.ttf", m_font }, { "usr/local/codeselect/images.conf", m_conf },
+           { "usr/local/codeselect/media/a.png", m_pic }, { "usr/local/codeselect/modes/img1/x.bin", noise(300, 65) },
+           { "usr/local/codeselect/select.sh", noise(400, 66) } },
+         1024, used);
+      const Bytes big = noise(200 * 1024 + 300, 67);
+      const Bytes menu_games = ext2_image({ "spk/", "spk/index/", "vpmu_s2/", "vpmu_s2/sub/" },
+         { { "spk/index/vpmu_s2-1_02_0.sidx", noise(100, 56) }, { "vpmu_s2/big.bin", big }, { "vpmu_s2/clip.bin", s2_top_clip },
+           { "vpmu_s2/conagent", s2_conagent }, { "vpmu_s2/game", s2_game }, { "vpmu_s2/image.bin", s2_image },
+           { "vpmu_s2/sub/clip.bin", s2_clip } },
+         1024, used);
+      const Bytes c1_game = noise(30000, 68), c12_clip = noise(5000, 69), c2_game = noise(30000, 70), c2_clip = noise(5001, 71),
+                  c2_extra = noise(700, 72);
+      int multi_used = 0;
+      const Bytes multi = ext2_image({ "img1/", "img1/vpmu_s2/", "img1/vpmu_s2/sub/", "img2/", "img2/vpmu_s2/", "img2/vpmu_s2/sub/" },
+         { { "img1/vpmu_s2/big.bin", big }, { "img1/vpmu_s2/clip.bin", s2_top_clip }, { "img1/vpmu_s2/conagent", s2_conagent },
+           { "img1/vpmu_s2/game", c1_game }, { "img1/vpmu_s2/image.bin", s2_image }, { "img1/vpmu_s2/sub/clip.bin", c12_clip },
+           { "img2/vpmu_s2/clip.bin", c2_clip }, { "img2/vpmu_s2/conagent", s2_conagent }, { "img2/vpmu_s2/extra.bin", c2_extra },
+           { "img2/vpmu_s2/game", c2_game }, { "img2/vpmu_s2/image.bin", s2_image }, { "img2/vpmu_s2/sub/clip.bin", c12_clip } },
+         1024, multi_used, 70);
+      int settings_used = 0;
+      const Bytes settings = ext2_image({ "audits/" }, { { "audits/a.bin", noise(2000, 58) } }, 1024, settings_used);
+      const fs::path s2m = dir / "spike2-card-codes.img";
+      check(save(s2m, mbr_card({ menu_root, menu_games }, { settings, multi })), "a Spike 2 card with codes to choose from written");
+      build_card(dir, s2m, { "a Spike 2 card with codes to choose from", "s2-codes", "vpmu_s2", s1_none, { &s2_known, 1 }, s2_root, "vpmus2_102",
+         { { "big.bin", big }, { "clip.bin", s2_top_clip }, { "conagent", s2_conagent }, { "game", s2_game }, { "image.bin", s2_image },
+           { "sub/clip.bin", s2_clip }, { "root/etc/vpmu.conf", s2_conf },
+           { "root/usr/local/codeselect/codeselect", m_prog }, { "root/usr/local/codeselect/font.ttf", m_font },
+           { "root/usr/local/codeselect/images.conf", m_conf }, { "root/usr/local/codeselect/media/a.png", m_pic },
+           { "root/lib/ld-linux-armhf.so.3", m_ld },
+           { "code1/game", c1_game }, { "code1,2/sub/clip.bin", c12_clip }, { "code2/clip.bin", c2_clip }, { "code2/extra.bin", c2_extra },
+           { "code2/game", c2_game } },
+         { "Set: vpmus2_102 - VPMU Spike 2 test 1.02", "all ROM CRCs match",
+           "The card holds 5 codes of this game and a program that chooses one: \"First\", \"Second\", \"Third\", \"Fourth\" and "
+           "\"Fifth\". The set takes them all: VPMU runs that program first, then the code chosen.",
+           "Code 1, \"Second\" (/dev/mmcblk0p6:img1/vpmu_s2, 6 files): 2 of its own (1 MB), 4 the same as the first code's.",
+           "Code 2, \"Third\" (/dev/mmcblk0p6:img2/vpmu_s2, 6 files): 3 of its own (1 MB), 2 the same as the first code's, 1 the same "
+           "as code 1's.",
+           "Code 2 has no copy of 1 of the first code's files: VPMU gives it the first code's.",
+           "Code 3, \"Fourth\", is left out: no /vpmu_s2 at /dev/mmcblk0p6:img3 on the card.",
+           "Code 4, \"Fifth\", is left out: the card has no /dev/mmcblk0p9.", "The program that chooses the code: 5 files (1 MB)." },
+         { "The card holds more" } });
+      // The same card without the linker that program names: the set is the first code, as from a card without it
+      const Bytes no_ld_root = ext2_image({ "etc/", "lib/", "usr/", "usr/local/", "usr/local/codeselect/", "usr/local/codeselect/media/" },
+         { { "etc/vpmu.conf", s2_conf }, { "usr/local/codeselect/codeselect", m_prog }, { "usr/local/codeselect/font.ttf", m_font },
+           { "usr/local/codeselect/images.conf", m_conf }, { "usr/local/codeselect/media/a.png", m_pic } },
+         1024, used);
+      const fs::path s2n = dir / "spike2-card-codes-no-ld.img";
+      check(save(s2n, mbr_card({ no_ld_root, menu_games }, { settings, multi })), "a Spike 2 card with codes to choose from, no linker, written");
+      build_card(dir, s2n, { "a Spike 2 card with codes to choose from, no linker", "s2-codes-no-ld", "vpmu_s2", s1_none, { &s2_known, 1 }, s2_root,
+         "vpmus2_102",
+         { { "big.bin", big }, { "clip.bin", s2_top_clip }, { "conagent", s2_conagent }, { "game", s2_game }, { "image.bin", s2_image },
+           { "sub/clip.bin", s2_clip }, { "root/etc/vpmu.conf", s2_conf } },
+         { "Set: vpmus2_102 - VPMU Spike 2 test 1.02", "all ROM CRCs match",
+           "The card has a program that chooses the code (/usr/local/codeselect), but not /lib/ld-linux-armhf.so.3, which it needs: "
+           "the set is the first code, as before." },
+         { "The card holds 5 codes", "The program that chooses the code:" } });
+   }
    build_card(dir, s2, { "a Spike 2 card of no set", "s2-none", "vpmu_s2", s1_none, { &s2_unknown, 1 }, s2_root, "", {},
       { "VPMU has no set yet for the game in /vpmu_s2, version 1.02.0 (the card's install index).",
         "Its sets from that folder: vpmus2_102 (VPMU Spike 2 test 1.02); vpmus2_102's game is 30002 bytes, 30000 here.",
@@ -3790,7 +3900,7 @@ void test_choices()
    for (size_t i = 0; i < proc_game_count; i++)
       listed(proc_games[i].maker, proc_games[i].name, proc_games[i].package);
    for (size_t i = 0; i < pb_game_count; i++)
-      listed("Pinball Brothers", pb_games[i].name, pb_games[i].image);
+      listed(pb_games[i].maker, pb_games[i].name, pb_games[i].image);
 #if VPMU_FAST
    for (size_t i = 0; i < fast_game_count; i++)
       listed("Barrels of Fun", fast_games[i].name, std::string(fast_games[i].package) + ".fun");
@@ -3810,6 +3920,349 @@ void test_choices()
    check(whole, "Add a game's page: every row says what to choose here");
    if (u8(env_path("VPMU_TEST_CHOICES")) == "1")
       std::printf("   files: %s\n", shown.c_str());
+}
+
+// ---------- a Pinball Brothers game's update
+
+// The maker's update over the version it goes over: that version's set and the update, chosen together or lying in one
+// folder, make the newer version's set; the older set stays as it is
+void test_pb_update(const fs::path& dir)
+{
+   using rombuild::PbGame;
+   const PbGame* older = nullptr;
+   const PbGame* newer = nullptr;
+   for (size_t i = 0; i < rombuild::pb_game_count; i++)
+   {
+      const PbGame& g = rombuild::pb_games[i];
+      if (std::string(g.set) == "alien_40")
+         older = &g;
+      if (std::string(g.set) == "alien_414")
+         newer = &g;
+      if (!g.over)
+         continue;
+      const bool there = std::any_of(rombuild::pb_games, rombuild::pb_games + rombuild::pb_game_count,
+         [&g](const PbGame& o) { return std::string(o.set) == g.over && !o.over; });
+      check(there && g.update, std::string(g.set) + ": the version it goes over has a row, and the update a name");
+   }
+   check(older && newer, "Alien's sets are known");
+   if (!older || !newer)
+      return;
+   uint32_t seed = 900;
+   const auto programs = [&seed](const PbGame& g) {
+      std::vector<std::pair<std::string, Bytes>> files;
+      for (const auto& rom : g.roms)
+         files.emplace_back(rom.name, with_crc(static_cast<size_t>(rom.size), rom.crc, seed++));
+      return files;
+   };
+   const std::string base = "game/root/";
+   const auto before = programs(*older), after = programs(*newer);
+   const Bytes kept = noise(4000, 1), old_picture = noise(3000, 2), new_picture = noise(3500, 3), new_sound = noise(700, 4), twin = noise(90, 5);
+   auto entries = before;
+   entries.emplace_back(base + "game/alien/video/intro.mp4", kept);
+   entries.emplace_back(base + "game/alien/pics/coil.png", old_picture);
+   entries.emplace_back(base + "game/alien/pics/Lamp.png", twin);
+   entries.emplace_back(base + "usr/lib/libm.so.6", noise(500, 6));
+   std::sort(entries.begin(), entries.end());
+   const Bytes set = stored_zip_of(entries);
+   // as the maker packs it: "./" before the names
+   std::vector<std::pair<std::string, Bytes>> packed;
+   for (const auto& [name, data] : after)
+      packed.emplace_back("./" + name.substr(base.size()), data);
+   packed.emplace_back("./game/alien/pics/coil.png", new_picture);
+   packed.emplace_back("./game/alien/pics/lamp.png", new_picture);
+   packed.emplace_back("./game/alien/sfx/new.wav", new_sound);
+   const Bytes update = tar_gz_files(packed);
+
+   const fs::path in = dir / "pb-update", out = dir / "pb-update-out";
+   fs::create_directories(in);
+   const fs::path set_file = in / "my alien.zip", update_file = in / "pbap414.upd";
+   save(set_file, set);
+   save(update_file, update);
+   check(rombuild::pb_game_of_set(set_file) == older && rombuild::pb_is_update(update_file) && !rombuild::pb_is_update(set_file),
+      "a Pinball Brothers set and update are told by what they hold");
+
+   const auto build = [](const std::vector<fs::path>& what, const fs::path& to, Log& log, bool known_only = false) {
+      rombuild::Builder b;
+      b.known_sets_only = known_only;
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      try
+      {
+         return std::string("built ") + b.build(what, to);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+   };
+   const auto holds = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
+#ifdef _WIN32
+   const auto right = [&](const fs::path& target) {
+      std::map<std::string, Bytes> want(entries.begin(), entries.end());
+      for (const auto& [name, data] : packed)
+         want[base + name.substr(2)] = data;
+      want.erase(base + "game/alien/pics/Lamp.png");   // lamp.png's older twin
+      const Bytes made = load(target);
+      std::vector<Entry> got;
+      bool z64 = false;
+      bool same = list_zip(made, got, z64) && got.size() == want.size();
+      for (size_t i = 0; same && i < got.size(); i++)
+         same = want.count(got[i].name) && entry_data(made, got[i]) == want[got[i].name] && got[i].crc == crc_of(want[got[i].name]);
+      return same;
+   };
+   {
+      Log log;
+      const std::string r = build({ set_file, update_file }, out, log);
+      check(r.rfind("built ", 0) == 0 && right(out / "alien_414.zip"), "the update over the set: the newer version's set, each file as it should be: " + r);
+      check(load(set_file) == set && !fs::exists(out / "alien_40.zip"), "the older set stays as it is");
+      if (failures)
+         log.show();
+   }
+   {
+      Log log;
+      const std::string r = build({ update_file }, dir / "pb-update-alone", log);
+      check(holds(r, "holds only what changed") && holds(r, "alien_40.zip"), "the update alone says what else it needs: " + r);
+   }
+   {
+      const fs::path beside = dir / "pb-update-beside";
+      fs::create_directories(beside);
+      save(beside / "alien_40.zip", set);
+      save(beside / "pbap414.upd", update);
+      Log log;
+      const std::string r = build({ beside / "pbap414.upd" }, dir / "pb-update-beside-out", log);
+      check(r.rfind("built ", 0) == 0 && right(dir / "pb-update-beside-out" / "alien_414.zip"), "the set beside the update is taken: " + r);
+      // the set where a build put it
+      const fs::path placed = dir / "pb-update-placed";
+      fs::create_directories(placed);
+      save(placed / "alien_40.zip", set);
+      Log second;
+      const std::string r2 = build({ update_file }, placed, second);
+      check(r2.rfind("built ", 0) == 0 && right(placed / "alien_414.zip") && load(placed / "alien_40.zip") == set,
+         "the set in the output folder is taken, and stays: " + r2);
+      Log third;
+      const std::string r3 = build({ placed / "alien_414.zip", update_file }, out, third);
+      check(holds(r3, "goes over Alien 4.0"), "an update over the version it makes: refused: " + r3);
+   }
+   {
+      const fs::path ready = dir / "pb-ready";
+      Log log, again;
+      const std::string r = build({ set_file }, ready, log);
+      check(r.rfind("built ", 0) == 0 && load(ready / "alien_40.zip").size() == set.size() && rombuild::pb_game_of_set(ready / "alien_40.zip") == older,
+         "a set made already goes where the set goes, under its name: " + r);
+      const std::string r2 = build({ ready / "alien_40.zip" }, ready, again);
+      check(r2.rfind("built ", 0) == 0 && again.has("where the set goes already"), "a set where it goes already stays: " + r2);
+      Bytes damaged = set;
+      std::vector<Entry> list;
+      bool z64 = false;
+      list_zip(damaged, list, z64);
+      for (const Entry& en : list)
+         if (en.name == base + "game/alien/video/intro.mp4")
+            damaged[static_cast<size_t>(en.offset) + 30 + en.name.size() + 100] ^= 0x55;
+      const fs::path bad = in / "alien_40.zip";
+      save(bad, damaged);
+      Log log2, log3;
+      const std::string r3 = build({ bad }, dir / "pb-ready-bad", log2), r4 = build({ bad, update_file }, dir / "pb-ready-bad", log3);
+      check(r3.rfind("built ", 0) != 0 && r4.rfind("built ", 0) != 0 && !fs::exists(dir / "pb-ready-bad" / "alien_40.zip")
+            && !fs::exists(dir / "pb-ready-bad" / "alien_414.zip"), "a damaged set: neither copied nor updated: " + r3);
+   }
+   {
+      auto other = packed;
+      other[0].second.push_back(0);
+      const fs::path newest = in / "pbap500.upd";
+      save(newest, tar_gz_files(other));
+      Log log, log2;
+      check(holds(build({ set_file, newest }, out, log), "not an update PinMAME has a set for yet"), "an update of a version with no set says so");
+      check(holds(build({ set_file, newest, update_file }, out, log2), "Choose one update"), "two updates at once: refused");
+      other = packed;
+      other.emplace_back("../../outside.txt", twin);
+      save(newest, tar_gz_files(other));
+      Log log3;
+      check(holds(build({ set_file, newest }, out, log3), "outside the machine's folders"), "an update with a path out of its folders: refused");
+      other = packed;
+      other[0].second[100] ^= 1;   // the right size, other bytes
+      save(newest, tar_gz_files(other));
+      Log log4;
+      const fs::path bad = dir / "pb-update-bad";
+      const std::string r = build({ set_file, newest }, bad, log4);
+      check(holds(r, "do not match the set") && !fs::exists(bad / "alien_414.zip"), "a damaged update makes no set: " + r);
+   }
+#else
+   Log log;
+   check(holds(build({ set_file, update_file }, out, log), "Windows only"), "Windows only, for now, and it says so");
+   const std::string no = "Alien runs on Windows only for now.";
+   check(build({ set_file }, out, log) == no && build({ update_file }, out, log) == no, "its set alone and its update alone too");
+   save(in / "renamed.upd", update);
+   check(holds(build({ in / "renamed.upd" }, out, log), "Windows only"), "an update of another name too");
+   save(in / "zipped.zip", stored_zip("files/pbap414.upd", update));
+   check(build({ in / "zipped.zip" }, out, log) == no, "and one in a zip");
+   save(in / older->image, kept);
+   check(build({ in / older->image }, out, log) == no, "and the maker's restore image, by its name");
+   check(!fs::exists(out), "nothing is made");
+#endif
+}
+
+// Predator: the maker's whole update and the newest, told by their first file; its libraries out of Debian's packages
+void test_pb_whole(const fs::path& dir)
+{
+   static const char packed[] =
+      "\xfd\x37\x7a\x58\x5a\x00\x00\x04\xe6\xd6\xb4\x46\x02\x00\x21\x01\x16\x00\x00\x00\x74\x2f\xe5\xa3\xe0\x04\x37\x00"
+      "\x27\x5d\x00\x22\x19\x48\x46\xb8\xca\x68\x89\x37\x00\xda\xe7\x89\x1b\x14\x08\x55\x23\xa5\xad\xbb\x01\x0a\x5b\x7e"
+      "\xe3\xf8\xca\xb5\x3c\xcd\x5b\x49\x41\x00\xf5\xb3\x73\x00\x00\x00\x32\xf6\xfb\x44\x5c\xe2\x47\xee\x00\x01\x43\xb8"
+      "\x08\x00\x00\x00\x25\xc7\x9a\xaf\xb1\xc4\x67\xfb\x02\x00\x00\x00\x00\x04\x59\x5a";
+   const uint8_t* const xz = reinterpret_cast<const uint8_t*>(packed);
+   const size_t xz_size = sizeof(packed) - 1;
+   std::string want;
+   for (int i = 0; i < 40; i++)
+      want += "Debian packs its files so. ";
+   const Bytes got = rombuild::unxz(xz, xz_size, 1 << 20);
+   check(std::string(got.begin(), got.end()) == want, "an .xz unpacks");
+   int refused = 0;
+   Bytes wrong(xz, xz + xz_size);
+   wrong[0] ^= 1;
+   for (const auto& [d, n, limit] : { std::tuple<const uint8_t*, size_t, size_t> { xz, xz_size / 2, 1 << 20 }, { xz, xz_size, 100 }, { wrong.data(), wrong.size(), 1 << 20 } })
+      try
+      {
+         rombuild::unxz(d, n, limit);
+      }
+      catch (const std::exception&)
+      {
+         refused++;
+      }
+   check(refused == 3, "one cut short, past the limit or of another kind does not");
+#if VPMU_FAST
+   const auto row = std::find_if(rombuild::pb_games, rombuild::pb_games + rombuild::pb_game_count, [](const rombuild::PbGame& g) { return g.whole != 0; });
+   check(row != rombuild::pb_games + rombuild::pb_game_count && !row->packages.empty(), "Predator has its row and its packages");
+   if (row == rombuild::pb_games + rombuild::pb_game_count)
+      return;
+   std::set<std::string> names;
+   bool good = true;
+   for (const rombuild::KitPart& p : row->packages)
+      good = good && p.kind == rombuild::KitPart::deb && p.take && *p.take && p.size > 0 && std::string(p.sha256).size() == 64
+         && std::string(p.url).rfind("https://snapshot.debian.org/archive/debian/", 0) == 0 && names.insert(p.file).second;
+   check(good, "each package: a pinned address, a size, a SHA-256, what is taken of it");
+#ifdef _WIN32
+   const std::string program = std::string(row->roms[0].name).substr(10);
+   const fs::path in = dir / "pb-whole", alone = dir / "pb-whole-alone";
+   fs::create_directories(in);
+   fs::create_directories(alone);
+   const Bytes whole = tar_gz_files({ { program, noise(static_cast<size_t>(row->whole), 71) }, { "opt/game/media/a.png", noise(500, 72) } });
+   const Bytes newer = tar_gz_files({ { program, noise(static_cast<size_t>(row->roms[0].size), 73) } });
+   save(in / row->image, whole);
+   save(in / row->update, newer);
+   save(alone / "a.upd", whole);
+   save(alone / "b.upd", newer);
+   const auto said = [&](const std::vector<fs::path>& what, std::string* asked = nullptr) {
+      rombuild::Builder b;
+      if (asked)
+         b.may_download = [asked](const std::string& q) { *asked = q; return false; };
+      try
+      {
+         return std::string("built ") + b.build(what, dir / "pb-whole-out");
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+   };
+   const auto holds = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
+   std::string r = said({ alone / "b.upd" });
+   check(holds(r, "holds only what changed") && holds(r, row->image), "the newest update alone asks for the whole game: " + r);
+   r = said({ alone / "a.upd" });
+   check(holds(r, "an older version") && holds(r, row->update), "the whole game alone asks for the newest update: " + r);
+   for (const auto& what : { std::vector<fs::path> { in / row->update }, { in / row->image }, { alone / "b.upd", alone / "a.upd" } })
+   {
+      std::string asked;
+      r = said(what, &asked);
+      check(holds(asked, "snapshot.debian.org") && holds(r, "does not ship") && holds(r, row->packages[0].url), "both: Debian's packages are asked for, and a no names them");
+   }
+   rombuild::Builder finder;
+   const std::vector<fs::path> found = finder.find_software(in);
+   check(found.size() == 1 && found[0].filename() == row->update, "a folder with both is one game");
+#else
+   const fs::path in = dir / "pb-whole", out = dir / "pb-whole-out";
+   fs::create_directories(in);
+   const Bytes part = tar_gz_files({ { std::string(row->roms[0].name).substr(10), noise(500, 71) } });
+   for (const char* const name : { row->image, row->update })
+      save(in / name, part);
+   const auto said = [&](const std::vector<fs::path>& what) {
+      bool asked = false;
+      rombuild::Builder b;
+      b.may_download = [&asked](const std::string&) { asked = true; return false; };
+      try
+      {
+         return "built " + b.build(what, out);
+      }
+      catch (const std::exception& x)
+      {
+         return (asked ? "asked, then: " : "") + std::string(x.what());
+      }
+   };
+   const std::string no = "Predator runs on Windows only for now.";
+   check(said({ in / row->image, in / row->update }) == no && said({ in / row->image }) == no && said({ in / row->update }) == no && !fs::exists(out),
+      "Predator: Windows only, for now, and nothing is asked for");
+#endif
+#endif
+}
+
+// Heighway Pinball's Alien: the image of its whole disk, packed with gzip or not, told by its MBR's signature
+void test_pb_disk(const fs::path& dir)
+{
+   const auto row = std::find_if(rombuild::pb_games, rombuild::pb_games + rombuild::pb_game_count,
+      [](const rombuild::PbGame& g) { return std::string(g.set) == "alienh_14"; });
+   check(row != rombuild::pb_games + rombuild::pb_game_count && row->disk && row->root == 2 && !row->backup, "Heighway's Alien has its row");
+   if (row == rombuild::pb_games + rombuild::pb_game_count)
+      return;
+   Bytes disk(64 * 512, 0);
+   const auto put = [&disk](size_t at, uint32_t v) { for (int i = 0; i < 4; i++) disk[at + size_t(i)] = uint8_t(v >> (8 * i)); };
+   put(440, row->disk);
+   disk[446] = 0x80;
+   disk[450] = disk[466] = 0x83;
+   put(454, 8); put(458, 8);
+   put(470, 16); put(474, 48);
+   disk[510] = 0x55;
+   disk[511] = 0xAA;
+   const fs::path in = dir / "pb-disk";
+   fs::create_directories(in);
+   save(in / "alien.img.gz", gzip_stored(disk));
+   save(in / "alien.img", disk);
+   check(rombuild::pb_game_of_image(in / "alien.img.gz") == &*row && rombuild::pb_game_of_image(in / "alien.img") == &*row, "its disk's image is told, packed or not");
+#ifdef _WIN32
+   const auto said = [&](const char* file) {
+      rombuild::Builder b;
+      try
+      {
+         return std::string("built ") + b.build(std::vector<fs::path> { in / file }, dir / "pb-disk-out");
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+   };
+   std::string r = said("alien.img.gz");
+   check(r.find("partition 2 is not an ext file system") != std::string::npos, "a disk whose root is something else makes no set: " + r);
+   disk.resize(10 * 512);
+   save(in / "short.img.gz", gzip_stored(disk));
+   r = said("short.img.gz");
+   check(r.find("ends before its root partition") != std::string::npos, "nor one that ends before it: " + r);
+#else
+   save(in / "hpa18.upd", tar_gz_files({ { "./game/a.png", noise(500, 74) } }));
+   for (const char* const file : { "alien.img.gz", "alien.img", "hpa18.upd" })
+   {
+      std::string r = "built";
+      try
+      {
+         rombuild::Builder b;
+         b.build(std::vector<fs::path> { in / file }, dir / "pb-disk-out");
+      }
+      catch (const std::exception& x)
+      {
+         r = x.what();
+      }
+      check(r == "Alien runs on Windows only for now." && !fs::exists(dir / "pb-disk-out"), std::string(file) + ": Windows only, for now: " + r);
+   }
+#endif
+   put(440, row->disk ^ 1);
+   save(in / "other.img.gz", gzip_stored(disk));
+   check(!rombuild::pb_game_of_image(in / "other.img.gz"), "another disk's image is not");
 }
 
 int main()
@@ -3840,6 +4293,9 @@ int main()
    test_pyinstaller();
    test_backup(dir);
    test_iso(dir);
+   test_pb_update(dir);
+   test_pb_disk(dir);
+   test_pb_whole(dir);
    test_signed(dir);
    test_fast(dir);
    test_mpf(dir);

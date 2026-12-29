@@ -1306,6 +1306,33 @@ libpinmame build expects.)
   LE, 000001-I0-<MAC> (harness, both screens). The record's form: found by PAD (Pinball Asset
   Decryptor, MIT, Copyright (c) 2026 David Vanderburgh), tools/spike2_emu/hwshim.c:4277-4345 and
   plugins/stern/cabinet_model.py:18-21 at e161080e; confirmed in our own analysis of the program.
+  **The SLE** (2026-12-28, vpmu issue 32): `bm66_114s`, Batman 66 Super Limited Edition 1.14.0, a clone of
+  `bm66_114h` with its ROM list (`#define rom_bm66_114s rom_bm66_114h`). Stern's SLE card is the LE's card byte
+  for byte, and the SLE manual's boards, switches, coils and lamps are the LE's, so the set plays from
+  `bm66_114h`'s files (`spike2_find_set`: a clone whose ROM list is its parent's takes the parent's folder or zip
+  when it has none of its own; Villain Vision's stills then come from `bm66_114h_tv`) and has its own NVRAM. Its
+  blank cabinet record gets I3: the program calls itself BATMAN SLE. Nothing in its play asks for the model;
+  what an SLE has besides is a unit, an **edition record** (EEPROM 0x50 at 0x1e4, 16 bytes: type, year and
+  unique id as u32, the edition number as u16, the complement of the sum of the first 14 bytes; reader
+  0x2b52ac, writer 0x2b5a7c). A real SLE's personality file (`/mnt/microsd/personality/bm66` or its
+  copy; keys `sle_type`, `sle_year`, `sle_unique_id` and a hash, `sle_data`) names the unit and the
+  program keeps it there; with no such file it reads the record (0xa7eec). The unit picks the SLE's
+  **first-name callout** (0x1c7994: type 30 for 1986-2016, 50 for 1966-2016, each year a unit, many
+  without a name), and the adjustment **SLE Custom Speech** (AD 326, in Adjustments > Game Play
+  Settings > Game Settings > Misc Game: Disabled, Default - the unit's own, the default -, then Alex ...
+  Victor, 58 names, sounds 0x62c-0x665) picks another; with no unit (type and year -1) the program says
+  no name at all. It is said once in a timed mode (task 0x98, 0x2ec20, started from four features by
+  0x2f1e4), some 19 s in, through the program's sound call 0x3550c8. So the library fills a blank
+  edition record on an SLE (`provision_edition_record`, models I3, I4, 0B): type 50, year 1966, unit 31
+  (one with no name of its own), number 0 (no "#nnn" after BATMAN SLE); the player picks the name in
+  the service menu. The VPMU app counts the set Ready where `bm66_114h`'s files are (a clone whose ROMs
+  are its parent's, every name and checksum), and Add a game says the card gives both.
+  **The LE/SLE Topper** (node 13, the program's "LE/SLE Topper (Optional)"), which both models have, is
+  fitted on both since 2026-12-28 (lamps to 218: Bat Signal 176, Logo 177, beacons 178/179, Mars Lights
+  180-191, Robin GI 192-197, Batman GI 199-204, speaker lights 208-212, 215-218); the Accessory Topper (node
+  12) is not. With the topper fitted, an LE's NVRAM saved after the same timetable differs in 14 bytes
+  (counter-like, not traced). A settings file saved before (by 1.4.5, and the cabinet's played one) keeps
+  every setting and score, with no update screen and no technician alert.
 - **Modified cards** (2026-12-16): `uxm_098hc` (LE, a clone of `uxm_098h`) and `uxm_098c` (Pro, of `uxm_098`),
   Silentcorp's Animated Series MOD of The Uncanny X-Men 0.98.0, added with permission; named as upstream names
   Stern's Colored MODs (`xmn_151hc`, `xmn_151c`), "unofficial ... MOD" in the long name, maker "Stern / Silentcorp"

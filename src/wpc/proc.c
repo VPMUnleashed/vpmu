@@ -50,6 +50,7 @@
 #include "usrintrf.h"
 #include "proc.h"
 #include "../proc/proc_public.h"
+#include "../proc/proc_original.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -170,6 +171,8 @@ static int proc_driver(int i)
 
 static struct {
   int running, warned;
+  int original;          /* the menu's original game plays on VPX's PinMAME (proc_original.h): the machine shows its
+                            outputs, and it gets the switches instead of the board */
   UINT8 nc[PROC_SWITCHES];
   UINT8 swState[PROC_SWITCHES];
   UINT32 swSeen[PROC_SWITCHES];
@@ -356,10 +359,17 @@ static void proc_swChanged(int m)
   if (m >= 0 && m < 128) proc_swChanges[m]++;
 }
 
+/* a switch by its number, as the table has it: what the original game is told (proc_original.h) */
+static int proc_original_get_sw(int no) { return core_getSw(no) ? 1 : 0; }
+
 /* switch index i (proc_sw_board) to the board as it is wired: an NC switch is open while active */
 static void proc_board_switch(int i, int active, double now)
 {
   const int n = proc_sw_board(i);
+  if (locals.original) {   /* active or not: its PinMAME knows itself which switches are normally closed */
+    proc_original_switch(proc_sw_number(i), active);
+    return;
+  }
   if (n >= 0) proc_pinmame_set_switch(n, active ^ locals.nc[i], now);
 }
 
@@ -407,25 +417,51 @@ static int proc_flipper_on(int k, double now)
    Pinbot 2.0's lock post, 110 ms, showed for 100 and its ball did not get past). Such a pulse stays on to the end of
    that burst, so a table sees it for at least the game's time, up to a frame more. A pulse the game itself turns off,
    patter and schedules show as the board has them */
+static void proc_show_coil(int i, unsigned level, double now, UINT32 *sols)
+{
+  const int sol = i < 32 ? i + 1 : PROC_FIRSTCUSTSOL + i - 32;
+  if (level && !locals.coilWasOn[i]) {
+    locals.coilPulses[i]++;
+    locals.coilShowUntil[i] = now + PROC_COILSHOW_MS;
+  }
+  locals.coilWasOn[i] = level != 0;
+  if (level) locals.coilLevel[i] = (UINT8)level;
+  else if (now >= locals.coilShowUntil[i]) locals.coilLevel[i] = 0;
+  coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + sol - 1].value = locals.coilLevel[i] / 255.0f;
+  if (locals.coilLevel[i] && sol <= 32) *sols |= CORE_SOLBIT(sol);
+}
+
+/* The same outputs while the menu's original game plays (proc_original.h). It has VPinMAME's solenoid numbers:
+   1-32 are the machine's own, 45-48 its flipper coils, 31 its GAME ON */
+static void proc_sync_original_coils(double now)
+{
+  int i;
+  const int gameOn = proc_original_solenoid(31) > 0.0f;
+  UINT32 sols = 0, sols2 = coreGlobals.solenoids2 & ~(UINT32)(CORE_LLFLIPSOLBITS | CORE_LRFLIPSOLBITS | CORE_ULFLIPSOLBITS | CORE_URFLIPSOLBITS | PROC_GAMEONBIT);
+  for (i = 0; i < PROC_DRIVERS; i++)
+    proc_show_coil(i, i < 32 ? (unsigned)(proc_original_solenoid(i + 1) * 255.0f + 0.5f) : 0, now, &sols);
+  if (proc_original_solenoid(sLLFlip) > 0.0f || proc_original_solenoid(sLLFlipPow) > 0.0f) sols2 |= CORE_LLFLIPSOLBITS;
+  if (proc_original_solenoid(sLRFlip) > 0.0f || proc_original_solenoid(sLRFlipPow) > 0.0f) sols2 |= CORE_LRFLIPSOLBITS;
+  if (gameOn) sols2 |= PROC_GAMEONBIT;
+  coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
+  coreGlobals.solenoids2 = sols2;   /* once, as below */
+  coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + PROC_GAMEONSOL - 1].value = gameOn ? 1.0f : 0.0f;
+}
+
 static void proc_sync_coils(double now)
 {
   int i;
   UINT32 sols = 0, sols2;
   const proc_tSwitches *sw = &proc_game()->sw;
+  if (locals.original) {
+    proc_sync_original_coils(now);
+    return;
+  }
   for (i = 0; i < PROC_DRIVERS; i++) {
     const int d = proc_driver(i);
-    const int sol = i < 32 ? i + 1 : PROC_FIRSTCUSTSOL + i - 32;
     unsigned level = d >= 0 ? proc_pinmame_driver_level(d, now) : 0;
     if (!level && d >= 0 && proc_pinmame_pulse_ended(d, locals.frameAt, now)) level = 255;
-    if (level && !locals.coilWasOn[i]) {
-      locals.coilPulses[i]++;
-      locals.coilShowUntil[i] = now + PROC_COILSHOW_MS;
-    }
-    locals.coilWasOn[i] = level != 0;
-    if (level) locals.coilLevel[i] = (UINT8)level;
-    else if (now >= locals.coilShowUntil[i]) locals.coilLevel[i] = 0;
-    coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + sol - 1].value = locals.coilLevel[i] / 255.0f;
-    if (locals.coilLevel[i] && sol <= 32) sols |= CORE_SOLBIT(sol);
+    proc_show_coil(i, level, now, &sols);
   }
   coreGlobals.solenoids = coreGlobals.pulsedSolState = sols;
   /* written once, below: a table reads it from its own thread at any time, and bits cleared here to be set again a
@@ -511,6 +547,15 @@ static INTERRUPT_GEN(proc_io)
 {
   if (locals.running) {
     const double now = proc_now();
+    const int original = proc_game()->wpc ? proc_original_poll(now) : 0;
+    if (original != locals.original) {
+      int i;
+      locals.original = original;
+      proc_log(original ? "the original game has the machine: its outputs show, the switches go to it"
+                        : "the board has the machine again");
+      /* the board missed what moved meanwhile */
+      if (!original) for (i = 0; i < PROC_SWITCHES; i++) proc_board_switch(i, locals.swState[i], now);
+    }
     proc_sync_switches(now);
     proc_pinmame_pump(now);
     proc_sync_steppers(now);
@@ -524,6 +569,18 @@ static void proc_fill_lamps(UINT8 *matrix)
   int k, o, j;
   /* a WPC title: the lamp matrix's drivers (proc_wpc_board), lamp <col><row> at matrix entry 8 (col - 1) + row - 1,
      how much of the time each is on; and the GI strings, as WPC's 0-8 */
+  if (proc_game()->wpc && locals.original) {   /* the same entries as the original game has them, the helmet's 16 too */
+    for (o = 0; o < 64 + (proc_game()->helmet ? 16 : 0); o++) {
+      const float v = proc_original_lamp(o);
+      coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + o].value = v;
+      if (v > 0.0f) matrix[o / 8] |= 1 << (o % 8);
+    }
+    for (k = 0; k < coreGlobals.nGI; k++) {
+      coreGlobals.gi[k] = proc_original_gi_wpc(k);
+      coreGlobals.physicOutputState[CORE_MODOUT_GI0 + k].value = proc_original_gi(k);
+    }
+    return;
+  }
   if (proc_game()->wpc) {
     for (o = 0; o < 64; o++) {
       const unsigned level = proc_pinmame_driver_level(80 + o, now);
@@ -781,6 +838,8 @@ static MACHINE_INIT(proc)
     if (k >= 0 && k < PROC_SWITCHES) locals.nc[k] = 1;
   }
   proc_pinmame_set_log(proc_log);
+  locals.original = 0;
+  if (g->wpc) proc_original_setup(proc_log, proc_original_get_sw, g->sw.start, g->sw.flip[0], g->sw.flip[1]);
   if (!proc_find_set(set, sizeof(set), zip, sizeof(zip))) {
     usrintf_showmessage_secs(30, "P-ROC: the set %s is not on the ROM path (a folder or a zip)", Machine->gamedrv->name);
     proc_log("the set is not on the ROM path (a folder or a zip)");
@@ -839,6 +898,8 @@ static MACHINE_INIT(proc)
 
 static MACHINE_STOP(proc)
 {
+  if (proc_game()->wpc) proc_original_stop();
+  locals.original = 0;
   locals.running = 0;
   core_swChangedHook = NULL;
   proc_pinmame_stop();

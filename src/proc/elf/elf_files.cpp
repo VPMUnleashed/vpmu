@@ -447,6 +447,16 @@ bool serial_open(const std::string &n, int flags, std::shared_ptr<fd_entry> &e, 
 {
 	const auto it = serial_links().find(n);
 	if (it == serial_links().end()) return false;
+	// a line the program has open already is the same line (Heighway Pinball's opens each once to write and once to
+	// read): one more number for it, as a dup
+	{
+		std::shared_ptr<fd_entry> open;
+		{
+			std::lock_guard<std::mutex> l(g_fd_lock);
+			for (const auto &f : g_fds) if (f.second->tty && f.second->path == n) { open = f.second; break; }
+		}
+		if (open) { result = new_fd(open); return true; }
+	}
 	const std::string &a = it->second;
 	const size_t hash = a.find('#'), colon = a.rfind(':', hash);
 	if (a.compare(0, 4, "tcp:") || hash == std::string::npos || colon == std::string::npos || colon < 4) {
@@ -475,6 +485,7 @@ bool serial_open(const std::string &n, int flags, std::shared_ptr<fd_entry> &e, 
 	e->k = kind::sock;
 	e->s = s;
 	e->tty = true;
+	e->path = n;
 	e->flags = flags;
 	raw_termios(e->termios);
 	result = new_fd(e);
@@ -623,6 +634,7 @@ int l_open(const char *path, int flags, sysv_va *va)
 	return open_path(path, flags);
 }
 int l_open_2(const char *path, int flags) { return open_path(path, flags); }
+int l_creat(const char *path, int) { return open_path(path, 1 | O_CREAT_ | O_TRUNC_); }
 int l_openat(int dirfd, const char *path, int flags, sysv_va *)
 {
 	if (path && path[0] != '/' && dirfd != -100) {
@@ -668,7 +680,7 @@ int l_dup2(int fd, int to)
 	return to;
 }
 int l_dup3(int fd, int to, int) { return to == fd ? fail(L_EINVAL) : l_dup2(fd, to); }
-int64_t l_read(int fd, void *buf, size_t n) { cancel_point(); auto e = get_fd(fd); return e ? read_entry(*e, buf, n) : fail(L_EBADF); }
+int64_t l_read(int fd, void *buf, size_t n) { input_or_cancel(fd); cancel_point(); auto e = get_fd(fd); return e ? read_entry(*e, buf, n) : fail(L_EBADF); }
 int64_t l_write(int fd, const void *buf, size_t n) { auto e = get_fd(fd); return e ? write_entry(*e, buf, n) : fail(L_EBADF); }
 struct liovec { void *base; size_t len; };
 int64_t l_writev(int fd, const liovec *v, int n)
@@ -785,11 +797,15 @@ int l_statvfs(const char *, lstatvfs *s)
 
 int l_access(const char *path, int mode)
 {
+	// a serial line with a board on it: there, to read and to write
+	if (path && !strncmp(path, "/dev/", 5) && serial_links().count(path)) return 0;
 	lstat_t st;
 	if (stat_path(path, &st)) return -1;
 	if ((mode & 2) && !(st.mode & 0200)) return fail(L_EACCES);
 	return 0;
 }
+
+int l_faccessat(int dirfd, const char *path, int mode, int) { return l_access(at_path(dirfd, path).c_str(), mode); }
 
 int l_mkdir(const char *path, unsigned)
 {
@@ -971,6 +987,7 @@ char *l_dirname(char *p)
 	slash[1] = 0;
 	return p;
 }
+int l_posix_openpt(int) { linux_errno() = L_ENOENT; return -1; }   // no pseudo-terminals (pinprog's stand-in for its boards)
 int l_isatty(int fd) { auto e = get_fd(fd); if (e && e->tty) return 1; linux_errno() = e ? L_ENOTTY : L_EBADF; return 0; }
 
 // ---- folders
@@ -1064,6 +1081,7 @@ ldirent *l_readdir(ldir *d)
 	return &d->ent;
 }
 int l_closedir(ldir *d) { if (d->fd >= 0) l_close(d->fd); delete d; return 0; }
+void l_rewinddir(ldir *d) { d->pos = 0; }
 int l_dirfd(ldir *d) { return d->fd; }
 int l_alphasort(const ldirent **a, const ldirent **b) { return strcmp((*a)->name, (*b)->name); }
 int l_scandir(const char *path, ldirent ***list, const void *filter, const void *cmp)
@@ -1227,13 +1245,16 @@ void l_cfmakeraw(void *t)
 
 // ---- pipes
 
-int l_pipe(int *fds)
+int l_pipe2(int *fds, int flags);
+int l_pipe(int *fds) { return l_pipe2(fds, 0); }
+int l_pipe2(int *fds, int flags)
 {
 	HANDLE r, w;
 	if (!CreatePipe(&r, &w, nullptr, 1 << 16)) return err_last();
 	auto er = std::make_shared<fd_entry>(), ew = std::make_shared<fd_entry>();
 	er->k = kind::pipe_r; er->h = r;
-	ew->k = kind::pipe_w; ew->h = w; ew->flags = 1;
+	ew->k = kind::pipe_w; ew->h = w; ew->flags = 1 | (flags & O_NONBLOCK_);
+	er->flags |= flags & O_NONBLOCK_;
 	fds[0] = new_fd(er);
 	fds[1] = new_fd(ew);
 	return 0;
@@ -1871,10 +1892,25 @@ std::string host_path(const std::string &linux_path)
 std::string &cwd() { return g_cwd; }
 int fd_open(const char *path, int flags) { return open_path(path, flags); }
 int64_t fd_read(int fd, void *buf, size_t n) { return l_read(fd, buf, n); }
+bool input_or_cancel(int fd)
+{
+	SOCKET s;
+	{
+		auto e = get_fd(fd);
+		if (!e || !e->tty || e->k != kind::sock || (e->flags & O_NONBLOCK_)) return true;
+		s = e->s;   // not the entry: a thread that ends here would keep it, and its line, open
+	}
+	for (;;) {
+		if (cancel_asked()) return false;
+		WSAPOLLFD p = { s, POLLRDNORM, 0 };
+		if (WSAPoll(&p, 1, int(k_cancel_look_ms))) return true;
+	}
+}
 int64_t fd_write(int fd, const void *buf, size_t n) { return l_write(fd, buf, n); }
 int64_t fd_seek(int fd, int64_t off, int whence) { return l_lseek(fd, off, whence); }
 int fd_close(int fd) { return l_close(fd); }
 bool fd_valid(int fd) { return get_fd(fd) != nullptr; }
+bool fd_is_tty(int fd) { auto e = get_fd(fd); return e && e->tty; }
 int fd_pipe(int *fds) { return l_pipe(fds); }
 
 void register_files()
@@ -1886,6 +1922,8 @@ void register_files()
 		S("open64", l_open, "i:pi."),
 		S("__open64_2", l_open_2, "i:pi"),
 		S("__open_2", l_open_2, "i:pi"),
+		S("creat", l_creat, "i:pi"),
+		S("creat64", l_creat, "i:pi"),
 		S("openat64", l_openat, "i:ipi."),
 		S("openat", l_openat, "i:ipi."),
 		S("__openat64_2", l_openat_2, "i:ipi"),
@@ -1902,6 +1940,7 @@ void register_files()
 		S("lstat64", l_stat, "i:pp"),
 		S("lstat", l_stat, "i:pp"),
 		S("fstatat64", l_fstatat, "i:ippi"),
+		S("fstatat", l_fstatat, "i:ippi"),
 		S("__xstat64", l_xstat, "i:ipp"),
 		S("__xstat", l_xstat, "i:ipp"),
 		S("__lxstat64", l_xstat, "i:ipp"),
@@ -1913,7 +1952,10 @@ void register_files()
 		S("statfs64", l_statfs, "i:pp"),
 		S("fstatfs64", l_fstatfs, "i:ip"),
 		S("statvfs64", l_statvfs, "i:pp"),
+		S("statvfs", l_statvfs, "i:pp"),
 		S("access", l_access, "i:pi"),
+		S("eaccess", l_access, "i:pi"),
+		S("faccessat", l_faccessat, "i:ipii"),
 		S("mkdir", l_mkdir, "i:pi"),
 		S("rmdir", l_rmdir, "i:p"),
 		S("unlink", l_unlink, "i:p"),
@@ -1931,12 +1973,21 @@ void register_files()
 		S("lchown", l_ok0, "i:"),
 		S("utimensat", l_ok0, "i:"),
 		S("futimens", l_ok0, "i:"),
+		S("utime", l_ok0, "i:"),
+		S("utimes", l_ok0, "i:"),
 		S("posix_fadvise64", l_ok0, "i:"),
+		S("posix_fadvise", l_ok0, "i:"),
+		S("posix_madvise", l_ok0, "i:"),
+		S("munlock", l_ok0, "i:"),
+		S("msync", l_ok0, "i:"),
 		S("fdatasync", l_fsync, "i:i"),
 		S("fsync", l_fsync, "i:i"),
 		S("truncate64", l_truncate, "i:pi"),
+		S("truncate", l_truncate, "i:pi"),
 		S("ftruncate64", l_ftruncate, "i:ii"),
+		S("ftruncate", l_ftruncate, "i:ii"),
 		S("sendfile64", l_sendfile, "i:iipi"),
+		S("sendfile", l_sendfile, "i:iipi"),
 		S("umask", l_umask, "i:i"),
 		S("chdir", l_chdir, "i:p"),
 		S("getcwd", l_getcwd, "p:pi"),
@@ -1951,8 +2002,11 @@ void register_files()
 		S("readdir", l_readdir, "p:p"),
 		S("closedir", l_closedir, "i:p"),
 		S("dirfd", l_dirfd, "i:p"),
+		S("rewinddir", l_rewinddir, "v:p"),
 		S("alphasort64", l_alphasort, "i:pp"),
+		S("alphasort", l_alphasort, "i:pp"),
 		S("scandir64", l_scandir, "i:pppp"),
+		S("scandir", l_scandir, "i:pppp"),
 		S("glob64", l_glob, "i:pipp"),
 		S("globfree64", l_globfree, "v:p"),
 		S("fnmatch", l_fnmatch, "i:ppi"),
@@ -1963,6 +2017,7 @@ void register_files()
 		S("fcntl", l_fcntl, "i:ii."),
 		S("ioctl", l_ioctl, "i:ii."),
 		S("tcgetattr", l_tcgetattr, "i:ip"),
+		S("posix_openpt", l_posix_openpt, "i:i"),
 		S("tcsetattr", l_tcsetattr, "i:iip"),
 		S("tcflush", l_tcflush, "i:ii"),
 		S("cfsetispeed", l_cfsetspeed, "i:pi"),
@@ -1973,6 +2028,7 @@ void register_files()
 		S("cfmakeraw", l_cfmakeraw, "v:p"),
 		S("tcdrain", l_tcdrain, "i:i"),
 		S("pipe", l_pipe, "i:p"),
+		S("pipe2", l_pipe2, "i:pi"),
 		S("socket", l_socket, "i:iii"),
 		S("bind", l_bind, "i:ipi"),
 		S("listen", l_listen, "i:ii"),

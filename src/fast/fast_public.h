@@ -5,13 +5,17 @@
 //
 // The subsystem holds the game's FAST board (fast_board.h: a Neuron, its I/O loop and its expansion boards), a
 // loopback link for each of the board's buses, and the game's process. A Godot game: its pack as its maker
-// ships it, on the official Godot of the game's version, with our GDExtension (vpmu_fast_gd.dll, beside this
+// ships it, on the official Godot of the game's version, with our GDExtension (vpmu_fast_gd, beside this
 // library) for the one class of their engine's own, SerialPort, whose ports are the links. The game draws its screens
 // in one window, which the extension keeps out of sight and hands each picture of to this library
 // (fast_frames.h); the driver's screens are rectangles of it. An MPF game: its machine folder as its maker ships
 // it, on MPF and MPF-MC of the game's version, kept once beside VPMU (mpf\<version>\, a Python that holds them),
 // started by our launcher (mpf\vpmu_mpf.py, beside this library), whose pySerial ports vpmu://<bus> are the links,
-// and which keeps MPF-MC's window out of sight and hands its pictures to this library the same way. Windows only for now.
+// and which keeps MPF-MC's window out of sight and hands its pictures to this library the same way. A program game: the maker's own Linux programs (Pinball
+// Brothers' Predator), under VPMU's ELF host (elf_host.exe, beside this library), started by P-ROC's game starter
+// (src/proc/proc_game.h); its two serial lines, /dev/ttyACM0 (NET) and /dev/ttyACM1 (EXP), are the links, its windows'
+// frames and its sound come through the host. Godot games run on
+// Windows and Linux, the others on Windows only for now.
 
 #ifndef INC_FAST_PUBLIC
 #define INC_FAST_PUBLIC
@@ -27,7 +31,7 @@ typedef struct { int x, y, width, height; int mirrored; } fast_rect;   /* mirror
 #define FAST_MAX_SCREENS 4
 
 typedef struct {
-	const char *machine;   /* the game's boards: "labyrinth", "fathom", "dune", "winchester" (fast_board.h) */
+	const char *machine;   /* the game's boards: "labyrinth", "fathom", "dune", "winchester", "predator" (fast_board.h) */
 	const char *pack;      /* a Godot game: what Godot opens as its main pack, the set's zip (which the ROM builder ends
 	                          with a pack trailer, so the engine finds the game's pack inside it) or a .pck. An MPF game:
 	                          the set's zip (its machine folder, stored), which it runs from as it is, or a machine folder
@@ -41,6 +45,10 @@ typedef struct {
 	int width, height;     /* the game's window, as the game asks for it */
 	int screens;           /* how many of screen[] PinMAME shows */
 	fast_rect screen[FAST_MAX_SCREENS];   /* each a rectangle of the game's window */
+	const char *start;     /* a program game: its programs as the cabinet starts them, " ; " between, each with its
+	                          environment before it (VPMU_... words the host's own). NULL for the others */
+	const char *windows;   /* its windows, "1920x1080": a screen each, in order */
+	const char *set;       /* its set's folder on the ROM path, there or not (game/root/ in it is the machine's root); pack: its zip, or NULL */
 } fast_start_info;
 
 void fast_pinmame_set_log(fast_log_fn log);
@@ -50,6 +58,10 @@ int fast_pinmame_start(const fast_start_info *info, char *error, int error_size)
 void fast_pinmame_stop(void);
 /* 1 while the game's process runs; the reason it does not in reason */
 int fast_pinmame_running(char *reason, int reason_size);
+/* while a program game's zip is unpacked (its first run): how far, 0-100, and a line that says so; -1 otherwise */
+int fast_pinmame_preparing(char *what, int what_size);
+/* a program game's sound, frames of 44.1 kHz stereo, from PinMAME's sound thread; 0: none (left and right untouched) */
+int fast_pinmame_sound(short *left, short *right, int frames);
 
 /* the board's I/O, from the machine's thread: the game's bytes in, the board's out, time on */
 void fast_pinmame_pump(double now_ms);
@@ -66,6 +78,11 @@ int fast_pinmame_exp_leds(int board);
 unsigned fast_pinmame_led(int board, int index);
 int fast_pinmame_exp_motors(int board);
 int fast_pinmame_motor(int board, int index);
+int fast_pinmame_motor_run(int board, int index, double now_ms);   /* a DC motor or shaker: 1 forward, -1 back, 0 still */
+/* the switches the machine's own mechanisms close (Predator's figure, which has a controller of its own): the i-th's number,
+   -1 past the last; and a switch as the game sees it. PinMAME shows them as the board has them */
+int fast_pinmame_own_switch(int i);
+int fast_pinmame_switch(int number);
 /* the mech board's (Barrels of Fun's Dune and Winchester): its steppers, where each was last sent in the game's own units;
    its coils, magnets and flashers (kind 'C', 'M', 'F') by its own ids: on now, fired since the last call. None on a
    machine without one. Its switches have the game's numbers, as the I/O loop's (fast_pinmame_set_switch) */

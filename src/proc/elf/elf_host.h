@@ -107,6 +107,7 @@ int64_t fd_write(int fd, const void *buf, size_t n);
 int64_t fd_seek(int fd, int64_t off, int whence);
 int fd_close(int fd);
 bool fd_valid(int fd);
+bool fd_is_tty(int fd);      // a serial line to a board
 int fd_pipe(int *fds);
 void register_files();
 void register_stdio();
@@ -114,6 +115,11 @@ char *dup_string(const char *s, size_t n); // in the program's heap
 void *libc_malloc(size_t n);
 void *libc_realloc(void *p, size_t n);
 void libc_free(void *p);
+// this thread's blocks of 64 KB and more, while it watches (nullptr: no more): each on pages of its own, so that its
+// memory can go and come back; and who hears of such a block being freed
+struct big_block { void *at; size_t size; };
+void watch_big_blocks(std::vector<big_block> *list);
+void big_block_freed(void (*told)(void *at));
 size_t format_time(char *out, size_t max, const char *fmt, const void *linux_tm);
 void set_program_env(const std::string &k, const std::string &v);
 void set_progname(const char *n);
@@ -130,6 +136,10 @@ void flush_all_files();                          // stdio's buffers, at exit
 int libc_start_main(const void *main_fn, int argc, char **argv, const void *, const void *, const void *, void *);
 constexpr int64_t k_cancel_look_ms = 200;         // a wait longer than this looks for a pthread_cancel this often
 void cancel_point();                             // the thread ends here if pthread_cancel asked it to
+bool cancel_asked();                             // it would
+// a read of a serial line that waits for its first byte: waits for it here; false: a pthread_cancel came first (the
+// caller lets go of what it holds, then cancel_point). Anything else: true at once
+bool input_or_cancel(int fd);
 void run_thread_exit_handlers();                 // __cxa_thread_atexit_impl's, on a thread's way out
 void register_core();
 void register_io();
@@ -137,12 +147,19 @@ void register_thread();
 void register_math();
 void register_ftdi();
 void register_more();    // more of glibc, for older programs (elf_libc_more.cpp)
+void register_newer();   // more of glibc, for newer libraries (elf_libc_newer.cpp)
 void register_pthsem();  // GNU Pth as pthsem builds it, on fibers (elf_pthsem.cpp)
 uint64_t pthsem_switches();
 void register_sdl();   // the game's windows: its pictures to VPMU (elf_sdl.cpp)
 int cpu_count();       // the CPUs the program sees (VPMU_ELF_CPUS, elf_libc_core.cpp)
-void start_profile();
-void faster_sdl_blits(module *sdl);  // SDL2's slowest blitter, ours instead when the same (elf_sdl_blit.cpp)  // VPMU_ELF_PROFILE=1: where the time goes, in the log (elf_profile.cpp)
+void start_profile();   // VPMU_ELF_PROFILE=1: where the time goes, in the log (elf_profile.cpp)
+void faster_sdl_blits(module *sdl);  // SDL2's slowest blitter, ours instead when the same (elf_sdl_blit.cpp)
+// the pictures a game keeps loaded, packed while they are not drawn (elf_sdl_pictures.cpp)
+void *picture_from_file(void *create, void *query, void *renderer, const char *path); // IMG_LoadTexture, SDL_QueryTexture
+void picture_drawn(void *texture);        // before each draw
+void picture_written(void *texture);      // before the game changes it
+void pictures_after_present(void *renderer);
+bool picture_fault(const void *at);       // a fault there: true when it was a packed picture, back now
 // /dev/dsp, OSS's sound device, over waveOut (elf_dsp.cpp)
 struct dsp_device;
 std::shared_ptr<dsp_device> dsp_open();

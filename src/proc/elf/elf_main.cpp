@@ -57,6 +57,8 @@ LONG CALLBACK crashed(EXCEPTION_POINTERS *ep)
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
 	using namespace elf_host;
+	if (code == EXCEPTION_ACCESS_VIOLATION && picture_fault(reinterpret_cast<void *>(ep->ExceptionRecord->ExceptionInformation[1])))
+		return EXCEPTION_CONTINUE_EXECUTION;
 	const CONTEXT *c = ep->ContextRecord;
 	log("[elf] crash: exception 0x%08lx", code);
 	describe("at", reinterpret_cast<void *>(c->Rip));
@@ -70,7 +72,7 @@ LONG CALLBACK crashed(EXCEPTION_POINTERS *ep)
 	// return addresses on the stack, in the program's libraries
 	const uint64_t *sp = reinterpret_cast<const uint64_t *>(c->Rsp);
 	int shown = 0;
-	for (int i = 0; i < 2048 && shown < 24; i++) {
+	for (int i = 0; i < 4096 && shown < 90; i++) {
 		MEMORY_BASIC_INFORMATION mbi;
 		if (!VirtualQuery(sp + i, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) break;
 		const void *v = reinterpret_cast<const void *>(sp[i]);

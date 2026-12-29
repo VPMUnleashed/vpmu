@@ -9,6 +9,9 @@
 // (the registers as kept, then the caller's stack), as one more argument. Registers System V wants kept (rbx, rbp,
 // r12-r15) Windows keeps too, and the thunk restores rsp, so the program sees an ordinary function.
 //
+// A call whose stack is 8 off System V's alignment (code added to a program by hand: Heighway Pinball's Alien 1.8)
+// has a thunk's body of its own, its frame 8 bytes longer: Linux's libraries mostly do not mind, ours would crash.
+//
 // VPMU_ELF_TRACE_CALLS=1 logs the program's calls into ours (name and first three arguments, 4000 a thread) on
 // the threads that asked for it with trace_this_thread (the P-ROC link's, from its open); =all on every thread.
 
@@ -33,7 +36,7 @@ const int sysv_gp[6] = { RDI, RSI, RDX, RCX, R8, R9 };
 const int ms_gp[4] = { RCX, RDX, R8, R9 };
 
 struct emitter {
-	uint8_t b[512];
+	uint8_t b[1536];
 	size_t n = 0;
 	void u8(uint8_t v) { b[n++] = v; }
 	void u32(uint32_t v) { memcpy(b + n, &v, 4); n += 4; }
@@ -115,69 +118,77 @@ void *thunk(void *impl, const char *sig, const char *traced_name)
 	const int at_args = 32, at_save = (at_args + 8 * ms_stack + 15) & ~15, at_va = at_save + 176, at_tmp = at_va + 24;
 	int frame = at_tmp + 8;
 	if (frame % 16 != 8) frame += 8;
-	const int above = frame + 8; // the caller's stack arguments, from rsp after the sub
 
 	emitter e;
-	e.sub_rsp(frame);
-	for (int i = 0; i < 6; i++) e.store(at_save + 8 * i, sysv_gp[i]);
-	for (int i = 0; i < 8; i++) e.xstore(at_save + 48 + 16 * i, i);
-	if (traced_name) {
-		// every argument register is kept in the frame above, and each is loaded from there below
-		e.u8(0x48); e.u8(0xB9); e.u64(uint64_t(traced_name)); // mov rcx, name
-		e.lea(RDX, at_save);
-		e.call_abs(reinterpret_cast<const void *>(&traced_call));
-	}
-	int gp = 0, fp = 0, stack = 0;
-	for (size_t p = 0; p < nargs; p++) {
-		const char c = args[p];
-		const bool is_float = c == 'd' || c == 'f' || c == 'L';
-		int src;
-		if (c == 'L') {
-			stack = (stack + 15) & ~15;
-			e.fld80(above + stack);
-			e.fstp64(at_tmp);
-			src = at_tmp;
-			stack += 16;
-		} else if (is_float) {
-			src = fp < 8 ? at_save + 48 + 16 * fp++ : above + (stack += 8) - 8;
-		} else if (c == 'i' || c == 'p') {
-			src = gp < 6 ? at_save + 8 * gp++ : above + (stack += 8) - 8;
-		} else {
-			fatal("a thunk's signature has an argument of kind '%c': %s", c, sig);
+	e.u8(0x40); e.u8(0xF6); e.u8(0xC4); e.u8(8);   // test spl, 8 (rsp is 8 off a multiple of 16 in an aligned call)
+	e.u8(0x0F); e.u8(0x84);                        // jz the second body
+	const size_t jump = e.n;
+	e.u32(0);
+	for (const bool aligned : { true, false }) {
+		if (!aligned) { const uint32_t to = uint32_t(e.n - jump - 4); memcpy(e.b + jump, &to, 4); frame += 8; }
+		const int above = frame + 8; // the caller's stack arguments, from rsp after the sub
+		e.sub_rsp(frame);
+		for (int i = 0; i < 6; i++) e.store(at_save + 8 * i, sysv_gp[i]);
+		for (int i = 0; i < 8; i++) e.xstore(at_save + 48 + 16 * i, i);
+		if (traced_name) {
+			// every argument register is kept in the frame above, and each is loaded from there below
+			e.u8(0x48); e.u8(0xB9); e.u64(uint64_t(traced_name)); // mov rcx, name
+			e.lea(RDX, at_save);
+			e.call_abs(reinterpret_cast<const void *>(&traced_call));
 		}
-		if (p < 4) {
-			if (is_float) e.xload(int(p), src);
-			else e.load(ms_gp[p], src);
-		} else {
-			if (is_float) { e.xload(8, src); e.xstore(at_args + 8 * int(p - 4), 8); }
-			else { e.load(RAX, src); e.store(at_args + 8 * int(p - 4), RAX); }
+		int gp = 0, fp = 0, stack = 0;
+		for (size_t p = 0; p < nargs; p++) {
+			const char c = args[p];
+			const bool is_float = c == 'd' || c == 'f' || c == 'L';
+			int src;
+			if (c == 'L') {
+				stack = (stack + 15) & ~15;
+				e.fld80(above + stack);
+				e.fstp64(at_tmp);
+				src = at_tmp;
+				stack += 16;
+			} else if (is_float) {
+				src = fp < 8 ? at_save + 48 + 16 * fp++ : above + (stack += 8) - 8;
+			} else if (c == 'i' || c == 'p') {
+				src = gp < 6 ? at_save + 8 * gp++ : above + (stack += 8) - 8;
+			} else {
+				fatal("a thunk's signature has an argument of kind '%c': %s", c, sig);
+			}
+			if (p < 4) {
+				if (is_float) e.xload(int(p), src);
+				else e.load(ms_gp[p], src);
+			} else {
+				if (is_float) { e.xload(8, src); e.xstore(at_args + 8 * int(p - 4), 8); }
+				else { e.load(RAX, src); e.store(at_args + 8 * int(p - 4), RAX); }
+			}
 		}
+		if (variadic) {
+			e.store_imm32(at_va, uint32_t(8 * gp));
+			e.store_imm32(at_va + 4, uint32_t(48 + 16 * fp));
+			e.lea(RAX, above + stack);
+			e.store(at_va + 8, RAX);
+			e.lea(RAX, at_save);
+			e.store(at_va + 16, RAX);
+			if (nargs < 4) e.lea(ms_gp[nargs], at_va);
+			else { e.lea(RAX, at_va); e.store(at_args + 8 * int(nargs - 4), RAX); }
+		}
+		e.call_abs(impl);
+		if (ret == 'L') { e.xstore(at_tmp, 0); e.fld64(at_tmp); }
+		else if (ret != 'v' && ret != 'i' && ret != 'p' && ret != 'd' && ret != 'f') fatal("a thunk's return kind '%c': %s", ret, sig);
+		e.add_rsp(frame);
+		e.ret();
 	}
-	if (variadic) {
-		e.store_imm32(at_va, uint32_t(8 * gp));
-		e.store_imm32(at_va + 4, uint32_t(48 + 16 * fp));
-		e.lea(RAX, above + stack);
-		e.store(at_va + 8, RAX);
-		e.lea(RAX, at_save);
-		e.store(at_va + 16, RAX);
-		if (nargs < 4) e.lea(ms_gp[nargs], at_va);
-		else { e.lea(RAX, at_va); e.store(at_args + 8 * int(nargs - 4), RAX); }
-	}
-	e.call_abs(impl);
-	if (ret == 'L') { e.xstore(at_tmp, 0); e.fld64(at_tmp); }
-	else if (ret != 'v' && ret != 'i' && ret != 'p' && ret != 'd' && ret != 'f') fatal("a thunk's return kind '%c': %s", ret, sig);
-	e.add_rsp(frame);
-	e.ret();
 	return place(e);
 }
 
 void *thunk_closure(void *impl, const void *arg)
 {
 	emitter e;
-	e.sub_rsp(40);
+	e.u8(0x55); e.u8(0x48); e.u8(0x89); e.u8(0xE5);                    // push rbp; mov rbp, rsp
+	e.u8(0x48); e.u8(0x83); e.u8(0xE4); e.u8(0xF0); e.sub_rsp(32);     // and rsp, -16
 	e.u8(0x48); e.u8(0xB9); e.u64(uint64_t(arg)); // mov rcx, arg
 	e.call_abs(impl);
-	e.add_rsp(40);
+	e.u8(0xC9);                                   // leave
 	e.ret();
 	return place(e);
 }

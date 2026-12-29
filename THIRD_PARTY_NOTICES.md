@@ -48,19 +48,19 @@ such a binary on must pass on these notices with it.
 - **Spooky Pinball's, American Pinball's and Dutch Pinball's games** (Windows, Linux x64): beside the library, the VPMU workflow's package holds
   programs and libraries of this repository (Windows: `spooky_host.exe`; `ftd2xx.dll`, VPMU's own stand-in for the USB
   chip's library, with none of FTDI's code; `proc_host.py`. Linux: `libspooky_host.so`, `proc_host.py`,
-  `libvpmu_video.so`) and `pinproc.pyd` (Linux: `pinproc.so`): libpinproc
+  `libvpmu_video.so`; for Barrels of Fun's Labyrinth `vpmu_fast_gd.so`) and `pinproc.pyd` (Linux: `pinproc.so`): libpinproc
   (https://github.com/preble/libpinproc, `bd0046c`) and pypinproc (https://github.com/preble/pypinproc, `9f6c0d7`),
   MIT, Adam Preble and Gerry Stellenberg, built unchanged with Python 2.7's headers, with their notices beside it in
-  `pinproc.pyd.LICENSE.txt` (`pinproc.so.LICENSE.txt`). On Windows, `pinproc.cp314-win_amd64.pyd` is the same two
-  sources built with Python 3.14's headers (from python.org's Python 3.14.11 dev package, checked by its SHA-256) and
+  `pinproc.pyd.LICENSE.txt` (`pinproc.so.LICENSE.txt`). `pinproc.cp314-win_amd64.pyd` (Linux: `pinproc.cpython-314-x86_64-linux-gnu.so`) is the
+  same two sources built with Python 3.14's headers (python.org's Python 3.14.11, checked by its SHA-256) and
   a small layer of this repository's (`src/proc/pinproc3`), for a Python 3 game (Galactic Tank Force), with the same
-  notices in `pinproc.cp314-win_amd64.pyd.LICENSE.txt`. The build downloads their sources. The library itself compiles in, to draw and play an
+  notices in the `.LICENSE.txt` of its name. The build downloads their sources. The library itself compiles in, to draw and play an
   American Pinball game's display, stb_image (`ext/stb`) and stb_truetype (`ext/imgui`), stb_vorbis and miniaudio
   (`ext/miniaudio`), each public domain or MIT, and JSON for Modern C++ (`ext/nlohmann`; MIT). Their licences are below.
 - **What the ROM builder downloads**: when a game needs them, the VPMU app fetches Unity's player from Unity, Python
   2.7.18 and the packages a game imports from python.org, PyPI and libsdl-org (for Galactic Tank Force on Windows,
-  python.org's embeddable Python 3.14.11, with PyYAML and oscpy from PyPI; on Linux, VPMU's own build of Python
-  2.7.18 from this project's releases, its licences inside its zip), a Godot game's Godot release build from
+  python.org's embeddable Python 3.14.11, with PyYAML and oscpy from PyPI; on Linux, VPMU's own builds of Python
+  2.7.18 and 3.14.11 from this project's releases, their licences inside their zips), a Godot game's Godot release build from
   Godot's GitHub releases, and, for Fathom Revisited on Windows, Python 3.10.11 from python.org with MPF 0.57.1,
   MPF-MC 0.57.0 and the packages they import from PyPI (36 files, each whole and unchanged, at a pinned version and
   checked by its SHA-256), after asking. None of it is in this repository or in a VPMU package.

@@ -32,6 +32,7 @@ std::unique_ptr<vpmu_proc::board> g_board;
 vpmu_proc::link g_link;
 std::unique_ptr<vpmu_proc::game> g_game;   // when the machine gave a set
 std::vector<uint8_t> g_out;
+std::string g_set;                         // its folder
 
 // what goes in the log: the first driver changes (as many as the start asked), and the first few rule changes,
 // watchdog turns and I2C writes
@@ -127,6 +128,7 @@ int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
 	}
 	logf("the %s's link listens on 127.0.0.1 (%s)%s", p_roc ? "P-ROC" : "P3-ROC", g_link.address().substr(0, g_link.address().find('#')).c_str(),
 		g_board->wpc() ? "; the board is set for a WPC machine" : "");
+	g_set = info && info->set ? info->set : "";
 	if (info && info->set && *info->set) {
 		vpmu_proc::game_setup s;
 		s.set = info->set;
@@ -195,6 +197,27 @@ int proc_pinmame_screen(int screen, unsigned int *dst, int dst_pitch, int width,
 int proc_pinmame_sound(short *left, short *right, int frames)
 {
 	return g_game && g_game->sound(reinterpret_cast<int16_t *>(left), reinterpret_cast<int16_t *>(right), frames) ? 1 : 0;
+}
+
+int proc_pinmame_original_take(char *what, int what_size)
+{
+	std::string ask;
+	if (!g_link.is_open() || !g_link.original_take(ask)) return 0;
+	copy(ask, what, what_size);
+	return 1;
+}
+
+int proc_pinmame_original_waiting(void) { return g_link.is_open() && g_link.original_waiting() ? 1 : 0; }
+
+void proc_pinmame_original_end(int code) { g_link.original_end(code); }
+
+void proc_pinmame_original_send(const char *line) { if (line && g_link.is_open()) g_link.original_send(line); }
+
+int proc_pinmame_set_folder(char *set, int set_size)
+{
+	if (g_set.empty()) return 0;
+	copy(g_set, set, set_size);
+	return 1;
 }
 
 int proc_pinmame_link(char *buffer, int size)

@@ -156,6 +156,46 @@ machine winchester_machine()
 	return m;
 }
 
+machine predator_machine()
+{
+	machine m;
+	m.firmware = "2.26";
+	m.loop = {
+		{ "FP-I/O-0024-1", 24, 8, "01.10" },
+		{ "FP-I/O-3208-3", 32, 8, "01.10" },
+		{ "FP-I/O-1616-2", 16, 16, "01.10" },
+		{ "FP-I/O-3208-3", 32, 8, "01.10" },
+	};
+	m.exp = {
+		{ "48", "FP-EXP-2000", "0.48", 128, 0 },
+		{ "b4", "FP-EXP-0071", "0.48", 128, 4 },
+		{ "d0", "FP-EXP-0051", "0.48", 128, 2 },
+		{ "30", "FP-EXP-1313", "0.48", 0, 1 },
+	};
+	// the program's own mach_opto_mask
+	m.optos = { 24, 25, 26, 27, 28, 29, 30, 41, 42, 48, 49, 52, 53, 65, 66, 73, 80, 81, 83, 84, 85, 86, 87, 88, 89, 90, 91, 96, 97, 98 };
+	m.exp_confirms = true;
+	// the figure: pulses of drivers 32-36 (up, down, right, centre, left), 37 its option; its optos 87, 83, 85, 86, 84.
+	// The game's test gives it two seconds to get there; it asks for the next move a third of a second after a stop
+	positioner figure;
+	figure.places = { { 33, 83 }, { 32, 87 }, { 34, 85 }, { 35, 86 }, { 36, 84 } };
+	figure.option = 37;
+	figure.busy_sw = 80;
+	m.positioners.push_back(figure);
+	return m;
+}
+
+bool machine_named(const std::string &name, machine &out)
+{
+	if (name == "labyrinth") out = labyrinth_machine();
+	else if (name == "fathom") out = fathom_machine();
+	else if (name == "dune") out = dune_machine();
+	else if (name == "winchester") out = winchester_machine();
+	else if (name == "predator") out = predator_machine();
+	else return false;
+	return true;
+}
+
 board::board(const machine &m) : m_machine(m)
 {
 	for (const io_board &b : m.loop) { m_switches += b.switches; m_drivers += b.drivers; }
@@ -166,6 +206,7 @@ board::board(const machine &m) : m_machine(m)
 		s.info = e;
 		s.led.assign(size_t(std::max(e.leds, 0)), 0);
 		s.motor.assign(size_t(std::max(e.motors, 0)), -1);
+		s.run.resize(s.motor.size());
 		m_exp.push_back(s);
 	}
 	if (has_rgb()) m_rgb_led.assign(size_t(std::max(m.rgb.leds, 0)), 0);
@@ -192,10 +233,18 @@ void board::reset()
 		s.logical = l;
 		s.closed = l >= 0 ? l != 0 : c;   // power-on mode: closed is active
 	}
+	for (int id : m_machine.optos) {      // but for these: closed is a lit beam
+		if (id < 0 || id >= m_switches) continue;
+		sw_state &s = m_sw[id];
+		s.mode = 2;
+		if (s.logical < 0) s.logical = 0;
+		s.closed = s.logical == 0;
+	}
 	for (driver &d : m_drv) d = driver();
 	for (exp_state &e : m_exp) {
 		std::fill(e.led.begin(), e.led.end(), 0u);
 		std::fill(e.motor.begin(), e.motor.end(), -1);
+		std::fill(e.run.begin(), e.run.end(), exp_state::running());
 		e.group.clear();
 		e.fade_ms = 0;
 	}
@@ -209,6 +258,7 @@ void board::reset()
 	m_configured = false; m_platform = 0; m_ch_flags = 0;
 	m_wd_disabled = true; m_wd_until = 0;
 	m_active_exp.clear();
+	m_pos.assign(m_machine.positioners.size(), pos_state());
 }
 
 int board::exp_index(const std::string &address) const
@@ -240,6 +290,13 @@ int board::motor(int b, int index) const
 {
 	if (b < 0 || b >= int(m_exp.size()) || index < 0 || index >= int(m_exp[size_t(b)].motor.size())) return -1;
 	return m_exp[size_t(b)].motor[size_t(index)];
+}
+
+int board::motor_run(int b, int index, double now_ms) const
+{
+	if (b < 0 || b >= int(m_exp.size()) || index < 0 || index >= int(m_exp[size_t(b)].run.size())) return 0;
+	const exp_state::running &r = m_exp[size_t(b)].run[size_t(index)];
+	return now_ms < r.until_ms ? r.way : 0;
 }
 
 std::string board::net_take() { std::string s; s.swap(m_net_out); return s; }
@@ -298,9 +355,10 @@ void board::change(int id, bool closed, double now_ms)
 		if (d.sw == id) {
 			const bool on = closed != ((d.trigger & 0x10) != 0);
 			if (on) fire(n, now_ms, true);
-			else if (d.held) { d.held = false; d.until_ms = std::min(d.until_ms, now_ms); }
+			else if (d.held || d.mode == 0x5E) { d.held = false; d.until_ms = std::min(d.until_ms, now_ms); }
 		}
-		if (d.off_sw == id && closed) { d.held = false; d.until_ms = std::min(d.until_ms, now_ms); }
+		// the switch that ends it: trigger bit 5 inverts it (dl.md)
+		if (d.off_sw == id && closed != (d.mode != 0x56 && (d.trigger & 0x20) != 0)) { d.held = false; d.until_ms = std::min(d.until_ms, now_ms); }
 	}
 }
 
@@ -359,6 +417,9 @@ void board::fire(int n, double now_ms, bool by_switch)
 		// closing lets the power winding go (off_sw)
 		case 0x56: ms = d.p[1] ? d.p[1] : kBareTapMs; hold = by_switch; break;
 		case 0x5D: hold = by_switch; break;
+		// Pinball Brothers' flippers, beside a 5D hold winding: the EOS switch, two powers, the longest the power
+		// winding waits for the EOS (ms), the rest before the next flip. The button's release ends it too
+		case 0x5E: ms = d.p[3] ? d.p[3] : kBareTapMs; break;
 		case 0x30: delay_ms = double(d.p[0]) * 10; ms = d.p[1] + d.p[2]; break; // delayed pulse
 		case 0x70: ms = d.p[0] + double(d.p[2]) * 100; break;              // long pulse
 		case 0x75: ms = d.p[1] + double(d.p[2]) * 100; break;              // pulse with cancel
@@ -368,6 +429,50 @@ void board::fire(int n, double now_ms, bool by_switch)
 	d.until_ms = d.from_ms + ms;
 	d.held = hold;
 	d.pulses++;
+	if (!m_pos.empty()) position_command(n, now_ms);
+}
+
+// a pulse to a mechanism with a controller of its own: go there, or stop
+void board::position_command(int n, double now_ms)
+{
+	for (size_t i = 0; i < m_pos.size(); i++) {
+		const positioner &p = m_machine.positioners[i];
+		pos_state &s = m_pos[i];
+		if (n == p.option) { s.option_ms = now_ms; s.to = -1; if (p.busy_sw >= 0) set_active(p.busy_sw, false, now_ms); continue; }
+		for (size_t k = 0; k < p.places.size(); k++) {
+			if (p.places[k].driver != n || s.to == int(k) || (s.at == int(k) && s.to < 0)) continue;
+			if (s.at >= 0) set_active(p.places[size_t(s.at)].sw, false, now_ms);
+			s.at = -1;
+			s.to = int(k);
+			s.due_ms = now_ms + (now_ms - s.option_ms < 200 ? p.slow_ms : p.move_ms);
+			if (p.busy_sw >= 0) set_active(p.busy_sw, true, now_ms);
+		}
+	}
+}
+
+int board::own_switch(int i) const
+{
+	for (const positioner &p : m_machine.positioners) {
+		if (i < int(p.places.size())) return i < 0 ? -1 : p.places[size_t(i)].sw;
+		i -= int(p.places.size());
+		if (p.busy_sw >= 0 && i-- == 0) return p.busy_sw;
+	}
+	return -1;
+}
+
+void board::tick(double now_ms)
+{
+	for (size_t i = 0; i < m_pos.size(); i++) {
+		const positioner &p = m_machine.positioners[i];
+		pos_state &s = m_pos[i];
+		if (s.to >= 0 && now_ms >= s.due_ms) {
+			s.at = s.to;
+			s.to = -1;
+			s.told = false;
+			if (p.busy_sw >= 0) set_active(p.busy_sw, false, now_ms);
+		}
+		if (s.at >= 0 && !s.told) { s.told = true; set_active(p.places[size_t(s.at)].sw, true, now_ms); }
+	}
 }
 
 // ---------------------------------------------------------------------------------------------------- NET
@@ -491,6 +596,16 @@ void board::net_line(const std::string &line, double now_ms)
 			say_net(t);
 			return;
 		}
+		if (f.size() >= 2 && f.size() < 4 && hex_number(f[0], a) && hex_number(f[1], b) && int(a) < MAX_DRIVERS) {
+			// a short line changes only what it has (dl.md: "DL:01,81"); the driver stops as with a whole rule
+			driver &d = m_drv[a];
+			uint32_t sw = 0;
+			d.trigger = uint8_t(b);
+			if (f.size() >= 3 && hex_number(f[2], sw)) d.sw = int(sw);
+			d.control = 0; d.held = false; d.from_ms = d.until_ms = 0;
+			say_net("DL:P");
+			return;
+		}
 		if (f.size() >= 4 && hex_number(f[0], a) && hex_number(f[1], b) && int(a) < MAX_DRIVERS) {
 			// a new rule replaces the driver: whatever it was doing stops (tl.md)
 			driver &d = m_drv[a];
@@ -501,9 +616,10 @@ void board::net_line(const std::string &line, double now_ms)
 			d = driver();
 			d.ruled = true; d.trigger = uint8_t(b); d.sw = int(sw); d.mode = mode; d.pulses = pulses;
 			for (size_t k = 0; k < 5 && 4 + k < f.size(); k++) hex_number(f[4 + k], d.p[k]);
-			if (mode == 0x20 || mode == 0x75 || mode == 0x56) d.off_sw = int(d.p[0]);
+			if (mode == 0x20 || mode == 0x75 || mode == 0x56 || mode == 0x5E) d.off_sw = int(d.p[0]);
 			say_net("DL:P");
 			if (int(a) >= m_drivers) return;          // no driver there
+			if ((b & 0xC1) == 0xC1) { d.control = 3; d.pulses++; return; }   // held on by hand
 			if (!(b & 0x01) || (b & 0x80)) return;   // disabled, or deaf to its switch
 			if (b & 0x08) fire(int(a), now_ms, false);
 			else if (d.sw < m_switches && loop_closed(d.sw) != ((b & 0x10) != 0)) fire(int(a), now_ms, true);
@@ -598,7 +714,7 @@ void board::exp_write(const uint8_t *data, size_t size, double now_ms)
 	m_exp_in.erase(m_exp_in.begin(), m_exp_in.begin() + long(pos));
 }
 
-void board::exp_command(const std::string &verb, const std::string &address, const std::string &args, double)
+void board::exp_command(const std::string &verb, const std::string &address, const std::string &args, double now_ms)
 {
 	m_exp_verbs[verb]++;
 	const std::string target = address.empty() ? m_active_exp : address;
@@ -632,7 +748,26 @@ void board::exp_command(const std::string &verb, const std::string &address, con
 		return;
 	}
 	if (verb == "RF") { if (hex_number(args, b)) e.fade_ms = b; return; }
-	if (verb == "EM") return;   // motor setup: type, time, pulse widths (em.md); positions come with MP:
+	if (verb == "BR" && m_machine.exp_confirms) {   // the board and all on it as at power-on
+		std::fill(e.led.begin(), e.led.end(), 0u);
+		std::fill(e.motor.begin(), e.motor.end(), -1);
+		std::fill(e.run.begin(), e.run.end(), exp_state::running());
+		e.group.clear();
+		e.fade_ms = 0;
+		say_exp("BR:P");
+		return;
+	}
+	if (verb == "EM") { if (m_machine.exp_confirms) say_exp("EM:P"); return; }   // motor setup: type, time, pulse widths (em.md); positions come with MP:
+	if (verb == "MF" || verb == "MR" || verb == "MC" || verb == "MB") {   // run so many ms, coast, brake
+		const std::vector<std::string> f = fields(args);
+		if (!f.empty() && hex_number(f[0], a) && a < e.run.size()) {
+			const bool runs = verb == "MF" || verb == "MR";
+			e.run[a].way = !runs ? 0 : verb == "MF" ? 1 : -1;
+			e.run[a].until_ms = runs && f.size() >= 2 && hex_number(f[1], b) ? now_ms + b : 0;
+		}
+		if (verb == "MF" && m_machine.exp_confirms) say_exp("MF:P");
+		return;
+	}
 	if (verb == "MP") {
 		const std::vector<std::string> f = fields(args);
 		if (f.size() >= 2 && hex_number(f[0], a) && hex_number(f[1], b) && a < e.motor.size()) e.motor[a] = int(b & 0xff);

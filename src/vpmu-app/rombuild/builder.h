@@ -148,6 +148,9 @@ public:
    // The earlier build of this folder into this output folder that did not finish, in a few words; empty if none
    static std::string earlier_run(const fs::path& folder, const fs::path& out_dir);
 
+   // Why the game of these files can not be made on this system, by its name; empty: nothing against it
+   static std::string not_on_this_system(const std::vector<fs::path>& inputs);
+
 private:
    struct Request;
    using OnBytes = std::function<void(Bytes&)>;
@@ -181,6 +184,8 @@ private:
    void add_file(const std::shared_ptr<Partition>& p, const std::string& name, uint32_t inode);
    void lookup(const std::shared_ptr<Partition>& p, uint32_t dir, const std::string& name, OnInode found);
    void read_link(const std::shared_ptr<Partition>& p, const Bytes& inode, std::function<void(const std::string&)> done);
+   // a regular file's bytes, read in the metadata passes: for a file of a few KB (a list the build reads)
+   void read_small(const std::shared_ptr<Partition>& p, const Bytes& inode, OnBytes done);
    void resolve(const std::shared_ptr<Partition>& p, const std::string& path, int depth, OnInode found);
    void resolve_step(const std::shared_ptr<Partition>& p, const std::shared_ptr<std::vector<std::string>>& parts, uint32_t dir, size_t i,
       int depth, OnInode found);
@@ -190,6 +195,9 @@ private:
    void add_tree(const std::shared_ptr<Partition>& p, uint32_t dir, const std::string& prefix, const std::shared_ptr<Tree>& tree);
    void read_spk(const fs::path& path);
 
+   // Each file's digest, to tell which of them are the same: one forward pass of the input over all of them. Empty for
+   // a file that is not read whole (its blocks where another file's lie: a damaged file system)
+   std::vector<std::string> digest_files(const std::vector<std::shared_ptr<FoundFile>>& files);
    // the zip
    fs::path set_folder(const fs::path& out_dir, const std::string& set_name);   // where the set goes: place's, else out_dir
    // `comment`, when set: the zip's comment, made once the files are checked, from where the comment starts (it ends the zip)
@@ -204,6 +212,10 @@ private:
    std::string build_spike1(const fs::path& image, const fs::path& out_dir);
    void video_key_file(const std::string& set, const fs::path& folder);
    std::string build_spike2(const fs::path& image, const fs::path& out_dir);
+   // a Spike 2 card's program that chooses the code and the codes its list gives after the first: the set's files for
+   // them (none without one)
+   std::vector<std::shared_ptr<FoundFile>> spike2_code_menu(const std::shared_ptr<Tree>& game, const std::shared_ptr<Tree>& menu,
+      const Bytes& conf, const std::shared_ptr<FoundFile>& ld, const std::map<int, int64_t>& numbered);
    std::string build_cactus_canyon(const fs::path& image, const fs::path& out_dir, bool again);
    std::string build_cgc(const CgcGame& game, const fs::path& image, const fs::path& out_dir, bool again);
    // one machine's code versions in the same passes (Pulp Fiction's): the set is the code whose ROMs the image holds
@@ -213,6 +225,10 @@ private:
    std::string build_kit(const PedrettiKit& kit, const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_totan(const fs::path& image, const fs::path& out_dir);
    std::string build_pb(const PbGame& game, const fs::path& image, const fs::path& out_dir);
+   std::string build_pb_set(const PbGame& game, const fs::path& set_file, const fs::path& out_dir);
+   std::map<std::string, std::shared_ptr<FoundFile>> pb_set_files(const fs::path& set_file);
+   std::string build_pb_update(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::string build_pb_whole(const PbGame& game, fs::path whole, fs::path update, const std::vector<fs::path>& packages, const fs::path& out_dir);
    // a machine's root file system out of its partition's backup (Pinball Brothers' Alien's): the set's files from it
    struct RootFiles
    {
@@ -222,6 +238,10 @@ private:
    };
    RootFiles take_root(const std::string& what, int64_t device, std::function<std::unique_ptr<Stream>()> open,
       std::span<const char* const> trees, std::span<const char* const> files, const std::string& base, const std::string& whose,
+      const std::string& version);
+   // a Pinball Brothers game's files off its maker's restore image; and the set written, the version's files checked
+   RootFiles pb_image_files(const PbGame& game, const fs::path& image, const std::string& version);
+   std::string write_pb(const PbGame& game, std::map<std::string, std::shared_ptr<FoundFile>>& by_name, const fs::path& out_dir,
       const std::string& version);
    void drop_case_twins(std::map<std::string, std::shared_ptr<FoundFile>>& by_name, const std::string& base,
       const std::function<bool(const FoundFile&)>& keep);
@@ -251,6 +271,7 @@ private:
    using KitQuestion = std::function<std::string(const std::vector<const KitPart*>& missing, int64_t bytes)>;
    std::vector<Bytes> kit_files_of(const std::string& what, const std::vector<KitPart>& kit_parts, const std::vector<fs::path>& given,
       const fs::path& package, const KitQuestion& question, const std::string& refused);
+   // (a python_zip's lib/ holds its version's folder, which `site` lies in)
    std::map<std::string, Bytes> unpack_kit(const std::vector<KitPart>& kit_parts, std::vector<Bytes>& data, const std::string& site,
       std::vector<std::vector<std::string>>* taken = nullptr);
    std::vector<PlayerFile> python_kit_of(const std::string& game, const std::vector<KitPart>& kit_parts, const std::vector<fs::path>& given,
@@ -273,7 +294,6 @@ private:
    void install_files(const Installed& had, const std::string& record_name, std::string record, const std::vector<PlayerFile>& files,
       const std::string& what, const std::string& made_of);
    bool runs_already(const ProcGame& game) const;   // what the game runs on besides its set is installed
-   static std::string not_on_this_system(const std::vector<fs::path>& inputs);
 
    std::atomic<bool> m_cancel { false }, m_pause { false };
    Builder* m_parent = nullptr;
@@ -310,8 +330,16 @@ private:
 // A P-ROC game's update already decrypted (the zip in the maker's .pkg, as a .zip): the game whose ROMs its directory
 // lists, else nullptr (machines.cpp)
 const ProcGame* proc_game_of_zip(const fs::path& p);
-// The Pinball Brothers game whose restore image this is: by its backup's path in it (an ISO 9660 image); nullptr for none
+// The Pinball Brothers game whose restore image this is: by its backup's path in it (an ISO 9660 image), or its whole
+// disk's image, packed with gzip or not, by its MBR's signature; nullptr for none
 const PbGame* pb_game_of_image(const fs::path& path);
+// A Pinball Brothers game's update (.upd, a gzipped tar), by its name's end and its first bytes (machines.cpp)
+bool pb_is_update(const fs::path& p);
+// The update that holds a whole game, when the newer one the set is made with lies beside it: a folder's search takes
+// that one alone (machines.cpp)
+bool pb_goes_with_another(const fs::path& p);
+// A Pinball Brothers game's set made already, by the files that tell its version; nullptr for none (machines.cpp)
+const PbGame* pb_game_of_set(const fs::path& p);
 // An MPF game's update (sets.h, MpfGame), by what it holds: a Clonezilla Live ISO image whose Clonezilla image saved a
 // partition of a row's name, or that partition's own file ("<partition>.<file system>-ptcl-img.gz.aa") (machines.cpp)
 bool mpf_is_update(const fs::path& p, std::span<const MpfGame> rows = { mpf_games, mpf_game_count });

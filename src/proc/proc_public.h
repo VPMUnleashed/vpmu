@@ -60,8 +60,8 @@ typedef struct {
 	int helmet;           /* 1 (a WPC machine): Bride of Pinbot's helmet, a shift register on C25 (data) and C26 (clock) */
 	int fpga;             /* the board's FPGA version, version << 16 | revision, as the cabinet's (its switch events'
 	                         layout follows it); 0: 2.6 */
-	const char *python;   /* the game's Python, VPMU's own beside the library: "3.14" in python3.14/ (Windows); NULL:
-	                         Python 2.7 in python/ */
+	const char *python;   /* the game's Python, VPMU's own beside the library: "3.14" in python3.14/; NULL: Python 2.7
+	                         in python/. Linux: the set's own, of that version (player/linux/python/) */
 	const char *display_version; /* the version of the maker's display program the game is made for: VPMU's display greets
 	                         the game with it and draws as it does ("1.7.1": a text's lines aligned as the text is);
 	                         NULL: 1.1.3, Hot Wheels' (every line from the text's left) */
@@ -124,6 +124,16 @@ int proc_pinmame_servo_us(int device, int channel, int *powered);
 int proc_pinmame_led(int device, int channel);
 /* 1 while the watchdog has run out (the game stopped tickling it: every driver is off) */
 int proc_pinmame_watchdog_expired(void);
+
+/* The original game that a game's menu offers (proc_original.h): the game's process asks for it on the link and waits.
+   A new ask, once, as "<rom> <its zip in the set, or -> <ms Start is held to end it>" (1, or 0 for none); whether the
+   game still waits; the answer, which ends its wait; and a line for it meanwhile (the original game's display) */
+int proc_pinmame_original_take(char *what, int what_size);
+int proc_pinmame_original_waiting(void);
+void proc_pinmame_original_end(int code);
+void proc_pinmame_original_send(const char *line);
+/* the set's folder (proc_start_info.set): 1, or 0 when none was given */
+int proc_pinmame_set_folder(char *set, int set_size);
 
 /* one line: the link, what went each way, the board's counts */
 void proc_pinmame_counters(char *buffer, int size);

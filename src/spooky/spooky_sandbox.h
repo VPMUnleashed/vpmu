@@ -8,7 +8,7 @@
 //   - only the sockets of the window system and the sound server
 //   - a $HOME of its own (the state folder's vpmu/home: the real home stays hidden)
 //   - of the user's files only the ones named (read-only, or read-write: the state folder)
-// Also its own PID, IPC and UTS namespaces. The network is shared: the board's link is TCP on 127.0.0.1.
+// Also its own PID and IPC namespaces. The network is shared: the board's link is TCP on 127.0.0.1.
 // No --new-session: the program must stay in the process group VPMU signals (pause, end). No --die-with-parent:
 // it fires when the thread that forked exits, not the process; the lifeline ends the game.
 // SPOOKY_SANDBOX=0 (or VPMU_SANDBOX=0) runs the programs raw; without bwrap they do not start.
@@ -58,14 +58,13 @@ struct paths {
 	std::string home;              // its $HOME (made by the caller)
 	std::string chdir;             // where it starts
 	std::vector<std::pair<std::string, std::string>> setenv;   // set inside, not in bwrap's own environment
-	std::string hostname = "spooky";
 };
 
-// bwrap's arguments up to (not including) the program it runs
+// bwrap's arguments up to (not including) the program it runs. The host name stays this computer's: an X display's key
+// (XAUTHORITY) is often made out to it, and under another name the display refuses the program
 inline std::vector<std::string> args(const std::string &bwrap, const paths &p)
 {
-	std::vector<std::string> a = { bwrap, "--unshare-pid", "--unshare-ipc", "--unshare-uts",
-		"--unshare-cgroup-try", "--hostname", p.hostname };
+	std::vector<std::string> a = { bwrap, "--unshare-pid", "--unshare-ipc", "--unshare-cgroup-try" };
 	auto add = [&a](std::initializer_list<std::string> l) { a.insert(a.end(), l); };
 	std::error_code ec;
 

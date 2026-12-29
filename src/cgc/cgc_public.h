@@ -230,6 +230,9 @@ int fh2_pinmame_driver(int n);
 int fh2_pinmame_driver_held(int n); /* 1 while the program holds it on, whatever it taps */
 int fh2_pinmame_lamp(int n);
 int fh2_pinmame_gi(int n); /* 0-255 */
+/* The FAST expansion board's LED n (0-127, the number on the wire: the topper's), as 0xrrggbb: the
+   colour the program last gave it (RS@AC:, RA@AC:) */
+unsigned fh2_pinmame_rgb(int n);
 /* The FAST board's watchdog: kicks so far (about 95 a second while the game runs) */
 unsigned fh2_pinmame_watchdogs(void);
 /* The LCD panels: display 0 the backbox's (1280x390), 1 the mini playfield's (480x800). The latest

@@ -86,6 +86,9 @@ private:
 std::unique_ptr<Stream> open_inflate(std::unique_ptr<File> f, bool gzip);
 // the same from a stream (a decrypted one), from its position on
 std::unique_ptr<Stream> open_inflate(std::unique_ptr<Stream> s, bool gzip);
+// An .xz file in memory, unpacked: LZMA2 blocks alone, as Debian packs its packages' files. Its own checksums are not
+// looked at (the caller knows the file by its SHA-256). InvalidData for anything else, or past `limit` bytes
+std::vector<uint8_t> unxz(const uint8_t* d, size_t n, size_t limit);
 // Deflate64 (zip method 9), through zlib's contrib/infback9 (inflate64.cpp)
 std::unique_ptr<Stream> open_inflate64(std::unique_ptr<File> f);
 

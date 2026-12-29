@@ -257,6 +257,7 @@ int main(int argc, char **argv)
 		auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
 		if (a == "--root") cfg.root = next();
 		else if (a == "--game") cfg.executable = next();
+		else if (a == "--tables") cfg.tables_program = next(); // --game is another program (one that chooses the code): the boards are this game's
 		else if (a == "--seconds") seconds = std::atof(next().c_str());
 		else if (a == "--slice") slice_ms = std::atof(next().c_str());
 		else if (a == "--trace") cfg.trace = true;

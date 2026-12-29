@@ -9,8 +9,14 @@
 // the board missing, as it would with none plugged in. VPMU_PROC_LINK_LOG=<file> logs each open and close and
 // the byte counts.
 //
-// Pacing: a write starts at least VPMU_PROC_LINK_PACE_US microseconds (default 1000, 0 for none) after the last
-// one started, as the USB link holds the game's loop back on the machine.
+// Pacing, as ftd2xx.dll's: the USB link holds the game's loop back on the machine, so the first write after a read (a
+// pass of the loop) starts at least VPMU_PROC_LINK_PACE_US microseconds (default 1000, 0 for none) after the last
+// such write. The writes that follow it with no read between are one burst and go at once, as the bus carries them:
+// a light show writes each of its LEDs' channels on its own.
+//
+// Answers: the board answers a request at once, VPMU when the machine next runs a frame. P-ROC software gives an answer
+// about 100 ms, then asks again, and the late one is taken for another request's: the game ends. So a read waits for an
+// answer that is still due, up to k_answer_wait_ms, as long as a hitch of the table may last.
 
 #include "libftdi1/ftdi.h"
 
@@ -24,6 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdint>
@@ -90,12 +97,25 @@ int fail(int code, const std::string &why)
 	return code;
 }
 
+constexpr int k_answer_wait_ms = 500;
+
+// the words that go by, one way: a header, then as many words of data as it says (proc_board.cpp's header() and event())
+struct word_stream {
+	uint32_t word = 0, data = 0;   // the word that is coming in; the data still to come
+	unsigned bytes = 0;            // the bytes of it that are here
+	bool counts = false;           // what the data belongs to is counted at its end
+};
+
 struct device {
 	int s = -1;
 	std::mutex mu;
 	std::vector<uint8_t> rx;   // received, not yet read
-	uint64_t in = 0, out = 0, paced = 0;
+	uint64_t in = 0, out = 0, paced = 0, burst = 0;
 	int64_t pace_ns = 0, last_write = 0;
+	std::atomic<bool> read_since_write { true };   // the next write starts a pass, and is paced
+	word_stream to_board, to_game;
+	uint64_t asked = 0, answered = 0;   // the requests, and the answers that are here whole
+	uint64_t waits = 0;                 // reads that waited for an answer longer than 100 ms
 };
 
 int64_t now_ns()
@@ -117,6 +137,10 @@ void pace_setup(device *d)
 void pace_wait(device *d)
 {
 	if (!d->pace_ns) return;
+	if (!d->read_since_write.exchange(false)) {   // one of the burst that a pass's first write began
+		d->burst++;
+		return;
+	}
 	const int64_t due = d->last_write + d->pace_ns;
 	int64_t now = now_ns();
 	if (d->last_write && now < due) {
@@ -128,6 +152,26 @@ void pace_wait(device *d)
 		now = now_ns();
 	}
 	d->last_write = now;
+}
+
+// the requests among the bytes to the board, and the answers among those from it. A header's top bit: a write to the
+// board, an event from it; else it is a request, or its answer
+void count_words(word_stream &w, const uint8_t *p, size_t n, bool from_board, uint64_t &count)
+{
+	for (size_t i = 0; i < n; i++) {
+		w.word = w.word << 8 | p[i];
+		if (++w.bytes < 4) continue;
+		w.bytes = 0;
+		if (w.data) {
+			if (!--w.data && w.counts) count++;
+			continue;
+		}
+		const uint32_t length = (w.word >> 20) & 0x7ff;
+		const bool other = w.word >> 31;
+		if (!other && !(from_board && length)) count++;   // a request is whole with its header, an answer with its data
+		w.counts = from_board && !other;
+		w.data = from_board || other ? length : 0;
+	}
 }
 
 // what is waiting on the socket, into rx; false when the link is gone
@@ -155,6 +199,7 @@ bool pull(device *d)
 		if (got <= 0) { d->rx.resize(at); return false; }
 		d->rx.resize(at + size_t(got));
 		d->in += uint64_t(got);
+		count_words(d->to_game, d->rx.data() + at, size_t(got), true, d->answered);
 	}
 }
 
@@ -246,8 +291,9 @@ int ftdi_usb_close(ftdi_context *ftdi)
 {
 	device *d = as_device(ftdi);
 	if (!d) return 0;
-	logf("ftdi_usb_close: %llu bytes in, %llu out, %llu writes paced", (unsigned long long)d->in, (unsigned long long)d->out,
-		(unsigned long long)d->paced);
+	logf("ftdi_usb_close: %llu bytes in, %llu out, %llu writes paced, %llu in bursts; %llu requests, %llu answered, %llu late",
+		(unsigned long long)d->in, (unsigned long long)d->out, (unsigned long long)d->paced, (unsigned long long)d->burst,
+		(unsigned long long)d->asked, (unsigned long long)d->answered, (unsigned long long)d->waits);
 	close(d->s);
 	delete d;
 	ftdi->vpmu = nullptr;
@@ -264,20 +310,27 @@ int ftdi_read_chipid(ftdi_context *ftdi, unsigned int *chipid)
 int ftdi_read_data_set_chunksize(ftdi_context *ftdi, unsigned int) { return as_device(ftdi) ? 0 : fail(-1, "device not open"); }
 int ftdi_set_latency_timer(ftdi_context *ftdi, unsigned char) { return as_device(ftdi) ? 0 : fail(-1, "device not open"); }
 
-// libftdi's read returns what is there, up to size; P-ROC software polls it. This waits a moment for more only
-// when there is none
+// libftdi's read returns what is there, up to size; P-ROC software polls it. This waits only when there is none: a
+// moment, or for the answer that is due
 int ftdi_read_data(ftdi_context *ftdi, unsigned char *buf, int size)
 {
 	device *d = as_device(ftdi);
 	if (!d || !buf || size < 0) return fail(-666, "device not open");
+	d->read_since_write = true;
 	std::lock_guard<std::mutex> lk(d->mu);
 	bool alive = pull(d);
 	if (alive && d->rx.empty() && size) {
 		fd_set rd;
 		FD_ZERO(&rd);
 		FD_SET(d->s, &rd);
-		timeval tv { 0, 2000 };
+		const bool due = d->asked > d->answered;
+		timeval tv { 0, due ? k_answer_wait_ms * 1000 : 2000 };
+		const int64_t from = now_ns();
 		if (select(d->s + 1, &rd, nullptr, nullptr, &tv) > 0) alive = pull(d);
+		if (due && now_ns() - from > 100 * 1000000) {
+			d->waits++;
+			logf("ftdi_read_data: waited %lld ms for an answer", (long long)((now_ns() - from) / 1000000));
+		}
 	}
 	const size_t n = d->rx.size() < size_t(size) ? d->rx.size() : size_t(size);
 	memcpy(buf, d->rx.data(), n);
@@ -300,6 +353,7 @@ int ftdi_write_data(ftdi_context *ftdi, const unsigned char *buf, int size)
 	{
 		std::lock_guard<std::mutex> lk(d->mu);
 		d->out += uint64_t(done);
+		count_words(d->to_board, buf, size_t(done), false, d->asked);
 	}
 	if (done != size) return done ? done : fail(-1, "the link closed");
 	return done;

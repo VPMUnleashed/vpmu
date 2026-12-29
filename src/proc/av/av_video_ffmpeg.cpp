@@ -4,7 +4,9 @@
 // first video plays (libavformat, libavcodec, libavutil and libswscale of the major versions built against: FFmpeg
 // 7.x's), so VPMU's library loads without them and a system that has none plays no videos (a video then says why).
 // The file is read where its bytes lie, through a stream of our own; the frames come as Media Foundation's do on
-// Windows (av_video.cpp): 0xFFRRGGBB at the picture's own size, or I420 planes at the size asked for.
+// Windows (av_video.cpp): 0xFFRRGGBB at the picture's own size, or I420 planes at the size asked for. A WebM's
+// transparency (AlphaMode 1) is decoded by libvpx's decoders, for FFmpeg's own VP8 and VP9 ones leave it out: such a
+// video's RGB frames are premultiplied ARGB, as on Windows.
 
 #include "av_video.h"
 #include "av_draw.h"
@@ -47,7 +49,9 @@ struct ff_api {
 	VPMU_FF_FN(av_frame_alloc);
 	VPMU_FF_FN(av_frame_free);
 	VPMU_FF_FN(av_frame_unref);
+	VPMU_FF_FN(av_dict_get);
 	VPMU_FF_FN(avcodec_version);
+	VPMU_FF_FN(avcodec_find_decoder_by_name);
 	VPMU_FF_FN(avcodec_alloc_context3);
 	VPMU_FF_FN(avcodec_free_context);
 	VPMU_FF_FN(avcodec_parameters_to_context);
@@ -103,7 +107,8 @@ private:
 		void *util = lib[0], *sws = lib[1], *codec = lib[2], *format = lib[3];
 		const bool found = find(util, "avutil_version", avutil_version) && find(util, "av_malloc", av_malloc) && find(util, "av_freep", av_freep)
 			&& find(util, "av_strerror", av_strerror) && find(util, "av_frame_alloc", av_frame_alloc) && find(util, "av_frame_free", av_frame_free)
-			&& find(util, "av_frame_unref", av_frame_unref)
+			&& find(util, "av_frame_unref", av_frame_unref) && find(util, "av_dict_get", av_dict_get)
+			&& find(codec, "avcodec_find_decoder_by_name", avcodec_find_decoder_by_name)
 			&& find(codec, "avcodec_version", avcodec_version) && find(codec, "avcodec_alloc_context3", avcodec_alloc_context3)
 			&& find(codec, "avcodec_free_context", avcodec_free_context) && find(codec, "avcodec_parameters_to_context", avcodec_parameters_to_context)
 			&& find(codec, "avcodec_open2", avcodec_open2) && find(codec, "avcodec_send_packet", avcodec_send_packet)
@@ -139,6 +144,10 @@ private:
 		return f != nullptr;
 	}
 };
+
+// swscale writes whole vectors: past the end of a picture whose width is no multiple of theirs (up to 32 bytes), so the
+// memory of one goes on this many pixels
+constexpr size_t k_spare_px = 32;
 
 std::string ff_text(const ff_api &api, const char *what, int err)
 {
@@ -238,6 +247,11 @@ public:
 	}
 	double fps() const { return m_fps.load(); }
 	double duration() const { return m_duration.load(); }
+	std::string note() const
+	{
+		std::lock_guard<std::mutex> lk(m_mu);
+		return m_note;
+	}
 	void size(int &w, int &h) const
 	{
 		w = m_pw.load();
@@ -275,6 +289,33 @@ private:
 		m_error = error;
 		m_done = true;
 		m_cv.notify_all();
+	}
+
+	// colours times their transparency, as the display draws them; false: every pixel is opaque
+	static bool premultiply(std::vector<uint32_t> &px)
+	{
+		bool seethrough = false;
+		for (uint32_t &p : px) {
+			const uint32_t a = p >> 24;
+			if (a == 255) continue;
+			seethrough = true;
+			const auto by_a = [a](uint32_t c) { return ((c & 255) * a + 127) / 255; };
+			p = a << 24 | by_a(p >> 16) << 16 | by_a(p >> 8) << 8 | by_a(p);
+		}
+		return seethrough;
+	}
+
+	// libvpx's decoder for a video that has transparency; else, or with none in this FFmpeg, the one FFmpeg chose
+	const AVCodec *decoder_for(const ff_api &api, const AVStream *st, const AVCodec *chosen)
+	{
+		const AVCodecID id = st->codecpar->codec_id;
+		if (m_yw || (id != AV_CODEC_ID_VP8 && id != AV_CODEC_ID_VP9)) return chosen;
+		const AVDictionaryEntry *mode = api.av_dict_get(st->metadata, "alpha_mode", nullptr, 0);
+		if (!mode || !mode->value || strcmp(mode->value, "1") != 0) return chosen;
+		if (const AVCodec *vpx = api.avcodec_find_decoder_by_name(id == AV_CODEC_ID_VP9 ? "libvpx-vp9" : "libvpx")) return vpx;
+		std::lock_guard<std::mutex> lk(m_mu);
+		m_note = "it is shown without its transparency, which this system's FFmpeg cannot decode (it was built without libvpx)";
+		return chosen;
 	}
 
 	// the frame as 0xFFRRGGBB at its own size, or as I420 planes at the size asked for: swscale converts (and
@@ -338,12 +379,16 @@ private:
 			pitch[0] = dw;
 			pitch[1] = pitch[2] = dw / 2;
 		} else {
-			bm->px.resize(size_t(dw) * size_t(dh));
+			const size_t n = size_t(dw) * size_t(dh);
+			bm->px.reserve(n + k_spare_px);
+			bm->px.resize(n);
 			dst[0] = reinterpret_cast<uint8_t *>(bm->px.data());
 			pitch[0] = dw * 4;
 		}
 		if (s.api.sws_scale(c, f->data, f->linesize, 0, f->height, dst, pitch) != dh) return nullptr;
-		if (!m_yw) for (uint32_t &p : bm->px) p |= 0xFF000000u;
+		if (m_yw) return bm;
+		if (fmt == AV_PIX_FMT_YUVA420P || fmt == AV_PIX_FMT_YUVA422P || fmt == AV_PIX_FMT_YUVA444P) bm->opaque = !premultiply(bm->px);
+		else for (uint32_t &p : bm->px) p |= 0xFF000000u;
 		return bm;
 	}
 
@@ -373,6 +418,7 @@ private:
 		for (unsigned i = 0; i < s.fc->nb_streams; i++)
 			if (int(i) != si) s.fc->streams[i]->discard = AVDISCARD_ALL;
 		AVStream *st = s.fc->streams[si];
+		codec = decoder_for(api, st, codec);
 		s.cc = api.avcodec_alloc_context3(codec);
 		if (!s.cc) return "no decoder for the video";
 		r = api.avcodec_parameters_to_context(s.cc, st->codecpar);
@@ -463,11 +509,11 @@ private:
 	std::string m_ext;
 	bool m_loop;
 	const int m_yw, m_yh;   // the size of the planes asked for; 0: RGB at the video's own
-	std::mutex m_mu;
+	mutable std::mutex m_mu;
 	std::condition_variable m_cv;
 	std::deque<item> m_q;
 	bool m_quit = false, m_done = false;
-	std::string m_error;
+	std::string m_error, m_note;
 	std::atomic<double> m_fps { 0.0 }, m_duration { 0.0 };
 	std::atomic<int> m_pw { 0 }, m_ph { 0 };
 	int m_sw = 0, m_sh = 0;   // the frames swscale's context is for, and the colours' matrix and range it was told
@@ -483,6 +529,7 @@ public:
 	double fps() const override { return m_d->fps(); }
 	double duration() const override { return m_d->duration(); }
 	void size(int &w, int &h) const override { m_d->size(w, h); }
+	std::string note() const override { return m_d->note(); }
 	int next(std::shared_ptr<const av_bitmap> &frame, bool &pass_start, std::string &error, int wait_ms) override
 	{
 		return m_d->next(frame, pass_start, error, wait_ms);

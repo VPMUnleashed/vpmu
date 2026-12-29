@@ -189,11 +189,29 @@ void Library::run_scan(bool publish, std::vector<GameRow>* out)
    };
    publish_rows();
 
+   // A clone whose ROMs are its parent's, every name and checksum (Batman 66's SLE, bm66_114s, of bm66_114h): the
+   // parent's card as another model, which plays from the parent's files
+   auto same_card = [&](const GameRow& g) {
+      if (g.clone_of.empty())
+         return false;
+      std::vector<RomName> mine, parents;
+      m_api->GetGameRoms(g.name.c_str(), on_rom, &mine);
+      m_api->GetGameRoms(g.clone_of.c_str(), on_rom, &parents);
+      if (mine.empty() || mine.size() != parents.size())
+         return false;
+      for (size_t i = 0; i < mine.size(); i++)
+         if (mine[i].name != parents[i].name || mine[i].exp_checksum != parents[i].exp_checksum)
+            return false;
+      return true;
+   };
    // PinMAME's check of a set in the roms folders the library has (SetPath), as when the game starts. A clone's set
    // must have files of its own there: the library counts a clone as there when only its parent is, and its check
-   // then finds the parent's files, which are another version's
+   // then finds the parent's files, which are another version's. A clone of the same card (above) may have the parent's
+   // files instead
    auto check = [&](GameRow& g, const std::vector<fs::path>& folders, SetPlace p) {
-      if (!m_api->IsGameRomsetAvailable(g.name.c_str()) || !own_files(folders, g.name))
+      if (!m_api->IsGameRomsetAvailable(g.name.c_str()))
+         return;
+      if (!own_files(folders, g.name) && !(!g.clone_of.empty() && own_files(folders, g.clone_of) && same_card(g)))
          return;
       std::vector<RomName> roms;
       m_api->GetGameRoms(g.name.c_str(), on_rom, &roms);
