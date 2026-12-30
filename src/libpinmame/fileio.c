@@ -531,6 +531,14 @@ int osd_get_full_path(int pathtype, int pathindex, const char *filename, char *o
 	compose_path(fullpath, pathtype, pathindex, filename);
 #if (defined(_WIN32) || defined(_WIN64)) && defined(UNICODE)
 	return WideCharToMultiByte(CP_UTF8, 0, fullpath, -1, output, size, NULL, NULL) > 0 ? 0 : -1;
+#elif defined(_WIN32) || defined(_WIN64)
+	{
+		/* the process's code page (a path setting as the host gave it) -> UTF-8 */
+		WCHAR wide[1024];
+		if (!MultiByteToWideChar(CP_ACP, 0, fullpath, -1, wide, sizeof(wide) / sizeof(wide[0])))
+			return -1;
+		return WideCharToMultiByte(CP_UTF8, 0, wide, -1, output, size, NULL, NULL) > 0 ? 0 : -1;
+	}
 #else
 	if ((int)strlen(fullpath) >= size)
 		return -1;

@@ -222,7 +222,7 @@ jobs:
           # A program of its own (Windows only: GDI and waveOut), from src/spike2's lptest sources (src/spike2/README.md)
           mkdir -p _deps/vpmu_view
           printf '%s\n' 'cmake_minimum_required(VERSION 3.20)' 'project(vpmu_view CXX)' \
-            'add_executable(vpmu_view ${SRC}/spike2_lptest.cpp ${SRC}/spike2_lpview.cpp)' \
+            'add_executable(vpmu_view ${SRC}/spike2_lptest.cpp ${SRC}/spike2_lpview.cpp ${SRC}/vpmu_view.manifest)' \
             'target_compile_definitions(vpmu_view PRIVATE SPIKE2_LPTEST_VIEW _CRT_SECURE_NO_WARNINGS)' \
             'target_compile_features(vpmu_view PRIVATE cxx_std_20)' 'target_compile_options(vpmu_view PRIVATE /utf-8)' \
             'target_link_libraries(vpmu_view PRIVATE gdi32 winmm user32)' \

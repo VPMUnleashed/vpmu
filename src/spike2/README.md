@@ -1580,7 +1580,9 @@ libpinmame build expects.)
     so it runs any set the VPX tables do.
     Sets are read where they are (`--roms` may list several folders, first found wins); NVRAM goes to
     the PinMAME folder's `nvram` (or `--nvram`), the same one the tables use unless told otherwise. The
-    old `vpmu_view <library> <vpm path> <set>` still works.
+    old `vpmu_view <library> <vpm path> <set>` still works. The package's viewer is linked with
+    `vpmu_view.manifest` (UTF-8 as its code page, Windows 10 1903 and later), so all these folders may
+    have any letters in their names; `vpmu_view.ini` is UTF-8 then.
   - ANGLE draws a SPIKE 2 LCD (the game's own OpenGL ES): `libEGL.dll` and `libGLESv2.dll` beside the
     library (the VPMU package has them in `plugins\vpmu`; VPX itself does not ship ANGLE), or in the
     folder `SPIKE2_ANGLE` names; its shader compiler `d3dcompiler_47.dll` comes with Windows 10 and 11. The viewer prints the folder it found them in, and a warning when they are missing (the LCD
