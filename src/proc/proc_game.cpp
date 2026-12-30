@@ -18,6 +18,7 @@
 #elif !defined(__APPLE__)
 #include <dirent.h>
 #include <dlfcn.h>
+#include <elf.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -28,14 +29,22 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <initializer_list>
 #endif
 
 #include "proc_game.h"
 #include "proc_av.h"
+#ifndef __APPLE__
+#include "proc_log.h"
+#endif
 #include "av/av_display.h"
 #include "../spooky/spooky_frames.h"
 #include "../spooky/spooky_unpack.h"
 #ifdef _WIN32
+#include "proc_sound_in.h"
+#endif
+#if defined(_WIN32) || defined(__linux__)
 #include "proc_sound_ring.h"
 #endif
 #include "../spooky/spooky_sandbox.h"
@@ -135,7 +144,7 @@ std::wstring python_folder(const std::wstring &libdir, const std::string &versio
 std::string no_python(const std::wstring &libdir, const std::string &version = std::string())
 {
 	return "VPMU's Python" + (version.empty() ? std::string() : " " + version) + " is not installed (" +
-		narrow(python_folder(libdir, version)) + "): VPMU's Add a game installs it when it builds the game's set";
+		narrow(python_folder(libdir, version)) + "): in the VPMU app, Games, its Install puts it there";
 }
 
 bool is_dir(const std::wstring &p)
@@ -208,23 +217,25 @@ struct child {
 	DWORD exit_code() const { DWORD c = 0; if (process) GetExitCodeProcess(process, &c); return c; }
 };
 
-// a child in the job, suspended until it is in it. out (inheritable): its stdout and stderr, and no console
+// a child in the job, suspended until it is in it. out (inheritable): its stdout and stderr, and no console; also: one
+// more handle it gets with it (the host's log)
 bool launch(HANDLE job, const std::wstring &exe, std::wstring cmd, std::vector<wchar_t> &env, const std::wstring &cwd,
-	HANDLE out, child &c, DWORD &error)
+	HANDLE out, child &c, DWORD &error, HANDLE also = nullptr)
 {
 	STARTUPINFOEXW si {};
 	si.StartupInfo.cb = sizeof si;
 	std::vector<uint8_t> attrs;
 	DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
 	BOOL inherit = FALSE;
+	HANDLE gets[2] = { out, also };
 	if (out) {
-		// the log's handle is the only one it inherits
+		// the logs' handles are the only ones it inherits
 		SIZE_T n = 0;
 		InitializeProcThreadAttributeList(nullptr, 1, 0, &n);
 		attrs.resize(n);
 		si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrs.data());
 		if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &n) ||
-				!UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &out, sizeof out, nullptr, nullptr)) {
+				!UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, gets, (also ? 2 : 1) * sizeof out, nullptr, nullptr)) {
 			error = GetLastError();
 			return false;
 		}
@@ -268,6 +279,7 @@ struct game::impl {
 	bool one_file = false;
 	HANDLE job = nullptr;
 	child display, py;
+	game_log game_out, display_out, host_out;   // what they print, in game.log and display.log, and proc_host.py's own log
 	enum class phase { idle, unpacking, waiting, running, failed } ph = phase::idle;
 	spooky_unpack::set_unpack unpack;
 	ULONGLONG display_at = 0, last_check = 0;
@@ -289,8 +301,9 @@ struct game::impl {
 	std::string screens_spec;
 	// a Linux program's sound for PinMAME's (game_setup::sound): its ring, and how much of it played
 	vpmu_proc_sound::ring sound_ring;
-	std::string sound_name;
+	std::string sound_name, sound2_name;
 	std::atomic<uint64_t> sound_read { 0 }, sound_short { 0 };
+	vpmu_proc_sound::input sound2;       // the maker's 32-bit program's that the game runs beside it (Bride of Pinbot 2.0's PinMAME)
 
 	// the pause: a thread of ours watches the pumps
 	std::mutex mu;                           // suspended, and the children's handles for the watcher
@@ -471,11 +484,8 @@ struct game::impl {
 		}
 		cmd += L" -- " + widen(program) + args;
 		std::vector<wchar_t> env = environment(vars);
-		SECURITY_ATTRIBUTES sa { sizeof sa, nullptr, TRUE };
 		const std::wstring log_path = work + L"\\" + log_name;
-		HANDLE out = CreateFileW(log_path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
-			OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (out == INVALID_HANDLE_VALUE) out = nullptr;
+		const HANDLE out = (&c == &py ? game_out : display_out).begin(log_path);
 		DWORD e = 0;
 		const bool ok = launch(job, host, cmd, env, work, out, c, e);
 		if (out) CloseHandle(out);
@@ -508,11 +518,9 @@ struct game::impl {
 		if (!is_file(python)) { error = no_python(libdir, s.python); return false; }
 		if (!is_file(host)) { error = "proc_host.py is not beside the library (the game runs under it)"; return false; }
 		if (!is_file(libdir + L"\\pinproc.pyd")) note("pinproc.pyd is not beside the library: the game finds no board");
-		SECURITY_ATTRIBUTES sa { sizeof sa, nullptr, TRUE };
 		const std::wstring log_path = work + L"\\game.log";
-		HANDLE out = CreateFileW(log_path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
-			OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (out == INVALID_HANDLE_VALUE) out = nullptr;
+		const HANDLE out = game_out.begin(log_path);
+		const HANDLE notes = out ? host_out.begin(work + L"\\host.log") : nullptr;
 		const std::wstring sdl = dir + L"\\sdl2";
 		std::vector<wchar_t> env = environment({
 			{ L"VPMU_PROC_CODE", code },
@@ -521,8 +529,11 @@ struct game::impl {
 			{ L"VPMU_PROC_START", widen(s.start) },
 			{ L"VPMU_PROC_PATH", libdir },
 			{ L"VPMU_PROC_LOG", work + L"\\host.log" },
+			{ L"VPMU_PROC_LOG_PIPE", notes ? std::to_wstring(uintptr_t(notes)) : std::wstring() },
 			{ L"VPMU_PROC_LINK", widen(s.link) },
 			{ L"VPMU_PROC_FRAMES", widen(screens_spec) },
+			{ L"VPMU_PROC_SOUND", widen(sound_name) },
+			{ L"VPMU_PROC_SOUND2", widen(sound2_name) },
 			{ L"VPMU_PROC_CONFIG", widen(s.config) },
 			// the port the game asks for, and =<port> when VPMU's display listens on another
 			{ L"VPMU_PROC_DISPLAY", s.display_port <= 0 ? std::wstring() : std::to_wstring(s.display_port)
@@ -538,8 +549,9 @@ struct game::impl {
 		DWORD e = 0;
 		// its working folder: the code folder, or with the set as one file the state folder (the host keeps the
 		// game's own in the zip)
-		const bool ok = launch(job, python, cmd, env, one_file ? root : code, out, py, e);
+		const bool ok = launch(job, python, cmd, env, one_file ? root : code, out, py, e, notes);
 		if (out) CloseHandle(out);
+		if (notes) CloseHandle(notes);
 		if (!ok) {
 			char msg[96];
 			snprintf(msg, sizeof msg, "the game does not start (error %lu)", e);
@@ -684,13 +696,16 @@ bool game::start_processes(std::string &error)
 		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 		SetInformationJobObject(m->job, JobObjectExtendedLimitInformation, &li, sizeof li);
 	}
+	// what the game's Python plays comes through a ring (host_sound.cpp), but for a game whose sound VPMU's display plays
+	const bool ours = setup.display.empty() && setup.display_port > 0;
+	if (linux_program(setup.start).empty() ? !ours : setup.sound) m->make_sound();
+	m->sound2_name = linux_program(setup.start).empty() && !ours ? m->sound2.make("proc_sound2") : std::string();
 	if (!setup.display.empty()) {
 		if (!m->start_display(error)) { stop(); return false; }
 		m->ph = setup.display_port > 0 ? impl::phase::waiting : impl::phase::running;
 		if (m->ph == impl::phase::running && !m->start_game(error)) { stop(); return false; }
 	} else {
 		if (!setup.screens.empty()) m->make_screens();
-		if (setup.sound && !linux_program(setup.start).empty()) m->make_sound();
 		if (setup.display_port > 0) {
 			// VPMU stands in for the game's display program: it listens before the game tries it, as the cabinet's does,
 			// and draws the screen from the game's assets (in the set's zip, or the set's folder) into the first block
@@ -807,6 +822,9 @@ void game::stop()
 		CloseHandle(m->job);
 		m->job = nullptr;
 	}
+	m->game_out.close();
+	m->display_out.close();
+	m->host_out.close();
 	if (m->avd) m->avd->stop();   // it sends over the link and writes the frames: first
 	if (m->av) {
 		m->note(m->av->describe());
@@ -825,6 +843,8 @@ void game::stop()
 		m->note(line);
 	}
 	m->sound_ring.close();
+	const std::string how2 = m->sound2.close();
+	if (!how2.empty()) m->note("its second program's: " + how2);
 	m->sound_name.clear();
 	m->ph = impl::phase::idle;
 	m->failed.clear();
@@ -868,6 +888,7 @@ bool game::sound(int16_t *left, int16_t *right, int frames)
 	const size_t got = m->sound_ring.read(left, right, size_t(frames));
 	m->sound_read += got;
 	if (got < size_t(frames) && m->ph == impl::phase::running) m->sound_short += size_t(frames) - got;
+	m->sound2.read(left, right, frames, true);
 	return true;
 }
 
@@ -929,6 +950,26 @@ bool is_file(const std::string &p)
 {
 	struct stat st;
 	return stat(p.c_str(), &st) == 0 && !S_ISDIR(st.st_mode);
+}
+
+// the ELF interpreter a 64-bit program asks for (its PT_INTERP); empty: none, or not such a program
+std::string elf_interpreter(const std::string &path)
+{
+	std::string interp;
+	const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return interp;
+	Elf64_Ehdr h;
+	if (pread(fd, &h, sizeof h, 0) == ssize_t(sizeof h) && memcmp(h.e_ident, ELFMAG, SELFMAG) == 0 && h.e_ident[EI_CLASS] == ELFCLASS64 &&
+		h.e_phentsize == sizeof(Elf64_Phdr))
+		for (unsigned i = 0; i < h.e_phnum && interp.empty(); i++) {
+			Elf64_Phdr ph;
+			if (pread(fd, &ph, sizeof ph, off_t(h.e_phoff + i * sizeof ph)) != ssize_t(sizeof ph)) break;
+			if (ph.p_type != PT_INTERP || ph.p_filesz < 2 || ph.p_filesz > 256) continue;
+			std::string name(size_t(ph.p_filesz), '\0');
+			if (pread(fd, &name[0], name.size(), off_t(ph.p_offset)) == ssize_t(name.size())) interp = name.c_str();
+		}
+	close(fd);
+	return interp;
 }
 
 // a folder and the ones above it that are not there yet
@@ -1034,6 +1075,7 @@ struct child {
 	pid_t pid = 0;
 	bool ended = false;
 	int status = 0;
+	uint32_t sound_as = 0;   // a Linux program's number in the sound's ring (VPMU_PROC_SOUND_AS), its own for each start
 	// reaps it if it ended; true when it has
 	bool reaped()
 	{
@@ -1057,12 +1099,12 @@ struct child {
 	}
 };
 
-// a child in process group `group` (0: a group of its own), its output to `out` (-1: nowhere), in cwd; `keep`: a
-// descriptor it keeps (else every one of ours marked close-on-exec closes). The child does only system calls
+// a child in process group `group` (0: a group of its own), its output to `out` (-1: nowhere), in cwd; `keep`: the
+// descriptors it keeps (else every one of ours marked close-on-exec closes). The child does only system calls
 // between fork and exec: everything it needs is made here first
 // `box`: inside bwrap (`bwrap`, spooky_sandbox.h), else raw
 bool launch(const std::string &exe, const std::vector<std::string> &args, const std::vector<std::string> &env, const std::string &cwd,
-	int out, pid_t group, int keep, child &c, int &error, const spooky_sandbox::paths *box = nullptr, const std::string &bwrap = std::string())
+	int out, pid_t group, std::initializer_list<int> keep, child &c, int &error, const spooky_sandbox::paths *box = nullptr, const std::string &bwrap = std::string())
 {
 	std::vector<std::string> all;
 	if (box) all = spooky_sandbox::args(bwrap, *box);
@@ -1085,7 +1127,7 @@ bool launch(const std::string &exe, const std::vector<std::string> &args, const 
 		if (nul >= 0) dup2(nul, 0);
 		const int o = out >= 0 ? out : nul;
 		if (o >= 0) { dup2(o, 1); dup2(o, 2); }
-		if (keep >= 0) fcntl(keep, F_SETFD, 0);
+		for (const int fd : keep) if (fd >= 0) fcntl(fd, F_SETFD, 0);
 		if (chdir(cwd.c_str()) != 0) _exit(126);
 		execve(program.c_str(), argv.data(), envp.data());
 		_exit(127);
@@ -1111,6 +1153,7 @@ struct game::impl {
 	game_setup s;
 	std::string code, root, work, libdir;
 	child display, py;
+	game_log game_out, display_out, host_out;   // what the game prints, in game.log (a native one's display program: display.log), and proc_host.py's own log
 	pid_t group = 0;     // the game's process group: the display's, the game joins it (one pause, one stop)
 	int lifeline = -1;   // the pipe's end we hold: when it closes (we stop, or our process goes) the display's host ends the group
 	enum class phase { idle, unpacking, waiting, running, failed } ph = phase::idle;
@@ -1131,6 +1174,17 @@ struct game::impl {
 	std::vector<uint32_t> more_seen;   // the frames each of more_frames had when last read
 	std::string screens_spec;
 
+	// a game that is a Linux program of its own (Pinball Brothers' Alien), run natively: its programs (the game in py,
+	// the one beside it in display) each in a process group of its own, so that one starts again alone; their sound
+	// into PinMAME's (game_setup::sound), and their restarts (game_setup::respawn)
+	bool native = false;
+	int life_in = -1;   // the lifeline's end each of its programs holds: they start again
+	vpmu_proc_sound::ring sound_ring;
+	std::string sound_name;
+	uint64_t sound_read = 0, sound_short = 0;
+	uint64_t ended_at[2] = { 0, 0 }, restarts = 0;
+	uint32_t sound_starts = 0;   // native programs started so far: the last one's number in the sound's ring
+
 	// the pause: a thread of ours watches the pumps
 	std::mutex mu;                           // suspended, and the group for the watcher
 	std::atomic<uint64_t> last_pump { 0 };
@@ -1140,6 +1194,14 @@ struct game::impl {
 	std::atomic<bool> quit { false };
 
 	void note(const std::string &line) { if (log) log(line); }
+
+	// a signal to the game's group, and a native game's other program's (under mu)
+	void signal_all(int sig)
+	{
+		if (!native) { if (group) kill(-group, sig); return; }
+		for (child *c : { &py, &display })
+			if (c->alive()) kill(-c->pid, sig);   // one that ended is reaped: its number may be another's by now
+	}
 
 	// the sandbox both programs run in (spooky_sandbox.h, as Spooky's game): of the user's files the set and VPMU's
 	// folder (read-only), the state folder (read-write). False with why in error; raw is SPOOKY_SANDBOX=0
@@ -1160,10 +1222,198 @@ struct game::impl {
 	{
 		std::lock_guard<std::mutex> lk(mu);
 		if (on == suspended || !group) return false;
-		if (kill(-group, on ? SIGSTOP : SIGCONT) != 0) return false;
+		if (native) signal_all(on ? SIGSTOP : SIGCONT);   // (one of them may be ending: nothing to say about it)
+		else if (kill(-group, on ? SIGSTOP : SIGCONT) != 0) return false;
 		suspended = on;
 		if (on) pauses++;
 		return true;
+	}
+
+	// a Linux program's sound for PinMAME's (game_setup::sound): a ring its /dev/dsp writes into (libproc_native.so)
+	void make_sound()
+	{
+		static unsigned made = 0;
+		char name[64];
+		snprintf(name, sizeof name, "proc_sound_%ld_%u", long(getpid()), ++made);
+		sound_read = 0;
+		sound_short = 0;
+		if (sound_ring.create(name)) {
+			sound_name = name;
+			note(std::string("the game's sound into PinMAME's: ") + name);
+		} else {
+			sound_name.clear();
+			note("no block for the game's sound: it is not heard");
+		}
+	}
+
+	// The folder the program is in, as the sandbox shows it (/game/alien, /opt/game): the set's, each entry read-only,
+	// inside a folder of the work folder's (program/) that takes the new files the program writes beside itself (its log,
+	// its mark of a game in play), with the state folder's own nvram/ (files/<folder>/nvram, where the ELF host keeps it
+	// too), which begins as the set's. No overlay: bubblewrap has those since 0.11 only, and they need a file system that
+	// can hold them. The arguments for bubblewrap; empty with why in error
+	std::vector<std::string> program_folder(const std::string &folder, std::string &error)
+	{
+		namespace fs = std::filesystem;
+		const std::string from = code + folder, own = work + "/program", saves = root + "/files" + folder + "/nvram";
+		std::vector<std::string> a = { "--bind", own, folder };
+		if (!make_dirs(own) || !make_dirs(saves)) { error = "the game's state folder cannot be made: " + saves; return {}; }
+		std::error_code ec;
+		if (is_dir(from + "/nvram"))
+			fs::copy(from + "/nvram", saves, fs::copy_options::recursive | fs::copy_options::skip_existing, ec);
+		if (ec) { error = "the game's first settings do not go in " + saves + ": " + ec.message(); return {}; }
+		for (fs::directory_iterator i(from, ec), end; !ec && i != end; i.increment(ec)) {
+			const std::string name = i->path().filename().string(), at = own + "/" + name;
+			if (name == "nvram") continue;
+			// where bubblewrap mounts it: made here, as two programs start at once
+			if (is_dir(i->path().string())) make_dirs(at);
+			else if (const int fd = open(at.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644); fd >= 0) close(fd);
+			a.insert(a.end(), { "--ro-bind", i->path().string(), folder + "/" + name });
+		}
+		if (ec) { error = "the set's " + from + " is not read: " + ec.message(); return {}; }
+		make_dirs(own + "/nvram");
+		a.insert(a.end(), { "--bind", saves, folder + "/nvram" });
+		return a;
+	}
+
+	// A game that is a Linux program of its own (Pinball Brothers' Alien), natively, as its cabinet runs it: inside
+	// bubblewrap, the code folder (the machine's root filesystem, game/root) never written: the program's folder is
+	// program_folder's, its /opt and /var are the state folder's files/opt and files/var (its settings: files/opt/eeprom),
+	// /tmp the work folder's temp/ (shared by its programs); its libraries the set's (the C library this computer's), its
+	// GStreamer plugins the set's. Under libspooky_host.so (the boards' serial lines, VPMU_ELF_SERIAL, as
+	// pseudo-terminals; nothing else started; the lifeline) and libproc_native.so (its windows into VPMU's blocks, its
+	// /dev/dsp into VPMU's sound). It has no use for this computer's window system and sound server, so their sockets are
+	// not in its sandbox. The start's words before the program are its environment; its output in <log_name>
+	bool start_program(const std::string &part, child &c, const std::string &log_name, std::string &error)
+	{
+		const std::string program = linux_program(part);
+		const std::string shim = libdir + "/libspooky_host.so", native_lib = libdir + "/libproc_native.so";
+		for (const std::string &f : { shim, native_lib })
+			if (!is_file(f)) { error = f.substr(libdir.size() + 1) + " is not beside the library (the game runs under it)"; return false; }
+		if (!spooky_sandbox::wanted()) { error = "this game runs only inside bubblewrap (its folders are bubblewrap's): SPOOKY_SANDBOX=0 is not for it"; return false; }
+		const std::string files = root + "/files", tag = log_name.substr(0, log_name.find('.'));
+		for (const std::string &d : { files + "/opt", files + "/var/log", work + "/temp" })
+			if (!make_dirs(d)) { error = "the game's state folder cannot be made: " + d; return false; }
+		const std::string folder = program.substr(0, program.find_last_of('/'));
+		std::vector<std::string> args = program_folder(folder, error);
+		if (args.empty()) return false;
+		spooky_sandbox::paths box;
+		// VPMU and the set may be below this computer's /opt or /var themselves: bound over these
+		box.system = { { files + "/opt", "/opt" }, { files + "/var", "/var" }, { work + "/temp", "/tmp" } };
+		std::string bwrap;
+		if (!sandbox(box, bwrap, folder, error)) return false;
+		box.desktop = false;
+		// a program for a system whose ELF interpreter is elsewhere than this computer's (Predator's Yocto programs:
+		// /lib/ld-linux-x86-64.so.2, this computer's in /lib64) runs as an argument of this computer's, under its own
+		// name; libproc_native.so tells it its path (VPMU_NATIVE_EXE)
+		std::string loader;
+		const std::string interp = elf_interpreter(code + program);
+		if (!interp.empty() && !is_file(interp)) {
+			for (const char *l : { "/lib64/ld-linux-x86-64.so.2", "/usr/lib64/ld-linux-x86-64.so.2", "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" })
+				if (is_file(l)) { loader = l; break; }
+			if (loader.empty()) { error = program + " asks for " + interp + ", and this computer has no ELF interpreter of its kind"; return false; }
+		}
+		// what the dynamic linker reads is set inside, never in bubblewrap's own environment: bubblewrap starts outside
+		// the sandbox, and must not load a library of the set's
+		std::string libs, plugins, plugins_010;
+		for (const char *d : { "/lib", "/usr/lib" }) {
+			if (is_dir(code + d)) libs += (libs.empty() ? "" : ":") + code + d;
+			if (plugins.empty() && is_dir(code + d + "/gstreamer-1.0")) plugins = code + d + "/gstreamer-1.0";
+			if (plugins_010.empty() && is_dir(code + d + "/gstreamer-0.10")) plugins_010 = code + d + "/gstreamer-0.10";
+		}
+		box.setenv = { { "LD_LIBRARY_PATH", libs }, { "LD_PRELOAD", shim + ":" + native_lib } };
+		std::vector<std::pair<std::string, std::string>> vars = {
+			{ "LD_PRELOAD", "" }, { "LD_LIBRARY_PATH", "" },
+			{ "GST_PLUGIN_SYSTEM_PATH_1_0", plugins },
+			{ "GST_PLUGIN_PATH_1_0", "" },
+			{ "GST_REGISTRY_1_0", "/tmp/gstreamer-registry.bin" },
+			{ "AUDIODEV", "/dev/dsp" },
+			{ "DISPLAY", "" }, { "WAYLAND_DISPLAY", "" }, { "XAUTHORITY", "" }, { "PULSE_SERVER", "" },
+			{ "SPOOKY_HOST_LOG", work + "/" + tag + "-host.log" },
+			{ "SPOOKY_HOST_LIFELINE", life_in >= 0 ? std::to_string(life_in) : std::string() },
+			{ "VPMU_PROC_FRAMES", screens_spec },
+			{ "VPMU_PROC_SOUND", sound_name },
+			{ "VPMU_PROC_SOUND_AS", std::to_string(++sound_starts) },
+			{ "TMPDIR", "/tmp" },
+			{ "VPMU_NATIVE_EXE", loader.empty() ? std::string() : program },
+		};
+		if (!plugins_010.empty())   // Heighway's Alien: GStreamer 0.10, whose names have no version
+			vars.insert(vars.end(), { { "GST_PLUGIN_SYSTEM_PATH", plugins_010 }, { "GST_PLUGIN_PATH", "" }, { "GST_REGISTRY", "/tmp/gstreamer-registry-0.10.bin" } });
+		// /dev/dsp a character device, as SDL2's OSS driver looks for one before it opens it (libproc_native.so's open
+		// gives the program its pipe: nothing reaches /dev/null)
+		args.insert(args.end(), { "--dev-bind", "/dev/null", "/dev/dsp", "--" });
+		bool at_program = false;
+		for (size_t at = 0; at < part.size();) {
+			size_t end = part.find(' ', at);
+			if (end == std::string::npos) end = part.size();
+			const std::string word = part.substr(at, end - at);
+			at = end + 1;
+			if (word.empty()) continue;
+			if (at_program || word[0] == '/') {
+				if (!at_program && !loader.empty()) args.insert(args.end(), { loader, "--argv0", word });
+				args.push_back(word);
+				at_program = true;
+				continue;
+			}
+			const size_t eq = word.find('=');
+			if (eq == std::string::npos || eq == 0) continue;
+			const std::string name = word.substr(0, eq);
+			std::string value = word.substr(eq + 1);
+			// a folder of the machine's libraries (Predator's GST_PLUGIN_PATH=/lib/gstreamer-1.0): the set's
+			if (value.compare(0, 5, "/lib/") == 0 && is_dir(code + value)) value = code + value;
+			// the boards' serial lines: the shim's pseudo-terminals, by the device's name
+			vars.push_back({ name == "VPMU_ELF_SERIAL" ? std::string("SPOOKY_HOST_LINKS") : name, value });
+		}
+		const std::string log_path = work + "/" + log_name;
+		const int out = (log_name == "game.log" ? game_out : display_out).begin(log_path);
+		int e = 0;
+		const bool ok = launch(program, args, environment(vars), work, out, 0, { life_in }, c, e, &box, bwrap);
+		if (out >= 0) close(out);
+		if (!ok) { error = program + " does not start (" + strerror(e) + ")"; return false; }
+		c.sound_as = sound_starts;
+		note((log_name == "game.log" ? "the game runs in bubblewrap: process " : "its display program runs in bubblewrap: process ") +
+			std::to_string(long(c.pid)) + ", " + program + " (its output in " + log_path + ")");
+		return true;
+	}
+
+	// a native game's program that ended starts again a second later, as its cabinet's init has it
+	void respawn(uint64_t now)
+	{
+		const std::vector<std::string> parts = linux_parts(s.start);
+		child *const cs[2] = { &py, &display };
+		const char *const logs[2] = { "game.log", "display.log" };
+		for (size_t i = 0; i < 2 && i < parts.size(); i++) {
+			child &c = *cs[i];
+			{
+				std::lock_guard<std::mutex> lk(mu);
+				if (!c.pid || c.alive()) { ended_at[i] = 0; continue; }
+			}
+			if (!ended_at[i]) {
+				ended_at[i] = now ? now : 1;
+				sound_ring.ended(c.sound_as);
+				if (WIFEXITED(c.status) && WEXITSTATUS(c.status) == 127) {   // the dynamic linker's: it would not start the next time either
+					signal_all(SIGKILL);
+					fail((i ? "the game's display program" : "the game") + std::string(" does not start: a library is missing (see ") + work + "/" + logs[i] + ")");
+					return;
+				}
+				note(std::string(i ? "its display program" : "the game") + " ended (" + c.how() + "): it starts again in a second, as its cabinet's init has it");
+				// a game that leaves by itself ends its display program too. One that crashed leaves it on the scene of
+				// the game that is gone, under the new one's: it starts afresh as well
+				if (i == 0 && !(WIFEXITED(c.status) && WEXITSTATUS(c.status) == 0) && parts.size() > 1 && display.alive()) {
+					note("its display program starts again with it");
+					kill(-display.pid, SIGKILL);
+				}
+				continue;
+			}
+			if (now - ended_at[i] < 1000) continue;
+			ended_at[i] = 0;
+			child fresh;
+			std::string why;
+			if (!start_program(parts[i], fresh, logs[i], why)) { fail(why); return; }
+			std::lock_guard<std::mutex> lk(mu);
+			c = fresh;
+			if (i == 0) group = c.pid;
+			restarts++;
+		}
 	}
 
 	bool start_display(std::string &error)
@@ -1222,7 +1472,7 @@ struct game::impl {
 			"-logFile", work + "/display.log", "." };
 		const int out = open((work + "/display-output.log").c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
 		int e = 0;
-		const bool ok = launch(exe, args, env, folder, out, 0, life[0], display, e, sandboxed ? &box : nullptr, bwrap);
+		const bool ok = launch(exe, args, env, folder, out, 0, { life[0] }, display, e, sandboxed ? &box : nullptr, bwrap);
 		if (out >= 0) close(out);
 		close(life[0]);
 		if (!ok) {
@@ -1277,6 +1527,25 @@ struct game::impl {
 
 	bool start_game(std::string &error)
 	{
+		if (native) {
+			// the game, then the program beside it (in the display's place: it is the game's display program)
+			const std::vector<std::string> parts = linux_parts(s.start);
+			if (parts.size() > 2) { error = "a start runs two programs at most: " + s.start; return false; }
+			if (life_in < 0) {
+				int life[2];
+				if (pipe(life) != 0) { error = "no pipe for the game's lifeline"; return false; }
+				fcntl(life[0], F_SETFD, FD_CLOEXEC);
+				fcntl(life[1], F_SETFD, FD_CLOEXEC);
+				life_in = life[0];
+				lifeline = life[1];
+			}
+			if (!start_program(parts[0], py, "game.log", error)) return false;
+			{
+				std::lock_guard<std::mutex> lk(mu);
+				group = py.pid;
+			}
+			return parts.size() < 2 || start_program(parts[1], display, "display.log", error);
+		}
 		const std::string set = s.set;
 		// the set's own Python, of the version the game is made for (2.7 unless it says another: Galactic Tank Force's 3.14)
 		const std::string version = s.python.empty() ? "2.7" : s.python;
@@ -1313,7 +1582,8 @@ struct game::impl {
 		}
 		if (!sandboxed) note("SPOOKY_SANDBOX=0: the game runs raw, outside bubblewrap");
 		const std::string log_path = work + "/game.log";
-		const int out = open(log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+		const int out = game_out.begin(log_path);
+		const int notes = host_out.begin(work + "/host.log");
 		const std::string sdl = set + "/player/linux/python/sdl2";
 		const std::vector<std::string> env = environment({
 			{ "VPMU_PROC_CODE", code },
@@ -1322,6 +1592,7 @@ struct game::impl {
 			{ "VPMU_PROC_START", s.start },
 			{ "VPMU_PROC_PATH", libdir },
 			{ "VPMU_PROC_LOG", work + "/host.log" },
+			{ "VPMU_PROC_LOG_PIPE", notes >= 0 ? std::to_string(notes) : std::string() },
 			{ "VPMU_PROC_LINK", s.link },
 			{ "VPMU_PROC_FRAMES", screens_spec },
 			{ "VPMU_PROC_CONFIG", s.config },
@@ -1343,8 +1614,9 @@ struct game::impl {
 			std::lock_guard<std::mutex> lk(mu);
 			joins = group;
 		}
-		const bool ok = launch(python, args, env, code, out, joins, life[0], py, e, sandboxed ? &box : nullptr, bwrap);
+		const bool ok = launch(python, args, env, code, out, joins, { life[0], notes }, py, e, sandboxed ? &box : nullptr, bwrap);
 		if (out >= 0) close(out);
+		if (notes >= 0) close(notes);
 		if (life[0] >= 0) close(life[0]);
 		if (!ok) {
 			if (life[1] >= 0) close(life[1]);
@@ -1406,7 +1678,34 @@ bool game::start_processes(std::string &error)
 	m->code = setup.set + "/game/" + (setup.code.empty() ? std::string("code") : setup.code);
 	m->root = setup.state.empty() ? setup.set + "/game" : setup.state;
 	m->work = m->root + "/vpmu";
-	if (!linux_program(setup.start).empty()) { error = "this game is a Linux program of its own: VPMU runs it on Windows only, so far"; return false; }
+	m->native = !linux_program(setup.start).empty();
+	if (m->native) {
+		if (!is_dir(m->code)) { error = "the set has no game in " + m->code; return false; }
+		for (const std::string &part : linux_parts(setup.start)) {
+			const std::string p = linux_program(part);
+			if (p.empty() || !is_file(m->code + p)) { error = "the set's game has no " + (p.empty() ? part : p); return false; }
+		}
+		// its threads' library: the ELF host has its own, so a set made before it was in there plays on Windows alone
+		bool threads = false;
+		for (const char *f : { "/lib/libpthsem.so.20", "/lib/libpth.so.20", "/usr/lib/libpthsem.so.20" }) threads = threads || is_file(m->code + f);
+		if (!threads) { error = "this set plays on Windows only: in the VPMU app, add the game again from its maker's software to play it on Linux"; return false; }
+		if (!make_dirs(m->work + "/temp")) { error = "the game's state folder cannot be made: " + m->root; return false; }
+		if (!setup.screens.empty()) m->make_screens();
+		if (setup.sound) m->make_sound();
+		if (!m->start_game(error)) { stop(); return false; }
+		m->ph = impl::phase::running;
+		m->quit = false;
+		m->last_pump = 0;
+		m->watcher = std::thread([this] {
+			while (!m->quit) {
+				usleep(50000);
+				const uint64_t last = m->last_pump;
+				if (last && tick_ms() - last > k_pause_after_ms && m->suspend(true))
+					m->note("the machine is paused: the game and its display program are stopped with it");
+			}
+		});
+		return true;
+	}
 	// the start's module: its last word (the words before it are the environment the cabinet's start-up sets), a
 	// module in a package as its file there
 	const size_t space = setup.start.find_last_of(' ');
@@ -1516,6 +1815,10 @@ void game::pump()
 	}
 	m->last_pump = now;
 	if (m->suspend(false)) m->note("the machine runs again: the game resumed (pause " + std::to_string(m->pauses) + ")");
+	if (m->ph == impl::phase::running && m->native && m->s.respawn) {
+		if (now - m->last_check >= 100) { m->last_check = now; m->respawn(now); }
+		return;
+	}
 	if (m->ph != impl::phase::waiting || now - m->last_check < 100) return;
 	m->last_check = now;
 	if (!m->display.alive()) {
@@ -1547,12 +1850,18 @@ void game::stop()
 	if (group) {
 		// asked first, as the cabinet's power button would; then the whole group is ended
 		if (m->py.alive() || m->display.alive()) {
-			kill(-group, SIGTERM);
+			{
+				std::lock_guard<std::mutex> lk(m->mu);
+				m->signal_all(SIGTERM);
+			}
 			const uint64_t until = tick_ms() + 3000;
 			while ((m->py.alive() || m->display.alive()) && tick_ms() < until) usleep(20000);
 			if (m->py.alive() || m->display.alive()) m->note("the game did not close: stopped");
 		}
-		kill(-group, SIGKILL);   // whatever of its group is left
+		{
+			std::lock_guard<std::mutex> lk(m->mu);
+			m->signal_all(SIGKILL);   // whatever of its group is left
+		}
 		for (child *c : { &m->py, &m->display })
 			if (c->pid && !c->ended) {
 				int st = 0;
@@ -1564,6 +1873,10 @@ void game::stop()
 		close(m->lifeline);
 		m->lifeline = -1;
 	}
+	if (m->life_in >= 0) {
+		close(m->life_in);
+		m->life_in = -1;
+	}
 	{
 		std::lock_guard<std::mutex> lk(m->mu);
 		m->py = child();
@@ -1571,6 +1884,18 @@ void game::stop()
 		m->group = 0;
 		m->suspended = false;
 	}
+	m->game_out.close();
+	m->display_out.close();
+	m->host_out.close();
+	if (m->sound_ring.is_open()) {
+		char line[160];
+		snprintf(line, sizeof line, "the game's sound: %.1f s played, %.1f s of silence where it had none ready",
+			double(m->sound_read) / 44100.0, double(m->sound_short) / 44100.0);
+		m->note(line);
+	}
+	m->sound_ring.close();
+	m->sound_name.clear();
+	m->ended_at[0] = m->ended_at[1] = 0;
 	if (m->avd) m->avd->stop();   // it sends over the link and writes the frames: first
 	if (m->av) {
 		m->note(m->av->describe());
@@ -1597,6 +1922,7 @@ bool game::running(std::string &reason) const
 		reason = "the display ended (" + m->display.how() + ")";
 		return false;
 	case impl::phase::running:
+		if (m->native && m->s.respawn) return true;   // an ended program starts again (pump)
 		if (m->py.pid && !m->py.alive()) { reason = "the game's process ended (" + m->py.how() + ")"; return false; }
 		if (m->display.pid && !m->display.alive()) { reason = "the display ended (" + m->display.how() + ")"; return false; }
 		return true;
@@ -1618,7 +1944,12 @@ int game::frame(uint32_t *dst, int dst_pitch, int width, int height, int screen)
 
 bool game::sound(int16_t *left, int16_t *right, int frames)
 {
-	return m->avd && m->avd->sound(left, right, frames);
+	if (m->avd) return m->avd->sound(left, right, frames);
+	if (!m->sound_ring.is_open() || frames <= 0) return false;
+	const size_t got = m->sound_ring.read(left, right, size_t(frames));
+	m->sound_read += got;
+	if (got < size_t(frames) && m->ph == impl::phase::running) m->sound_short += size_t(frames) - got;
+	return true;
 }
 
 int game::preparing() const

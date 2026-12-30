@@ -4,8 +4,9 @@
 #  OFF by default. -DPINMAME_PB=ON registers src/wpc/pb.c's games (Alien) and the Pinball Brothers CPU, and builds
 #  the Pinball Brothers boards' model (src/pb/pb_board.cpp: the I/O boards behind the two USB serial lines the
 #  game's pinprog opens; pb_heighway.cpp: those of its first maker, Heighway Pinball, on four) and its connection to the machine and to the game (src/pb/pb_pinmame.cpp, pb_public.h)
-#  into the PinMAME library. The game's programs are Linux programs of the maker's and run under the ELF host,
-#  started by P-ROC's game starter: so -DPINMAME_PB=ON needs -DPINMAME_PROC=ON (src/proc, elf_host.exe), which
+#  into the PinMAME library. The game's programs are Linux programs of the maker's, run under the ELF host on
+#  Windows and natively on Linux (x86-64, inside bubblewrap, with libproc_native.so), started by P-ROC's game
+#  starter: so -DPINMAME_PB=ON needs -DPINMAME_PROC=ON (src/proc), which
 #  carries each serial line to the boards as a link (VPMU_ELF_SERIAL).
 #  On Windows, beside the library: pb_board_test and pb_heighway_test (the models' tests; its exit code is the failures) and pb_stand
 #  (the model behind two links, standing in for a machine's boards when the game runs without PinMAME).

@@ -46,7 +46,14 @@ std::vector<Game> all_games()
    for (size_t i = 0; i < spooky_game_count; i++)
       games.push_back({ "Spooky Pinball", spooky_games[i].name, spooky_games[i].extension, On::spooky_proc });
    for (const FastGame& g : spooky_godot_games)
-      games.push_back({ "Spooky Pinball", g.name, ".looney", On::windows });
+   {
+      const bool linux_too = std::any_of(godot_engines, godot_engines + godot_engine_count,
+         [&g](const GodotEngine& e) { return e.on_linux && std::strcmp(e.version, g.godot) == 0; });
+      // one entry a game: its versions share its name
+      const bool listed = std::any_of(games.begin(), games.end(), [&g](const Game& x) { return x.maker == "Spooky Pinball" && x.name == g.name; });
+      if (!listed)
+         games.push_back({ "Spooky Pinball", g.name, ".looney", linux_too ? On::windows_linux : On::windows });
+   }
    for (size_t i = 0; i < proc_game_count; i++)
    {
       // Windows only: a game that is a Linux program of the maker's (Builder::build_proc)
@@ -55,7 +62,7 @@ std::vector<Game> all_games()
    }
    for (size_t i = 0; i < pb_game_count; i++)
       if (!pb_games[i].over)   // a newer version, of the same name
-         games.push_back({ pb_games[i].maker, pb_games[i].name, extension_of(pb_games[i].image), On::windows });
+         games.push_back({ pb_games[i].maker, pb_games[i].name, extension_of(pb_games[i].image), On::spooky_proc });
 #if VPMU_FAST
    for (size_t i = 0; i < fast_game_count; i++)
    {
@@ -64,7 +71,7 @@ std::vector<Game> all_games()
       games.push_back({ "Barrels of Fun", fast_games[i].name, ".fun", linux_too ? On::windows_linux : On::windows });
    }
    for (size_t i = 0; i < mpf_game_count; i++)
-      games.push_back({ mpf_games[i].maker, mpf_games[i].name, ".iso", On::windows });
+      games.push_back({ mpf_games[i].maker, mpf_games[i].name, mpf_games[i].script ? ".zip" : ".iso", On::windows });
 #endif
    return games;
 }
@@ -119,6 +126,7 @@ std::vector<Choice> add_game_choices()
         "version, its update (hpa18.upd) with either of them", "the game's set, or the image of the machine's disk; and its update" },
       { "Barrels of Fun", "the game's update", "the game's update", true },
       { "Haggis Pinball", "the game's update for the machine", "the game's update", true },
+      { "HEXA Pinball", "the game's update for the machine", "the game's update", true },
    };
    const std::vector<Game> games = all_games();
    for (const Maker& maker : makers)

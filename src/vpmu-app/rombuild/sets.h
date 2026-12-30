@@ -136,7 +136,7 @@ extern const char* const version;   // the game's version the set plays
 // program, its data, the dynamic linker and the libraries) and the two sound data files the driver maps from the set
 extern const std::span<const KnownFile> totan_files;
 
-// Spooky Pinball's (Unity's and P-ROC's) and American Pinball's games: made where VPMU's library runs them, which is
+// Spooky Pinball's (Unity's and P-ROC's), American Pinball's and Pinball Brothers' games: made where VPMU's library runs them, which is
 // Windows only for now. Elsewhere the builder refuses their software in one line, before it reads, asks for or fetches
 // anything (Builder::not_on_this_system), and Add a game says so. The one switch: CMake's VPMU_APP_SPOOKY_PROC turns
 // them on for Linux again, where the builder makes them all (a Mac's are still to come)
@@ -211,7 +211,8 @@ extern const FastGame fast_games[];
 extern const size_t fast_game_count;
 bool fast_is_update(const std::string& name);   // a Barrels of Fun game's update (.fun), by its name
 
-// MPF's games on FAST Pinball's boards (src/wpc/fast.c's MPF rows): Haggis Pinball's Fathom Revisited. The set is the
+// MPF's games (src/wpc/fast.c's MPF rows): Haggis Pinball's Fathom Revisited, on FAST Pinball's boards, and HEXA
+// Pinball's, on a LISY board (MpfGame::script, below, says how their set is made). Fathom's set is the
 // game's folder on the machine's disk as the maker's update has it - a Clonezilla Live ISO image that writes the whole
 // disk: the folder on the disk's game partition (ext4, saved by partclone), read where it lies in the ISO image - as
 // <set>.zip, stored, an entry for each of its folders as well as its files: VPMU runs the game from the zip, nothing
@@ -235,6 +236,16 @@ struct MpfGame
    int64_t bytes;
    const char* listing;
    std::span<const KnownFile> roms;   // the driver's ROMs, by their paths in the set
+   // A game whose update is a zip of its folder, no disk's image (HEXA Pinball's): the script in it that puts it on the
+   // machine ("update.sh"; partition and folder are ""). The set is the zip's files where that script has them, stored,
+   // an entry for each folder: a module of the game's that is there as Python's cache of it alone
+   // (code/__pycache__/t3m.cpython-38.pyc) goes beside that folder (code/t3m.pyc), as the script copies it; the maker's
+   // changes to MPF stay at their path (usr/local/lib/python3.8/dist-packages/...), where VPMU's launcher finds them; the
+   // script and its tools/ are left out
+   const char* script = nullptr;
+   // and a file only this game's updates have, whatever their version, by its path in the zip: an update the build has no
+   // set for is refused by its game's name and the version there is one for
+   const char* own_file = nullptr;
 };
 extern const MpfGame mpf_games[];
 extern const size_t mpf_game_count;
@@ -302,8 +313,8 @@ bool spooky_is_godot_update(const std::string& name);   // a Spooky game on Godo
 // - the maker's .pkg, a zip the cabinet's update program decrypts with a key VPMU does not have: the user types it
 // (package.h); or that zip already decrypted - under game/<folder>/, each file as the cabinet holds it in
 // /game/<folder> (Alice Cooper's code, the others' the game's own: houdini), or under game/ when the update is the
-// cabinet's /game itself (Galactic Tank Force's). A Unity display runs on Windows on Unity's player for Windows, once
-// beside VPMU, as for spooky_games; on Linux on the display's own Linux player, in the update.
+// cabinet's /game itself (Oktoberfest's, Galactic Tank Force's). A Unity display runs on Windows on Unity's player for
+// Windows, once beside VPMU, as for spooky_games; on Linux on the display's own Linux player, in the update.
 // The game runs on Python 2.7 with the packages it imports, made of their makers' own files (KitPart). On Windows that
 // is VPMU's own, installed once in VPMU's folder (python/, Builder::python_dir) for every such game, in no set; a game
 // made for Python 3.14 (ProcGame::python) has VPMU's Python 3.14 the same way, in python3.14/ beside it. On Linux the
@@ -327,6 +338,8 @@ bool spooky_is_godot_update(const std::string& name);   // a Spooky game on Godo
 //  - wheel_modules: its compiled modules (.pyd) alone, into Lib/site-packages
 //  - sdist_folders: the folders `take` names (a space between them), all their files, into Lib/site-packages; and
 //    `licence`, into Lib/site-packages/licences
+//  - sdist_package: a source package whose top folder is itself the package `take` ("ruamel/yaml"): the Python files
+//    there but setup.py into that folder of Lib/site-packages, its .egg-info beside it, and `licence` as above
 // and a Pinball Brothers game's libraries (PbGame::packages, below):
 //  - deb: a Debian package: the files `take` names (a space between them), each by its path below the set's library
 //    folder, with "=" and the file's own name in the package where the programs open it by a link's
@@ -336,7 +349,7 @@ struct KitPart
    // python_zip: VPMU's own build of Python, its folder (Linux);
    // wheel; sdist: a source package's folder `take`; sdl: libsdl-org's zip of DLLs (Windows); sdl_wheel: pysdl2-dll's
    // wheel of SDL2's libraries (Linux), each under the name PySDL2 or the other libraries load it by
-   enum Kind { python_msi, wheel, sdist, sdl, python_zip, sdl_wheel, python_embed, python3_msi, wheel_data, wheel_modules, sdist_folders, deb };
+   enum Kind { python_msi, wheel, sdist, sdl, python_zip, sdl_wheel, python_embed, python3_msi, wheel_data, wheel_modules, sdist_folders, sdist_package, deb };
    const char* file;
    const char* maker;   // who publishes it, for the question
    const char* url;
@@ -411,7 +424,7 @@ extern const ProcGame proc_games[];
 extern const size_t proc_game_count;
 
 // Pinball Brothers' games (src/wpc/pb.c): a PC in the backbox runs two Linux programs, pinprog (the game, its sound)
-// and vidprog (both screens), which VPMU runs under its ELF host, Windows only for now (VPMU_SPOOKY_PROC). The set is
+// and vidprog (both screens), which VPMU runs under its ELF host on Windows and natively on Linux (VPMU_SPOOKY_PROC). The set is
 // what they read, out of the machine's root file system on the maker's restore image, a Clonezilla Live .iso: its
 // root partition's backup is a raw image packed with gzip (Clonezilla's dd mode). Heighway Pinball's Alien, the same
 // game's first maker's, comes as the image of its whole disk, packed with gzip (`disk`: its MBR's signature, by which

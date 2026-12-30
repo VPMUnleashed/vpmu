@@ -160,6 +160,7 @@ struct waiting_t {
 struct held_t {
 	uint64_t token;
 	std::string sound;
+	chain_t chain;
 };
 
 struct pan_t {
@@ -672,8 +673,27 @@ struct av_audio::impl {
 		if (pn != attrs.end() && o) o->attrs["pan"] = *pn;
 	}
 
-	void stop(const std::string &rid)
+	// The sounds a SoundSequence lists, each with its delay
+	std::vector<std::pair<double, std::string>> parts_of(const av_obj *o)
 	{
+		std::vector<std::pair<double, std::string>> items;
+		const json list = attr(o, "sounds", chain_t());
+		if (!list.is_array()) return items;
+		for (const json &it : list) {
+			if (!it.is_object()) continue;
+			auto id = it.find("id");
+			if (id == it.end() || !id->is_string() || id->get<std::string>().empty()) continue;
+			auto d = it.find("delay");
+			items.emplace_back(d == it.end() || !is_true(*d) ? 0.0 : as_num(*d, 0.0), id->get<std::string>());
+		}
+		return items;
+	}
+
+	// Stopping a sequence stops every sound it lists, whoever started that one, and drops what was still to come: a music
+	// loop it started ends with it. Stopping a set stops the sound it chose, but not the same sound playing by itself
+	void stop(const std::string &rid, int depth = 0)
+	{
+		if (rid.empty()) return;
 		auto g = groups.find(rid);
 		if (g != groups.end()) {
 			for (const std::string &c : g->second) stop_chan(channels[c]);
@@ -684,14 +704,26 @@ struct av_audio::impl {
 			stop_chan(c->second);
 			return;
 		}
+		const av_obj *o = scene.audio_obj(rid);
+		if (o && o->kind == "SoundSequence") {
+			sequences.remove_if([&](const std::shared_ptr<sequence> &q) { return q->owner == rid; });
+			if (depth < 8)
+				for (const auto &it : parts_of(o)) stop(it.second, depth + 1);
+			return;
+		}
+		const auto of_it = [&](const std::string &sound, const chain_t &chain) {
+			if (sound == rid) return true;
+			for (const av_obj *up : chain) if (up && up->id == rid) return true;
+			return false;
+		};
 		for (auto &kv : playing)
-			if (kv.second.sound == rid) halt(kv.first);
+			if (of_it(kv.second.sound, kv.second.chain)) halt(kv.first);
 		for (auto it = held.begin(); it != held.end();) {
-			if (it->second.sound == rid) it = held.erase(it);
+			if (of_it(it->second.sound, it->second.chain)) it = held.erase(it);
 			else ++it;
 		}
+		if (!v171) return;   // 1.1.3 goes on with the other parts of a sequence when one is stopped, 1.7.1 does not
 		sequences.remove_if([&](const std::shared_ptr<sequence> &q) {
-			if (q->owner == rid) return true;
 			for (const auto &it : q->items)
 				if (it.second == rid) return true;
 			return false;
@@ -733,16 +765,7 @@ struct av_audio::impl {
 	{
 		if (depth > 8) return false;
 		if (o->kind == "SoundSequence") {
-			std::vector<std::pair<double, std::string>> items;
-			const json list = attr(o, "sounds", chain_t());
-			if (list.is_array())
-				for (const json &it : list) {
-					if (!it.is_object()) continue;
-					auto id = it.find("id");
-					if (id == it.end() || !id->is_string() || id->get<std::string>().empty()) continue;
-					auto d = it.find("delay");
-					items.emplace_back(d == it.end() || !is_true(*d) ? 0.0 : as_num(*d, 0.0), id->get<std::string>());
-				}
+			const std::vector<std::pair<double, std::string>> items = parts_of(o);
 			if (items.empty()) return false;
 			for (const auto &it : items) prefetch(it.second);   // a music loop must be ready to follow its intro
 			sequences.push_back(new_sequence(items, depth + 1, is_true(attr(o, "loop", chain_t())), o->id, std::move(on_start)));
@@ -826,7 +849,7 @@ struct av_audio::impl {
 		});
 		if (p) return start(o, rel, group, chain, idx, on_start);
 		if (!files.exists("sounds/" + rel)) return none("no file");
-		held[idx] = held_t { token, o->id };
+		held[idx] = held_t { token, o->id, chain };
 		return true;
 	}
 

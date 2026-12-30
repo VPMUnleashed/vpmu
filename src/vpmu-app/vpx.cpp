@@ -1162,8 +1162,10 @@ TableFolder table_at(const fs::path& dir)
 }
 
 // The tables in a folder and, depth levels down, in its subfolders; a folder holding a .vpx is a table's and is not
-// looked into further. budget: folders looked at (a settings folder that is a drive's root is not walked through)
-void tables_in(const fs::path& dir, int depth, int& budget, std::vector<TableFolder>& out)
+// looked into further, but for the folder looked in itself (`top`): a Tables folder may hold a table or two of its
+// own beside the folders of the others. budget: folders looked at (a settings folder that is a drive's root is not
+// walked through). Only folders are listed: no .vpx and no set is read
+void tables_in(const fs::path& dir, int depth, int& budget, std::vector<TableFolder>& out, bool top = true)
 {
    if (budget <= 0)
       return;
@@ -1172,12 +1174,13 @@ void tables_in(const fs::path& dir, int depth, int& budget, std::vector<TableFol
    if (std::any_of(files.begin(), files.end(), [](const fs::path& f) { return iequals(u8(f.extension()), ".vpx"); }))
    {
       out.push_back(table_at(dir));
-      return;
+      if (!top)
+         return;
    }
    if (depth > 0)
       for (const fs::path& d : list_dir(dir, true))
          if (const std::string n = u8(d.filename()); !n.empty() && n[0] != '.' && !iequals(n, "pinmame"))
-            tables_in(d, depth - 1, budget, out);
+            tables_in(d, depth - 1, budget, out, false);
 }
 
 } // namespace
@@ -1186,6 +1189,7 @@ std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, 
 {
    // where they are, each folder once, as deep as the deepest of its mentions
    std::vector<std::pair<fs::path, int>> from;
+   std::vector<fs::path> recent;   // the folders of VPX's recent tables
    auto add = [&from](const fs::path& dir, int depth) {
       if (dir.empty())
          return;
@@ -1208,7 +1212,10 @@ std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, 
          continue;
       auto table_file = [&](const std::string& s) {
          if (const fs::path p = path_u8(trim(s)); !trim(s).empty() && p.has_parent_path())
+         {
             add(p.parent_path(), 0);
+            recent.push_back(p.parent_path());
+         }
       };
       table_file(ini.get("Frontend", "LastTable"));
       for (int i = 0; i < 10; i++)
@@ -1219,6 +1226,12 @@ std::vector<TableFolder> find_tables(const fs::path& app, const fs::path& user, 
       if (const std::string s = trim(ini.get("RecentDir", "LoadDir")); !s.empty())
          add(path_u8(s), 1);
    }
+   // the folder a recent table's folder is in, one level down: the tables beside it, which VPX has not opened lately (a
+   // collection copied from another computer). Not for a table that lies in a folder looked through already
+   for (const fs::path& t : recent)
+      if (std::none_of(from.begin(), from.end(), [&t](const auto& f) { return f.second > 0 && path_key(f.first) == path_key(t); })
+         && !t.parent_path().relative_path().empty())   // not a drive's root
+         add(t.parent_path(), 1);
    // each looked at by itself: one on a server that is gone leaves the others' tables
    using Tables = std::vector<TableFolder>;
    std::vector<Look<Tables>> looks;

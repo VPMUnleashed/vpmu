@@ -1,7 +1,7 @@
 # VPMU
 
 **VPMU runs Stern SPIKE 2, Chicago Gaming's, Pedretti Gaming's, Spooky Pinball's, American Pinball's, Dutch Pinball's,
-Barrels of Fun's, Pinball Brothers', Heighway Pinball's and Haggis Pinball's machines in Visual Pinball X, as a plugin of its own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
+Barrels of Fun's, Pinball Brothers', Heighway Pinball's, Haggis Pinball's and HEXA Pinball's machines in Visual Pinball X, as a plugin of its own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
 emulator framework and libpinmame) with only these machines: no other PinMAME game, CPU or sound chip. VPX's own
 PinMAME keeps running every other machine.
 
@@ -42,7 +42,7 @@ The plugin folder:
 | the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` | `plugin-vpmu.dylib` |
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` | `plugin.cfg` |
 | what starts Spooky Pinball's, American Pinball's and Dutch Pinball's games | `spooky_host.exe`, `proc_host.py`, `ftd2xx.dll` (VPMU's own stand-in for the board's USB library), `pinproc.pyd` and `pinproc.cp314-win_amd64.pyd` (for Galactic Tank Force's Python 3.14) and their licences | x64: `libspooky_host.so`, `proc_host.py`, `pinproc.so` and `pinproc.cpython-314-x86_64-linux-gnu.so` (for Python 3.14) and their licences, `libvpmu_video.so` (the P-ROC games' video decoder); ARM64: not yet | not yet |
-| what starts Barrels of Fun's, Pinball Brothers', Heighway Pinball's and Haggis Pinball's games | `vpmu_fast_gd.dll` (the Godot extension Barrels of Fun's games load), `elf_host.exe` (runs the Linux programs of Alien and Predator), the `mpf` folder (starts Fathom Revisited on MPF) | x64: `vpmu_fast_gd.so` (Labyrinth's Godot extension); the others not yet | not yet |
+| what starts Barrels of Fun's, Pinball Brothers', Heighway Pinball's, Haggis Pinball's and HEXA Pinball's games | `vpmu_fast_gd.dll` (the Godot extension Barrels of Fun's games and Looney Tunes load), `elf_host.exe` (runs the Linux programs of Alien and Predator), the `mpf` folder (starts Fathom Revisited, The 3 Musketeers and Space Hunt on MPF) | x64: `vpmu_fast_gd.so` (the Godot extension of Barrels of Fun's games and Looney Tunes), `libproc_native.so` (the pictures and the sound of Alien and Predator); the others not yet | not yet |
 | ANGLE, which draws the SPIKE 2 games' screens, and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` (OpenGL ES on Direct3D 11) | none: the system's EGL and OpenGL ES | `libEGL.dylib`, `libGLESv2.dylib`, `ANGLE-NOTICES.txt` (OpenGL ES on Metal) |
 
 It needs Visual Pinball X 10.9 or newer. Tested
@@ -188,7 +188,7 @@ Spooky Pinball's games run on a PC in the cabinet, their screen a Unity program 
 in the background, under a small host program of its own, and emulates the board behind it: the Warden (Evil Dead, Scooby-Doo),
 the PinHeck board (Halloween, Ultraman: Kaiju Rumble!) or Multimorphic's P3-ROC (Alice Cooper's Nightmare Castle, Rick and Morty).
 On Windows; on Linux x64 Alice Cooper's Nightmare Castle and Rick and Morty, and Spooky's Unity games with Spooky's own
-Linux player (Evil Dead has run there; Beetlejuice does not get past its loading screen there yet; the others are not yet tested); Looney Tunes is Windows only for now. On Linux the game runs inside bubblewrap (`bwrap`, which must be installed): it sees the system
+Linux player (Evil Dead has run there; Beetlejuice does not get past its loading screen there yet; the others are not yet tested) and Looney Tunes (it has run there without a sound card or a graphics card, and not in VPX yet). On Linux the game runs inside bubblewrap (`bwrap`, which must be installed): it sees the system
 read-only, its set and the VPMU files it needs read-only, its state folder, and a home of its own. `SPOOKY_SANDBOX=0` runs
 it without. Each game's switches, coils, servos and lamps: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c)
 and [src/wpc/proc.c](src/wpc/proc.c).
@@ -212,13 +212,16 @@ game as its maker ships it, on Python 2.7, and shows both of Houdini's screens. 
 set carries its own Python 2.7 (VPMU's build of it) and the game runs inside bubblewrap, as Spooky's do. Each game's
 switches, coils, servos and lamps: [src/wpc/proc.c](src/wpc/proc.c). Galactic Tank Force is made for Python 3.14: VPMU runs it on
 python.org's embeddable Python 3.14 (fetched once, as below), on Linux on VPMU's own build of it, which goes in the set. Its WebM videos
-play with their transparency, at their own frame rate; on Linux that needs an FFmpeg built with libvpx.
+play with their transparency, at their own frame rate; on Linux that needs an FFmpeg built with libvpx. Oktoberfest and Legends of
+Valhalla have run on Windows only so far.
 
 | Machine | Set |
 |---|---|
 | Galactic Tank Force (26.07.27B) | `tank_260727b` |
 | Hot Wheels (21.10.24) | `hotwheels_211024` |
 | Houdini (21.10.25) | `houdini_211025` |
+| Legends of Valhalla (25.08.27) | `lov_250827` |
+| Oktoberfest (22.09.19) | `okto_220919` |
 
 ### Dutch Pinball
 
@@ -242,7 +245,7 @@ and its boards, which VPMU emulates (their I/O boards' switches and drivers, the
 Winchester also the maker's own board, with the worm's and the hall's motors). VPMU runs the game's own Godot project on
 Godot's official release build of the same version, with an extension of VPMU's own (`vpmu_fast_gd`) in place of
 the serial link. The game draws one picture: VPMU cuts it into the backbox screen and the playfield screen.
-Labyrinth runs on Windows and on Linux x64 (there in bubblewrap, as Spooky's do), the other two on Windows only for now. Its switches, coils, LEDs and servos: the notes at the top of
+All three run on Windows and on Linux x64 (there in bubblewrap, as Spooky's do). Their switches, coils, LEDs and servos: the notes at the top of
 [src/wpc/fast.c](src/wpc/fast.c).
 
 | Machine | Set |
@@ -254,9 +257,10 @@ Labyrinth runs on Windows and on Linux x64 (there in bubblewrap, as Spooky's do)
 ### Pinball Brothers
 
 Pinball Brothers' Alien and Predator, and Heighway Pinball's Alien, the game theirs came from, each run two Linux
-programs of their makers', the game and its video player. VPMU runs both as they ship, on Windows, under a small loader of
-its own (`elf_host.exe`): no WSL, no virtual machine and no CPU emulation. It emulates the game's boards behind them,
-shows its screens (Alien two, Predator one) and plays its sound. Windows only for now. Switches, coils, lamps, motors
+programs of their makers', the game and its video player. VPMU runs both as they ship: on Windows under a small loader of
+its own (`elf_host.exe`), with no WSL, no virtual machine and no CPU emulation; on Linux x64 as they are, in bubblewrap, as
+Spooky's games. It emulates the game's boards behind them, shows its screens (Alien two, Predator one) and plays its sound.
+On Linux we have run them without a sound card, and not in VPX yet. Switches, coils, lamps, motors
 and magnets: the notes in [src/wpc/pb.c](src/wpc/pb.c) (both Aliens) and [src/wpc/fast.c](src/wpc/fast.c) (Predator).
 
 | Machine | Set |
@@ -286,6 +290,24 @@ and displays: the notes at the top of [src/wpc/fast.c](src/wpc/fast.c).
 |---|---|
 | Fathom Revisited (2024.05.29) | `fathomr_240529` |
 
+### HEXA Pinball
+
+HEXA Pinball's The 3 Musketeers and Space Hunt run on MPF too, with one I/O board that speaks LISY, which VPMU emulates: its
+switches, its coils, the rules the game gives it for the flippers, slingshots and bumpers, and its LEDs. VPMU runs the game as
+its maker's update has it, from the set, on MPF 0.55.1 and its Python (fetched once, as below), and shows its 1280x720 screen.
+A game's first start can take a minute or two, with a black picture until then; later ones are quicker.
+Windows only for now. We know of no VPX table for either game yet. The numbers of the switches, coils and lamps, for whoever
+makes one: the notes at each game in [src/wpc/fast.c](src/wpc/fast.c).
+
+The machine can go online (its maker's app and scores, updates from its service menu). Here it can not: VPMU gives it no
+connection but to your own PC, starts none of the cabinet's Linux programs and shows it no USB stick, so those menu entries do
+nothing.
+
+| Machine | Set |
+|---|---|
+| Space Hunt (0.998) | `spacehunt_0998` |
+| The 3 Musketeers (1.002) | `t3m_1002` |
+
 ## Making a ROM set
 
 You need the game's software for your machine, which you obtain yourself. Open the VPMU app, click **Add a game**
@@ -297,11 +319,11 @@ It also makes Stern SPIKE 1 sets, which PinMAME plays (Visual PinMAME, or VPX's 
 WWE WrestleMania LE's LCD videos need a key too (32 hex digits), which you obtain yourself: Add a game asks for it once the
 set is made, and puts it in `wwe_135h.txt` beside the set.
 
-Spooky Pinball's, American Pinball's, Dutch Pinball's, Barrels of Fun's and Haggis Pinball's games, and Predator, need parts VPMU does not ship. Add a game says what it would fetch, from
+Spooky Pinball's, American Pinball's, Dutch Pinball's, Barrels of Fun's, Haggis Pinball's and HEXA Pinball's games, and Predator, need parts VPMU does not ship. Add a game says what it would fetch, from
 where and how much, and asks first: Unity's player from Unity's own server, Godot's release build from Godot's own releases, and Python's parts from their makers, each
 checked by its SHA-256. They go once in VPMU's plugin folder (`unity`, `python`, `python3.14`, `godot` and `mpf`), and in no set (on Linux a game's Python
 goes in its set: a set of a Python game made on Windows does not run there, so make it on Linux);
-Predator's, Linux libraries of Debian's, go in its set. Ten of the updates are encrypted: Add a game asks for the key, which you obtain yourself.
+Predator's, Linux libraries of Debian's, go in its set. Twelve of the updates are encrypted: Add a game asks for the key, which you obtain yourself.
 It is 32 characters, or the same key as 64 hex digits (for Halloween, Ultraman and Barrels of Fun's games, a passphrase): paste it in the window that opens when Add a game reaches the update.
 Dune and Winchester Mystery House are locked a second time: after the passphrase, Add a game asks for that key too (64 hex digits), which you also obtain yourself.
 VPMU has none, uses the one you type for that build only and keeps it nowhere.
@@ -316,27 +338,34 @@ VPMU has none, uses the one you type for that build only and keeps it nowhere.
 | Rick and Morty | `rm-gamecode-20230322.pkg` | yes | Python 2.7 and its packages (31 MB, the same as Alice Cooper's: nothing if that set is made already) |
 | Houdini | `houdini-gamecode_21.10.25.pkg` | yes | Python 2.7 and its packages (32 MB) |
 | Hot Wheels | `hotwheels-gamecode_21.10.24.pkg` | yes | Python 2.7 and its packages (32 MB, unless Houdini's set is made already) |
+| Oktoberfest | `okto-gamecode_22.09.19.pkg` | yes | Python 2.7 and its packages (as Houdini's) |
+| Legends of Valhalla | `lov-gamecode_25.08.27.pkg` | yes | Python 2.7 and its packages (as Houdini's) |
 | Beetlejuice | `v2026.11.19.11.beetlejuice` | no | Unity 2022.3.36f1's player (Scooby-Doo's: nothing if that set is made already) |
 | Texas Chainsaw Massacre | `tcm-1_21.pkg` | no | Unity 2019.3.0b10's player (Alice Cooper's: nothing if that set is made already) |
-| Looney Tunes | the 2026.10.16 update | no | Godot 4.1.2's release build for Windows (a download of about 1 GB, of which VPMU keeps the one program) |
+| Looney Tunes | the 2026.10.16 update | no | Godot 4.1.2's release build for Windows (26 MB of Godot's templates, from Godot's GitHub release) or for Linux (27 MB) |
 | Galactic Tank Force | `tank-gamecode_26.07.27B.pkg` | yes | Python 3.14 (python.org's embeddable build) with PyYAML and oscpy (about 13 MB, from python.org and PyPI); on Linux VPMU's own build (about 7 MB, from this repository's releases) |
 | The Big Lebowski | `TBL-v1.15.zip` and a zip of the machine's game folder (an update holds only the files that changed) | no | Python 2.7 and its packages, numpy too (43 MB; 12 MB if a set above is made already) |
 | Bride of Pinbot 2.0 | `BOP2-v1.21.zip` | no | Python 2.7 and its packages, as The Big Lebowski's |
 | Labyrinth | `lab.fun` (the 2026.01.30 update) | a passphrase | Godot 4.4.1's release build for Windows (33 MB of Godot's templates, from Godot's GitHub release) or for Linux (25 MB) |
-| Dune | `dune.fun` (the 2026.11.17 update; unzip `BOF_DUNE_20261117.zip` first) | a passphrase, then a key | Godot 4.5.2's release build for Windows (34 MB of Godot's templates, from Godot's GitHub release) |
-| Winchester Mystery House | `winchester.fun` (the 2026.11.12 update; unzip `BOF_WMH_20261112.zip` first) | a passphrase, then a key | Godot 4.5.2's release build for Windows (Dune's: nothing if that set is made already) |
+| Dune | `dune.fun` (the 2026.11.17 update; unzip `BOF_DUNE_20261117.zip` first) | a passphrase, then a key | Godot 4.5.2's release build for Windows (34 MB of Godot's templates, from Godot's GitHub release) or for Linux (27 MB) |
+| Winchester Mystery House | `winchester.fun` (the 2026.11.12 update; unzip `BOF_WMH_20261112.zip` first) | a passphrase, then a key | Godot 4.5.2's release build (Dune's: nothing if that set is made already) |
 | Alien | the maker's 4.0 disc image (`.iso`); for 4.14 its update `pbap414.upd` too | no | nothing |
 | Alien (Heighway Pinball) | the image of the machine's disk (`hpa14.img.gz`); for 1.8 its update `hpa18.upd` too | no | nothing |
-| Predator | the whole 1.0 update and the 1.0.2 one together (`pbpp_predator_game_1_0.upd`, `pbpp_predator_game_1_0_2.upd`) | no | 77 packages of Debian 13 (27 MB, from snapshot.debian.org) |
+| Predator | the whole 1.0 update and the 1.0.2 one together (`pbpp_predator_game_1_0.upd`, `pbpp_predator_game_1_0_2.upd`) | no | 77 packages of Debian 13 (27 MB, from snapshot.debian.org); on Linux one more |
 | Fathom Revisited | the machine's update (`.iso`) | no | Python 3.10.11, MPF 0.57.1 and MPF-MC with the packages they import (258 MB, about 730 MB on the disk; from python.org and PyPI) |
+| The 3 Musketeers | the 1.002 update for the machine, as it comes (`.zip`) | no | Python 3.8.10, MPF 0.55.1 and MPF-MC with the packages they import (216 MB, about 670 MB on the disk; from python.org and PyPI) |
+| Space Hunt | the 0.998 update for the machine, as it comes (`.zip`) | no | the same (The 3 Musketeers': nothing if that set is made already) |
 
 Fathom Revisited's parts are 36 files, each whole and unchanged, in the `mpf` folder. Some are under the GNU GPL (the FFmpeg in
 ffpyplayer, three GStreamer plugins, and pkg-config): the question says so before anything is fetched, and
 `mpf\0.57.1\licences.txt` lists every part with its licence.
+The 3 Musketeers' and Space Hunt's are 35 files, in the same way and with GPL parts of the same kinds; their list is
+`mpf\0.55.1\licences.txt`.
 
 Predator's libraries (SDL, GStreamer and what they need) are free software under their makers' licences, some the GNU LGPL
 or GPL; their source is in Debian's archive too. Packages that lie beside the update are used instead of fetching. For Alien 4.14 and
-Heighway's 1.8 the older version's set will do in place of the image: give it with the update.
+Heighway's 1.8 the older version's set will do in place of the image: give it with the update. On Linux the games need one
+library more in their set than on Windows: make the set there, or, for the Aliens, with VPMU 1.4.7 or newer.
 
 A code version VPMU has no set for still gives a zip, named after the game's folder, but VPMU will not run it. Never
 share a set: it is the makers' software.
@@ -357,7 +386,8 @@ Start Visual Pinball X once and quit it first: VPX makes its settings folder on 
 
 The installers also install the VPMU app ("VPMU" in the Start menu or the applications menu; `VPMU.app` in your
 Applications folder on macOS). It shows the games VPMU runs and which of their ROM sets you have, makes a set from
-your machine's software (Add a game) and watches one without VPX (Windows), checks the install with a fix for each problem it finds (Repair
+your machine's software (Add a game) and watches one without VPX (Windows), installs what a game runs on when only its
+set came along from another PC ("Install", beside a set that says what it needs), checks the install with a fix for each problem it finds (Repair
 puts VPMU's files back as the installer left them), and checks for a newer release when asked. It changes nothing
 until you click a fix.
 
@@ -407,10 +437,14 @@ Good to know:
   system's. Debian, SteamOS and Batocera have it; Ubuntu 24.04: `sudo apt install libavcodec60`; Arch:
   `sudo pacman -S ffmpeg`; Fedora and openSUSE need the full FFmpeg (RPM Fusion's, Packman's). On macOS it is
   the FFmpeg (libavcodec) that comes with VPX, so there is nothing to install.
-- On Linux, Rick and Morty's, Hot Wheels' and Galactic Tank Force's videos play through the system's FFmpeg 7, loaded when the game starts:
-  `libavformat.so.61`, `libavcodec.so.61`, `libavutil.so.59` and `libswscale.so.8` (Debian 13: `sudo apt install
-  libavformat61 libswscale8`; Arch: `sudo pacman -S ffmpeg`; Ubuntu 24.04 has version 6, which will not do). Without
-  it the games run, without their videos.
+- On Linux, Rick and Morty's, Hot Wheels' and Galactic Tank Force's videos play through the system's FFmpeg 7, 8 or 9, loaded
+  when the game starts: its libavformat, libavcodec, libavutil and libswscale (`libavformat.so.61`, `.62` or `.63`; Debian 13:
+  `sudo apt install libavformat61 libswscale8`; Arch: `sudo pacman -S ffmpeg`; Ubuntu 24.04 has version 6, which
+  will not do). Without it the games run, without their videos.
+- Every game's sound comes from the table, in VPX: on the sound device VPX uses for the backglass, at its volume. (Up to 1.4.6 the
+  Spooky, American Pinball, Dutch Pinball, Barrels of Fun and Haggis Pinball games played on Windows' default device
+  themselves.) A volume you set for one of those games in Windows' volume mixer no longer does anything: use VPX's, or the
+  game's own menu. A table that turns the ROM's sound off turns theirs off too. On Linux those games still play for themselves.
 - The games have no network here: their online features are not emulated.
 
 ## Watching a game without VPX
@@ -506,13 +540,13 @@ coils, lamps and mechs, and
   ([src/cgc/TOTAN_LAMPS.md](src/cgc/TOTAN_LAMPS.md)) and its shaker motor is solenoid 51. A new machine opens its service
   menu first: Escape (7) twice goes on to attract, once.
 
-### Spooky Pinball, American Pinball, Dutch Pinball, Barrels of Fun, Pinball Brothers, Heighway Pinball and Haggis Pinball
+### Spooky Pinball, American Pinball, Dutch Pinball, Barrels of Fun, Pinball Brothers, Heighway Pinball, Haggis Pinball and HEXA Pinball
 
 - These tables load no system script of VPMU's, and neither `LoadVPM` nor `LoadVPMALT`: they make the controller
   themselves (below) and read `ChangedLamps`, `ChangedSolenoids` and `GetMech` from a timer. A table that also loads
   `core.vbs` for its other parts sets `UseSolenoids = 0` and `UseLamps = 0`.
 - Numbers are the game's own: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c) (Evil Dead, Scooby-Doo) and
-  [src/wpc/proc.c](src/wpc/proc.c) (the other P-ROC games), [src/wpc/fast.c](src/wpc/fast.c) (Barrels of Fun's games, Fathom Revisited, Predator) and
+  [src/wpc/proc.c](src/wpc/proc.c) (the other P-ROC games), [src/wpc/fast.c](src/wpc/fast.c) (Barrels of Fun's games, Fathom Revisited, HEXA Pinball's games, Predator) and
   [src/wpc/pb.c](src/wpc/pb.c) (both Aliens) list switches, coils, lamps and servos, game by game. An RGB LED is
   three lamps. GAME ON is solenoid 33. The servos are mechs.
 - Switches are logical: True is a ball there or a button pressed, optos too. After `Run`, set each trough switch a
@@ -602,7 +636,7 @@ The three files land in `build/Release`, and nothing else does. `libvpmu.so` is 
 links), and `plugin-vpmu.so` finds it beside itself. Built this way they need glibc 2.38 or newer and the libstdc++
 of GCC 13 or newer (Debian 13, Ubuntu 24.04 and later); on an older system, build them there.
 
-Labyrinth needs `-DPINMAME_FAST=ON`. Spooky Pinball's, American Pinball's and Dutch Pinball's games also need `pinproc.so`, built
+Barrels of Fun's games need `-DPINMAME_FAST=ON`, Alien and Predator `-DPINMAME_PROC=ON` with `-DPINMAME_PB=ON` and `-DPINMAME_FAST=ON`. Spooky Pinball's, American Pinball's and Dutch Pinball's games also need `pinproc.so`, built
 against VPMU's own Python 2.7 for Linux, and Galactic Tank Force the same built against VPMU's own Python 3.14. Build those Pythons first (from python.org's sources,
 inside bubblewrap when it is there, with no network once the sources are fetched):
 
@@ -611,18 +645,19 @@ scripts/proc/build-python27-linux.sh <work>
 scripts/proc/build-python314-linux.sh <work314>
 cmake -S . -B build -G Ninja -DPLATFORM=linux -DARCH=x64 -DCMAKE_BUILD_TYPE=Release \
       -DSPIKE2_DYNARMIC_DIR=<dynarmic> -DCGC_DYNARMIC_DIR=<dynarmic> \
-      -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON -DPINMAME_FAST=ON -DPINMAME_PROC_PYTHON27=<work>/python \
+      -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON -DPINMAME_FAST=ON -DPINMAME_PB=ON -DPINMAME_PROC_PYTHON27=<work>/python \
       -DPINMAME_PROC_PYTHON314=<work314>/python
 cmake --build build --target vpmu_plugin
 ```
 
 `build/Release` then holds `libspooky_host.so`, `proc_host.py`, `pinproc.so`, `pinproc.cpython-314-x86_64-linux-gnu.so`,
-`libvpmu_video.so` and `vpmu_fast_gd.so` too, to copy beside the other three. `<work>/out/vpmu-python-2.7.18-linux-x86_64.zip` (and
+`libvpmu_video.so`, `libproc_native.so` and `vpmu_fast_gd.so` too, to copy beside the other three. `<work>/out/vpmu-python-2.7.18-linux-x86_64.zip` (and
 3.14's in `<work314>/out`) is the Python a set holds: the script prints its
 size and SHA-256, which must match `python27_linux_kit` (`python314_kit`) in
-[src/vpmu-app/rombuild/sets_data.cpp](src/vpmu-app/rombuild/sets_data.cpp). Configuring fetches FFmpeg 7.1.5's
-source (for libavformat's headers only, checked by its SHA-256; `-DPINMAME_PROC_FFMPEG_TARBALL=<file>` to use one
-already here); the library links no FFmpeg. The VPMU app makes these sets on Linux when built with
+[src/vpmu-app/rombuild/sets_data.cpp](src/vpmu-app/rombuild/sets_data.cpp). Configuring fetches the sources of
+FFmpeg 7.1.5, 8.0.1 and 9.1 (for their headers only, each checked by its SHA-256;
+`-DPINMAME_PROC_FFMPEG_TARBALL="<file>;<file>;<file>"` to use those already here): the video decoder has a part compiled for
+each. The library links no FFmpeg. The VPMU app makes these sets on Linux when built with
 `-DVPMU_APP_SPOOKY_PROC=ON -DVPMU_APP_FAST=ON`.
 
 ### Linux ARM64
@@ -685,8 +720,8 @@ development packages that file lists (the workflow's "App" step installs them).
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Stern, SPIKE, Chicago Gaming, Pedretti Gaming, PinSound, Spooky Pinball, American Pinball, Dutch Pinball, Barrels of Fun,
-Pinball Brothers, Heighway Pinball, Haggis Pinball, Multimorphic, P-ROC, FAST Pinball, Mission Pinball Framework, Unity, Godot
+Pinball Brothers, Heighway Pinball, Haggis Pinball, HEXA Pinball, Multimorphic, P-ROC, FAST Pinball, Mission Pinball Framework, Unity, Godot
 and the game titles are trademarks of their owners, used
 here only to name the machines this software runs. This project is not affiliated with or endorsed by Stern
 Pinball, Inc., Chicago Gaming Company, Pedretti Gaming, Spooky Pinball, American Pinball, Dutch Pinball, Barrels of Fun,
-Pinball Brothers, Heighway Pinball or Haggis Pinball.
+Pinball Brothers, Heighway Pinball, Haggis Pinball or HEXA Pinball.

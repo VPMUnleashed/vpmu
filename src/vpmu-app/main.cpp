@@ -9,7 +9,7 @@
 //    VPMU --games [...]                                      the games and their sets' status, one a line
 //    VPMU --fix <enable|pinmame|roms|unquarantine|repair> [...]
 //    VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--python <folder>] [--unity <folder>]
-//         [--continue] [--download] [--key-file <file|->] [...]
+//         [--continue] [--download] [--key-file <file|->] [--install-only] [...]
 //    VPMU --use-vpx <folder|auto>                            the Visual Pinball X VPMU uses from now on (auto: the one found)
 //    VPMU --use-ini <file|auto> [--use-ini <file>...]        the settings files VPX starts with, from now on (auto: VPMU finds them)
 //    VPMU --find-vpx [--state <file>] [--out <file>]         the Visual Pinball X VPMU's setup offers, and how it was found
@@ -39,7 +39,9 @@
 // player (Evil Dead, Alice Cooper's display), Godot's release build (Barrels of Fun's games, with VPMU_FAST), MPF with
 // its Python (Haggis Pinball's game, with VPMU_FAST) - the build installs once beside VPMU, in the python, unity, godot
 // and mpf folders of VPX's VPMU, and puts in no set; --python, --unity, --godot and --mpf name other folders for them,
-// and with --out and none of them the build installs none. A game VPMU does not run on this system yet is refused by
+// and with --out and none of them the build installs none. --install-only, given a game's set made already (one moved
+// from another computer, without what its game runs on): only those are installed, the set is left where it is (the
+// Games page's Install). A game VPMU does not run on this system yet is refused by
 // name (Builder::not_on_this_system). The log on stdout; exit 0, 1 (a set not built), 2 (usage). Ctrl+C stops it.
 
 #include "app.h"
@@ -73,7 +75,7 @@ struct Options
 {
    Overrides where;
    bool report = false, games = false, version = false, help = false, go_on = false, check_update = false, update = false, find_vpx = false;
-   bool download = false;
+   bool download = false, install_only = false;
    std::string fix, out, bad, use_vpx, state, key_file, python, unity, godot, mpf;
    std::vector<std::string> build, software, use_ini;
 };
@@ -84,6 +86,7 @@ const char* const usage_text =
    "       VPMU --games [<where>]\n"
    "       VPMU --fix <enable|pinmame|roms|unquarantine|repair> [<where>]\n"
    "       VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [--download] [--key-file <file|->]\n"
+   "                    [--install-only]\n"
 #if VPMU_FAST
    "                    [--python <folder>] [--unity <folder>] [--godot <folder>] [--mpf <folder>] [<where>]\n"
 #else
@@ -150,6 +153,8 @@ Options parse(int argc, char** argv)
          o.go_on = true;
       else if (a == "--download")
          o.download = true;
+      else if (a == "--install-only")
+         o.install_only = true;
       else if (a == "--key-file" && has_value)
          o.key_file = argv[++i];
       else if (a == "--python" && has_value)
@@ -251,6 +256,7 @@ int build_command(const Options& o)
       inputs.push_back(path_u8(b));
    rombuild::Builder builder;
    builder.continue_run = o.go_on;
+   builder.players_only = o.install_only;
    // VPMU's Python, Unity's player, Godot's release build and MPF: --python, --unity, --godot and --mpf, else beside VPX's
    // VPMU when the sets go as the setup has them
    if (!o.python.empty())
@@ -577,9 +583,10 @@ int command_line(const Options& o)
       return find_vpx_command(o);
    if (o.check_update || o.update)
       return update_command_line(o);
-   if (o.go_on || o.download || !o.key_file.empty() || !o.python.empty() || !o.unity.empty() || !o.godot.empty() || !o.mpf.empty())
+   if (o.go_on || o.download || o.install_only || !o.key_file.empty() || !o.python.empty() || !o.unity.empty() || !o.godot.empty() || !o.mpf.empty())
    {
       std::fputs(o.go_on ? "VPMU: --continue goes with --build\n" : o.download ? "VPMU: --download goes with --build\n"
+         : o.install_only ? "VPMU: --install-only goes with --build\n"
          : !o.key_file.empty() ? "VPMU: --key-file goes with --build\n"
          : !o.python.empty() ? "VPMU: --python goes with --build\n" : !o.unity.empty() ? "VPMU: --unity goes with --build\n"
          : !o.godot.empty() ? "VPMU: --godot goes with --build\n" : "VPMU: --mpf goes with --build\n", stderr);
@@ -629,6 +636,16 @@ int command_line(const Options& o)
          std::fprintf(stderr, "VPMU: the library is not loaded: %s\n", ls.tried ? ls.error.c_str() : "VPMU is not installed for this VPX");
          return 1;
       }
+      // what a ready set's game runs on beside VPMU that is not there (the Games page's Install puts it there)
+      rombuild::Builder need_check;
+      if (!x.plugin().empty())
+      {
+         need_check.python_dir = x.plugin() / "python";
+         need_check.unity_dir = x.plugin() / "unity";
+         need_check.pinmame_dir = x.plugin() / "pinmame";
+         need_check.godot_dir = x.plugin() / "godot";
+         need_check.mpf_dir = x.plugin() / "mpf";
+      }
       std::string s;
       for (const GameRow& g : rows)
       {
@@ -636,6 +653,11 @@ int command_line(const Options& o)
             + (g.places.empty() ? std::string() : "\t" + g.where()) + "\n";
          for (const std::string& w : g.wrong)
             s += "\t" + w + "\n";
+         const SetPlace* p = g.status == SetStatus::Ready && !x.plugin().empty() ? g.ready_place() : nullptr;
+         const fs::path zip = p ? p->roms / path_u8(g.name + ".zip") : fs::path();
+         for (const rombuild::Builder::Need& n : p ? need_check.needs(g.name, zip) : std::vector<rombuild::Builder::Need>())
+            s += "\t" + (n.cannot.empty() ? "needs " + n.what + (n.from == "its set" ? " (out of the set)" : " (from " + n.from + ", about "
+               + std::to_string((n.bytes + 524288) / 1048576) + " MB)") + ": VPMU --build \"" + u8(zip) + "\" --install-only" : n.cannot) + "\n";
       }
       print(s);
       return scanned ? 0 : 1;
@@ -800,7 +822,8 @@ int main(int argc, char** argv)
 {
    const Options o = parse(argc, argv);
    rombuild::Builder::records_dir = build_records();
-   if (o.report || o.games || o.version || o.help || !o.fix.empty() || !o.bad.empty() || !o.build.empty() || o.go_on || o.download || !o.use_vpx.empty()
+   if (o.report || o.games || o.version || o.help || !o.fix.empty() || !o.bad.empty() || !o.build.empty() || o.go_on || o.download || o.install_only
+      || !o.use_vpx.empty()
       || !o.use_ini.empty() || o.check_update || o.update || o.find_vpx || !o.key_file.empty() || !o.python.empty() || !o.unity.empty() || !o.godot.empty()
       || !o.mpf.empty())
    {

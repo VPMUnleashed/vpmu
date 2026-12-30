@@ -746,7 +746,7 @@ bool unity_player(const std::string &libdir, const std::string &version, const s
 		}
 	}
 	if (!is_file(dll)) {
-		error = "Unity " + version + "'s player for Windows is not beside VPMU (" + player + "): build the set again with VPMU's ROM builder";
+		error = "Unity " + version + "'s player for Windows is not beside VPMU (" + player + "): in the VPMU app, Games, its Install puts it there";
 		return false;
 	}
 	return true;

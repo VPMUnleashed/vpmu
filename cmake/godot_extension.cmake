@@ -3,7 +3,7 @@
 #  Godot game on the official engine opens its board with. FAST's games use it
 #  (cmake/fast.cmake), and Spooky's Godot game (Looney Tunes, cmake/spooky.cmake):
 #  it is made once, beside the library, for whichever of the two is built.
-#  Windows: vpmu_fast_gd.dll. Linux: vpmu_fast_gd.so (FAST's games alone).
+#  Windows: vpmu_fast_gd.dll. Linux: vpmu_fast_gd.so.
 # ---------------------------------------------------------------------------
 
 set(_PINMAME_GODOT_EXTENSION_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})

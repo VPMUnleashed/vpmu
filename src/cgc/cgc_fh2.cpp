@@ -25,6 +25,20 @@ bool hex_number(const std::string &s, uint32_t &v)
 constexpr int WW_AC_RELAY = 0x13;          // Whirlwind's A/C select relay
 constexpr uint64_t ANSWER_NS = 1000000;    // sooner than this the board has not answered
 
+// FunHouse 2.0's jets and slingshots: the drivers the board fires by itself, each from its own switch
+// (FAST ids; Williams solenoids 9-13 from switches 18, 77, 68, 41, 53). The program writes no rule for
+// them: it only frees all five (TL:n,0) on its select screen and as a ball starts, and switches them
+// off (TL:n,2) at a tilt, at the game's end and in attract, so the rules must be the board's own. The
+// pairs are the program's own names for its coils and switches, and the kit manual's
+struct own_rule { uint8_t driver, sw; };
+constexpr own_rule FH_OWN_RULES[] = {
+	{ 0x08, 7 },  // Upper Left Jet Bumper, LeftJet
+	{ 0x09, 54 }, // Upper Right Jet Bumper, RightJet
+	{ 0x0a, 47 }, // Lower Jet Bumper, LowerJet
+	{ 0x0b, 24 }, // Left (sling) Kicker, LeftSling
+	{ 0x0c, 34 }, // Right (sling) Kicker, RightSling
+};
+
 // "a,b,c" -> fields
 std::vector<std::string> fields(const std::string &s)
 {
@@ -40,9 +54,10 @@ std::vector<std::string> fields(const std::string &s)
 }
 } // anonymous namespace
 
-// A driver's pulse when the game taps it without a rule of its own: the kit firmware's, which the
-// game's own Coil table (pinterface's .init_array) records - 100 ms for the mouth motor and its
-// up/down driver, 5 for Rudy's eyes, 30 for the rest.
+// A driver's pulse when the game taps it, or the board fires it, without a rule of the game's: the
+// kit firmware's, which the game's own Coil table (pinterface's .init_array) records - 100 ms for the
+// mouth motor and its up/down driver, 5 for Rudy's eyes, 30 for the rest, the jets and slingshots
+// among them.
 // The Steps Gate (0x0d, the left outlane's gate to the Steps plunger) is the exception: the table
 // says 30, yet the game treats one tap as the gate standing open for two seconds - its task
 // (task_mini_diverter_open) taps once and sleeps 2 s, "Keep Gate Open on Left Shooter" starts that
@@ -87,6 +102,11 @@ void cgc_fh2::reset()
 	for (auto &r : m_reply) r.clear();
 	std::memset(m_switches, 0, sizeof(m_switches));
 	for (auto &d : m_drv) d = driver();
+	if (m_kit == kit::FUNHOUSE)
+		for (const own_rule &r : FH_OWN_RULES) {
+			m_drv[r.driver].sw = r.sw;
+			m_drv[r.driver].control = 2; // not before the game frees them
+		}
 	std::memset(m_lamp, 0, sizeof(m_lamp));
 	std::memset(m_gi, 0, sizeof(m_gi));
 	std::memset(m_rgb, 0, sizeof(m_rgb));
@@ -256,7 +276,11 @@ void cgc_fh2::set_switch(int roster, bool closed, uint64_t now_ns)
 	// what the board does on its own: the rules this switch fires, holds, releases or cancels
 	for (int n = 0; n < DRIVERS; n++) {
 		driver &d = m_drv[n];
-		if (!d.ruled || d.control == 2 || !(d.trigger & 0x01) || (d.trigger & 0x80) || d.mode == 0xf0 || d.mode == 0xff) continue;
+		if (!d.ruled) { // the firmware's own rule: one pulse as the switch closes, while it is automatic
+			if (d.sw == id && closed && d.control == 0) fire(n, now_ns, true);
+			continue;
+		}
+		if (d.control == 2 || !(d.trigger & 0x01) || (d.trigger & 0x80) || d.mode == 0xf0 || d.mode == 0xff) continue;
 		if (d.sw == id) {
 			const bool active = closed != ((d.trigger & 0x10) != 0);
 			if (active) fire(n, now_ns, true);

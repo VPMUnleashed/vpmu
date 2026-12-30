@@ -837,6 +837,34 @@ void test_tables(const fs::path& root)
    CHECK(machine_title("Cactus Canyon (Chicago Gaming remake, 1.15 Saloon)") == "Cactus Canyon (Chicago Gaming remake)", "a title without its version");
 }
 
+// The tables of a collection VPX has not opened (copied from another computer): a .vpx lying in the Tables folder itself
+// does not hide the table folders beside it, and the tables beside a recent table's folder are found, a level down
+void test_tables_not_opened(const fs::path& root)
+{
+   const fs::path app = root / "unopened-vpx", t = app / "Tables", other = root / "Collection";
+   auto table = [](const fs::path& dir, const std::string& set) {
+      mkdir(dir / "pinmame" / "roms");
+      write_file(dir / (u8(dir.filename()) + ".vpx"), "table");
+      write_file(dir / "pinmame" / "roms" / (set + ".zip"), "set");
+   };
+   mkdir(t);
+   write_file(t / "An old table of its own.vpx", "table");   // the Tables folder holds a table itself
+   table(t / "Evil Dead", "evildead_261030");
+   table(t / "Makers" / "Houdini", "houdini_211025");
+   table(other / "Opened lately", "labyrinth_260130");
+   table(other / "Never opened", "fathomr_240529");
+   table(other / "Never opened" / "music" / "not a table", "x_100");   // inside a table's folder: not looked into
+   write_file(root / "unopened.ini", "[RecentDir]\r\nTableFileName0 = " + u8(other / "Opened lately" / "Opened lately.vpx") + "\r\n");
+   const std::vector<TableFolder> found = find_tables(app, {}, { root / "unopened.ini" });
+   std::string names;
+   for (const TableFolder& f : found)
+      names += (names.empty() ? "" : ", ") + f.name() + (f.roms.empty() ? "" : " (" + std::to_string(f.sets.size()) + ")");
+   CHECK(names == "Evil Dead (1), Houdini (1), Never opened (1), Opened lately (1), Tables", "a .vpx in Tables, and the tables beside a recent one: " + names);
+   Vpx x;
+   x.tables = found;
+   CHECK(x.tables_with_roms() == 4 && x.sets_with_tables(), "4 of 5 keep their sets with them: Add a game puts a set with its table");
+}
+
 // A folder the user chooses for Add a game's sets (remembered; whether VPMU loads from it is said), and one they choose
 // as VPMU's roms folder ([Plugin.VPMU] PinMAMEPath)
 void test_folders(const fs::path& root)
@@ -995,6 +1023,7 @@ int main(int argc, char** argv)
    test_settings(root);
    test_for_setup(root);
    test_tables(root);
+   test_tables_not_opened(root);
    test_folders(root);
    test_viewer(root);
    test_update_text();

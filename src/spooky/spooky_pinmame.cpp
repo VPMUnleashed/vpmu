@@ -46,6 +46,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <share.h>
+#include "../proc/proc_sound_in.h"
 #pragma comment(lib, "ws2_32.lib")
 #include "zlib.h"
 #else
@@ -89,6 +90,11 @@ struct screen_state {
 	uint32_t seen = 0;     // the block's frame count at the last frame taken
 	uint64_t taken = 0;
 } g_screens[2];
+
+#ifdef _WIN32
+// what each program plays, for PinMAME's sound (../proc/proc_sound_in.h): mixed as they are read
+vpmu_proc_sound::input g_sounds[2];
+#endif
 
 // the set's zip, unpacked once into its folder (spooky_unpack.h)
 spooky_unpack::set_unpack g_unpack;
@@ -697,6 +703,14 @@ struct places {
 	std::string code_writes;
 } g_places;
 
+// the ring for what a program plays (its screen's number); its name, empty when none: it plays on this computer's sound out
+std::string make_sound(int screen)
+{
+	const std::string name = g_sounds[screen].make("spooky_sound");
+	if (name.empty()) logf("no block for the game's sound (error %lu): it plays on this computer's sound out", GetLastError());
+	return name;
+}
+
 // one program started under the host, in the job; its process in pi. False with why it did not start in error
 bool launch(const program &p, const places &at, PROCESS_INFORMATION &pi, std::string &error)
 {
@@ -716,6 +730,7 @@ bool launch(const program &p, const places &at, PROCESS_INFORMATION &pi, std::st
 		{ L"SPOOKY_HOST_LOG", tag + L"host.log" },
 		{ L"SPOOKY_HOST_OS", L"linux" },
 		{ L"SPOOKY_HOST_FRAMES", widen(make_block(p)) },
+		{ L"SPOOKY_HOST_SOUND", widen(make_sound(p.screen)) },
 		{ L"SPOOKY_HOST_ZIP", at.one_file ? at.set : std::wstring() },
 		{ L"SPOOKY_HOST_ZIP_WRITES", at.one_file ? at.work + L"\\zip" : std::wstring() },
 		{ L"SPOOKY_HOST_LOADED", widen(p.loaded) },
@@ -856,7 +871,7 @@ bool godot_start(const start_copy &info, std::string &error)
 {
 	if (info.state.empty()) { error = "the game has no folder for what it writes (PinMAME's NVRAM folder)"; return false; }
 	const std::wstring engine = godot_engine(info.godot);
-	if (engine.empty()) { error = "Godot " + info.godot + " is not beside VPMU (godot\\" + info.godot + "\\): VPMU's ROM builder puts it there"; return false; }
+	if (engine.empty()) { error = "Godot " + info.godot + " is not beside VPMU (godot\\" + info.godot + "\\): in the VPMU app, Games, its Install puts it there"; return false; }
 	const std::wstring extension = library_folder() + L"\\vpmu_fast_gd.dll";
 	if (!is_file(extension)) { error = "vpmu_fast_gd.dll is not beside the library"; return false; }
 	const std::wstring zip = widen(info.zip);
@@ -892,6 +907,7 @@ bool godot_start(const start_copy &info, std::string &error)
 		{ L"VPMU_GD_SIZE", size },
 		{ L"VPMU_FAST_GD_LOG", work + L"\\gd.log" },
 		{ L"VPMU_FAST_FRAMES", widen(block) },
+		{ L"VPMU_FAST_SOUND", widen(make_sound(0)) },
 		// PinMAME shows 60 frames a second: no more pictures than that
 		{ L"VPMU_FAST_FRAMES_HZ", L"60" },
 		{ L"VPMU_FAST_PARK", L"1" },
@@ -996,6 +1012,10 @@ void process_stop()
 	g_proc.process = g_proc.second = g_proc.job = nullptr;
 	g_proc.pid = g_proc.second_pid = 0;
 	for (screen_state &s : g_screens) s.block.close();
+	for (vpmu_proc_sound::input &s : g_sounds) {
+		const std::string how = s.close();
+		if (!how.empty()) logf("%s", how.c_str());
+	}
 }
 
 // the game's process: 1 while it runs, else 0 and how it ended
@@ -1266,6 +1286,192 @@ bool process_start(const start_copy &info, std::string &error)
 #endif
 }
 
+// --- a game on Godot (Looney Tunes), on Linux: as on Windows (godot_start above, for Windows), the official engine of
+// the game's version - its release build for Linux, kept once beside VPMU (godot/<version>/) - with the set's zip as
+// its main pack, started in a folder of ours (vpmu/game in the state folder) whose extension list names
+// vpmu_fast_gd.so. The game looks for its board on Linux by name (a port that begins /dev/WARDEN, as Spooky's Linux
+// image names it), so that is the name the extension gives the Warden's link. It runs inside bubblewrap under
+// libspooky_host.so, for the lifeline (the game's process group ends with ours) and its window, parked and kept
+// the LCD's size, never full screen (SPOOKY_HOST_PARK, SPOOKY_HOST_SIZE): the extension takes its pictures. X11, also
+// on a Wayland desktop (XWayland), as FAST's games: a window out of sight gets about one frame a second from vsync, so
+// the engine keeps the time itself, at 60 a second. What it writes (user://) goes below the state folder (XDG_DATA_HOME).
+#ifndef __APPLE__
+// a file that says text; one that says it already is left as it is (the engine may have it open)
+bool write_text(const std::string &path, const std::string &text)
+{
+	if (FILE *f = fopen(path.c_str(), "rb")) {
+		std::string had(text.size() + 1, '\0');
+		const size_t got = fread(&had[0], 1, had.size(), f);
+		fclose(f);
+		if (got == text.size() && had.compare(0, got, text) == 0) return true;
+	}
+	FILE *f = fopen(path.c_str(), "wb");
+	if (!f) return false;
+	const bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
+	return fclose(f) == 0 && ok;
+}
+
+// the official engine of the version: its release build, else its editor (which runs a game's pack the same)
+std::string godot_engine(const std::string &lib, const std::string &version)
+{
+	const std::string dir = lib + "/godot/" + version + "/";
+	for (const std::string &name : { std::string("linux_release.x86_64"), "Godot_v" + version + "-stable_linux.x86_64" })
+		if (is_file(dir + name) && access((dir + name).c_str(), X_OK) == 0) return dir + name;
+	return std::string();
+}
+
+bool godot_start(const start_copy &info, std::string &error)
+{
+	if (info.state.empty()) { error = "the game has no folder for what it writes (PinMAME's NVRAM folder)"; return false; }
+	if (info.zip.empty() || !is_file(info.zip)) { error = "a game on Godot runs from its set's zip as VPMU's ROM builder writes it: there is none"; return false; }
+	// VPMU's folder whole, as the sandbox binds it
+	std::error_code ec;
+	const std::filesystem::path whole = std::filesystem::canonical(library_folder(), ec);
+	const std::string lib = ec ? library_folder() : whole.string();
+	const std::string engine = godot_engine(lib, info.godot);
+	if (engine.empty()) { error = "Godot " + info.godot + " is not beside VPMU (godot/" + info.godot + "/): VPMU's ROM builder puts it there"; return false; }
+	const std::string extension = lib + "/vpmu_fast_gd.so", shim = lib + "/libspooky_host.so";
+	for (const std::string &needed : { extension, shim })
+		if (!is_file(needed)) { error = needed.substr(lib.size() + 1) + " is not beside the library"; return false; }
+	const bool sandboxed = spooky_sandbox::wanted();
+	const std::string bwrap = sandboxed ? spooky_sandbox::find_on_path("bwrap") : std::string();
+	if (sandboxed && bwrap.empty()) { error = "install bubblewrap: the game runs only inside it, and its program (bwrap) is not on the PATH"; return false; }
+	// Godot reads an override.cfg beside the pack it opens and beside itself over the game's own settings
+	for (const std::string &beside : { info.zip, engine }) {
+		const std::string dir = beside.substr(0, beside.find_last_of('/') + 1);
+		if (is_file(dir + "override.cfg")) logf("note: %s holds override.cfg, which Godot reads over the game's own settings", dir.c_str());
+	}
+
+	const std::string root = info.state, work = root + "/vpmu", game = work + "/game", home = work + "/home";
+	for (const std::string &d : { game + "/.godot", work + "/temp", work + "/config", home })
+		if (!make_dirs(d)) { error = "the game's state folder cannot be made: " + d; return false; }
+	std::filesystem::copy_file(extension, game + "/vpmu_fast_gd.so", std::filesystem::copy_options::overwrite_existing, ec);
+	if (ec || !write_text(game + "/.godot/extension_list.cfg", "res://vpmu_fast.gdextension\n")
+		|| !write_text(game + "/vpmu_fast.gdextension",
+			"[configuration]\n\nentry_symbol = \"vpmu_fast_gd_init\"\ncompatibility_minimum = \"4.1\"\n\n"
+			"[libraries]\n\nlinux.x86_64 = \"res://vpmu_fast_gd.so\"\n")) {
+		error = "the game's folder cannot be written: " + game;
+		return false;
+	}
+
+	// the board by the name the game looks for on Linux (info.device is its Windows one, COM3)
+	start_copy linux_info = info;
+	linux_info.device = "/dev/WARDEN";
+	const program p = main_program(linux_info);
+	const std::string block = make_block(p);
+	unlink((work + "/gd.log").c_str());
+
+	// the lifeline: the game holds the read end; when ours closes, the shim ends the game's process group
+	int life[2];
+	if (pipe(life) != 0) { error = "no pipe for the game's lifeline"; return false; }
+	fcntl(life[0], F_SETFD, FD_CLOEXEC);
+	fcntl(life[1], F_SETFD, FD_CLOEXEC);
+
+	// what the engine alone is given: the shim must not load into bubblewrap itself
+	std::vector<std::pair<std::string, std::string>> for_engine = {
+		{ "LD_PRELOAD", shim },
+		{ "SPOOKY_HOST_LOG", work + "/host.log" },
+		{ "SPOOKY_HOST_LIFELINE", std::to_string(life[0]) },
+	};
+	// out of sight and the LCD's size: the game's project opens full screen, which would cover the table
+	if (!block.empty()) {
+		for_engine.push_back({ "SPOOKY_HOST_PARK", "1" });
+		for_engine.push_back({ "SPOOKY_HOST_SIZE", std::to_string(p.width) + "x" + std::to_string(p.height) });
+	}
+	std::vector<std::pair<std::string, std::string>> set = {
+		{ "LD_PRELOAD", std::string() },
+		{ "VPMU_GD_PORTS", p.links },
+		{ "VPMU_GD_SIZE", std::to_string(p.width) + "x" + std::to_string(p.height) },
+		{ "VPMU_FAST_GD_LOG", work + "/gd.log" },
+		{ "VPMU_FAST_FRAMES", block },
+		// PinMAME shows 60 frames a second: no more pictures than that
+		{ "VPMU_FAST_FRAMES_HZ", "60" },
+		{ "XDG_DATA_HOME", root },
+		{ "XDG_CONFIG_HOME", work + "/config" },
+		{ "XDG_CACHE_HOME", work + "/temp" },
+		{ "TMPDIR", work + "/temp" },
+	};
+	std::vector<std::string> args;
+	if (sandboxed) {
+		spooky_sandbox::paths box;
+		box.ro = { info.zip, lib };
+		box.rw = { root };
+		box.home = home;
+		box.chdir = game;
+		box.setenv = for_engine;
+		args = spooky_sandbox::args(bwrap, box);
+	} else {
+		logf("SPOOKY_SANDBOX=0: the game runs raw, outside bubblewrap");
+		set.erase(set.begin());
+		set.insert(set.end(), for_engine.begin(), for_engine.end());
+	}
+	const size_t engine_at = args.size();
+	args.insert(args.end(), { engine, "--display-driver", "x11", "--disable-vsync", "--max-fps", "60",
+		"--resolution", std::to_string(p.width) + "x" + std::to_string(p.height), "--path", game, "--main-pack", info.zip });
+	const std::vector<std::string> env = environment(set);
+	std::vector<char *> argv, envp;
+	for (const std::string &a : args) argv.push_back(const_cast<char *>(a.c_str()));
+	argv.push_back(nullptr);
+	for (const std::string &e : env) envp.push_back(const_cast<char *>(e.c_str()));
+	envp.push_back(nullptr);
+	std::string cmd;
+	for (size_t i = engine_at; i < args.size(); i++) cmd += (cmd.empty() ? "" : " ") + args[i];
+	// the engine's output in vpmu/godot.log; sandboxed, bwrap's error line is there too (the reason process_alive shows)
+	const std::string output = work + "/godot.log";
+	const int nothing = open("/dev/null", O_RDWR | O_CLOEXEC), file = open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	const int out = file >= 0 ? file : nothing;
+	g_errors_log = sandboxed && file >= 0 ? output : std::string();
+
+	// the child does only system calls between fork and exec: everything it needs is made above
+	const pid_t pid = fork();
+	if (pid == 0) {
+		setpgid(0, 0);
+		if (nothing >= 0) dup2(nothing, 0);
+		if (out >= 0) { dup2(out, 1); dup2(out, 2); }
+		fcntl(life[0], F_SETFD, 0);
+		if (chdir(game.c_str()) != 0) _exit(126);
+		execve(sandboxed ? bwrap.c_str() : engine.c_str(), argv.data(), envp.data());
+		_exit(127);
+	}
+	const int why = errno;
+	if (file >= 0) close(file);
+	if (nothing >= 0) close(nothing);
+	close(life[0]);
+	if (pid < 0) {
+		close(life[1]);
+		g_screens[0].block.close();
+		error = std::string("the game does not start (") + strerror(why) + ")";
+		return false;
+	}
+	setpgid(pid, pid);   // here too, so it holds before the group is signalled
+	{
+		std::lock_guard<std::mutex> lk(g_pause.mu);
+		g_proc.pid = pid;
+		g_proc.life_in = -1;
+		g_proc.ended = false;
+		g_proc.status = 0;
+		g_proc.lifeline = life[1];
+		g_pause.suspended = false;
+		g_pause.watch = true;
+	}
+	logf("the game runs on Godot %s%s: process %ld, %s", info.godot.c_str(), sandboxed ? " in bubblewrap" : "", long(pid), cmd.c_str());
+	// its pack read ahead, as a Unity set's files are
+	std::vector<spooky_unpack::place> places;
+	if (spooky_unpack::zip_places(info.zip, places)) {
+		std::vector<ahead_piece> pieces;
+		for (const spooky_unpack::place &pl : places) pieces.push_back({ std::filesystem::path(info.zip), pl.at, pl.size, ahead_turn(pl.name) });
+		read_ahead(std::move(pieces));
+	}
+	return true;
+}
+#else
+bool godot_start(const start_copy &, std::string &error)
+{
+	error = "Spooky's games on Godot do not run on macOS yet";
+	return false;
+}
+#endif
+
 // the game's second program, once the game wants it
 bool second_start(const start_copy &info, std::string &error)
 {
@@ -1411,12 +1617,14 @@ int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_s
 #endif
 	// a game on Godot runs only from the ROM builder's zip, the pack Godot opens: there is nothing to unpack for it
 	if (!g_start.godot.empty()) {
-		link_close();
 #ifdef _WIN32
+		link_close();
 		snprintf(error, size_t(error_size), "a game on Godot runs from its set's zip as VPMU's ROM builder writes it: %s",
 			g_start.zip.empty() ? "there is none" : note.empty() ? "this one is not" : note.c_str());
 #else
-		snprintf(error, size_t(error_size), "a game on Godot runs on Windows only, for now");
+		if (godot_start(g_start, why)) return 1;
+		link_close();
+		snprintf(error, size_t(error_size), "%s", why.c_str());
 #endif
 		return 0;
 	}
@@ -1454,6 +1662,21 @@ int spooky_pinmame_running(char *reason, int reason_size)
 	if (process_alive(why)) return 1;
 	snprintf(reason, size_t(reason_size), "%s", why.c_str());
 	return 0;
+}
+
+// what the game's programs play, from PinMAME's sound thread: their rings, mixed
+int spooky_pinmame_sound(short *left, short *right, int frames)
+{
+#ifdef _WIN32
+	bool any = false;
+	for (vpmu_proc_sound::input &s : g_sounds) any = s.read(left, right, frames, any) || any;
+	return any ? 1 : 0;
+#else
+	(void)left;
+	(void)right;
+	(void)frames;
+	return 0;
+#endif
 }
 
 int spooky_pinmame_preparing(char *what, int what_size)

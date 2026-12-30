@@ -80,6 +80,7 @@
 #                     from there. A Python of VPMU's own that keeps its packages beside it (Lib\site-packages, where
 #                     Python's embeddable build does not look) has them on sys.path too
 #   VPMU_PROC_LOG     this host's log
+#   VPMU_PROC_LOG_PIPE the library's pipe for that log (a handle; on Linux a descriptor): the library writes the file
 #   VPMU_PROC_LINK    the board's link, for VPMU's stand-in for the USB chip's library (not read here)
 #   VPMU_PROC_CONFIG  <file below /game>=<file below the code folder, or none>;<key.path>=<YAML value>;... (an
 #                     empty value: the key left out)
@@ -134,7 +135,15 @@ _stat, _access, _getcwd, _abspath = os.stat, os.access, os.getcwd, os.path.abspa
 
 for d in (STATE, ROOT, os.path.dirname(LOG)):
     if not _isdir(d): _makedirs(d)
-_log = _open(LOG, 'a')
+_log = os.environ.pop('VPMU_PROC_LOG_PIPE', '')
+if _log:        # a line waits for no disk, as the game's own output (proc_log.h)
+    _log = int(_log)
+    if WINDOWS:
+        import msvcrt
+        _log = msvcrt.open_osfhandle(_log, os.O_TEXT)
+    _log = os.fdopen(_log, 'w')
+else:
+    _log = _open(LOG, 'a')
 
 def note(s):
     _log.write('%s %s\n' % (time.strftime('%H:%M:%S'), s))
@@ -845,6 +854,7 @@ def sdl_loaders():
         music_rw.restype = ctypes.POINTER(mix.Mix_Music)
         mix.Mix_LoadMUS = via(mix.Mix_LoadMUS, lambda rw: music_rw(rw, 1), True)
         done += ['Mix_LoadWAV', 'Mix_LoadMUS']
+        sound_out(u'SDL2.dll', 0)
     except Exception as e:
         note('SDL_mixer as it is (%s)' % e)
     try:
@@ -890,7 +900,22 @@ def wav_as_16_bit(data):
         at += 8 + n + (n & 1)
     return None
 
+def sound_out(module, dsound):
+    """what this library plays, for PinMAME's sound (VPMU_PROC_SOUND: the ring; ftd2xx.dll beside this file has the
+    device, ../proc_sound_out.h), not for this computer's default sound device: before the library opens one"""
+    ring = os.environ.get('VPMU_PROC_SOUND')
+    if not WINDOWS or not ring: return
+    try:
+        import ctypes
+        call = ctypes.CDLL(os.path.join(os.path.dirname(_abspath(__file__)), 'ftd2xx.dll')).vpmu_sound_into_ring
+        call.argtypes = [ctypes.c_char_p, ctypes.c_wchar_p, ctypes.c_int, ctypes.c_wchar_p]
+        ok = call(ring.encode('ascii'), module, dsound, os.path.join(STATE, 'vpmu', 'sound.log'))
+        note("%s plays %s" % (module, "into PinMAME's sound" if ok else "on this computer's sound out"))
+    except Exception as e:
+        note("%s plays on this computer's sound out (%s)" % (module, e))
+
 def pygame_sounds():
+    sound_out(u'SDL.dll', 1)
     mixer = sys.modules.get('pygame.mixer')
     if mixer is None: return note("pygame has no mixer: its sounds stay as they are")
 
@@ -1647,6 +1672,32 @@ def original_game(args):
     note('the original game ended (%d) after %.0f s: the menu is back' % (code, time.time() - started))
     return code
 
+def _ftd2xx_as_ours(folder):
+    """the FTD2XX.dll beside the game's PinMAME, which Add a game put there, as this VPMU has it (ftd2xx32.dll beside this
+    file): the one of the VPMU it was added with stays there when VPMU is installed again. Its line of Add a game's
+    record too, which tells the app that the file is as it was made"""
+    import hashlib
+    ours, there = os.path.join(os.path.dirname(_abspath(__file__)), 'ftd2xx32.dll'), os.path.join(folder, 'FTD2XX.dll')
+    if not _isfile(ours) or not _isfile(there): return
+    def data(path):
+        with _open(path, 'rb') as f: return f.read()
+    def put(path, what):
+        with _open(path + '.vpmu-new', 'wb') as f: f.write(what)
+        if _lexists(path): _remove(path)
+        _rename(path + '.vpmu-new', path)
+    try:
+        dll = data(ours)
+        if data(there) == dll: return
+        put(there, dll)
+        record = os.path.join(folder, 'vpmu-pinmame.txt')
+        if _isfile(record):
+            line = ('file %s %d FTD2XX.dll' % (hashlib.sha256(dll).hexdigest(), len(dll))).encode('ascii')
+            put(record, b'\n'.join(line if l.startswith(b'file ') and l.rstrip().endswith(b' FTD2XX.dll') else l
+                                   for l in data(record).split(b'\n')))
+        note("the FTD2XX.dll beside the game's PinMAME is of another VPMU: this one's put there")
+    except EnvironmentError as e:
+        note("the FTD2XX.dll beside the game's PinMAME is of another VPMU, and this one's cannot be put there: %s" % e)
+
 def maker_pinmame(cmd):
     """the game's os.system: its PinMAME, or the maker's window script; None: neither (refused)"""
     import shlex, threading
@@ -1665,6 +1716,7 @@ def maker_pinmame(cmd):
         return 1
     folder = os.path.join(os.path.dirname(_abspath(__file__)), 'pinmame', '%08x' % (entry.CRC & 0xffffffff))
     exe = os.path.join(folder, 'pinmamep.exe')
+    _ftd2xx_as_ours(folder)
     if not _isfile(exe) or not _isfile(os.path.join(folder, 'FTD2XX.dll')):
         note("the game's PinMAME (%s, CRC %08x) is not installed beside VPMU (%s, with FTD2XX.dll): Add a game installs it "
              "with the set; not run" % (words[0], entry.CRC & 0xffffffff, folder))

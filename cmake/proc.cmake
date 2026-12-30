@@ -37,11 +37,10 @@
 #  VPMU's own build of Python 3.14 (include/python3.14/; without one there is
 #  none). scripts/proc has the two builds. On Linux the video decoder is
 #  FFmpeg's, looked up when a video plays (nothing linked): libvpmu_video.so
-#  holds it for a game that shows its videos itself, beside the library. Its
-#  headers: the system's libavcodec, libavutil and libswscale (their -dev
-#  packages) and libavformat's out of FFmpeg's release of the same version
-#  (fetched, its SHA-256 checked, only those headers taken;
-#  PINMAME_PROC_FFMPEG_TARBALL: the release when it is already here). The
+#  holds it for a game that shows its videos itself, beside the library. It is
+#  compiled for each version of FFmpeg in _PINMAME_PROC_FFMPEG, against
+#  the headers out of that release (fetched, its SHA-256 checked, nothing else
+#  taken; PINMAME_PROC_FFMPEG_TARBALL: the releases that are already here). The
 #  board and its link: Windows, Linux and macOS; the stand-in, the module and the start of the game's processes:
 #  Windows and Linux (macOS not yet).
 #
@@ -58,7 +57,15 @@ set(PINMAME_PROC_PYTHON27_MSI "" CACHE FILEPATH "python-2.7.18.amd64.msi, alread
 set(PINMAME_PROC_PYTHON314 "" CACHE PATH "A Python 3.14 (64-bit) for a Python 3 game's pinproc: Windows, one holding include/ and libs/python314.lib (empty: python.org's dev.msi's); Linux, VPMU's own build holding include/python3.14/ (empty: no module for Python 3)")
 set(PINMAME_PROC_PYTHON314_MSI "" CACHE FILEPATH "Python 3.14.11's dev.msi (amd64), already downloaded; empty: fetched from python.org")
 
-set(PINMAME_PROC_FFMPEG_TARBALL "" CACHE FILEPATH "Linux: ffmpeg-7.1.5.tar.xz, already downloaded (libavformat's headers, for the video decoder); empty: fetched from ffmpeg.org")
+set(PINMAME_PROC_FFMPEG_TARBALL "" CACHE STRING "Linux: FFmpeg's releases (_PINMAME_PROC_FFMPEG), already downloaded, a list of files under their own names (their headers, for the video decoder); one that is not in it is fetched from ffmpeg.org")
+
+# Linux: the versions of FFmpeg the video decoder is compiled for, oldest first: the major version, the release its headers
+# are taken from, and that release's SHA-256. A further version is one more line here
+set(_PINMAME_PROC_FFMPEG
+   "7 7.1.5 de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f"
+   "8 8.0.1 05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41"
+   "9 9.1 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+)
 
 set(_PINMAME_PROC_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
 # the ELF host's calls between the Linux program and Windows (src/proc/elf/elf_abi.asm); a language is enabled at
@@ -101,6 +108,7 @@ function(_pinmame_proc_add_libraries reference_target)
       # with the video decoder a game that shows its videos itself gets their frames from (host_video.cpp)
       add_library(proc_ftd2xx SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftd2xx/ftd2xx_vpmu.cpp
          ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_video.cpp
+         ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_sound.cpp
          ${_PINMAME_PROC_LIST_DIR}/../src/proc/av/av_video.cpp)
       set_target_properties(proc_ftd2xx PROPERTIES
          OUTPUT_NAME ftd2xx
@@ -163,6 +171,20 @@ function(_pinmame_proc_add_libraries reference_target)
       target_include_directories(proc_ftdi PUBLIC ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftdi)
       set_target_properties(proc_ftdi PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
       target_compile_options(proc_ftdi PRIVATE -Wall -Wextra)
+      # preloaded under a game that is a Linux program of its own (Pinball Brothers' Alien), run natively: its windows'
+      # pictures and its /dev/dsp for VPMU (src/proc/host/proc_native_linux.cpp), beside the PinMAME library
+      add_library(proc_native SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/proc_native_linux.cpp)
+      set_target_properties(proc_native PROPERTIES
+         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+         LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>
+      )
+      target_compile_options(proc_native PRIVATE -Wall -Wextra)
+      # the program's own C++ runtime may be older than ours: ours inside it
+      target_link_options(proc_native PRIVATE -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,--no-undefined
+         -Wl,--version-script=${_PINMAME_PROC_LIST_DIR}/../src/proc/host/proc_native_linux.map)
+      set_property(TARGET proc_native APPEND PROPERTY LINK_DEPENDS ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/proc_native_linux.map)
+      target_link_libraries(proc_native PRIVATE ${CMAKE_DL_LIBS} rt pthread)
       # the video decoder (FFmpeg's), and the library that holds it for a game that shows its videos itself
       # (host_video.cpp; proc_host.py loads it), beside the PinMAME library
       find_package(Threads REQUIRED)
@@ -176,13 +198,8 @@ function(_pinmame_proc_add_libraries reference_target)
       target_compile_options(proc_video PRIVATE -Wall -Wextra)
       target_link_options(proc_video PRIVATE -Wl,--no-undefined)
       target_link_libraries(proc_video PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
-      _pinmame_proc_ffmpeg_headers(_ff)
-      if(_ff)
-         foreach(_t proc proc_video)
-            target_include_directories(${_t} SYSTEM PRIVATE ${_ff})
-            target_compile_definitions(${_t} PRIVATE VPMU_PROC_FFMPEG=1)
-         endforeach()
-      endif()
+      _pinmame_proc_add_ffmpeg(proc proc_video)
+      _pinmame_proc_ffmpeg_objects(proc_video)
       if(PINMAME_PROC_PYTHON27)
          _pinmame_proc_add_pinproc()
       else()
@@ -191,75 +208,125 @@ function(_pinmame_proc_add_libraries reference_target)
    endif()
 endfunction()
 
-# Linux: the video decoder's headers. libavcodec's, libavutil's and libswscale's are the system's; libavformat's come
-# out of FFmpeg's release of the same version (its -dev package is often not installed where its library is): the
-# release is fetched, its SHA-256 checked, and its four headers taken, nothing else. Sets out_var to the folder holding
-# libavformat/, or to "" when the system's headers are missing or not FFmpeg 7's (videos do not play then)
-function(_pinmame_proc_ffmpeg_headers out_var)
-   set(${out_var} "" PARENT_SCOPE)
-   set(_ver 7.1.5)
-   set(_sha256 de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f)
-   # the majors FFmpeg 7.1 has, which av_video_ffmpeg.cpp looks the libraries up by
-   set(_want_avcodec 61)
-   set(_want_avutil 59)
-   set(_want_swscale 8)
-   set(_want_avformat 61)
-   foreach(_p avcodec:libavcodec/version_major.h avutil:libavutil/version.h swscale:libswscale/version_major.h)
-      string(REPLACE ":" ";" _p ${_p})
-      list(GET _p 0 _lib)
-      list(GET _p 1 _file)
-      string(TOUPPER ${_lib} _up)
-      find_path(PINMAME_PROC_${_up}_INCLUDE ${_file})
-      if(NOT PINMAME_PROC_${_up}_INCLUDE)
-         message(STATUS "P-ROC: no lib${_lib}'s headers (lib${_lib}-dev), so no video decoder: a game's videos do not play")
-         return()
+# Linux: the half of the video decoder that touches FFmpeg (av_ffmpeg.cpp), an object library proc_ffmpeg<major> for each
+# version whose headers are here, and the list of them for the half without (av_video_ffmpeg.cpp), which the targets given
+# have. None: they are built without a decoder (videos do not play then)
+function(_pinmame_proc_add_ffmpeg)
+   # a release that is named is wanted: one that is not there, is not in the list or is another file ends the configure
+   foreach(_t ${PINMAME_PROC_FFMPEG_TARBALL})
+      get_filename_component(_n ${_t} NAME)
+      set(_want "")
+      foreach(_f ${_PINMAME_PROC_FFMPEG})
+         string(REPLACE " " ";" _f ${_f})
+         list(GET _f 1 _ver)
+         if(_n STREQUAL "ffmpeg-${_ver}.tar.xz")
+            list(GET _f 2 _want)
+         endif()
+      endforeach()
+      if(NOT EXISTS ${_t})
+         message(FATAL_ERROR "PINMAME_PROC_FFMPEG_TARBALL: there is no ${_t}")
+      elseif(NOT _want)
+         message(FATAL_ERROR "PINMAME_PROC_FFMPEG_TARBALL: ${_t} is not one of the releases the video decoder is compiled for (_PINMAME_PROC_FFMPEG)")
       endif()
-      file(STRINGS ${PINMAME_PROC_${_up}_INCLUDE}/${_file} _m REGEX "^#define LIB${_up}_VERSION_MAJOR +[0-9]+")
-      string(REGEX MATCH "[0-9]+$" _m "${_m}")
-      if(NOT _m STREQUAL _want_${_lib})
-         message(STATUS "P-ROC: lib${_lib}'s headers are of version ${_m}, not FFmpeg 7's ${_want_${_lib}}, so no video decoder: a game's videos do not play")
-         return()
+      file(SHA256 ${_t} _got)
+      if(NOT _got STREQUAL _want)
+         message(FATAL_ERROR "PINMAME_PROC_FFMPEG_TARBALL: ${_t} is not ffmpeg.org's ${_n} (its SHA-256 differs)")
       endif()
    endforeach()
+   set(_builds "")
+   set(_with "")
+   set(_without "")
+   foreach(_f ${_PINMAME_PROC_FFMPEG})
+      string(REPLACE " " ";" _f ${_f})
+      list(GET _f 0 _major)
+      list(GET _f 1 _ver)
+      list(GET _f 2 _sha256)
+      _pinmame_proc_ffmpeg_headers(${_ver} ${_sha256} _inc)
+      if(NOT _inc)
+         list(APPEND _without ${_major})
+         continue()
+      endif()
+      add_library(proc_ffmpeg${_major} OBJECT ${_PINMAME_PROC_LIST_DIR}/../src/proc/av/av_ffmpeg.cpp)
+      set_target_properties(proc_ffmpeg${_major} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+      target_compile_options(proc_ffmpeg${_major} PRIVATE -Wall -Wextra)
+      target_include_directories(proc_ffmpeg${_major} SYSTEM PRIVATE ${_inc})
+      target_compile_definitions(proc_ffmpeg${_major} PRIVATE VPMU_FFMPEG=${_major})
+      string(APPEND _builds "VPMU_FF(${_major})\n")
+      list(APPEND _with ${_ver})
+   endforeach()
+   # a release's build script looks for this line
+   string(REPLACE ";" ", " _with "${_with}")
+   if(NOT _with)
+      set(_with none)
+   endif()
+   message(STATUS "FFmpeg versions built in: ${_with}")
+   if(_without)
+      string(REPLACE ";" ", " _without "${_without}")
+      message(WARNING "P-ROC: the video decoder is built without FFmpeg ${_without}: on a system that has no other version a game's videos do not play")
+   endif()
+   if(NOT _builds)
+      return()
+   endif()
    set(_dir ${CMAKE_BINARY_DIR}/_deps/ffmpeg)
-   set(_inc ${_dir}/ffmpeg-${_ver})
-   set(_hdrs avformat.h avio.h version.h version_major.h)
-   set(_have ON)
-   foreach(_h ${_hdrs})
-      if(NOT EXISTS ${_inc}/libavformat/${_h})
-         set(_have OFF)
+   file(GENERATE OUTPUT ${_dir}/vpmu_ffmpeg_builds.h CONTENT "${_builds}")
+   foreach(_t ${ARGN})
+      target_include_directories(${_t} PRIVATE ${_dir})
+      target_compile_definitions(${_t} PRIVATE VPMU_PROC_FFMPEG=1)
+   endforeach()
+endfunction()
+
+# those object libraries' objects, for a library that holds the decoder
+function(_pinmame_proc_ffmpeg_objects target)
+   foreach(_f ${_PINMAME_PROC_FFMPEG})
+      string(REGEX MATCH "^[0-9]+" _major ${_f})
+      if(TARGET proc_ffmpeg${_major})
+         target_sources(${target} PRIVATE $<TARGET_OBJECTS:proc_ffmpeg${_major}>)
       endif()
    endforeach()
-   if(NOT _have)
-      set(_tar ${PINMAME_PROC_FFMPEG_TARBALL})
+endfunction()
+
+# one release of FFmpeg's headers: the release, given or fetched, its SHA-256 checked, and libavcodec's, libavformat's,
+# libavutil's and libswscale's headers taken out of it, nothing else. Sets out_var to the folder that holds them, or to ""
+# when the release is not to be had
+function(_pinmame_proc_ffmpeg_headers version sha256 out_var)
+   set(${out_var} "" PARENT_SCOPE)
+   set(_dir ${CMAKE_BINARY_DIR}/_deps/ffmpeg)
+   set(_name ffmpeg-${version}.tar.xz)
+   set(_inc ${_dir}/ffmpeg-${version})
+   if(NOT EXISTS ${_inc}/libavutil/avconfig.h)
+      set(_tar "")
+      foreach(_t ${PINMAME_PROC_FFMPEG_TARBALL})
+         get_filename_component(_n ${_t} NAME)
+         if(_n STREQUAL _name)
+            set(_tar ${_t})
+         endif()
+      endforeach()
       if(NOT _tar)
-         set(_tar ${_dir}/ffmpeg-${_ver}.tar.xz)
+         set(_tar ${_dir}/${_name})
          if(NOT EXISTS ${_tar})
-            message(STATUS "P-ROC: fetching ffmpeg-${_ver}.tar.xz from ffmpeg.org (libavformat's headers, for the video decoder)")
-            file(DOWNLOAD https://ffmpeg.org/releases/ffmpeg-${_ver}.tar.xz ${_tar} TLS_VERIFY ON STATUS _st)
+            message(STATUS "P-ROC: fetching ${_name} from ffmpeg.org (its headers, for the video decoder)")
+            file(DOWNLOAD https://ffmpeg.org/releases/${_name} ${_tar} TLS_VERIFY ON INACTIVITY_TIMEOUT 60 STATUS _st)
             list(GET _st 0 _code)
             if(NOT _code EQUAL 0)
                file(REMOVE ${_tar})
-               message(WARNING "P-ROC: ffmpeg-${_ver}.tar.xz could not be fetched (${_st}), so no video decoder: a game's videos do not play (PINMAME_PROC_FFMPEG_TARBALL: the file, fetched elsewhere)")
+               message(STATUS "P-ROC: ${_name} could not be fetched (${_st}); PINMAME_PROC_FFMPEG_TARBALL takes the file, fetched elsewhere")
                return()
             endif()
          endif()
       endif()
       file(SHA256 ${_tar} _got)
-      if(NOT _got STREQUAL _sha256)
-         message(FATAL_ERROR "${_tar} is not ffmpeg.org's ffmpeg-${_ver}.tar.xz (its SHA-256 differs)")
+      if(NOT _got STREQUAL sha256)
+         file(RENAME ${_tar} ${_tar}.bad)   # one that was fetched: those that are given are checked already
+         message(FATAL_ERROR "What came for ffmpeg.org's ${_name} is another file (its SHA-256 differs): ${_tar}.bad")
       endif()
       set(_pick "")
-      foreach(_h ${_hdrs})
-         list(APPEND _pick ffmpeg-${_ver}/libavformat/${_h})
+      foreach(_l avcodec avformat avutil swscale)
+         list(APPEND _pick ffmpeg-${version}/lib${_l}/*.h)
       endforeach()
       file(REMOVE_RECURSE ${_inc})
       file(ARCHIVE_EXTRACT INPUT ${_tar} DESTINATION ${_dir} PATTERNS ${_pick})
-   endif()
-   file(STRINGS ${_inc}/libavformat/version_major.h _m REGEX "^#define LIBAVFORMAT_VERSION_MAJOR +[0-9]+")
-   string(REGEX MATCH "[0-9]+$" _m "${_m}")
-   if(NOT _m STREQUAL _want_avformat)
-      message(FATAL_ERROR "FFmpeg ${_ver}'s libavformat headers are of version ${_m}, not ${_want_avformat}")
+      # the one header FFmpeg's own configure writes (x86-64, ARM64)
+      file(WRITE ${_inc}/libavutil/avconfig.h "#define AV_HAVE_BIGENDIAN 0\n#define AV_HAVE_FAST_UNALIGNED 1\n")
    endif()
    set(${out_var} ${_inc} PARENT_SCOPE)
 endfunction()
@@ -526,6 +593,7 @@ function(pinmame_enable_proc target)
       ${_PINMAME_PROC_LIST_DIR}/../src/proc/proc_original.cpp
       $<TARGET_OBJECTS:proc>
    )
+   _pinmame_proc_ffmpeg_objects(${target})
    # the game's Python host, beside the library that starts it: when the library is built, and again whenever
    # the host changes (an edit to it alone relinks nothing)
    add_custom_command(TARGET ${target} POST_BUILD
@@ -563,6 +631,9 @@ function(pinmame_enable_proc target)
       set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES Threads::Threads ${CMAKE_DL_LIBS})
       if(TARGET proc_video)
          add_dependencies(${target} proc_video)
+      endif()
+      if(TARGET proc_native)
+         add_dependencies(${target} proc_native)
       endif()
       if(TARGET proc_pinproc)
          add_dependencies(${target} proc_pinproc)

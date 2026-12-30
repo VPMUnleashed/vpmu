@@ -41,12 +41,15 @@
                             blocks the beam (on the wire the other way round)
     solenoids 1-28          Williams solenoid n = FAST driver n - 1, timed as the FAST board times
                             its drivers (src/cgc/cgc_fh2.cpp); a pulse shorter than a frame shows
-                            for 20 ms. Rudy as fh_l9 drives him: 21 Mouth Motor runs while the game
-                            moves the jaw and 22 Up/Down Driver is on while that opens it (talking:
-                            21 held, 22 flipping); 26 Eyes Open, 27 Eyes Closed (the lids, 100 ms);
-                            25 Eyes Right, 28 Eyes Left (glances: the kit taps them, 5 ms); 16
-                            Dummy Eject. The ramp diverter (2) the board fires itself when the game
-                            has armed it and the ball reaches the upper ramp switch (16)
+                            for 20 ms. The jets and slingshots (9-13) the board fires itself, each
+                            as its switch (18, 77, 68, 41, 53) closes, for 30 ms, while the game has
+                            them free: not after a tilt, at the game's end or in attract. A table only
+                            pulses the switches. Rudy as fh_l9 drives him: 21 Mouth Motor runs
+                            while the game moves the jaw and 22 Up/Down Driver is on while that
+                            opens it (talking: 21 held, 22 flipping); 26 Eyes Open, 27 Eyes Closed
+                            (the lids, 100 ms); 25 Eyes Right, 28 Eyes Left (glances: the kit taps
+                            them, 5 ms); 16 Dummy Eject. The ramp diverter (2) the board fires itself
+                            when the game has armed it and the ball reaches the upper ramp switch (16)
     lamps 11-88             the WPC lamp matrix: FAST lamp w is lamp (w / 8 + 1) x 10 + w % 8 + 1
     lamps 91-363            the topper's LEDs (the FAST expansion board's), three lamps each, red,
                             green, blue: levels only, for a table that takes lamp levels

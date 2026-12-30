@@ -947,6 +947,8 @@ MACHINE_DRIVER_START(proc)
   MDRV_SCREEN_SIZE(PROC_WIDTH, PROC_HEIGHT)
   MDRV_VISIBLE_AREA(0, PROC_WIDTH - 1, 0, PROC_HEIGHT - 1)
   MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN)   /* 32-bit colour, as the display's */
+  MDRV_SOUND_ADD(CUSTOM, proc_sndInt)
+  MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
 MACHINE_DRIVER_END
 
 /* a game that draws two windows: PinMAME's screen holds the second below the first (proc_lcd2) */
@@ -996,8 +998,6 @@ MACHINE_DRIVER_END
 /* a game whose display program plays its sound: VPMU's display mixes it into PinMAME's sound (proc_sndInt) */
 MACHINE_DRIVER_START(proc_snd)
   MDRV_IMPORT_FROM(proc)
-  MDRV_SOUND_ADD(CUSTOM, proc_sndInt)
-  MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
 MACHINE_DRIVER_END
 
 /* the same with a 1920x1080 LCD (proc_lcd1080) */
@@ -1130,6 +1130,68 @@ ROM_END
 CORE_GAMEDEF(houdini, 211025, "Houdini (21.10.25)", 2017, "American Pinball", proc2, 0)
 
 /*-------------------------------------------------------------------
+/ Oktoberfest (American Pinball, 2018)
+/ A P3-ROC with two PD-16s (board 6: drivers 32-39 and 56-63; board 7: 40-47 and 64-71; 48-55 are none's) and 21
+/ PCA9685 LED boards on its I2C bus (0x40-0x54, 0x70 their all-call address): 103 RGB LEDs (config/oktoberfest.yaml
+/ APLEDs), which the game writes with write_i2c_data(device << 9 | register, byte), as Hot Wheels'. They are lamps
+/ 1-336: an LED's A0x<chip>-R<r>-G<g>-B<b> is lamps 16 (chip - 0x40) + r + 1, + g + 1 and + b + 1 (red, green, blue).
+/ Its placeholder lamps L1 and L2 are drivers 1 and 2, which are coils. Solenoids 1-32 are drivers 32-63: 1 and 2 the
+/ lower left flipper's main and hold, 3 left sling, 4 the OKTOBER magnet, 5 and 6 the ramp's lower and hold, 9 and 10
+/ the upper right flipper's, 11 the flipper magnet, 12-14 the bottom, right and left pops, 15 the lane magnet, 25 the
+/ trough kicker, 26 autoFire, 27 and 28 the lower right flipper's, 29 right sling, 30 the FEST magnet; 51-58 are
+/ drivers 64-71: 51 scoop, 52 barrel release, 53 upper sling, 54 drop target, 55 its trip, 56 VUK, 57 coaster
+/ release; and 59-63 the direct drivers C1-C4 and C7: 59 the start button's light, 60 the backglass, 61 the shaker,
+/ 62 the cabinet's GI, 63 the knocker.
+/ Flipper buttons: lower left 0, lower right 1, upper right 2; EOS left 83, right 56. The upper right flipper has no EOS
+/ switch, and PinMAME's core is told so (no FLIP_EOS): it would make its own in the flipper column, which is switch 92
+/ here, the PROST targets' R, on each flip. 18 NC switches (optos): 32-36
+/ (the ramps, the left orbit), 38 (the bartender's subway), 48-54 (the trough's six, trough1-6, and its jam, trough7),
+/ 64 and 65 (the bar's door open and closed), 66 (the bartender's home), 67 and 69 (the orbits' exits). At rest the six
+/ balls are on 48-53 and the coin door shut (9): with it open the game serves no ball. Start 8, coin 10 (coin1), tilt
+/ 7; the launch key is the Mag Nab button, 15 (the plunger is a mechanical one); the service buttons exit 4, down 5,
+/ up 6, enter 3.
+/ C8-C15 are its two stepper motors' lines, with a pulse for each step (a patter). The bar's door, mech 16 (step C9,
+/ direction C8, on toward open): 0 closed, 50 open, the game's own positions; its switches 65 and 64 are made at
+/ either end, where the board's rules stop it. The bartender, Otto, mech 17 (step C13, direction C12, on clockwise):
+/ he turns round, 400 steps a turn (the game's positions are two steps each), his home (switch 66) at 0. Their
+/ drivers' sleep lines (C10, C11) are left out, as Galactic Tank Force's, and the game never drives C14 and C15.
+/ The set: the maker's update 22.09.19 (okto-gamecode_22.09.19.pkg, decrypted with the key the user gives VPMU's ROM
+/ builder, or the maker's .zip of it) as game, the cabinet's /game: the game is in oktoberfest and imports procgame
+/ and ApiLib from /game (VPMU_PROC_IMPORT). It starts as its oktoberfest.py does: run_proc_game(OktoberfestGame,
+/ .005). It draws its 1366x768 screen itself, with PySDL2, and plays its own sound. The game reads the cabinet's own
+/ settings, ../local_config/config.yaml, before the update's config.yaml: the first boot makes it from that one, with
+/ no OSC listener (UDP 9000) and no keyboard, as Houdini's
+/-------------------------------------------------------------------*/
+static const int okto_cust[] = { 64, 65, 66, 67, 68, 69, 70, 71, 1, 2, 3, 4, 7, -1 };
+static const int okto_leds[] = { 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d,
+  0x4e, 0x4f, 0x50, 0x51, 0x52, 0x53, 0x54, -1 };
+static const proc_tStepper okto_steppers[] = {
+  { -1, 9, 8, 1, -1, { -1, -1, -1 }, 0, 50, 0, { { 65, -PROC_FAR, 3 }, { 64, 47, PROC_FAR }, { -1 } } },
+  { -1, 13, 12, 1, -1, { -1, -1, -1 }, 0, 400, 0, { { 66, -PROC_FAR, 2 }, { 66, 398, PROC_FAR }, { -1 } }, 1 },
+  { 0 }
+};
+PROC_INIT_LEDS(okto, 21, FLIP_SW(FLIP_L | FLIP_UR) | (FLIP_SOL(FLIP_L | FLIP_UR) & ~FLIP_EOS(FLIP_UR)),
+  0, "VPMU_PROC_IMPORT=. procgame.game.skeletongame:run_proc_game:oktoberfest_main.OktoberfestGame:0.005",
+  NULL, 0, 1366, 768, "local_config",
+  { { 0, 1, 83, 56, -1, 2, -1, -1 }, { 32, 33, 58, 59, -1, -1, 40, 41 }, 10, 8, 15, 7, { 4, 5, 6, 3 } },
+  { 32, 33, 34, 35, 36, 38, 48, 49, 50, 51, 52, 53, 54, 64, 65, 66, 67, 69, -1 }, { -1 }, 0, -1,
+  "oktoberfest", "1366x768",
+  "local_config/config.yaml=config.yaml;default_modes.osc_input=false;keyboard_switch_map=",
+  okto_cust, okto_leds, NULL, NULL, okto_steppers)
+ROM_START(okto_220919)
+  ROM_REGION(0x00037000, REGION_USER1, 0)
+    ROM_LOAD("game/oktoberfest/config/oktoberfest.yaml", 0x00000000, 0x0000b9a9, CRC(46a045f6) SHA1(c7bb924a5cdba6d00bdd8315ada2a98db665f085))
+    ROM_LOAD("game/oktoberfest/config/version.txt", 0x0000c000, 0x00000009, CRC(9dfa046f) SHA1(557f413f3768930ee23ee9f9cee72cc95f25c924))
+    ROM_LOAD("game/oktoberfest/config.yaml", 0x0000d000, 0x00000a5f, CRC(0bdc3088) SHA1(468f7fa8fbff7d9eafa305dcd137da7763a57068))
+    ROM_LOAD("game/oktoberfest/oktoberfest.py", 0x0000e000, 0x00000102, CRC(75b240d7) SHA1(64c2a59a01c202c3e02e105c2f2ee7e39f8a67fb))
+    ROM_LOAD("game/oktoberfest/oktoberfest_main.pyc", 0x0000f000, 0x00009ca4, CRC(05fd267f) SHA1(7af2bb2b572ed8e6567ee0514180b20725a16628))
+    ROM_LOAD("game/oktoberfest/steppers.pyc", 0x00019000, 0x00005df3, CRC(3432a9ec) SHA1(65d6af6c506ec9a44db5def155a7c19e7a715235))
+    ROM_LOAD("game/ApiLib/apiGame.pyc", 0x0001f000, 0x00008d6e, CRC(60a6f058) SHA1(0809ce154e12baed145fface64b29edf4f2c2401))
+    ROM_LOAD("game/procgame/game/skeletongame.pyc", 0x00028000, 0x0000ec1c, CRC(9e4afa74) SHA1(a33c52fed5b7c252925792601ba13d7d77371138))
+ROM_END
+CORE_GAMEDEF(okto, 220919, "Oktoberfest (22.09.19)", 2018, "American Pinball", proc, 0)
+
+/*-------------------------------------------------------------------
 / Hot Wheels (American Pinball, 2021)
 / A P3-ROC with one PD-16 (board 5: drivers 32-39 and 48-55) and 31 PCA9685 LED boards on its I2C bus
 / (0x40-0x5D and 0x72; 0x70 is their all-call address): 154 RGB LEDs (config/hotWheels.yaml APLEDs), which
@@ -1176,6 +1238,57 @@ ROM_START(hotwheels_211024)
     ROM_LOAD("game/hw/launcher.py", 0x00021000, 0x00000124, CRC(5bf50ec4) SHA1(fdefe286a73e4eb9d885dbf665fc5a4286bdd854))
 ROM_END
 CORE_GAMEDEF(hotwheels, 211024, "Hot Wheels (21.10.24)", 2021, "American Pinball", proc_snd, 0)
+
+/*-------------------------------------------------------------------
+/ Legends of Valhalla (American Pinball, 2021)
+/ A P3-ROC with one PD-16 (board 6: drivers 32-47) and 21 PCA9685 LED boards on its I2C bus (0x40-0x45, 0x49, 0x4A,
+/ 0x4E-0x52, 0x54-0x5A and 0x72; 0x70 is their all-call address): 103 LEDs (config/machine.yaml APLEDs), which the
+/ game writes with write_i2c_data(device << 9 | register, byte), as Hot Wheels'. They are lamps 1-448: an RGB LED's
+/ A0x<chip>-R<r>-G<g>-B<b> is lamps 16 (chip - 0x40) + r + 1, + g + 1 and + b + 1 (red, green, blue; the numbers of the
+/ addresses without a board stay dark), and chip 0x72's channel c, a flasher or spot of one colour, lamp 433 + c. The
+/ seven rows of address 0xA3 are lights the maker took out. Its placeholder lamp L11 is driver 11, which is no coil.
+/ Solenoids 1-16 are drivers 32-47: 1 the trough kicker, 2 and 3 the lower left flipper's main and hold, 4 left sling, 5
+/ scoop, 6 and 7 the upper left flipper's, 8 the hammer's magnet, 9 autoPlunger, 10 and 11 the lower right flipper's, 12
+/ right sling, 13 the Berzerker drop target, 14 its trip, 15 the ship's magnet, 16 the ship's post; 51-56 are the
+/ direct drivers C1-C3, C9, C12 and C13: 51 the start button's light, 52 the backbox, 53 the shaker, 54 the knocker, 55
+/ Thor's hammer, 56 its hold.
+/ Flipper buttons: lower left 0, lower right 1, upper left 15; EOS left 25, right 24, none for the upper one (PinMAME's
+/ core is told so, as for Oktoberfest). 14 NC switches (optos): 40, 43 and 44 (the ramps' entries), 41 scoop, 42 subway,
+/ 45 and 46 (the ship's locks; the third ball in it rests on 44 and keeps it on, which starts the ship's multiball),
+/ 48-54 (the trough's six, trough1-6, and its eject). At rest the six balls are on 48-53. Start 8, coin 10 (coin1),
+/ tilt 7, coin door 9; the launch key is the Action Button, 2 (the plunger is a mechanical one); the service buttons
+/ exit 4, down 5, up 6, enter 3.
+/ The set: the maker's update 25.08.27 (lov-gamecode_25.08.27.pkg, decrypted with the key the user gives VPMU's ROM
+/ builder, or the maker's .zip of it) as game/legends, the cabinet's /game/legends. It starts as its launcher.py does:
+/ run_proc_game(LegendsGame, .002). It draws its 1366x768 screen itself, with PySDL2, and plays its own sound. The
+/ update has no settings file of the cabinet's, ../local_config/config.yaml: the first boot makes it, with the folders
+/ the update has, the screen's size and rate, no OSC listener (UDP 9000), and none of procgame's own attract mode,
+/ which would take the place of the game's
+/-------------------------------------------------------------------*/
+static const int lov_cust[] = { 1, 2, 3, 9, 12, 13, -1 };
+static const int lov_leds[] = { 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d,
+  0x4e, 0x4f, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x72, -1 };
+PROC_INIT_LEDS(lov, 28, FLIP_SW(FLIP_L | FLIP_UL) | (FLIP_SOL(FLIP_L | FLIP_UL) & ~FLIP_EOS(FLIP_UL)),
+  0, "USING_AVCONTROLLER=0 procgame.game.skeletongame:run_proc_game:legend_main.LegendsGame:0.002",
+  NULL, 0, 1366, 768, "local_config",
+  { { 0, 1, 25, 24, 15, -1, -1, -1 }, { 33, 34, 41, 42, 37, 38, -1, -1 }, 10, 8, 2, 7, { 4, 5, 6, 3 } },
+  { 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, -1 }, { -1 }, 0, -1,
+  "legends", "1366x768",
+  "local_config/config.yaml=;config_path=./config;use_virtual_dmd_only=true;dmd_grid_path=./assets/dmd/;"
+  "hdfont_dir=./assets/dmd/fonts/;sfx_dir=sfx/;dmd_dots_w=1366;dmd_dots_h=768;dmd_framerate=30;desktop_dmd_scale=1;"
+  "default_modes.osc_input=false;default_modes.attract=false",
+  lov_cust, lov_leds)
+ROM_START(lov_250827)
+  ROM_REGION(0x00030000, REGION_USER1, 0)
+    ROM_LOAD("game/legends/config/machine.yaml", 0x00000000, 0x00006434, CRC(afcb09bf) SHA1(2bb620e9c2943dcc1f0ce7aa058f70b0e823155c))
+    ROM_LOAD("game/legends/config/version.txt", 0x00007000, 0x0000000a, CRC(17102a11) SHA1(aa7da18f9ed09d641a0e4ee717de47ca7365c558))
+    ROM_LOAD("game/legends/launcher.py", 0x00008000, 0x0000018d, CRC(88c28b14) SHA1(dbb242b8a04454a578a54419d892e936d6920975))
+    ROM_LOAD("game/legends/legend_main.pyc", 0x00009000, 0x00009e64, CRC(066a98bc) SHA1(40d6db1b77d49ff3839243f4a8647f22048f5f4d))
+    ROM_LOAD("game/legends/my_modes/Axe.pyc", 0x00013000, 0x000062e5, CRC(4aeaacd6) SHA1(0f89cde30f8bd98a96a867e47ba22aa8a4bbc9cc))
+    ROM_LOAD("game/legends/attractLegend.pyc", 0x0001a000, 0x0000136a, CRC(55f932c2) SHA1(b736ef40b26a662efbc3a3ba4facd5b4b4cb438a))
+    ROM_LOAD("game/legends/procgame/game/skeletongame.pyc", 0x0001f000, 0x0000df8f, CRC(747916b9) SHA1(e249cc523bb02debf579e183bce545eb56ae264a))
+ROM_END
+CORE_GAMEDEF(lov, 250827, "Legends of Valhalla (25.08.27)", 2021, "American Pinball", proc, 0)
 
 /*-------------------------------------------------------------------
 / Galactic Tank Force (American Pinball, 2023)

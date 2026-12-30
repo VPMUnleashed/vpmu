@@ -1874,6 +1874,10 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
       {
          if (zip_holds_image(path) || proc_game_of_zip(path))
             found.push_back(path);
+#if VPMU_FAST
+         else if (mpf_is_update(path))
+            found.push_back(path);
+#endif
       }
       else if (ends_with_any(name, { ".iso", ".img", ".bin", ".raw" }))
       {
@@ -1904,7 +1908,7 @@ void find_in(const fs::path& folder, std::vector<fs::path>& found)
 // it, when it is there); a Pinball Brothers game's restore image (.iso, .img.gz) or update (.upd: its build takes the game it
 // goes over from beside it); a Barrels of Fun game's update (VPMU_FAST; its
 // build takes Godot's export templates from beside it); an MPF game's update (VPMU_FAST): a Clonezilla Live .iso, or the
-// game partition's file of it. Links to other folders and the system's hidden folders are not followed
+// game partition's file of it, or a zip of its folder. Links to other folders and the system's hidden folders are not followed
 std::vector<fs::path> Builder::find_software(const fs::path& folder)
 {
    std::vector<fs::path> found;
@@ -2193,9 +2197,10 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
    if (inputs.size() == 1)
       if (const PbGame* pb = pb_game_of_set(inputs[0]))
          return build_pb_set(*pb, inputs[0], out_dir);
-   // A P-ROC game's set made already (shared, downloaded): where a build puts it, with what it runs on
-   if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) { return ends_with_i(name_of(in), ".zip") && proc_game_of_set(in); }))
-      return build_proc_set(inputs, out_dir);
+   // A game's set made already (shared, downloaded, moved from another computer): where a build puts it, with what it
+   // runs on (players_only: that alone)
+   if (std::any_of(inputs.begin(), inputs.end(), [this](const fs::path& in) { return ends_with_i(name_of(in), ".zip") && made_set(in); }))
+      return build_made_set(inputs, out_dir);
    // A P-ROC game (Spooky Pinball's, American Pinball's): its encrypted update (or that update already decrypted, as a
    // .zip), and Unity's installer if the user has it
    if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) {
@@ -2206,8 +2211,8 @@ std::string Builder::build_one(const std::vector<fs::path>& inputs, const fs::pa
    // A Barrels of Fun game: its update, and Godot's export templates if the user has them
    if (std::any_of(inputs.begin(), inputs.end(), [](const fs::path& in) { return fast_is_update(name_of(in)) || godot_is_templates(name_of(in)); }))
       return build_fast(inputs, out_dir);
-   // An MPF game (Haggis Pinball's): its update, a Clonezilla Live ISO image, or the game partition's file of it, and
-   // the files of what runs it if the user has them
+   // An MPF game (Haggis Pinball's, HEXA Pinball's): its update, a Clonezilla Live ISO image, or the game partition's file
+   // of it, or a zip of its folder, and the files of what runs it if the user has them
    // (a Pinball Brothers game's restore image is a Clonezilla Live ISO image too: that one is its, below)
    if (std::any_of(inputs.begin(), inputs.end(), [this](const fs::path& in) { return !pb_game_of_image(in) && mpf_is_update(in, mpf_rows); }))
       return build_mpf(inputs, out_dir);

@@ -12,7 +12,9 @@
 // display is Unity's Windows player and Python the set's player/windows/python; on Linux the update's own Linux
 // player and the set's player/linux/python, both inside bubblewrap (spooky_sandbox.h). A game with no
 // Unity display: its own windows' frames taken by the host (game_setup::screens), or VPMU's stand-in for its display
-// program (Hot Wheels); on Linux the game's host then watches the lifeline itself. Not on a Mac yet.
+// program (Hot Wheels); on Linux the game's host then watches the lifeline itself. A game that is a Linux program of
+// its own (Pinball Brothers' Alien) runs under VPMU's ELF host on Windows, and natively on Linux, inside bubblewrap
+// under libspooky_host.so and libproc_native.so (proc_game.cpp's start_program). Not on a Mac yet.
 //
 // When the machine stops running (PinMAME paused) both are suspended (Linux: stopped, SIGSTOP), and the next
 // pump resumes them, as Spooky's game is.
@@ -45,7 +47,7 @@ struct game_setup {
 	                        // proc_sound_ring.h), not this computer's sound out: its machine must read game::sound
 	bool respawn = false;   // a Linux program that ends starts again a second later, as its cabinet's init has it
 	                        // (Pinball Brothers' S02pinprog and S11vidprog: while true; do ./pinprog; sleep 1; done).
-	                        // The game ends itself so (leaving its service menu): it is not the end. Windows only
+	                        // The game ends itself so (leaving its service menu): it is not the end
 	std::string python;     // the game's Python beside the library: "3.14" (python3.14\python.exe); empty: 2.7 (python\python.exe)
 	std::string display_version;   // the maker's display program the game is made for, as VPMU's display draws: "1.7.1"; empty: 1.1.3
 };

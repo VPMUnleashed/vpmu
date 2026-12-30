@@ -18,13 +18,14 @@
 # Spooky Pinball's, American Pinball's and Dutch Pinball's games: the Windows package carries what starts them too, in
 # the plugin folder (spooky_host.exe; proc_host.py, ftd2xx.dll and pinproc.pyd, with its licence), and vpmu_fast_gd.dll,
 # the Godot extension a Godot game loads, and the mpf folder, which starts an MPF game (Haggis Pinball's Fathom
-# Revisited; MPF itself is not in the package); the Linux x64 package carries libspooky_host.so, proc_host.py, pinproc.so
-# and its build for Python 3.14 (with their licences), libvpmu_video.so and vpmu_fast_gd.so (ARM64 has none of them: the
+# Revisited, HEXA Pinball's games; MPF itself is not in the package); the Linux x64 package carries libspooky_host.so, proc_host.py, pinproc.so
+# and its build for Python 3.14 (with their licences), libvpmu_video.so, libproc_native.so and vpmu_fast_gd.so (ARM64 has none of them: the
 # games' players are x86-64 programs). pinproc is built from libpinproc and pypinproc with Python's headers (2.7's, and
 # 3.14's for Galactic Tank Force), each downloaded and checked by the SHA-256 cmake/proc.cmake pins; on Linux those
 # headers are VPMU's own Pythons for Linux's, built here by scripts/proc/build-python27-linux.sh and
 # build-python314-linux.sh from their sources (each checked by the SHA-256 they pin), and libvpmu_video.so
-# against FFmpeg 7.1.5's headers (ffmpeg.org's source release, checked by its SHA-256: Ubuntu 24.04 has FFmpeg 6.1).
+# against the headers of FFmpeg 7, 8 and 9 (ffmpeg.org's source releases, checked by their SHA-256: a system has one of
+# the three, and a video plays with the one that is there).
 #
 # The installers (installer/README.md): Windows gets a setup of its own beside the .zip, VPMU-...-setup.exe, made by
 # Inno Setup (on the Windows runner) from the unpacked package; the Linux and macOS packages carry install.sh, and
@@ -107,7 +108,7 @@ jobs:
           git submodule update --init externals/fmt externals/mcl externals/robin-map externals/xbyak \
                                       externals/zycore externals/zydis externals/oaknut
 
-      - name: Python 2.7, Python 3.14 and FFmpeg 7's headers (Linux x64, for Spooky's and the P-ROC games)
+      - name: Python 2.7, Python 3.14 and FFmpeg's headers (Linux x64, for Spooky's and the P-ROC games)
         if: runner.os == 'Linux' && matrix.arch == 'x64'
         run: |
           # VPMU's Pythons for Linux as a set holds them: pinproc is built against their headers (no sandbox on the runner)
@@ -116,14 +117,17 @@ jobs:
               { tail -40 "$RUNNER_TEMP/py$v.log"; exit 1; }
             tail -3 "$RUNNER_TEMP/py$v.log"
           done
-          # FFmpeg 7.1.5's headers only (no library built): the video decoder opens the system's FFmpeg 7 when a video plays
-          f="$RUNNER_TEMP/ffmpeg-7.1.5.tar.xz"
-          curl -fsSL -o "$f" https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz
-          echo "de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f  $f" | sha256sum -c -
-          tar -xJf "$f" -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/ffmpeg-7.1.5"
-          ./configure --prefix="$RUNNER_TEMP/ff7" --cc=gcc-14 --disable-everything --disable-programs --disable-doc --disable-x86asm > /dev/null
-          make install-headers > /dev/null
+          # FFmpeg's sources, for their headers only (cmake/proc.cmake takes those out; no library is built): the video decoder
+          # opens the system's FFmpeg 7, 8 or 9 when a video plays, and has a part compiled for each
+          cd "$RUNNER_TEMP"
+          for v in 7.1.5 8.0.1 9.1; do
+            curl -fsSL --retry 3 --retry-all-errors -o "ffmpeg-$v.tar.xz" "https://ffmpeg.org/releases/ffmpeg-$v.tar.xz"
+          done
+          sha256sum -c - <<'EOF'
+          de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f  ffmpeg-7.1.5.tar.xz
+          05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41  ffmpeg-8.0.1.tar.xz
+          1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433  ffmpeg-9.1.tar.xz
+          EOF
 
       - name: ANGLE from the cache
         if: runner.os == 'Windows'
@@ -197,13 +201,11 @@ jobs:
                   -DCMAKE_BUILD_TYPE=Release "$@"
           else
             command -v ninja >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ninja-build; }
-            # x64: Spooky's, the P-ROC and the FAST games too (the step above: the Pythons' and FFmpeg 7's headers)
-            ff="$RUNNER_TEMP/ff7/include"
+            # x64: Spooky's, the P-ROC, the FAST and Pinball Brothers' games too (the step above: the Pythons' and FFmpeg's headers)
             CC=gcc-14 CXX=g++-14 cmake -S . -B build -G Ninja -DPLATFORM=linux -DARCH=x64 -DCMAKE_BUILD_TYPE=Release \
-                  -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON -DPINMAME_FAST=ON -DPINMAME_PROC_PYTHON27="$RUNNER_TEMP/py27/python" \
+                  -DPINMAME_SPOOKY=ON -DPINMAME_PROC=ON -DPINMAME_FAST=ON -DPINMAME_PB=ON -DPINMAME_PROC_PYTHON27="$RUNNER_TEMP/py27/python" \
                   -DPINMAME_PROC_PYTHON314="$RUNNER_TEMP/py314/python" \
-                  -DPINMAME_PROC_FFMPEG_TARBALL="$RUNNER_TEMP/ffmpeg-7.1.5.tar.xz" -DPINMAME_PROC_AVCODEC_INCLUDE="$ff" \
-                  -DPINMAME_PROC_AVUTIL_INCLUDE="$ff" -DPINMAME_PROC_SWSCALE_INCLUDE="$ff" -DCMAKE_CXX_FLAGS="-isystem $ff" "$@"
+                  -DPINMAME_PROC_FFMPEG_TARBALL="$RUNNER_TEMP/ffmpeg-7.1.5.tar.xz;$RUNNER_TEMP/ffmpeg-8.0.1.tar.xz;$RUNNER_TEMP/ffmpeg-9.1.tar.xz" "$@"
           fi
 
       - name: Build
@@ -298,14 +300,15 @@ jobs:
           # vpmu_fast_gd (.dll, .so): the Godot extension a Godot game loads
           # pinproc.cp314-win_amd64.pyd, pinproc.cpython-314-x86_64-linux-gnu.so: the same board module for a Python 3.14
           # game (American Pinball's Galactic Tank Force)
-          # elf_host.exe: runs a game's Linux programs (Pinball Brothers' Alien)
+          # elf_host.exe: runs a game's Linux programs (Pinball Brothers' Alien) on Windows; on Linux they run as they are, with
+          # libproc_native.so in them (their picture and their sound)
           if [ "$RUNNER_OS" = Windows ]; then files="$files spooky_host.exe proc_host.py ftd2xx.dll ftd2xx32.dll pinproc.pyd pinproc.pyd.LICENSE.txt pinproc.cp314-win_amd64.pyd pinproc.cp314-win_amd64.pyd.LICENSE.txt vpmu_fast_gd.dll elf_host.exe"; fi
-          if [ "$RUNNER_OS" = Linux ] && [ "${{ matrix.arch }}" = x64 ]; then files="$files libspooky_host.so proc_host.py pinproc.so pinproc.so.LICENSE.txt pinproc.cpython-314-x86_64-linux-gnu.so pinproc.cpython-314-x86_64-linux-gnu.so.LICENSE.txt libvpmu_video.so vpmu_fast_gd.so"; fi
+          if [ "$RUNNER_OS" = Linux ] && [ "${{ matrix.arch }}" = x64 ]; then files="$files libspooky_host.so proc_host.py pinproc.so pinproc.so.LICENSE.txt pinproc.cpython-314-x86_64-linux-gnu.so pinproc.cpython-314-x86_64-linux-gnu.so.LICENSE.txt libvpmu_video.so libproc_native.so vpmu_fast_gd.so"; fi
           for f in $files; do cp "build/Release/$f" "$pkg/plugins/vpmu/"; done
           if [ "$RUNNER_OS" = Windows ]; then
-            # what starts an MPF game (Haggis Pinball's Fathom Revisited); MPF and its Python are fetched by Add a game
+            # what starts an MPF game (Haggis Pinball's Fathom Revisited, HEXA Pinball's games); MPF and its Python are fetched by Add a game
             mkdir -p "$pkg/plugins/vpmu/mpf/vpmu_fast_link"
-            for f in vpmu_mpf.py vpmu_set_zip.py vpmu_mpf_zip.dll vpmu_fast_link/__init__.py vpmu_fast_link/protocol_vpmu.py; do
+            for f in vpmu_mpf.py vpmu_mpf_bundle.py vpmu_set_zip.py vpmu_mpf_zip.dll vpmu_fast_link/__init__.py vpmu_fast_link/protocol_vpmu.py; do
               cp "build/Release/mpf/$f" "$pkg/plugins/vpmu/mpf/$f"
             done
             cp _deps/angle/libEGL.dll _deps/angle/libGLESv2.dll _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"

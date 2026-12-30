@@ -31,7 +31,8 @@ typedef struct { int x, y, width, height; int mirrored; } fast_rect;   /* mirror
 #define FAST_MAX_SCREENS 4
 
 typedef struct {
-	const char *machine;   /* the game's boards: "labyrinth", "fathom", "dune", "winchester", "predator" (fast_board.h) */
+	const char *machine;   /* the game's boards: "labyrinth", "fathom", "dune", "winchester", "predator" (fast_board.h); one
+	                          that speaks LISY: "t3m", "spacehunt" (lisy_board.h) */
 	const char *pack;      /* a Godot game: what Godot opens as its main pack, the set's zip (which the ROM builder ends
 	                          with a pack trailer, so the engine finds the game's pack inside it) or a .pck. An MPF game:
 	                          the set's zip (its machine folder, stored), which it runs from as it is, or a machine folder
@@ -48,6 +49,8 @@ typedef struct {
 	const char *start;     /* a program game: its programs as the cabinet starts them, " ; " between, each with its
 	                          environment before it (VPMU_... words the host's own). NULL for the others */
 	const char *windows;   /* its windows, "1920x1080": a screen each, in order */
+	int bundle;            /* an MPF game: 1 when its maker ships its config as MPF's production bundles (mpf_config.bundle,
+	                          mpf_mc_config.bundle), which MPF loads by -P; it then keeps its data below vpmu\zip\data\ */
 	const char *set;       /* its set's folder on the ROM path, there or not (game/root/ in it is the machine's root); pack: its zip, or NULL */
 } fast_start_info;
 
@@ -90,9 +93,9 @@ int fast_pinmame_mech_steppers(void);
 double fast_pinmame_mech_position(int stepper);
 int fast_pinmame_mech_on(char kind, int id, double now_ms);
 unsigned fast_pinmame_mech_fires(char kind, int id);
-/* the legacy RGB port's LEDs (MPF's rgb: bus, an FP-EXP-0800), 0xRRGGBB; none on a machine without one */
+/* the legacy RGB port's LEDs (MPF's rgb: bus, an FP-EXP-0800), or a LISY board's, 0xRRGGBB; none on a machine without one */
 int fast_pinmame_rgb_leds(void);
-unsigned fast_pinmame_rgb_led(int index);
+unsigned fast_pinmame_rgb_led(int index, double now_ms);
 /* the segment displays (MPF's seg: bus, an FP-DSP-0007), in the board's order, and their digits as the game last
    wrote them: a character (' ' blank), its points and its colour. fast_pinmame_seg: 0 for no such digit */
 typedef struct { char c; int dot, comma; unsigned colour; } fast_seg_digit;

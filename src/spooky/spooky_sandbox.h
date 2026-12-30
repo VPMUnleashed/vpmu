@@ -57,6 +57,8 @@ struct paths {
 	std::vector<std::string> rw;   // and writes (the state folder); bound after ro, so one may lie inside the set
 	std::string home;              // its $HOME (made by the caller)
 	std::string chdir;             // where it starts
+	bool desktop = true;           // the sockets of the window system and the sound server; false for a program that uses neither
+	std::vector<std::pair<std::string, std::string>> system;   // folders of the caller's as the system's (/opt, /var); the user's files may lie below them
 	std::vector<std::pair<std::string, std::string>> setenv;   // set inside, not in bwrap's own environment
 };
 
@@ -88,12 +90,12 @@ inline std::vector<std::string> args(const std::string &bwrap, const paths &p)
 	add({ "--bind", "/dev/shm", "/dev/shm" });
 
 	// the window system and the sound server: only their sockets
-	add({ "--ro-bind-try", "/tmp/.X11-unix", "/tmp/.X11-unix" });
+	if (p.desktop) add({ "--ro-bind-try", "/tmp/.X11-unix", "/tmp/.X11-unix" });
 	const char *xauth = getenv("XAUTHORITY");
 	const char *real_home = getenv("HOME");
 	const std::string xa = xauth && *xauth ? xauth : (real_home ? std::string(real_home) + "/.Xauthority" : std::string());
 	const char *rt = getenv("XDG_RUNTIME_DIR");
-	if (rt && *rt) {
+	if (p.desktop && rt && *rt) {
 		std::string r = rt;
 		while (r.size() > 1 && r.back() == '/') r.pop_back();   // WSLg's ends in one
 		add({ "--dir", r, "--chmod", "0700", r });
@@ -104,16 +106,17 @@ inline std::vector<std::string> args(const std::string &bwrap, const paths &p)
 	}
 	// a sound server named by PULSE_SERVER, as WSLg names its own (unix:/mnt/wslg/PulseServer): its socket
 	const char *ps = getenv("PULSE_SERVER");
-	if (ps && *ps) {
+	if (p.desktop && ps && *ps) {
 		std::string s(ps, strcspn(ps, " "));
 		if (s.rfind("unix:", 0) == 0) s.erase(0, 5);
 		if (!s.empty() && s[0] == '/') add({ "--bind-try", s, s });
 	}
 
+	for (const auto &f : p.system) add({ "--bind", f.first, f.second });
 	// a home of its own, then the user's files the program needs (after it: they may lie below the real home)
 	if (real_home && *real_home && !p.home.empty()) add({ "--bind", p.home, real_home });
 	struct stat st;
-	if (!xa.empty() && stat(xa.c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) add({ "--ro-bind", xa, xa });
+	if (p.desktop && !xa.empty() && stat(xa.c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) add({ "--ro-bind", xa, xa });
 	for (const std::string &f : p.ro) add({ "--ro-bind", f, f });
 	for (const std::string &f : p.rw) add({ "--bind", f, f });
 

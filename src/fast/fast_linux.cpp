@@ -107,7 +107,7 @@ bool game::start(const setup &s, std::string &error)
 	stop();
 	const std::string lib = library_folder(), engine = find_engine(s.version);
 	const std::string extension = lib + "/vpmu_fast_gd.so", shim = lib + "/libspooky_host.so";
-	if (engine.empty()) { error = "Godot " + s.version + " is not beside VPMU (godot/" + s.version + "/): VPMU's ROM builder puts it there"; return false; }
+	if (engine.empty()) { error = "Godot " + s.version + " is not beside VPMU (godot/" + s.version + "/): in the VPMU app, Games, its Install puts it there"; return false; }
 	for (const std::string &needed : { extension, shim })
 		if (!is_file(needed)) { error = needed.substr(lib.size() + 1) + " is not beside the library"; return false; }
 	const bool sandboxed = spooky_sandbox::wanted();

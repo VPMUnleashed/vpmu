@@ -1540,7 +1540,7 @@ void test_ready_set(const fs::path& dir)
    {
       save(in / "notes.txt", Bytes(10, 'x'));
       Log log;
-      check(build({ given, in / "notes.txt" }, dir / "ready-other", log).find("is not part of a P-ROC game's set made already") != std::string::npos,
+      check(build({ given, in / "notes.txt" }, dir / "ready-other", log).find("is not part of a game's set made already") != std::string::npos,
          "a set made already, with a file that is no part of it: refused");
    }
 #elif VPMU_SPOOKY_PROC
@@ -1621,9 +1621,16 @@ void test_ready_set_bop2(const fs::path& dir)
    std::error_code ec;
 #if VPMU_SPOOKY_PROC && defined(_WIN32)
    {
+      // before: the maker's PinMAME is not beside VPMU, and comes out of the set (no Python folder given: not looked at)
+      rombuild::Builder q;
+      q.pinmame_dir = vpmu / "pinmame";
+      const auto need = q.needs("bop2_121", given);
+      check(need.size() == 1 && need[0].what == "Bride of Pinbot 2.0's PinMAME" && need[0].from == "its set" && need[0].cannot.empty(),
+         "Bride of Pinbot 2.0's set without its PinMAME beside VPMU: needs() says so, from the set");
       Log log;
       const std::string r = build({ given }, out, vpmu / "pinmame", log);
       check(r.rfind("built ", 0) == 0 && fs::exists(target, ec), "Bride of Pinbot 2.0's set made already goes where the set goes: " + r);
+      check(q.needs("bop2_121", given).empty(), "Bride of Pinbot 2.0's PinMAME installed: needs() says nothing is missing");
       std::vector<Entry> got;
       bool z64 = false;
       const Bytes copy = load(target);
@@ -1643,6 +1650,29 @@ void test_ready_set_bop2(const fs::path& dir)
       check(r2.rfind("built ", 0) == 0 && again.has("where the set goes already") && fs::last_write_time(target, ec) == when
             && fs::last_write_time(pm / "pinmamep.exe", ec) == program_when,
          "Bride of Pinbot 2.0's set where it goes already: checked there; its PinMAME left as it is: " + r2);
+   }
+   {
+      // players_only (the app's Install): the PinMAME out of the set into another VPMU folder; the set not copied, not changed
+      const fs::path only = dir / "ready-bop2-vpmu-only", only_out = dir / "ready-bop2-only-out";
+      fs::create_directories(only);
+      save(only / "ftd2xx32.dll", stand_in);
+      rombuild::Builder b;
+      b.pinmame_dir = only / "pinmame";
+      b.players_only = true;
+      Log log;
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      std::string r;
+      try
+      {
+         r = b.build({ given }, only_out);
+      }
+      catch (const std::exception& x)
+      {
+         r = x.what();
+      }
+      check(fs::equivalent(path_u8(r), given, ec) && load(only / "pinmame" / crc_hex / "pinmamep.exe") == program && load(given) == set
+            && !fs::exists(only_out / "bop2_121.zip", ec) && log.has("left as it is") && b.needs("bop2_121", given).empty(),
+         "players_only: Bride of Pinbot 2.0's PinMAME installed out of the set, the set left where it is: " + r);
    }
    {
       const fs::path bare = dir / "ready-bop2-vpmu-bare";
@@ -1681,7 +1711,7 @@ void test_ready_set_bop2(const fs::path& dir)
    {
       save(in / "readme.txt", Bytes(10, 'x'));
       Log log;
-      check(build({ given, in / "readme.txt" }, dir / "ready-bop2-other", vpmu / "pinmame", log).find("is not part of a P-ROC game's set made already")
+      check(build({ given, in / "readme.txt" }, dir / "ready-bop2-other", vpmu / "pinmame", log).find("is not part of a game's set made already")
             != std::string::npos,
          "Bride of Pinbot 2.0's set, with a file that is no part of it: refused");
    }
@@ -1698,6 +1728,121 @@ void test_ready_set_bop2(const fs::path& dir)
       Log log;
       check(build({ given }, out, vpmu / "pinmame", log).find("Windows only for now") != std::string::npos && !fs::exists(target, ec),
          "Bride of Pinbot 2.0's set made already: Windows only for now, nothing written");
+   }
+#endif
+}
+
+// A Spooky Pinball Unity game's set made already (Texas Chainsaw Massacre's tcm_121.zip), moved to another computer
+// without Unity's player: known by its files, and needs() names the player. On Windows a build of the set installs it
+// first (here refused: no download allowed, nothing copied), or none when no VPMU folder is given (the set goes in); with
+// the player there, players_only fetches nothing and leaves the set as it is. On Linux the set runs the game's own
+// Linux player: nothing is missing
+void test_ready_set_spooky(const fs::path& dir)
+{
+   const rombuild::SpookyGame* tcm = nullptr;
+   for (size_t i = 0; i < rombuild::spooky_game_count; i++)
+      if (std::string(rombuild::spooky_games[i].set) == "tcm_121")
+         tcm = &rombuild::spooky_games[i];
+   check(tcm != nullptr, "Texas Chainsaw Massacre's set is known");
+   if (!tcm)
+      return;
+   std::vector<std::pair<std::string, Bytes>> entries;
+   uint32_t seed = 900;
+   for (const auto& rom : tcm->roms)
+      entries.emplace_back(rom.name, with_crc(static_cast<size_t>(rom.size), rom.crc, seed++));
+   entries.emplace_back(std::string("game/code/") + tcm->player + "/main_Data/Managed/UnityEngine.dll", noise(4000, 3));
+   entries.emplace_back("game/code/assets/a.png", noise(3000, 4));
+   std::sort(entries.begin(), entries.end());
+   const Bytes set = stored_zip_of(entries);
+   const fs::path in = dir / "ready-tcm", out = dir / "ready-tcm-out", vpmu = dir / "ready-tcm-vpmu";
+   fs::create_directories(in);
+   const fs::path given = in / "tcm_121.zip";
+   save(given, set);
+   rombuild::Builder q;
+   q.unity_dir = vpmu / "unity";
+   check(q.made_set(given).spooky == tcm && !q.made_set(given).proc, "a Spooky Unity game's set made already, by its files");
+   const auto build = [](rombuild::Builder& b, const std::vector<fs::path>& what, const fs::path& to, Log& log) {
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      try
+      {
+         return std::string("built ") + b.build(what, to);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+   };
+   std::error_code ec;
+#if defined(_WIN32)
+   const auto need = q.needs("tcm_121", given);
+   check(need.size() == 1 && need[0].what == std::string("Unity ") + tcm->unity + "'s player" && need[0].from == "Unity's server" && need[0].bytes > 0,
+      "a Spooky Unity game's set without Unity's player beside VPMU: needs() names it");
+   {
+      // an older set that holds Unity's player for Windows itself: VPMU takes it from there, nothing is missing
+      std::vector<std::pair<std::string, Bytes>> older = entries;
+      older.emplace_back("player/windows/UnityPlayer.dll", Bytes(10, 'u'));
+      std::sort(older.begin(), older.end());
+      const fs::path with_player = in / "older" / "tcm_121.zip";
+      fs::create_directories(with_player.parent_path());
+      save(with_player, stored_zip_of(older));
+      check(q.made_set(with_player).spooky == tcm && q.needs("tcm_121", with_player).empty(),
+         "a Spooky Unity game's older set that holds Unity's player for Windows: nothing missing");
+   }
+   {
+      Log log;
+      rombuild::Builder b;
+      b.unity_dir = vpmu / "unity";
+      const std::string r = build(b, { given }, out, log);
+      check(r.find("Unity's player for Windows") != std::string::npos && r.find("put it beside the set") != std::string::npos
+            && !fs::exists(out / "tcm_121.zip", ec),
+         "the set given, no download allowed: refused before anything is copied: " + r);
+   }
+   // the player there as a build puts it, the class library files of one of the game's names asked for: not enough
+   const fs::path player = vpmu / "unity" / tcm->unity;
+   fs::create_directories(player);
+   save(player / "UnityPlayer.dll", Bytes(10, 'u'));
+   // as the library leaves it, out of an older set that held it: a record of no files, UnityPlayer.dll there. The game starts
+   const std::string by_library = "Unity's player for Windows, put here by the library out of an older set\n";
+   save(player / "vpmu-unity.txt", Bytes(by_library.begin(), by_library.end()));
+   check(q.needs("tcm_121", given).empty(), "Unity's player put there by the library (a record of no files): nothing missing");
+   const std::string record = "# a test\nfile 0 10 UnityPlayer.dll\nasked Assembly-CSharp.dll\n";
+   save(player / "vpmu-unity.txt", Bytes(record.begin(), record.end()));
+   check(q.needs("tcm_121", given).size() == 1, "Unity's player there, but not the class library files of every name the game has: needed");
+   const std::string whole = record + "asked UnityEngine.dll\n";
+   save(player / "vpmu-unity.txt", Bytes(whole.begin(), whole.end()));
+   check(q.needs("tcm_121", given).empty(), "Unity's player there with the game's names: nothing missing");
+   {
+      Log log;
+      rombuild::Builder b;
+      b.unity_dir = vpmu / "unity";
+      b.players_only = true;
+      const std::string r = build(b, { given }, out, log);
+      check(r.rfind("built ", 0) == 0 && fs::equivalent(path_u8(r.substr(6)), given, ec) && log.has("which VPMU has") && log.has("left as it is")
+            && !fs::exists(out / "tcm_121.zip", ec) && load(given) == set,
+         "players_only, the player there: nothing fetched, the set left as it is: " + r);
+   }
+   {
+      Log log;
+      rombuild::Builder b;   // no VPMU folder given: none installed, and the set goes where a build puts it
+      const std::string r = build(b, { given }, out, log);
+      check(r.rfind("built ", 0) == 0 && load(out / "tcm_121.zip") == set && log.has("installed none"),
+         "a Spooky Unity game's set made already goes where the set goes, each file as it was: " + r);
+   }
+#elif !defined(__APPLE__)
+   check(q.needs("tcm_121", given).empty(), "a Spooky Unity game's set on Linux: it holds the game's own player, nothing is missing");
+   {
+      Log log;
+      rombuild::Builder b;
+      const std::string r = build(b, { given }, out, log);
+      check(r.rfind("built ", 0) == 0 && load(out / "tcm_121.zip") == set && log.has("own Linux player"),
+         "a Spooky Unity game's set made already, on Linux: it goes where the set goes, nothing installed: " + r);
+   }
+#else
+   {
+      Log log;
+      rombuild::Builder b;
+      check(build(b, { given }, out, log).find("Mac") != std::string::npos && !fs::exists(out / "tcm_121.zip", ec),
+         "a Spooky Unity game's set on a Mac: refused, nothing copied");
    }
 #endif
 }
@@ -2390,20 +2535,28 @@ void test_fast(const fs::path& dir)
 #if VPMU_FAST
    // Which of them can be made here: on Windows all, on Linux those whose Godot has a release build for it, on a Mac none
    {
+      const auto linux_build = [](const rombuild::FastGame& g) {
+         return std::any_of(rombuild::godot_engines, rombuild::godot_engines + rombuild::godot_engine_count,
+            [&g](const rombuild::GodotEngine& e) { return e.on_linux && e.size > 0 && std::strcmp(e.version, g.godot) == 0; });
+      };
       bool as_told = true;
+      size_t for_linux = 0;
       for (size_t i = 0; i < rombuild::fast_game_count; i++)
       {
          const rombuild::FastGame& g = rombuild::fast_games[i];
+         for (const char* set : { "labyrinth_260130", "dune_261117", "winchester_261112" })
+            for_linux += std::strcmp(g.set, set) == 0 && linux_build(g);
          const std::string why = rombuild::Builder::not_on_this_system({ fs::path(std::string(g.package) + "_1.fun") });
 #if defined(_WIN32)
          as_told = as_told && why.empty();
 #elif defined(__linux__)
-         as_told = as_told && (std::strcmp(g.set, "labyrinth_260130") == 0 ? why.empty() : why.find(std::string(g.name) + " runs on Windows only") == 0);
+         as_told = as_told && (linux_build(g) ? why.empty() : why.find(std::string(g.name) + " runs on Windows only") == 0);
 #else
          as_told = as_told && why.find("macOS") != std::string::npos;
 #endif
       }
       check(as_told, "Barrels of Fun's games: made where their Godot has a release build, refused by name elsewhere");
+      check(for_linux == 3, "Labyrinth's, Dune's and Winchester's Godot each have a release build for Linux pinned");
    }
 #endif
 
@@ -2493,6 +2646,56 @@ void test_fast(const fs::path& dir)
       build(updates, out, log, c, game);
       check(asked.empty() && c.results.size() == 1 && c.results[0].text.find("vpmu_fasttest.zip is in") != std::string::npos,
          "a folder's build: no passphrase asked for a Godot game's set that is there already");
+   }
+   {
+      // the set moved to another computer, without Godot's release build: needs() names it; players_only installs it
+      // from the templates beside the set and leaves the set as it is
+      const fs::path moved = dir / "fast-moved", vpmu = dir / "fast-moved-vpmu", set = moved / "vpmu_fasttest.zip";
+      fs::create_directories(moved);
+      std::error_code ec;
+      fs::copy_file(out / "vpmu_fasttest.zip", set, fs::copy_options::overwrite_existing, ec);
+      save(moved / engine.templates, templates);
+      rombuild::Builder b;
+      b.fast_rows = { &game, 1 };
+      b.godot_rows = { &engine, 1 };
+      b.godot_dir = vpmu / "godot";
+      const auto need = b.needs("vpmu_fasttest", set);
+      check(b.made_set(set).godot == &game && need.size() == 1 && need[0].what == "Godot 9.9.1's release build" && need[0].bytes == engine.packed,
+         "a Barrels of Fun game's set made already, by its files: needs() names Godot's release build");
+      Log log;
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      b.players_only = true;
+      const Bytes before = load(set);
+      std::string r;
+      try
+      {
+         r = b.build({ set }, dir / "fast-moved-out");
+      }
+      catch (const std::exception& x)
+      {
+         r = x.what();
+      }
+      check(fs::equivalent(path_u8(r), set, ec) && load(vpmu / "godot" / "9.9.1" / "windows_release_x86_64.exe") == exe && load(set) == before
+            && !fs::exists(dir / "fast-moved-out" / "vpmu_fasttest.zip", ec) && b.needs("vpmu_fasttest", set).empty(),
+         "players_only: Godot's release build installed for the set made already, the set left as it is: " + r);
+      // without players_only it goes where the set goes: byte for byte, its comment (the pack's trailer) too
+      rombuild::Builder c;
+      c.fast_rows = { &game, 1 };
+      c.godot_rows = { &engine, 1 };
+      c.godot_dir = vpmu / "godot";
+      c.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      try
+      {
+         r = c.build({ set }, dir / "fast-moved-out");
+      }
+      catch (const std::exception& x)
+      {
+         r = x.what();
+      }
+      check(load(dir / "fast-moved-out" / "vpmu_fasttest.zip") == before && log.has("byte for byte"),
+         "a Barrels of Fun game's set made already goes where the set goes, byte for byte: " + r);
+      if (failures)
+         log.show();
    }
    {
       Log log;
@@ -2759,7 +2962,8 @@ void test_spooky_godot(const fs::path& dir)
       }
       return std::string();
    };
-#ifdef _WIN32
+#ifndef __APPLE__
+   // Windows and Linux: Godot 4.1.2 has a release build for each (godot_engines)
    {
       Log log;
       rombuild::Builder b;
@@ -2784,6 +2988,39 @@ void test_spooky_godot(const fs::path& dir)
          log.show();
    }
    {
+      // the set made already, on a computer without Godot 4.1.2: known by its files, needs() names Godot's release build;
+      // Install asks before it fetches (here: no, nothing written); with no VPMU folder given the set goes in, byte for
+      // byte; a damaged copy of it is refused and leaves nothing
+      const fs::path made = out / "vpmu_lttest.zip", vpmu = dir / "lt-moved-vpmu", moved_out = dir / "lt-moved-out";
+      rombuild::Builder b;
+      b.spooky_godot_rows = { &game, 1 };
+      b.godot_dir = vpmu / "godot";
+      const auto need = b.needs("vpmu_lttest", made);
+      check(b.made_set(made).godot == &game && b.made_set(made).spooky_godot && need.size() == 1 && need[0].what == "Godot 4.1.2's release build"
+            && need[0].bytes > 0, "a Spooky game on Godot's set made already, by its files: needs() names Godot's release build");
+      Log log;
+      b.players_only = true;
+      const std::string r = build(made, moved_out, log, b, game);
+      std::error_code ec;
+      check(r.find("which VPMU does not ship") != std::string::npos && !fs::exists(vpmu / "godot", ec),
+         "players_only, no download allowed: refused, nothing written: " + r);
+      Log copied;
+      rombuild::Builder c;
+      const std::string r2 = build(made, moved_out, copied, c, game);
+      check(r2.empty() && load(moved_out / "vpmu_lttest.zip") == load(made) && copied.has("installed none"),
+         "a Spooky game on Godot's set made already goes where the set goes, byte for byte: " + r2);
+      Bytes damaged = load(made);
+      damaged[200] ^= 0x55;   // inside the program's data
+      const fs::path bad = dir / "lt-bad" / "vpmu_lttest.zip", bad_out = dir / "lt-bad-out";
+      fs::create_directories(bad.parent_path());
+      save(bad, damaged);
+      Log refused;
+      rombuild::Builder d;
+      const std::string r3 = build(bad, bad_out, refused, d, game);
+      check(!r3.empty() && r3.find("Get vpmu_lttest.zip again") != std::string::npos && !fs::exists(bad_out / "vpmu_lttest.zip", ec)
+            && !fs::exists(bad_out / "vpmu_lttest.zip.partial", ec), "a damaged copy of a byte-for-byte set: refused, nothing left: " + r3);
+   }
+   {
       Log log;
       rombuild::Builder b;
       rombuild::FastGame row = game;
@@ -2796,7 +3033,7 @@ void test_spooky_godot(const fs::path& dir)
    {
       Log log;
       rombuild::Builder b;
-      check(build(update, out, log, b, game).find("Windows only") != std::string::npos, "a Spooky game on Godot off Windows: refused");
+      check(build(update, out, log, b, game).find("macOS") != std::string::npos, "a Spooky game on Godot on a Mac: refused");
    }
 #endif
 }
@@ -3482,6 +3719,8 @@ void test_mpf_kit(const fs::path& dir, const fs::path& update, const rombuild::M
                                            { "mpf-mc-9/mpf_mc.egg-info/entry_points.txt", text("[mpf.command]") }, { "mpf-mc-9/LICENSE", text("MIT mc") },
                                            { "mpf-mc-9/setup.py", text("setup") } }) },
       { "mpf_mc-9.dev.whl", zip_files({ { "mpfmc/__init__.py", text("mc 9.dev") }, { "mpfmc/core/audio.pyd", module } }, 8) },
+      { "one.yaml-1.tar.gz", tar_gz_files({ { "one.yaml-1/__init__.py", text("one") }, { "one.yaml-1/ext/reader.c", text("c") }, { "one.yaml-1/setup.py", text("setup") },
+                                            { "one.yaml-1/one.yaml.egg-info/PKG-INFO", text("Name: one.yaml") }, { "one.yaml-1/LICENSE", text("MIT one") } }) },
    };
    using rombuild::KitPart;
    std::vector<std::string> shas, urls;
@@ -3493,12 +3732,15 @@ void test_mpf_kit(const fs::path& dir, const fs::path& update, const rombuild::M
    std::vector<KitPart> parts;
    for (size_t i = 0; i < made.size(); i++)
       parts.push_back({ made[i].first.c_str(), i == 0 ? "python.org" : "PyPI", urls[i].c_str(), static_cast<int64_t>(made[i].second.size()), shas[i].c_str(),
-         i == 0 ? KitPart::python_embed : i == 3 ? KitPart::sdist_folders : i == 4 ? KitPart::wheel_modules : KitPart::wheel_data });
+         i == 0 ? KitPart::python_embed : i == 3 ? KitPart::sdist_folders : i == 4 ? KitPart::wheel_modules : i == 5 ? KitPart::sdist_package
+            : KitPart::wheel_data });
    parts[1].terms = "MIT";
    parts[2].gpl = "Media's x plugin (GPL version 2 or later)";
    parts[3].take = "mpfmc mpf_mc.egg-info";
    parts[3].licence = "LICENSE";
    parts[4].licence_url = "https://example.invalid/licence";
+   parts[5].take = "one/yaml";
+   parts[5].licence = "LICENSE";
    const rombuild::MpfKit kit { "0.57.1", "Python 9.9 and MPF 9", 5000000, parts.data(), parts.size() };
 
    const fs::path with = dir / "mpf-kit-files", mpf = dir / "mpf-kit-vpmu" / "mpf", folder = mpf / "0.57.1", out = dir / "mpf-kit-out",
@@ -3558,7 +3800,7 @@ void test_mpf_kit(const fs::path& dir, const fs::path& update, const rombuild::M
       const std::string why = build({ update }, false, log);
       check(asked == 1 && why.find("does not ship") != std::string::npos && why.find(urls[4]) != std::string::npos && !fs::exists(folder, ec) && !fs::exists(set, ec),
          "what runs an MPF game: asked first; no: nothing fetched or made, and where to get its files");
-      check(question.find("5 files, ") != std::string::npos && question.find(" MB in all") != std::string::npos && question.find("python.org and PyPI") != std::string::npos
+      check(question.find("6 files, ") != std::string::npos && question.find(" MB in all") != std::string::npos && question.find("python.org and PyPI") != std::string::npos
             && question.find("GNU GPL: Media's x plugin (GPL version 2 or later)") != std::string::npos && question.find("licences.txt") != std::string::npos,
          "... the question says how many files, how much, from where, and which parts are under the GPL");
    }
@@ -3577,7 +3819,8 @@ void test_mpf_kit(const fs::path& dir, const fs::path& update, const rombuild::M
       installed = on_disk();
       check(why.empty() && asked == 0 && fs::exists(set, ec), "... its files chosen with the update: installed, nothing asked: " + why);
       const std::string site = "Lib/site-packages/";
-      check(installed.size() == 16 && installed["python.exe"] == exe && installed["share/thing/bin/x.dll"] == dll && installed[site + "plat.py"] == text("plat")
+      check(installed.size() == 19 && installed[site + "one/yaml/__init__.py"] == text("one") && installed.count(site + "one.yaml.egg-info/PKG-INFO")
+            && installed[site + "licences/one.yaml-LICENSE"] == text("MIT one") && installed["python.exe"] == exe && installed["share/thing/bin/x.dll"] == dll && installed[site + "plat.py"] == text("plat")
             && installed[site + "ns/__init__.py"] == name_space && installed[site + "mpfmc/__init__.py"] == text("mc 9")
             && installed[site + "mpfmc/core/audio.pyd"] == module && installed.count(site + "mpfmc/tests/test_a.py")
             && installed.count(site + "mpf_mc.egg-info/entry_points.txt") && installed[site + "licences/mpf-mc-LICENSE"] == text("MIT mc"),
@@ -3589,7 +3832,7 @@ void test_mpf_kit(const fs::path& dir, const fs::path& update, const rombuild::M
             && licences.find("Text: " + site + "licences/mpf-mc-LICENSE") != std::string::npos && licences.find("Text: share/media/share/licenses/\n") != std::string::npos
             && licences.find("holds no licence text. Text: https://example.invalid/licence") != std::string::npos && licences.find(shas[2]) != std::string::npos,
          "... its list of licences: the GPL's parts first, each file's licence and where its text is");
-      if (!why.empty() || installed.size() != 16)
+      if (!why.empty() || installed.size() != 19)
       {
          for (const auto& [path, bytes] : installed)
             std::printf("     %s\n", path.c_str());
@@ -3606,7 +3849,7 @@ void test_mpf_kit(const fs::path& dir, const fs::path& update, const rombuild::M
       fs::remove(folder / "python.exe", ec);
       const std::map<std::string, Bytes> before = on_disk();
       Log log;
-      const std::string why = build({ all[0], all[1], all[2], all[3], all[4] }, true, log, true);
+      const std::string why = build({ all[0], all[1], all[2], all[3], all[4], all[6] }, true, log, true);
       check(asked == 1 && question.find("1 file, ") != std::string::npos && why.find("could not be fetched") != std::string::npos && on_disk() == before,
          "... a file of it gone: only what is missing of the kit's files is asked for; the download fails, and the folder is as it was: " + why);
       Bytes other = made[4].second;
@@ -3798,10 +4041,109 @@ void test_mpf(const fs::path& dir)
       }
    }
    {
+      // the set made already, moved to a computer without MPF: needs() names it; a build of the set installs it first
+      // (here refused: no download allowed, nothing copied); with no VPMU folder given the set goes where a build puts it
+      const fs::path vpmu = dir / "mpf-moved-vpmu", moved_out = dir / "mpf-moved-out";
+      rombuild::Builder b;
+      b.mpf_rows = { &game, 1 };
+      b.mpf_dir = vpmu / "mpf";
+      const auto need = b.needs("vpmu_mpftest", set);
+      check(b.made_set(set).mpf == &game && need.size() == 1 && need[0].what == "MPF 0.57.1" && need[0].bytes > 0 && !need[0].from.empty(),
+         "an MPF game's set made already, by its files: needs() names MPF");
+      Log log;
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      std::string r;
+      try
+      {
+         r = b.build({ set }, moved_out);
+      }
+      catch (const std::exception& x)
+      {
+         r = x.what();
+      }
+      std::error_code ec;
+      check(r.find("which VPMU does not ship") != std::string::npos && r.find("put them beside the set") != std::string::npos
+            && !fs::exists(moved_out / "vpmu_mpftest.zip", ec),
+         "an MPF game's set made already, no download allowed: refused before anything is copied: " + r);
+      Log none;
+      rombuild::Builder c;
+      c.mpf_rows = { &game, 1 };
+      c.log = [&none](const std::string& s) { none.lines.push_back(s); };
+      try
+      {
+         r = c.build({ set }, moved_out);
+      }
+      catch (const std::exception& x)
+      {
+         r = x.what();
+      }
+      check(zip_is(moved_out / "vpmu_mpftest.zip") && none.has("installed none"), "an MPF game's set made already goes where the set goes: " + r);
+      if (failures)
+         none.show();
+   }
+   {
       save(set, noise(10, 71));
       Log log;
       rombuild::Builder b;
       check(build(update, out, log, b, game).empty() && set_is(), "... built again: the zip in place of the one there");
+   }
+   {
+      // an update that is a zip of the game's folder with its script (MpfGame::script): the script, its tools and Python's
+      // caches of the maker's changes to MPF left out, a module that is a cache alone beside its folder
+      const Bytes bundle = noise(9000, 72), module = noise(400, 73), change = noise(500, 74), picture = noise(700, 75);
+      const std::string site = "usr/local/lib/python3.8/dist-packages/mpf/";
+      const std::vector<std::pair<std::string, Bytes>> given { { "update.sh", noise(50, 76) }, { "tools/flash.bin", noise(60, 77) },
+         { "mpf_config.bundle", bundle }, { "code/__pycache__/game.cpython-38.pyc", module }, { "modes/a/images/x.png", picture },
+         { site + "core/player.py", change }, { site + "core/__pycache__/player.cpython-38.pyc", noise(80, 78) }, { "empty.txt", {} } };
+      const std::vector<std::string> zip_folders { "code/", "modes/", "modes/a/", "modes/a/images/", "usr/", "usr/local/", "usr/local/lib/",
+         "usr/local/lib/python3.8/", "usr/local/lib/python3.8/dist-packages/", site, site + "core/" };
+      const std::map<std::string, Bytes> zip_files { { "mpf_config.bundle", bundle }, { "code/game.pyc", module }, { "modes/a/images/x.png", picture },
+         { site + "core/player.py", change }, { "empty.txt", {} } };
+      std::vector<std::string> listing;
+      int64_t total = 0;
+      for (const std::string& f : zip_folders)
+         listing.push_back(f + "\n");
+      for (const auto& [path, content] : zip_files)
+      {
+         listing.push_back(path + " " + std::to_string(content.size()) + " " + rombuild::hex8(crc_of(content)) + "\n");
+         total += static_cast<int64_t>(content.size());
+      }
+      const std::string zip_sha = listing_sha(listing);
+      const rombuild::KnownFile zip_roms[] = { { "mpf_config.bundle", static_cast<int64_t>(bundle.size()), crc_of(bundle) } };
+      const rombuild::MpfGame zipped { "Zipgame", "Test Pinball", "vpmu_mpfzip", "Zipgame (a test)", "1.002", "0.55.1", "", "",
+         static_cast<int>(zip_files.size()), total, zip_sha.c_str(), zip_roms, "update.sh", "modes/a/images/x.png" };
+      const fs::path zip_update = dir / "zipgame_1.002.zip", zip_set = out / "vpmu_mpfzip.zip";
+      save(zip_update, stored_zip_of(given));
+      Log log;
+      rombuild::Builder b;
+      b.mpf_rows = { &zipped, 1 };
+      check(rombuild::mpf_is_update(zip_update, b.mpf_rows) && b.made_set(zip_update).mpf == nullptr, "an MPF game's update that is a zip is an update, not a set made already");
+      const std::string why = build(zip_update, out, log, b, zipped);
+      std::map<std::string, Entry> by;
+      const Bytes z = why.empty() ? load(zip_set) : Bytes();
+      std::vector<Entry> entries;
+      bool zip64 = false, right = why.empty() && list_zip(z, entries, zip64) && entries.size() == zip_folders.size() + zip_files.size();
+      for (const Entry& e : entries)
+         right = right && e.method == 0 && by.emplace(e.name, e).second;
+      for (const std::string& f : zip_folders)
+         right = right && by.count(f);
+      for (const auto& [path, content] : zip_files)
+         right = right && by.count(path) && entry_data(z, by[path]) == content;
+      check(right && log.has("3 of the update's own left out"), "... and its set: one zip, stored, with its folders: " + why);
+      check(b.made_set(zip_set).mpf == &zipped && !rombuild::mpf_is_update(zip_set, b.mpf_rows), "... which is a set made already, not an update");
+      std::vector<std::pair<std::string, Bytes>> newer = given;
+      newer[2].second = noise(9000, 79);
+      save(zip_update, stored_zip_of(newer));
+      Log other_log;
+      rombuild::Builder c;
+      const std::string refusal = build(zip_update, out, other_log, c, zipped);
+      check(refusal.find("is not the update of Zipgame VPMU takes") != std::string::npos && refusal.find("version 1.002 only") != std::string::npos,
+         "... another version's update is refused, by the game's name and the version there is a set for: " + refusal);
+      newer[4].first = "modes/b/images/y.png";
+      save(zip_update, stored_zip_of(newer));
+      const std::string unknown = build(zip_update, out, other_log, c, zipped);
+      check(unknown.find("a game VPMU has no set for") != std::string::npos && unknown.find("Zipgame 1.002") != std::string::npos,
+         "... and one of a game it does not know, with those it does: " + unknown);
    }
    {
       // an earlier builder's set, a folder of its name beside the zip: removed when it holds only the set's files
@@ -3905,7 +4247,7 @@ void test_choices()
    for (size_t i = 0; i < fast_game_count; i++)
       listed("Barrels of Fun", fast_games[i].name, std::string(fast_games[i].package) + ".fun");
    for (size_t i = 0; i < mpf_game_count; i++)
-      listed(mpf_games[i].maker, mpf_games[i].name, "1.iso");
+      listed(mpf_games[i].maker, mpf_games[i].name, mpf_games[i].script ? "1.zip" : "1.iso");
 #endif
    bool whole = true;
    for (const Choice& row : rows)
@@ -3963,6 +4305,9 @@ void test_pb_update(const fs::path& dir)
    entries.emplace_back(base + "game/alien/pics/Lamp.png", twin);
    entries.emplace_back(base + "usr/lib/libm.so.6", noise(500, 6));
    std::sort(entries.begin(), entries.end());
+   const Bytes without_threads = stored_zip_of(entries);   // as sets were before they held the threads library
+   entries.emplace_back(base + "lib/libpthsem.so.20", noise(600, 7));
+   std::sort(entries.begin(), entries.end());
    const Bytes set = stored_zip_of(entries);
    // as the maker packs it: "./" before the names
    std::vector<std::pair<std::string, Bytes>> packed;
@@ -3995,7 +4340,7 @@ void test_pb_update(const fs::path& dir)
       }
    };
    const auto holds = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
-#ifdef _WIN32
+#if VPMU_SPOOKY_PROC && !defined(__APPLE__)
    const auto right = [&](const fs::path& target) {
       std::map<std::string, Bytes> want(entries.begin(), entries.end());
       for (const auto& [name, data] : packed)
@@ -4041,6 +4386,20 @@ void test_pb_update(const fs::path& dir)
       Log third;
       const std::string r3 = build({ placed / "alien_414.zip", update_file }, out, third);
       check(holds(r3, "goes over Alien 4.0"), "an update over the version it makes: refused: " + r3);
+   }
+   {
+      // a set without the threads library: as good as any on Windows; on Linux it is refused, and says what to do
+      const fs::path older_set = dir / "pb-older" / "alien_40.zip", to = dir / "pb-older-out";
+      fs::create_directories(older_set.parent_path());
+      save(older_set, without_threads);
+      Log log, log2;
+      const std::string r = build({ older_set }, to, log), r2 = build({ older_set, update_file }, to, log2);
+#ifdef _WIN32
+      check(r.rfind("built ", 0) == 0 && r2.rfind("built ", 0) == 0, "an older set, alone and with the update: made: " + r + " / " + r2);
+#else
+      check(holds(r, "plays on Windows only") && holds(r, older->image) && holds(r2, "plays on Windows only") && holds(r2, newer->update)
+            && !fs::exists(to / "alien_40.zip") && !fs::exists(to / "alien_414.zip"), "an older set, alone and with the update: refused on Linux: " + r + " / " + r2);
+#endif
    }
    {
       const fs::path ready = dir / "pb-ready";
@@ -4139,7 +4498,13 @@ void test_pb_whole(const fs::path& dir)
       good = good && p.kind == rombuild::KitPart::deb && p.take && *p.take && p.size > 0 && std::string(p.sha256).size() == 64
          && std::string(p.url).rfind("https://snapshot.debian.org/archive/debian/", 0) == 0 && names.insert(p.file).second;
    check(good, "each package: a pinned address, a size, a SHA-256, what is taken of it");
-#ifdef _WIN32
+   const bool threads = std::any_of(names.begin(), names.end(), [](const std::string& n) { return n.rfind("libpth", 0) == 0; });
+#ifdef __linux__
+   check(threads, "the threads library is among them on Linux");
+#else
+   check(!threads, "the threads library is not among them where nothing uses it");
+#endif
+#if VPMU_SPOOKY_PROC && !defined(__APPLE__)
    const std::string program = std::string(row->roms[0].name).substr(10);
    const fs::path in = dir / "pb-whole", alone = dir / "pb-whole-alone";
    fs::create_directories(in);
@@ -4225,7 +4590,7 @@ void test_pb_disk(const fs::path& dir)
    save(in / "alien.img.gz", gzip_stored(disk));
    save(in / "alien.img", disk);
    check(rombuild::pb_game_of_image(in / "alien.img.gz") == &*row && rombuild::pb_game_of_image(in / "alien.img") == &*row, "its disk's image is told, packed or not");
-#ifdef _WIN32
+#if VPMU_SPOOKY_PROC && !defined(__APPLE__)
    const auto said = [&](const char* file) {
       rombuild::Builder b;
       try
@@ -4290,6 +4655,7 @@ int main()
    test_ready_set(dir);
    test_ready_set_bop2(dir);
    test_ready_set_gtf(dir);
+   test_ready_set_spooky(dir);
    test_pyinstaller();
    test_backup(dir);
    test_iso(dir);

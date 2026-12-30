@@ -31,6 +31,7 @@
 //   SPOOKY_HOST_LOG     log file;  SPOOKY_HOST_TRACE=1 also logs every /game path mapped
 //   SPOOKY_HOST_LOADED  a text of the line the game logs once it has loaded (the library's, from spooky.c); none: off
 //   SPOOKY_HOST_LOAD_FPS  the loading rate: 240 frames a second when not given, -1 as many as it can, 0 off
+//   SPOOKY_HOST_SIZE    "1280x720", with SPOOKY_HOST_PARK: the program's window that big and never full screen (section 6)
 //   SPOOKY_HOST_SCREEN_HZ  the refresh rate of the game's screen: the cabinet's 60 when not given, 0 the user's screen's
 //                       (a game that follows its screen draws at this rate, or at a half or less of it as it asks)
 //
@@ -185,7 +186,7 @@ static void parse_links(const char *s)
 
 static const struct link *link_for(const char *path)
 {
-	for (int i = 0; i < g_link_count; i++)
+	for (int i = 0; path && i < g_link_count; i++)
 		if (strcmp(path, g_links[i].dev) == 0) return &g_links[i];
 	return NULL;
 }
@@ -267,11 +268,11 @@ static void *bridge_thread(void *arg)
 		}
 	}
 	close(s);
-	close(b.master);
 	pthread_mutex_lock(&g_ports_mu);
 	for (int i = 0; i < MAX_PORTS; i++)
 		if (g_ports[i].used && g_ports[i].master == b.master) g_ports[i].used = 0;
 	pthread_mutex_unlock(&g_ports_mu);
+	close(b.master);
 	logf_("[serial] %s: the link is closed", b.link->dev);
 	return NULL;
 }
@@ -310,6 +311,32 @@ static int serial_open(const struct link *l, int flags)
 	pthread_detach(th);
 	logf_("[serial] open %s (flags %#x): pseudo-terminal %s", l->dev, (unsigned)flags, name);
 	return s;
+}
+
+// a board's device opened as a stream (Heighway Pinball's Alien: each line once to write and once to read): a line the
+// program has open already is the same line, its pseudo-terminal once more
+static FILE *serial_fopen(const struct link *l, const char *mode)
+{
+	const int flags = strchr(mode, '+') ? O_RDWR : mode[0] == 'r' ? O_RDONLY : O_WRONLY;
+	int s = -1;
+	pthread_mutex_lock(&g_ports_mu);
+	for (int i = 0; i < MAX_PORTS && s < 0; i++) {
+		char name[64];
+		if (g_ports[i].used && g_ports[i].link == l && ptsname_r(g_ports[i].master, name, sizeof name) == 0) s = REAL(open)(name, flags | O_NOCTTY);
+	}
+	pthread_mutex_unlock(&g_ports_mu);
+	if (s >= 0) logf_("[serial] fopen %s (%s): the line that is open already", l->dev, mode);
+	else {
+		s = serial_open(l, flags);
+		if (s < 0) return NULL;
+		pthread_mutex_lock(&g_ports_mu);
+		struct port *pt = port_of(s);
+		if (pt) pt->slave = -1;   // fclose closes it past close() below
+		pthread_mutex_unlock(&g_ports_mu);
+	}
+	FILE *f = fdopen(s, mode);
+	if (!f) { const int e = errno; close(s); errno = e; }
+	return f;
 }
 
 // open's common part: the board's device, a hidden one, or the path (mapped)
@@ -393,8 +420,8 @@ EXPORT int ioctl(int fd, unsigned long req, ...)
 }
 
 // --- 1. the other file calls with a path
-EXPORT FILE *fopen(const char *p, const char *m) { static FILE *(*real_fopen)(const char *, const char *); MAPPED(q, p); return REAL(fopen)(q, m); }
-EXPORT FILE *fopen64(const char *p, const char *m) { static FILE *(*real_fopen64)(const char *, const char *); MAPPED(q, p); return REAL(fopen64)(q, m); }
+EXPORT FILE *fopen(const char *p, const char *m) { static FILE *(*real_fopen)(const char *, const char *); if (link_for(p)) return serial_fopen(link_for(p), m); MAPPED(q, p); return REAL(fopen)(q, m); }
+EXPORT FILE *fopen64(const char *p, const char *m) { static FILE *(*real_fopen64)(const char *, const char *); if (link_for(p)) return serial_fopen(link_for(p), m); MAPPED(q, p); return REAL(fopen64)(q, m); }
 EXPORT FILE *freopen(const char *p, const char *m, FILE *f) { static FILE *(*real_freopen)(const char *, const char *, FILE *); MAPPED(q, p); return REAL(freopen)(q, m, f); }
 EXPORT FILE *freopen64(const char *p, const char *m, FILE *f) { static FILE *(*real_freopen64)(const char *, const char *, FILE *); MAPPED(q, p); return REAL(freopen64)(q, m, f); }
 
@@ -421,7 +448,7 @@ EXPORT int __lxstat64(int v, const char *p, struct stat64 *st) { static void *re
 EXPORT int __fxstatat(int v, int d, const char *p, struct stat *st, int fl) { static void *real___fxstatat; MAPPED(q, p); int (*f)(int, int, const char *, struct stat *, int) = REALX(__fxstatat, int (*)(int, int, const char *, struct stat *, int)); if (f) return f(v, d, q, st, fl); return fstatat(d, q, st, fl); }
 EXPORT int __fxstatat64(int v, int d, const char *p, struct stat64 *st, int fl) { static void *real___fxstatat64; MAPPED(q, p); int (*f)(int, int, const char *, struct stat64 *, int) = REALX(__fxstatat64, int (*)(int, int, const char *, struct stat64 *, int)); if (f) return f(v, d, q, st, fl); return fstatat64(d, q, st, fl); }
 
-EXPORT int access(const char *p, int m) { static int (*real_access)(const char *, int); MAPPED(q, p); return REAL(access)(q, m); }
+EXPORT int access(const char *p, int m) { static int (*real_access)(const char *, int); if (link_for(p)) return 0; MAPPED(q, p); return REAL(access)(q, m); }
 EXPORT int faccessat(int d, const char *p, int m, int f) { static int (*real_faccessat)(int, const char *, int, int); MAPPED(q, p); return REAL(faccessat)(d, q, m, f); }
 EXPORT int euidaccess(const char *p, int m) { static int (*real_euidaccess)(const char *, int); MAPPED(q, p); return REAL(euidaccess)(q, m); }
 EXPORT int eaccess(const char *p, int m) { static int (*real_eaccess)(const char *, int); MAPPED(q, p); return REAL(eaccess)(q, m); }
@@ -544,9 +571,19 @@ EXPORT int system(const char *cmd)
 	logf_("[shell] system %s: not run", cmd);
 	return 0;
 }
+// libproc_native.so's (src/proc/host/proc_native_linux.cpp), when it is loaded too: what a command would say, for one it
+// knows (the clock's date); 0: not one
+extern int vpmu_native_shell(const char *cmd, char *out, size_t size) __attribute__((weak));
 EXPORT FILE *popen(const char *cmd, const char *type)
 {
 	static FILE *(*real_popen)(const char *, const char *);
+	char said[128];
+	if (vpmu_native_shell && type && type[0] == 'r' && vpmu_native_shell(cmd, said, sizeof said) && !strpbrk(said, "'\\")) {
+		char echo[160];
+		logf_("[shell] popen %s: %s", cmd, said);
+		snprintf(echo, sizeof echo, "echo '%s'", said);   // the shell's own echo: no program runs
+		return REAL(popen)(echo, type);
+	}
 	logf_("[shell] popen %s: not run", cmd ? cmd : "?");
 	return REAL(popen)("true", type);   // a stream pclose takes; its shell runs only "true"
 }
@@ -1028,6 +1065,16 @@ static int (*real_x_get_window_property)(void *, unsigned long, unsigned long, l
 	unsigned long *, int *, unsigned long *, unsigned long *, unsigned char **);
 static int (*real_x_free)(void *);
 static unsigned long (*real_x_default_root_window)(void *);
+static unsigned long (*real_x_create_window)(void *, unsigned long, int, int, unsigned, unsigned, unsigned, int, unsigned, void *,
+	unsigned long, void *);
+static int (*real_x_resize)(void *, unsigned long, unsigned, unsigned);
+static int (*real_x_send_event)(void *, unsigned long, int, long, void *);
+// SPOOKY_HOST_SIZE ("1280x720", with SPOOKY_HOST_PARK): the program's window made and kept that big, out of sight, and
+// never full screen, whatever its project asks (Looney Tunes' Godot opens full screen: made the size of the monitor,
+// then _NET_WM_STATE_FULLSCREEN asked of the window manager, which Hyprland's XWayland grants even an override-redirect
+// window, over the table)
+static unsigned g_size_w, g_size_h;
+static unsigned long g_made;       // the window made that size; 0: none yet
 #define X_XA_ATOM 4UL
 #define X_XA_WINDOW 33UL
 #define X_XA_WM_HINTS 35UL
@@ -1116,7 +1163,46 @@ static int h_x_move_window(void *dpy, unsigned long w, int x, int y)
 static int h_x_move_resize(void *dpy, unsigned long w, int x, int y, unsigned width, unsigned height)
 {
 	if (g_parked && w == g_parked) { x = PARK_X; y = PARK_Y; }
+	if (g_made && w == g_made) { width = g_size_w; height = g_size_h; }
 	return real_x_move_resize(dpy, w, x, y, width, height);
+}
+static int h_x_resize(void *dpy, unsigned long w, unsigned width, unsigned height)
+{
+	if (g_made && w == g_made) { width = g_size_w; height = g_size_h; }
+	return real_x_resize(dpy, w, width, height);
+}
+
+// the program's first window of the root that draws (InputOutput, 1): made SPOOKY_HOST_SIZE big, out of sight
+static unsigned long h_x_create_window(void *dpy, unsigned long parent, int x, int y, unsigned width, unsigned height, unsigned border,
+	int depth, unsigned cls, void *visual, unsigned long mask, void *attrs)
+{
+	const int mine = g_size_w && !g_made && cls == 1 && width >= 64 && height >= 64
+		&& (!real_x_default_root_window || parent == real_x_default_root_window(dpy));
+	if (mine) {
+		logf_("[lcd] the program's window, asked %ux%u at %d,%d, made %ux%u out of sight", width, height, x, y, g_size_w, g_size_h);
+		x = PARK_X;
+		y = PARK_Y;
+		width = g_size_w;
+		height = g_size_h;
+	}
+	const unsigned long w = real_x_create_window(dpy, parent, x, y, width, height, border, depth, cls, visual, mask, attrs);
+	if (mine && w) g_made = w;
+	return w;
+}
+
+// XClientMessageEvent as Xlib lays it out (LP64): type, serial, send_event, display, window, message_type, format, data
+struct x_client_message { int type; unsigned long serial; int send_event; void *display; unsigned long window, message_type; int format; long l[5]; };
+#define X_CLIENT_MESSAGE 33
+// the program asking the window manager to make its window full screen (_NET_WM_STATE): not asked
+static int h_x_send_event(void *dpy, unsigned long to, int propagate, long mask, void *event)
+{
+	const struct x_client_message *m = (const struct x_client_message *)event;
+	if (g_made && m && m->type == X_CLIENT_MESSAGE && m->window == g_made && real_x_intern_atom
+		&& m->message_type == real_x_intern_atom(dpy, "_NET_WM_STATE", 1)) {
+		logf_("[lcd] the program's _NET_WM_STATE (%ld) for its window: not sent, the window stays out of sight", m->l[0]);
+		return 1;
+	}
+	return real_x_send_event(dpy, to, propagate, mask, event);
 }
 
 static void *window_fn(const char *name, void *real, void *handle)
@@ -1134,6 +1220,9 @@ static void *window_fn(const char *name, void *real, void *handle)
 	if (strcmp(name, "XMapWindow") == 0) { real_x_map_window = (int (*)(void *, unsigned long))real; return (void *)h_x_map_window; }
 	if (strcmp(name, "XMoveWindow") == 0) { real_x_move_window = (int (*)(void *, unsigned long, int, int))real; return (void *)h_x_move_window; }
 	if (strcmp(name, "XMoveResizeWindow") == 0) { real_x_move_resize = (int (*)(void *, unsigned long, int, int, unsigned, unsigned))real; return (void *)h_x_move_resize; }
+	if (g_size_w && strcmp(name, "XCreateWindow") == 0) { *(void **)&real_x_create_window = real; return (void *)h_x_create_window; }
+	if (g_size_w && strcmp(name, "XResizeWindow") == 0) { *(void **)&real_x_resize = real; return (void *)h_x_resize; }
+	if (g_size_w && strcmp(name, "XSendEvent") == 0) { *(void **)&real_x_send_event = real; return (void *)h_x_send_event; }
 	return real;
 }
 
@@ -1260,6 +1349,12 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	const char *show = getenv("SPOOKY_HOST_WINDOW"), *park = getenv("SPOOKY_HOST_PARK");
 	g_park_only = !g_block && park && strcmp(park, "1") == 0;
 	g_park = (g_block || g_park_only) && !(show && strcmp(show, "show") == 0);
+	const char *size = getenv("SPOOKY_HOST_SIZE");
+	unsigned sw = 0, sh = 0;
+	if (g_park_only && g_park && size && sscanf(size, "%ux%u", &sw, &sh) == 2 && sw >= 64 && sh >= 64 && sw <= 16384 && sh <= 16384) {
+		g_size_w = sw;
+		g_size_h = sh;
+	}
 	const char *loaded = getenv("SPOOKY_HOST_LOADED"), *rate = getenv("SPOOKY_HOST_LOAD_FPS");
 	if (rate && *rate) g_load_fps = atoi(rate);
 	const char *hz = getenv("SPOOKY_HOST_SCREEN_HZ");

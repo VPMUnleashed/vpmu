@@ -55,7 +55,7 @@ public:
 	static constexpr int RGBS = 128;
 	enum class kit { FUNHOUSE, WHIRLWIND };
 
-	explicit cgc_fh2(cgc_memory &mem, kit k = kit::FUNHOUSE) : m_mem(mem), m_kit(k) {}
+	explicit cgc_fh2(cgc_memory &mem, kit k = kit::FUNHOUSE) : m_mem(mem), m_kit(k) { reset(); }
 
 	// The FAST board's identity line: "IS:NET FP-CPU-2000  02.21 " and 32 hex digits, one of the
 	// program's allowlisted serials (cgc_fh2::identity_in finds the first in the program itself)
@@ -140,7 +140,8 @@ private:
 	// driver makes it the mouth's direction relay
 	struct driver
 	{
-		bool ruled = false;             // a DL: rule, else the firmware's: a tap pulses the coil's time
+		bool ruled = false;             // a DL: rule, else the firmware's: a tap (or, for the jets and
+		                                // slingshots, their switch) pulses the coil's time
 		uint8_t trigger = 0;
 		int sw = -1, off_sw = -1;       // FAST switch ids: the trigger, and the cancel (modes 20, 75)
 		uint32_t mode = 0;

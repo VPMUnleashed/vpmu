@@ -12,6 +12,9 @@ so a FAST port the game's config names vpmu://net (or exp, rgb, seg) is VPMU's l
 (vpmu_fast_link/protocol_vpmu.py). The game's own files are not touched: VPMU names the ports in a config file of its
 own, which MPF reads after the game's (-c config.yaml,<that file>).
 
+A game that comes as MPF's production bundles (both <the set's zip> -P) has no config file to read VPMU's after: for one,
+VPMU names the same kind of file in VPMU_MPF_BUNDLE, and vpmu_mpf_bundle (beside this file) puts it over the bundle.
+
 `mpf both` runs the game in this process and MPF-MC in a child it spawns, which imports this file again (as
 __mp_main__): the zip and the handler are set up there too, and only this process starts MPF. In the child, once
 Kivy has made MPF-MC's window, VPMU's environment has this file look after it (see "MPF-MC's window" below).
@@ -34,6 +37,12 @@ import serial  # noqa: E402  (pySerial, MPF's own)
 
 if 'vpmu_fast_link' not in serial.protocol_handler_packages:
     serial.protocol_handler_packages.append('vpmu_fast_link')
+
+if os.environ.get('VPMU_MPF_BUNDLE') and __name__ in ('__main__', '__mp_main__'):
+    import vpmu_mpf_bundle  # noqa: E402
+
+    vpmu_mpf_bundle.install(os.environ['VPMU_MPF_BUNDLE'], os.environ.get('VPMU_MPF_ZIP') or os.path.abspath(sys.argv[2]),
+                            __name__ == '__main__')
 
 
 # ------------------------------------------------------------------------------------------------- MPF-MC's window
@@ -256,6 +265,27 @@ def _set_zip_tick():
             _log().warning('VPMU: the set\'s zip: %s', e)
 
 
+def _sound(module):
+    """what MPF-MC plays, for PinMAME's sound (VPMU_FAST_SOUND: the ring), not for this computer's default sound device.
+    Before anything of the game's starts SDL's sound (ffpyplayer does as it is imported, before Kivy's window): Kivy's own
+    SDL2.dll is loaded here, where Kivy has just found its folder, and is the one that all of them get then"""
+    ring = os.environ.get('VPMU_FAST_SOUND', '')
+    if not ring:
+        return
+    try:
+        import ctypes
+        from kivy_deps import sdl2
+        ctypes.WinDLL(next(f for f in (os.path.join(d, 'SDL2.dll') for d in sdl2.dep_bins) if os.path.isfile(f)))
+        call = ctypes.CDLL(os.path.join(_HERE, 'vpmu_mpf_zip.dll')).vpmu_sound_into_ring
+        call.argtypes = [ctypes.c_char_p, ctypes.c_wchar_p, ctypes.c_int, ctypes.c_wchar_p]
+        if call(ring.encode('ascii'), 'SDL2.dll', 0, os.environ.get('VPMU_FAST_SOUND_LOG', '')):
+            os.environ['SDL_AUDIODRIVER'] = 'wasapi'   # the one the ring stands behind; ffpyplayer sets DirectSound where there is none
+        else:
+            _log().warning('VPMU: MPF-MC plays on this computer\'s sound out')
+    except Exception as e:  # noqa  (it plays all the same)
+        _log().warning('VPMU: MPF-MC plays on this computer\'s sound out (%r)', e)
+
+
 def _window_made(module):
     window = getattr(module, 'Window', None)
     if window is None:
@@ -275,6 +305,10 @@ def _window_made(module):
 if __name__ == '__mp_main__' and sys.platform == 'win32' and (
         os.environ.get('VPMU_FAST_FRAMES') or os.environ.get('VPMU_FAST_PARK', '0') not in ('', '0')):
     sys.meta_path.insert(0, _AfterImport('kivy.core.window', _window_made))
+
+
+if __name__ == '__mp_main__' and sys.platform == 'win32' and os.environ.get('VPMU_FAST_SOUND'):
+    sys.meta_path.insert(0, _AfterImport('kivy', _sound))
 
 
 if __name__ == '__main__':

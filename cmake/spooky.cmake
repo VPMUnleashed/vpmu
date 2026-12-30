@@ -5,8 +5,9 @@
 #  the Spooky CPU, and builds the game's host beside the PinMAME library: the
 #  machine starts the game (Spooky's Unity program, as Spooky ships it) as a
 #  child process. Windows: under spooky_host.exe, with Unity's Windows player.
-#  Linux: Spooky's own Linux player, with libspooky_host.so preloaded. 64-bit;
-#  not macOS yet.
+#  Linux: Spooky's own Linux player, with libspooky_host.so preloaded; the
+#  game on Godot on the official engine with vpmu_fast_gd.so. 64-bit; not
+#  macOS yet.
 #
 #  The subsystem is its own OBJECT library (C++17), like Spike 2's.
 #
@@ -69,6 +70,8 @@ function(_pinmame_spooky_add_libraries reference_target)
       target_compile_options(spooky_host PRIVATE -Wall -Wextra -U_FORTIFY_SOURCE)
       find_package(Threads REQUIRED)
       target_link_libraries(spooky_host PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+      # the Godot game's (Looney Tunes), as on Windows: vpmu_fast_gd.so
+      pinmame_add_godot_extension()
    endif()
 endfunction()
 
@@ -91,7 +94,7 @@ function(pinmame_enable_spooky target)
    elseif(UNIX AND NOT APPLE)
       # dladdr (the library's own folder), shm_open (the game's frames)
       set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ${CMAKE_DL_LIBS} rt)
-      add_dependencies(${target} spooky_host)
+      add_dependencies(${target} spooky_host vpmu_fast_gd)
    endif()
    target_compile_definitions(${target} PRIVATE HAS_SPOOKY=1)
 endfunction()

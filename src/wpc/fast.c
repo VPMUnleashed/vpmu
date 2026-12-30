@@ -2,7 +2,8 @@
 
 /************************************************************************************************
   The PC games on FAST Pinball's boards: Barrels of Fun's (Labyrinth, Dune, Winchester Mystery House), Haggis
-  Pinball's MPF game (Fathom Revisited), and Pinball Brothers' Predator, the maker's own Linux programs
+  Pinball's MPF game (Fathom Revisited), and Pinball Brothers' Predator, the maker's own Linux programs; and HEXA
+  Pinball's MPF games (The 3 Musketeers, Space Hunt), on a board of another kind, which speaks LISY
 
   A Godot game (Barrels of Fun's): the game is a Godot program for Linux on a PC in the cabinet; it drives the
   playfield through a FAST Neuron controller (its NET bus: the I/O loop, switches and drivers; its EXP bus: LEDs
@@ -33,6 +34,11 @@
   write in its machine folder in vpmu/zip/ there: never in the set. MPF-MC draws the game's screens in one window,
   which our launcher keeps out of sight and takes each picture of, as the extension does a Godot game's: PinMAME's
   screen shows them below the segment displays.
+
+  A LISY board's MPF game (HEXA Pinball's): as Fathom, on the MPF of its version, but its config is MPF's production
+  bundles, not YAML files (mpf/vpmu_mpf_bundle.py reads them with our settings over them), its maker's changed MPF files are in
+  its set and are used in place of the kit's, and its one bus is the LISY board's (lisy_board.h). The set is the maker's update
+  as the machine has it. The PinMAME numbers are at its rows, below.
 
   A program game (Predator): the maker's own Linux programs, as shipped, under VPMU's ELF host (elf_host.exe,
   beside this library), as Pinball Brothers' Alien (pb.c): the game with its rules and sound, and the program that
@@ -132,6 +138,7 @@ typedef struct {
                                                              while it runs forward, 'R' back */
   const char *start;     /* a program game: its programs as the cabinet starts them (fast_public.h); NULL for the others */
   const char *windows;   /* and its windows, a screen each */
+  int bundle;            /* an MPF game whose maker ships its config as MPF's production bundles (fast_public.h) */
 } fast_tGameData;
 
 static const fast_tGameData *fast_game(void) { return (const fast_tGameData *)core_gameData; }
@@ -208,7 +215,9 @@ MEMORY_END
 /*-------------------------------------------------
 /  switch numbers <-> PinMAME's matrix (12 columns of 8, and the first custom one)
 /    0-103 matrix entries 0-103, except that the title's flipper switches and the numbers 88-95
-/          trade places: the flipper switches go to column 11, PinMAME's flipper column
+/          trade places: the flipper switches go to column 11, PinMAME's flipper column. A flipper switch may be
+/          one of 88-95 itself (The 3 Musketeers' buttons are 88 and 89): a number put out of its entry takes the one
+/          left free at the end of the chain, so each still has an entry of its own
 /-------------------------------------------------*/
 static int fast_flipSlot(int k)
 {
@@ -216,20 +225,34 @@ static int fast_flipSlot(int k)
   return fast_game()->sw.flip[slot[k]];
 }
 
-static int fast_swap(int n)
+/* the entry of column 11 a flipper switch has, -1 for any other switch */
+static int fast_flipEntry(int n)
 {
   int k;
-  for (k = 0; k < 8; k++) {
-    const int flip = fast_flipSlot(k);
-    if (flip < 0) continue;
-    if (n == flip) return 88 + k;
-    if (n == 88 + k) return flip;
-  }
-  return n;
+  for (k = 0; k < 8; k++) if (n >= 0 && n == fast_flipSlot(k)) return 88 + k;
+  return -1;
 }
 
-static int fast_sw2m(int no) { return no >= 0 && no < FAST_SWITCHES ? fast_swap(no) : 127; }
-static int fast_m2sw(int col, int row) { const int m = col * 8 + row; return m < FAST_SWITCHES ? fast_swap(m) : -1; }
+/* the flipper switch an entry of column 11 has, -1 for none */
+static int fast_entryFlip(int m) { return m >= 88 && m < 96 ? fast_flipSlot(m - 88) : -1; }
+
+static int fast_sw2m(int no)
+{
+  int m = no, next;
+  if (no < 0 || no >= FAST_SWITCHES) return 127;
+  if ((next = fast_flipEntry(no)) >= 0) return next;
+  while ((next = fast_entryFlip(m)) >= 0) m = next;
+  return m;
+}
+
+static int fast_m2sw(int col, int row)
+{
+  int n = col * 8 + row, next;
+  if (n >= FAST_SWITCHES) return -1;
+  if ((next = fast_entryFlip(n)) >= 0) return next;
+  while ((next = fast_flipEntry(n)) >= 0) n = next;
+  return n;
+}
 
 /* lamp n <-> matrix entry n - 1; the core passes and expects matrix columns counted from 1 */
 static int fast_lamp2m(int no) { return no + 7; }
@@ -391,11 +414,12 @@ static void fast_lamp_rgb(UINT8 *matrix, int *lamp, unsigned rgb)
 
 static void fast_fill_lamps(UINT8 *matrix)
 {
-  const int rgb = fast_pinmame_rgb_leds();   /* the legacy RGB bus's LEDs (Fathom): a machine with it has no others */
+  const int rgb = fast_pinmame_rgb_leds();   /* the legacy RGB bus's LEDs (Fathom), a LISY board's: such a machine has no others */
   const int *leds = fast_game()->leds;
   int board, i, lamp = 0;
   if (rgb > 0) {
-    for (i = 0; i < rgb && lamp + 3 <= FAST_LAMPS; i++) fast_lamp_rgb(matrix, &lamp, fast_pinmame_rgb_led(i));
+    const double now = fast_now();
+    for (i = 0; i < rgb && lamp + 3 <= coreGlobals.nLamps; i++) fast_lamp_rgb(matrix, &lamp, fast_pinmame_rgb_led(i, now));
     return;
   }
   for (board = 0; leds[board]; board++)
@@ -691,6 +715,7 @@ static MACHINE_INIT(fast)
   info.state = state[0] ? state : NULL;
   info.godot = fast_game()->godot;
   info.mpf = fast_game()->mpf;
+  info.bundle = fast_game()->bundle;
   info.width = fast_game()->width;
   info.height = fast_game()->height;
   info.screens = fast_game()->screens;
@@ -714,6 +739,35 @@ static MACHINE_STOP(fast)
   fast_pinmame_stop();
 }
 
+/*-------------------------------------------------
+/  sound: the game plays its own; the host brings it here (fast_pinmame_sound), so it is VPX's to place and to mix
+/-------------------------------------------------*/
+#define FAST_AUDIO_RATE 44100
+static int fast_stream = -1;
+
+static void fast_snd_update(int num, INT16 **buffer, int length)
+{
+  (void)num;
+  if (length <= 0) return;
+  if (!fast_pinmame_sound(buffer[0], buffer[1], length)) {
+    memset(buffer[0], 0, (size_t)length * sizeof(INT16));
+    memset(buffer[1], 0, (size_t)length * sizeof(INT16));
+  }
+}
+
+static int fast_sh_start(const struct MachineSound *msound)
+{
+  const char *names[] = { "FAST Left", "FAST Right" };
+  const int vol[2] = { MIXER(100, MIXER_PAN_LEFT), MIXER(100, MIXER_PAN_RIGHT) };
+  (void)msound;
+  fast_stream = stream_init_multi(2, names, vol, FAST_AUDIO_RATE, 0, fast_snd_update);
+  return fast_stream < 0;
+}
+
+static void fast_sh_stop(void) { fast_stream = -1; }
+
+static struct CustomSound_interface fast_sndInt = { fast_sh_start, fast_sh_stop, 0 };
+
 /* the machine, but for its screen: each game's driver below gives PinMAME's screen the size its displays need */
 MACHINE_DRIVER_START(fastcore)
   MDRV_IMPORT_FROM(PinMAME)
@@ -725,6 +779,8 @@ MACHINE_DRIVER_START(fastcore)
   MDRV_SWITCH_UPDATE(fast)
   MDRV_SWITCH_CONV(fast_sw2m, fast_m2sw)
   MDRV_LAMP_CONV(fast_lamp2m, fast_m2lamp)
+  MDRV_SOUND_ADD(CUSTOM, fast_sndInt)
+  MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
 MACHINE_DRIVER_END
 
 /* Labyrinth's: its two screens, one below the other */
@@ -932,36 +988,84 @@ ROM_START(fathomr_240529)
 ROM_END
 CORE_GAMEDEF(fathomr, 240529, "Fathom Revisited (2024.05.29)", 2024, "Haggis Pinball", fastfathom, 0)
 
+/*-------------------------------------------------------------------
+/ HEXA Pinball's games: their maker's own MPF 0.55.1 and MPF-MC 0.55.0 (Python 3.8), no FAST board: one I/O board that
+/ speaks LISY (src/fast/lisy_board.h: 96 switches, 48 solenoids, the LEDs), whose flippers, slingshots and bumpers the
+/ board works by the rules the game gives it. The config comes as MPF's production bundles, which our launcher puts our
+/ settings over (mpf/vpmu_mpf_bundle.py). One 1280x720 screen (display 0). The lamps are the board's channels + 1: a LED
+/ whose first channel is c is lamps c+1, c+2, c+3, red, green, blue however it is wired. The set: the update as its
+/ maker ships it (the game's files, its compiled code out of __pycache__, the maker's changed MPF files where the
+/ update has them); the bundle tells its version
+/-------------------------------------------------------------------*/
+static core_tLCDLayout lisy_disp[] = {
+  {0, 0, FAST_HEIGHT0, FAST_WIDTH, CORE_VIDEO, (genf *)fast_video0, NULL},
+  {0}
+};
+MACHINE_DRIVER_START(fastlisy)
+  MDRV_IMPORT_FROM(fastcore)
+  MDRV_SCREEN_SIZE(FAST_WIDTH, FAST_HEIGHT0)
+  MDRV_VISIBLE_AREA(0, FAST_WIDTH - 1, 0, FAST_HEIGHT0 - 1)
+  MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN)
+MACHINE_DRIVER_END
+
+/*-------------------------------------------------------------------
+/ The 3 Musketeers
+/ Switches (the game's): coins 80-83, the service buttons 84-87 (up, enter, down, escape), the flipper buttons 89 (left)
+/ and 88 (right), their EOS 29 and 30, 90 launch, 91 the action button, 93 tilt, 94 the coin door, 95 start. The trough's six
+/ balls 1, 5, 6, 13, 7, 8, 2 its jam; 14 the shooter lane; 18-20 the gun's places (18 at rest), 63, 56, 57 the swing's (top,
+/ centre, bottom); 21 the VUK, 59-61 the lock, 39, 32, 33 the drop targets, 44 the bash toy; the slingshots 58 and 11.
+/ Solenoids (the game's coil + 1 to 32, + 19 from 32 on): coils 4 + 38 the left flipper (main, hold), 3 + 37 the right one's;
+/ 0 and 1 the slingshots (left, right), 5 the trough's eject, 6 the plunger, 7 the lock, 9 the bash toy up, 10 and 12 the orbits'
+/ diverters (left, right), 11 the VUK, 14 the drop targets' reset, 22 and 23 the start and launch buttons' lamps, 24 and 25 the
+/ gun's motor (its two ways), 26 and 27 the swing's, 32 the gun's diverter, 33 the backboard's, 36 the gun, 39 the knocker,
+/ 40 the shaker. LEDs: 433, channels 0-509 and 600-1388
+/-------------------------------------------------------------------*/
+#define FAST_T3MLAMPS 1389
+FAST_INPUT_PORTS(t3m)
+static fast_tGameData t3mGameData = {
+  FAST_CORE_OF(lisy_disp, FLIP_L, 0, FAST_T3MLAMPS, FAST_NCUSTSOLS), "t3m", NULL, "0.55.1", FAST_WIDTH, FAST_HEIGHT0, 1,
+  { { 0, 0, FAST_WIDTH, FAST_HEIGHT0 } },
+  { { 89, 88, 29, 30, -1, -1, -1, -1 }, 80, 95, 90, 93, { 87, 86, 84, 85 } },
+  { { 4, 38 }, { 3, 37 }, { -1, -1 }, { -1, -1 } },
+  "1 5 6 7 8 13 18",
+  { "mpf_config.bundle", 7118848, 0xcbef9fa0 },
+  { 0 }, { { 0, 0 } }, NULL, NULL, 1
+};
+static void init_t3m(void) { core_gameData = &t3mGameData.core; }
+ROM_START(t3m_1002)
+  ROM_REGION(0x00001000, REGION_USER1, 0)
+ROM_END
+CORE_GAMEDEF(t3m, 1002, "The 3 Musketeers (1.002)", 2026, "HEXA Pinball", fastlisy, 0)
+
+/*-------------------------------------------------------------------
+/ Space Hunt
+/ Switches (the game's): coins 80-82, the service buttons 84-87 (up, enter, down, escape), the flipper buttons 89 (left),
+/ 88 (right) and 90 (the upper right one's), their EOS 29, 30 and 31, 94 launch, 93 tilt, 51 the coin door (active while
+/ open), 95 start. The trough's four balls 1, 5, 6, 13, 2 its jam; 14 the shooter lane; the scoops 0 (left) and 50 (lock); the drop
+/ targets 28 (shooter), 21 (lock), 40 (mini playfield); the bumpers 24 and 17, the slingshots 57 and 11.
+/ Solenoids (the game's coil + 1 to 32, + 19 from 32 on): coils 4 + 38 the left flipper (main, hold), 3 + 37 the right one's,
+/ 2 + 36 the upper right one's; 0 and 1 the slingshots, 10 and 11 the bumpers (right, left), 5 the trough's eject, 6 the
+/ plunger, 7-9 the drop targets' resets and 32-34 the coils that drop them (shooter, lock, mini playfield), 12 and 14 the
+/ scoops (lock, left), 39 the knocker, 22 the start button's lamp, 24-31 flashers. LEDs: 127, channels 0-221 and 240-398
+/-------------------------------------------------------------------*/
+#define FAST_SPACEHUNTLAMPS 399
+FAST_INPUT_PORTS(spacehunt)
+static fast_tGameData spacehuntGameData = {
+  FAST_CORE_OF(lisy_disp, FLIP_L | FLIP_UR, 0, FAST_SPACEHUNTLAMPS, FAST_NCUSTSOLS), "spacehunt", NULL, "0.55.1", FAST_WIDTH, FAST_HEIGHT0, 1,
+  { { 0, 0, FAST_WIDTH, FAST_HEIGHT0 } },
+  { { 89, 88, 29, 30, -1, 90, -1, 31 }, 80, 95, 94, 93, { 87, 86, 84, 85 } },
+  { { 4, 38 }, { 3, 37 }, { 2, 36 }, { -1, -1 } },
+  "1 5 6 13",
+  { "mpf_config.bundle", 3723176, 0x62262fd7 },
+  { 0 }, { { 0, 0 } }, NULL, NULL, 1
+};
+static void init_spacehunt(void) { core_gameData = &spacehuntGameData.core; }
+ROM_START(spacehunt_0998)
+  ROM_REGION(0x00001000, REGION_USER1, 0)
+ROM_END
+CORE_GAMEDEF(spacehunt, 0998, "Space Hunt (0.998)", 2026, "HEXA Pinball", fastlisy, 0)
+
 #if HAS_PROC
-/*-------------------------------------------------
-/  a program game's sound: its mix (SDL2 into /dev/dsp, 44.1 kHz stereo), from VPMU's sound ring (fast_pinmame_sound)
-/-------------------------------------------------*/
-#define FAST_AUDIO_RATE 44100
-static int fast_stream = -1;
-
-static void fast_snd_update(int num, INT16 **buffer, int length)
-{
-  (void)num;
-  if (length <= 0) return;
-  if (!fast_pinmame_sound(buffer[0], buffer[1], length)) {
-    memset(buffer[0], 0, (size_t)length * sizeof(INT16));
-    memset(buffer[1], 0, (size_t)length * sizeof(INT16));
-  }
-}
-
-static int fast_sh_start(const struct MachineSound *msound)
-{
-  const char *names[] = { "FAST Left", "FAST Right" };
-  const int vol[2] = { MIXER(100, MIXER_PAN_LEFT), MIXER(100, MIXER_PAN_RIGHT) };
-  (void)msound;
-  fast_stream = stream_init_multi(2, names, vol, FAST_AUDIO_RATE, 0, fast_snd_update);
-  return fast_stream < 0;
-}
-
-static void fast_sh_stop(void) { fast_stream = -1; }
-
-static struct CustomSound_interface fast_sndInt = { fast_sh_start, fast_sh_stop, 0 };
-
 /*-------------------------------------------------------------------
 / Predator (Pinball Brothers)
 / Two Linux programs in /opt/game, for the maker's Yocto system: pinprog, the rules, the sound and the boards, and vidprog,
@@ -997,8 +1101,6 @@ MACHINE_DRIVER_START(fastpredator)
   MDRV_SCREEN_SIZE(FAST_HDW, FAST_HDH)
   MDRV_VISIBLE_AREA(0, FAST_HDW - 1, 0, FAST_HDH - 1)
   MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN)
-  MDRV_SOUND_ADD(CUSTOM, fast_sndInt)
-  MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
 MACHINE_DRIVER_END
 
 FAST_INPUT_PORTS(predator)

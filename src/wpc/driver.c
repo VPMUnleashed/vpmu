@@ -3757,7 +3757,9 @@ DRIVER(ultraman,119)    //Spooky:   2021    Ultraman: Kaiju Rumble! (v1.19)
 #if HAS_PROC
 DRIVER(acnc,1105)       //P-ROC:    2018    Alice Cooper's Nightmare Castle (1.1.0.5)
 DRIVER(houdini,211025)  //P-ROC:    2017    Houdini (21.10.25)
+DRIVER(okto,220919)     //P-ROC:    2018    Oktoberfest (22.09.19)
 DRIVER(hotwheels,211024) //P-ROC:   2021    Hot Wheels (21.10.24)
+DRIVER(lov,250827)      //P-ROC:    2021    Legends of Valhalla (25.08.27)
 DRIVER(tank,260727b)    //P-ROC:    2023    Galactic Tank Force (26.07.27B)
 DRIVER(rickmorty,230322) //P-ROC:   2020    Rick and Morty (2023.03.22)
 DRIVER(tbl,115)         //P-ROC:    2019    The Big Lebowski (1.15)
@@ -3775,6 +3777,8 @@ DRIVER(labyrinth,260130) //FAST:    2025    Labyrinth (2026.01.30)
 DRIVER(dune,261117)     //FAST:    2025    Dune (2026.11.17)
 DRIVER(winchester,261112) //FAST:   2025    Winchester Mystery House (2026.11.12)
 DRIVER(fathomr,240529)  //FAST:    2024    Fathom Revisited (2024.05.29), Haggis Pinball
+DRIVER(t3m,1002)        //FAST:    2026    The 3 Musketeers (1.002), HEXA Pinball
+DRIVER(spacehunt,0998)  //FAST:    2026    Space Hunt (0.998), HEXA Pinball
 #if HAS_PROC
 DRIVER(predator,102)    //FAST:    2026    Predator (1.0.2), Pinball Brothers
 #endif

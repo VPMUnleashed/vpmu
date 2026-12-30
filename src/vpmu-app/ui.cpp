@@ -170,6 +170,8 @@ struct App::BuildRun
 {
    rombuild::Builder builder;
    bool folder = false;
+   bool players_only = false;   // the Games list's Install
+   std::string game;            //  for that game
    std::mutex m;   // the log and the stage
    std::string log, stage;
    double fraction = -1.0;
@@ -367,12 +369,15 @@ void App::draw(float width, float height)
    m_repair.poll();
    m_update.poll();
    m_download.poll();
+   m_needs_job.poll();
    if (m_lib.generation() != m_rows_generation)
    {
       m_rows_generation = m_lib.generation();
       m_rows = m_lib.rows();
       rebuild_groups();
    }
+   if (!m_lib.scanning() && !looking() && m_needs_generation != m_rows_generation && !m_needs_job.busy() && !m_builder.busy())
+      start_needs();
 
    ImGui::SetNextWindowPos(ImVec2(0, 0));
    ImGui::SetNextWindowSize(ImVec2(width, height));
@@ -866,8 +871,12 @@ void App::draw_games()
       help_text(("Visual PinMAME's rompath lists more folders: " + m_vpx.pinmame.roms + ". New sets go in the first one.").c_str());
 
    ImGui::BeginDisabled(roms.empty() && m_vpx.tables.empty() && !m_builder.busy());
-   if (ImGui::Button(m_builder.busy() ? "Building a set..." : "Add a game"))
+   const bool installing = m_builder.busy() && m_run && m_run->players_only;
+   if (ImGui::Button(installing ? "Installing..." : m_builder.busy() ? "Building a set..." : "Add a game"))
+   {
       m_adding = true;
+      m_install_page = installing;
+   }
    ImGui::EndDisabled();
    ImGui::SameLine();
    ImGui::BeginDisabled(!m_lib.is_open() || m_lib.scanning() || looking());
@@ -914,7 +923,7 @@ void App::draw_games()
       ImGui::TableSetupColumn("Set", ImGuiTableColumnFlags_WidthStretch, 1.6f);
       ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.6f);
       ImGui::TableSetupColumn("Where", ImGuiTableColumnFlags_WidthStretch, 2.4f);
-      ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Watch").x + ImGui::GetStyle().FramePadding.x * 4);
+      ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Install").x + ImGui::GetStyle().FramePadding.x * 4);
       ImGui::TableHeadersRow();
       for (size_t gi = 0; gi < m_groups.size(); gi++)
       {
@@ -938,8 +947,22 @@ void App::draw_games()
          ImGui::TableNextColumn();
          ImGui::TextDisabled("%d set%s", static_cast<int>(grp.sets.size()), grp.sets.size() == 1 ? "" : "s");
          ImGui::TableNextColumn();
-         if (grp.ready)
-            ImGui::TextColored(green, "%d ready", grp.ready);
+         // a ready set whose game lacks what it runs on is not counted ready: its own row says what it needs
+         int ready = 0;
+         const SetNeeds* lacks = nullptr;
+         for (const size_t i : sets)
+            if (m_rows[i].status == SetStatus::Ready)
+            {
+               const auto need = m_needs.find(m_rows[i].name);
+               if (need == m_needs.end())
+                  ready++;
+               else if (!lacks)
+                  lacks = &need->second;
+            }
+         if (ready)
+            ImGui::TextColored(green, "%d ready", ready);
+         else if (lacks)
+            ImGui::TextColored(lacks->can_install ? amber : red, "%s", lacks->label.c_str());
          else if (grp.have)
             ImGui::TextColored(red, "ROMs wrong");
          ImGui::TableNextColumn();
@@ -959,7 +982,13 @@ void App::draw_games()
                ImGui::TableNextColumn();
                ImGui::TextUnformatted(g.name.c_str());
                ImGui::TableNextColumn();
-               switch (g.status)
+               const auto need = g.status == SetStatus::Ready ? m_needs.find(g.name) : m_needs.end();
+               if (need != m_needs.end())
+               {
+                  ImGui::TextColored(need->second.can_install ? amber : red, "%s", need->second.label.c_str());
+                  ImGui::SetItemTooltip("%s", need->second.tip.c_str());
+               }
+               else switch (g.status)
                {
                case SetStatus::Ready: ImGui::TextColored(green, "Ready"); break;
                case SetStatus::Missing: ImGui::TextDisabled("Missing"); break;
@@ -990,7 +1019,20 @@ void App::draw_games()
                   }
                }
                ImGui::TableNextColumn();
-               if (plat::os == plat::Os::Windows && g.status == SetStatus::Ready)
+               if (need != m_needs.end())
+               {
+                  if (need->second.can_install)
+                  {
+                     ImGui::PushID(static_cast<int>(i));
+                     ImGui::BeginDisabled(m_builder.busy());
+                     if (ImGui::SmallButton("Install"))
+                        install_for(g);
+                     ImGui::EndDisabled();
+                     ImGui::SetItemTooltip("Puts what the game runs on beside VPMU. It asks before it downloads anything.");
+                     ImGui::PopID();
+                  }
+               }
+               else if (plat::os == plat::Os::Windows && g.status == SetStatus::Ready)
                {
                   ImGui::PushID(static_cast<int>(i));
                   if (ImGui::SmallButton("Watch"))
@@ -1088,6 +1130,7 @@ void App::dropped(const std::string& path)
    m_drops.push_back(path);
    set_box(m_software, sizeof(m_software), m_drops);
    m_adding = true;
+   m_install_page = false;
 }
 
 bool App::close_requested()
@@ -1118,13 +1161,22 @@ void App::draw_add_game()
    if (ImGui::Button("< Games"))
       m_adding = false;   // a build goes on beside the list
    ImGui::SameLine();
-   ImGui::TextUnformatted("Add a game");
-   ImGui::TextWrapped("Make a game's ROM set from the game's software for your machine, which you obtain yourself.");
+   const bool install = m_install_page && m_run && m_run->players_only;
+   if (install)
+   {
+      ImGui::TextUnformatted("Install");
+      ImGui::TextWrapped("What %s runs on, beside VPMU. Its set stays as it is.", m_run->game.c_str());
+   }
+   else
+   {
+      ImGui::TextUnformatted("Add a game");
+      ImGui::TextWrapped("Make a game's ROM set from the game's software for your machine, which you obtain yourself.");
+   }
    ImGui::Spacing();
 
-   ImGui::BeginDisabled(running);
+   ImGui::BeginDisabled(running || install);
    ImGui::AlignTextToFramePadding();
-   ImGui::TextUnformatted("Game software");
+   ImGui::TextUnformatted(install ? "Set" : "Game software");
    ImGui::SameLine();
    const float picks = ImGui::CalcTextSize("Files...Folder...").x + ImGui::GetStyle().FramePadding.x * 4 + ImGui::GetStyle().ItemSpacing.x * 2;
    ImGui::SetNextItemWidth(-picks);
@@ -1147,73 +1199,79 @@ void App::draw_add_game()
                          "A set already in the roms folder is kept, and a stopped build goes on where it left off.");
    ImGui::EndDisabled();
    ImGui::Spacing();
-   if (!running)   // the list makes the page taller than the window: a build's progress and Stop would be out of sight
+   if (!running && !install)   // the list makes the page taller than the window: a build's progress and Stop would be out of sight
    {
       draw_choices();
       ImGui::Spacing();
    }
 
-   // where the sets go: as the user's setup has it, or a folder they pick
-   ImGui::BeginDisabled(running);
-   ImGui::AlignTextToFramePadding();
-   ImGui::TextUnformatted("The sets go in");
-   ImGui::SameLine();
-   const bool with_tables = m_vpx.sets_with_tables();
-   auto place_label = [&](int i) -> std::string {
-      if (i == place_chosen)
-         return "the folder you chose: " + u8(m_vpx.sets.dir);
-      if (i == 0)
-         return with_tables ? "each game's table folder (as your tables keep their ROMs)"
-                            : (roms.empty() ? std::string("the roms folder: none (see the Check page)") : "the roms folder: " + u8(roms));
-      if (i == 1)
-         return "the shared roms folder: " + u8(roms);
-      const TableFolder& t = m_vpx.tables[static_cast<size_t>(i - 2)];
-      return "the roms folder of the table " + t.name() + (t.roms.empty() ? " (made for it)" : "");
-   };
-   ImGui::SetNextItemWidth(-FLT_MIN);
-   if (ImGui::BeginCombo("##place", place_label(m_place).c_str()))
+   // where the sets go: as the user's setup has it, or a folder they pick (Install leaves the set where it is)
+   const BuildTarget target = install ? BuildTarget() : build_target();
+   if (!install)
    {
-      for (int i = 0; i < 2 + static_cast<int>(m_vpx.tables.size()); i++)
+      ImGui::BeginDisabled(running);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted("The sets go in");
+      ImGui::SameLine();
+      const bool with_tables = m_vpx.sets_with_tables();
+      auto place_label = [&](int i) -> std::string {
+         if (i == place_chosen)
+            return "the folder you chose: " + u8(m_vpx.sets.dir);
+         if (i == 0)
+            return with_tables ? "each game's table folder (as your tables keep their ROMs)"
+                               : (roms.empty() ? std::string("the roms folder: none (see the Check page)") : "the roms folder: " + u8(roms));
+         if (i == 1)
+            return "the shared roms folder: " + u8(roms);
+         const TableFolder& t = m_vpx.tables[static_cast<size_t>(i - 2)];
+         return "the roms folder of the table " + t.name() + (t.roms.empty() ? " (made for it)" : "");
+      };
+      ImGui::SetNextItemWidth(-FLT_MIN);
+      if (ImGui::BeginCombo("##place", place_label(m_place).c_str()))
       {
-         if (i == 1 && (!with_tables || roms.empty()))
-            continue;   // the first choice is the shared folder already, or there is none
-         if (i == 2)
-            ImGui::Separator();
-         if (ImGui::Selectable(place_label(i).c_str(), m_place == i))
+         for (int i = 0; i < 2 + static_cast<int>(m_vpx.tables.size()); i++)
          {
-            m_place = i;
-            // back to the setup's own: the folder chosen is forgotten. A table is for this time only
-            if (i < 2 && !m_vpx.sets.dir.empty())
-               use_sets({});
+            if (i == 1 && (!with_tables || roms.empty()))
+               continue;   // the first choice is the shared folder already, or there is none
+            if (i == 2)
+               ImGui::Separator();
+            if (ImGui::Selectable(place_label(i).c_str(), m_place == i))
+            {
+               m_place = i;
+               // back to the setup's own: the folder chosen is forgotten. A table is for this time only
+               if (i < 2 && !m_vpx.sets.dir.empty())
+                  use_sets({});
+            }
          }
+         ImGui::Separator();
+         if (!m_vpx.sets.dir.empty() && ImGui::Selectable(place_label(place_chosen).c_str(), m_place == place_chosen))
+            m_place = place_chosen;
+         if (ImGui::Selectable("Choose a folder...") && m_picker)
+            m_picker(Pick::Folder, [box = m_sets_picked](std::vector<std::string> paths) {
+               std::lock_guard<std::mutex> lock(box->m);
+               box->paths = std::move(paths);
+               box->has = true;
+            });
+         ImGui::EndCombo();
       }
-      ImGui::Separator();
-      if (!m_vpx.sets.dir.empty() && ImGui::Selectable(place_label(place_chosen).c_str(), m_place == place_chosen))
-         m_place = place_chosen;
-      if (ImGui::Selectable("Choose a folder...") && m_picker)
-         m_picker(Pick::Folder, [box = m_sets_picked](std::vector<std::string> paths) {
-            std::lock_guard<std::mutex> lock(box->m);
-            box->paths = std::move(paths);
-            box->has = true;
-         });
-      ImGui::EndCombo();
-   }
-   ImGui::EndDisabled();
-   const BuildTarget target = build_target();
-   help_text(target.text.c_str());
-   if (!target.warning.empty())
-   {
-      ImGui::PushStyleColor(ImGuiCol_Text, amber);
-      ImGui::TextWrapped("%s", target.warning.c_str());
-      ImGui::PopStyleColor();
+      ImGui::EndDisabled();
+      help_text(target.text.c_str());
+      if (!target.warning.empty())
+      {
+         ImGui::PushStyleColor(ImGuiCol_Text, amber);
+         ImGui::TextWrapped("%s", target.warning.c_str());
+         ImGui::PopStyleColor();
+      }
    }
 
    if (!running)
    {
-      ImGui::BeginDisabled(target.out.empty());
-      if (ImGui::Button("Build"))
-         build_clicked();
-      ImGui::EndDisabled();
+      if (!install)
+      {
+         ImGui::BeginDisabled(target.out.empty());
+         if (ImGui::Button("Build"))
+            build_clicked();
+         ImGui::EndDisabled();
+      }
    }
    else
    {
@@ -1251,9 +1309,11 @@ void App::draw_add_game()
       else if (m_run->stopped)
          ImGui::TextWrapped("%s", m_run->summary.empty() ? "Stopped." : m_run->summary.c_str());
       else if (!m_run->error.empty())
-         ImGui::TextColored(red, "Not built.");
+         ImGui::TextColored(red, m_run->players_only ? "Not installed." : "Not built.");
       else
-         ImGui::TextColored(green, "%s", m_run->folder ? m_run->summary.c_str() : ("Done: " + u8(path_u8(m_run->target).filename())).c_str());
+         ImGui::TextColored(green, "%s", m_run->folder ? m_run->summary.c_str()
+            : m_run->players_only ? ("Done: what " + m_run->game + " runs on is installed.").c_str()
+                                  : ("Done: " + u8(path_u8(m_run->target).filename())).c_str());
       ImGui::BeginChild("log", ImVec2(0, -footer), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
       ImGui::TextUnformatted(m_run->log.data(), m_run->log.data() + m_run->log.size());
       if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
@@ -1327,16 +1387,23 @@ App::BuildTarget App::build_target() const
    return t;
 }
 
-void App::start_build(bool go_on)
+void App::start_build(bool go_on, std::vector<fs::path> software, fs::path out, bool players_only)
 {
-   const std::vector<fs::path> software = software_of(m_software);
-   const BuildTarget target = build_target();
+   BuildTarget target;
+   if (software.empty())
+   {
+      software = software_of(m_software);
+      target = build_target();
+   }
+   else
+      target.out = out;
    const fs::path roms = target.out;
    if (software.empty() || roms.empty())
       return;
    auto run = std::make_shared<BuildRun>();
    run->folder = software.size() == 1 && is_dir(software[0]);
    run->builder.continue_run = go_on;
+   run->builder.players_only = run->players_only = players_only;
    run->builder.user_agent = std::string("VPMU/") + VPMU_VERSION;
    BuildRun* r = run.get();   // the builder is the run's: what it is handed holds no reference to the run
    run->builder.may_download = [r](const std::string& question) {
@@ -1406,7 +1473,13 @@ void App::start_build(bool go_on)
       run->log += target.warning + "\n";
    m_run = run;
    m_stopping = false;
-   message("Building. " + target.text + " The list of games is checked again when it ends.");
+   if (players_only)
+   {
+      run->game = m_install_title.empty() ? u8(software[0].stem()) : m_install_title;
+      message("Installing what " + run->game + " runs on. The list of games is checked again when it ends.");
+   }
+   else
+      message("Building. " + target.text + " The list of games is checked again when it ends.");
    m_builder.start(
       [run, software, roms] {
          try
@@ -1433,7 +1506,9 @@ void App::start_build(bool go_on)
          if (run->stopped)
             message(run->summary.empty() ? "Stopped." : run->summary);
          else if (!run->error.empty())
-            message("Not built: " + run->error, true);
+            message((run->players_only ? "Not installed: " : "Not built: ") + run->error, true);
+         else if (run->players_only)
+            message("Installed what " + run->game + " runs on. The list of games is checked again.");
          else if (run->folder)
             message(run->summary + " The list of games is checked again.");
          else
@@ -1442,6 +1517,78 @@ void App::start_build(bool go_on)
          if (m_close_when_stopped)
             m_quit = true;
       });
+}
+
+// The Games list's Install: the builder takes the set where it is and installs only what its game runs on beside VPMU,
+// asking before any download as Add a game does; Add a game's page shows its progress and its log
+void App::install_for(const GameRow& g)
+{
+   const SetPlace* p = g.ready_place();
+   if (!p || m_builder.busy())
+      return;
+   const fs::path zip = p->roms / path_u8(g.name + ".zip");
+   set_box(m_software, sizeof(m_software), { u8(zip) });
+   m_adding = true;
+   m_install_page = true;
+   m_install_title = machine_title(g.title);
+   start_build(false, { zip }, p->roms, true);
+}
+
+// Which ready sets' games lack what they run on beside VPMU (Unity's player, VPMU's Python, Godot's release build, MPF,
+// a maker's PinMAME): beside the window, once the sets are checked
+void App::start_needs()
+{
+   m_needs_generation = m_rows_generation;
+   if (m_vpx.plugin().empty())
+   {
+      m_needs.clear();
+      return;
+   }
+   auto found = std::make_shared<std::map<std::string, SetNeeds>>();
+   std::vector<std::pair<std::string, fs::path>> sets;
+   for (const GameRow& g : m_rows)
+      if (const SetPlace* p = g.status == SetStatus::Ready ? g.ready_place() : nullptr)
+         sets.emplace_back(g.name, p->roms / path_u8(g.name + ".zip"));
+   m_needs_job.start(
+      [found, sets, plugin = m_vpx.plugin()] {
+         rombuild::Builder b;
+         b.python_dir = plugin / "python";
+         b.unity_dir = plugin / "unity";
+         b.pinmame_dir = plugin / "pinmame";
+         b.godot_dir = plugin / "godot";
+         b.mpf_dir = plugin / "mpf";
+         for (const auto& [set, zip] : sets)
+         {
+            const std::vector<rombuild::Builder::Need> needs = b.needs(set, zip);
+            if (needs.empty())
+               continue;
+            SetNeeds n;
+            std::string what;
+            for (const rombuild::Builder::Need& need : needs)
+            {
+               if (!need.cannot.empty())
+               {
+                  n.can_install = false;
+                  n.label = "Make it again";
+                  n.tip = need.cannot;
+                  break;
+               }
+               const std::string& w = need.what;
+               const std::string word = w.rfind("Unity", 0) == 0 ? "Unity" : w.find("Python") != std::string::npos ? "Python"
+                  : w.rfind("Godot", 0) == 0 ? "Godot" : w.rfind("MPF", 0) == 0 ? "MPF" : "its PinMAME";
+               what += what.empty() ? word : " and " + word;
+               n.tip += w + (need.from == "its set" ? ": out of the set\n"
+                  : ": from " + need.from + ", about " + std::to_string((need.bytes + 524288) / 1048576) + " MB\n");
+            }
+            if (n.can_install)
+            {
+               n.label = "Needs " + what;
+               n.tip += "The game does not start without it. Install puts it beside VPMU.";
+            }
+            (*found)[set] = n;
+         }
+      },
+      [this, found] { m_needs = std::move(*found); });
 }
 
 // Stop: the build in hand ends and its unfinished zip is deleted; a folder's build goes on from there when that folder
@@ -1535,7 +1682,8 @@ void App::draw_build_popups()
    {
       ImGui::PushTextWrapPos(wrap);
       ImGui::TextWrapped("%s", question.c_str());
-      help_text("Don't download: the build stops, and says which file to download yourself and choose with the game's package.");
+      help_text(m_run && m_run->players_only ? "Don't download: nothing is installed, and VPMU says which file to download yourself."
+                                             : "Don't download: the build stops, and says which file to download yourself and choose with the game's package.");
       ImGui::PopTextWrapPos();
       auto answer = [this](int a) {
          ImGui::CloseCurrentPopup();

@@ -35,6 +35,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/godot_extension.cmake)
 
 set(_PINMAME_FAST_SOURCES
    src/fast/fast_board.cpp
+   src/fast/lisy_board.cpp
    src/fast/fast_linux.cpp
    src/fast/fast_pinmame.cpp
 )
@@ -63,7 +64,7 @@ function(_pinmame_fast_add_libraries reference_target)
       # an MPF game's launcher, mpf\vpmu_mpf.py, mpf\vpmu_set_zip.py and mpf\vpmu_fast_link\ (src/fast/mpf): beside
       # the library too; and vpmu_mpf_zip.dll, which MPF-MC's process loads (the set's zip for SDL and GStreamer)
       set(_mpf ${_PINMAME_FAST_LIST_DIR}/../src/fast/mpf)
-      add_library(vpmu_mpf_zip SHARED ${_mpf}/vpmu_mpf_zip.cpp)
+      add_library(vpmu_mpf_zip SHARED ${_mpf}/vpmu_mpf_zip.cpp ${_mpf}/../../proc/host/host_sound.cpp)
       set_target_properties(vpmu_mpf_zip PROPERTIES
          CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON PREFIX ""
          RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/mpf
@@ -76,7 +77,7 @@ function(_pinmame_fast_add_libraries reference_target)
       endif()
       add_custom_command(TARGET vpmu_mpf_zip POST_BUILD
          COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:vpmu_mpf_zip>/vpmu_fast_link
-         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_mpf}/vpmu_mpf.py ${_mpf}/vpmu_set_zip.py $<TARGET_FILE_DIR:vpmu_mpf_zip>/
+         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_mpf}/vpmu_mpf.py ${_mpf}/vpmu_mpf_bundle.py ${_mpf}/vpmu_set_zip.py $<TARGET_FILE_DIR:vpmu_mpf_zip>/
          COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_mpf}/vpmu_fast_link/__init__.py ${_mpf}/vpmu_fast_link/protocol_vpmu.py
             $<TARGET_FILE_DIR:vpmu_mpf_zip>/vpmu_fast_link/
       )

@@ -28,6 +28,7 @@
 
 #include "fast_public.h"
 #include "fast_board.h"
+#include "lisy_board.h"
 #include "fast_frames.h"
 #ifdef FAST_PROGRAMS
 #include "../proc/proc_game.h"
@@ -58,6 +59,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include "../proc/proc_sound_in.h"
 #pragma comment(lib, "ws2_32.lib")
 #else
 #include "fast_linux.h"
@@ -86,6 +88,7 @@ void logf(const char *fmt, ...)
 }
 
 std::unique_ptr<fast::board> g_board;
+std::unique_ptr<fast::lisy_board> g_lisy;   // a machine whose board speaks LISY has this one instead; its line is the link NET
 
 // the screens: rectangles of the game's window, each read out of the one frame block
 struct screen_state {
@@ -479,6 +482,18 @@ std::string links_env()
 	return links;
 }
 
+#ifdef _WIN32
+// what the game plays, for PinMAME's sound
+vpmu_proc_sound::input g_sound;
+
+std::string sound_ring()
+{
+	const std::string name = g_sound.make("fast_sound");
+	if (name.empty()) logf("no block for the game's sound (error %lu): it plays on this computer's sound out", GetLastError());
+	return name;
+}
+#endif
+
 // the block the game's pictures go to: room for its window at half as big again (the system's display scale). Its
 // name, or "" if there is none (the screens stay black)
 std::string pictures_block(const fast_start_info &info)
@@ -658,7 +673,7 @@ bool process_start_godot(const fast_start_info &info, std::string &error)
 	if (!info.state || !*info.state) { error = "the game has no folder for what it writes (PinMAME's NVRAM folder)"; return false; }
 	const std::string version = info.godot ? info.godot : "";
 	const std::wstring engine = find_engine(version);
-	if (engine.empty()) { error = "Godot " + version + " is not beside VPMU (godot\\" + version + "\\): VPMU's ROM builder puts it there"; return false; }
+	if (engine.empty()) { error = "Godot " + version + " is not beside VPMU (godot\\" + version + "\\): in the VPMU app, Games, its Install puts it there"; return false; }
 	const std::wstring extension = library_folder() + L"\\vpmu_fast_gd.dll";
 	if (!is_file(extension)) { error = "vpmu_fast_gd.dll is not beside the library"; return false; }
 	// Godot reads an override.cfg beside the pack it opens and beside itself over the game's own settings
@@ -688,6 +703,7 @@ bool process_start_godot(const fast_start_info &info, std::string &error)
 		{ L"VPMU_FAST_TOKEN", widen(g_link.token) },
 		{ L"VPMU_FAST_GD_LOG", work + L"\\vpmu_fast_gd.log" },
 		{ L"VPMU_FAST_FRAMES", widen(block) },
+		{ L"VPMU_FAST_SOUND", widen(sound_ring()) },
 		// PinMAME shows 60 frames a second: a picture costs the game's render thread ~4 ms, so no more than that
 		{ L"VPMU_FAST_FRAMES_HZ", L"60" },
 		{ L"VPMU_FAST_PARK", L"1" },
@@ -709,19 +725,21 @@ bool process_start_mpf(const fast_start_info &info, std::string &error)
 	const std::wstring game = info.pack && *info.pack ? widen(info.pack) : std::wstring();
 	// the set's zip, run from as it is; else a folder of the user's own
 	const bool one_file = game.size() > 4 && _wcsicmp(game.c_str() + game.size() - 4, L".zip") == 0 && is_file(game);
-	if (game.empty() || (!one_file && !is_file(game + L"\\config\\config.yaml"))) {
-		error = std::string("the game's set is not there (its zip, or a folder with config\\config.yaml): ") + (info.pack && *info.pack ? info.pack : "(none)");
+	if (game.empty() || (!one_file && !is_file(game + (info.bundle ? L"\\mpf_config.bundle" : L"\\config\\config.yaml")))) {
+		error = std::string("the game's set is not there (its zip, or a folder with ") + (info.bundle ? "mpf_config.bundle" : "config\\config.yaml") + "): "
+			+ (info.pack && *info.pack ? info.pack : "(none)");
 		return false;
 	}
 	if (!info.state || !*info.state) { error = "the game has no folder for what it writes (PinMAME's NVRAM folder)"; return false; }
 	const std::wstring python = find_mpf(version);
-	if (python.empty()) { error = "MPF " + version + " is not beside VPMU (mpf\\" + version + "\\python.exe): VPMU's Add a game puts it there when it builds the game's set"; return false; }
+	if (python.empty()) { error = "MPF " + version + " is not beside VPMU (mpf\\" + version + "\\python.exe): in the VPMU app, Games, its Install puts it there"; return false; }
 	const std::wstring mpf = library_folder() + L"\\mpf\\", launcher = mpf + L"vpmu_mpf.py";
 	if (!is_file(launcher) || !is_file(mpf + L"vpmu_fast_link\\protocol_vpmu.py")) { error = "vpmu_mpf.py and vpmu_fast_link are not beside the library (mpf\\)"; return false; }
 	if (one_file && (!is_file(mpf + L"vpmu_set_zip.py") || !is_file(mpf + L"vpmu_mpf_zip.dll"))) {
 		error = "vpmu_set_zip.py and vpmu_mpf_zip.dll are not beside the library (mpf\\): the game cannot run from its zip";
 		return false;
 	}
+	if (info.bundle && !is_file(mpf + L"vpmu_mpf_bundle.py")) { error = "vpmu_mpf_bundle.py is not beside the library (mpf\\)"; return false; }
 
 	const std::wstring state = widen(info.state), work = state + L"\\vpmu";
 	for (const wchar_t *d : { L"\\data", L"\\temp", L"\\local", L"\\appdata", L"\\kivy", L"\\zip" })
@@ -731,25 +749,33 @@ bool process_start_mpf(const fast_start_info &info, std::string &error)
 	if (config.find_first_of(L",{") != std::wstring::npos) { error = "MPF cannot be given a file in " + narrow(work) + ": its path holds a comma or a brace"; return false; }
 
 	// ours, read after the game's own config: its FAST ports are the links; MPF's four data files are below the
-	// state folder; no crash report goes anywhere (else MPF asks, on a console no one sees)
-	std::string yaml = "#config_version=6\n"
+	// state folder; no crash report goes anywhere (else MPF asks, on a console no one sees). A bundle game's is put over its
+	// bundles by the launcher; its data files stay where it has them, in its machine folder, so with what its own code
+	// writes there: for a zip, below the state folder too
+	std::string yaml = info.bundle ? "# VPMU's, which vpmu_mpf_bundle.py puts over the game's bundles: the board's port is VPMU's link\n"
+		"lisy:\n    connection: serial\n    port: vpmu://net\nmpf:\n    report_crashes: never\n" : "#config_version=6\n"
 		"# VPMU's, which MPF reads after the game's own config (vpmu_mpf.py ... -c config.yaml,<this file>): the game's\n"
 		"# FAST ports are VPMU's links to its board, and what it keeps is below PinMAME's NVRAM folder\n"
 		"fast:\n";
-	for (int b = 0; b < k_buses; b++) {
+	for (int b = 0; b < k_buses && !info.bundle; b++) {
 		if (!g_link.bus[b].used) continue;
 		std::string bus = k_bus_name[b];
 		for (char &c : bus) c = char(std::tolower(static_cast<unsigned char>(c)));
 		yaml += "    " + bus + ":\n        port: vpmu://" + bus + "\n";
 	}
-	yaml += "mpf:\n    report_crashes: never\n    paths:\n";
-	for (const char *f : { "audits", "machine_vars", "high_scores", "earnings" })
-		yaml += std::string("        ") + f + ": " + yaml_path(work + L"\\data\\" + widen(f) + L".yaml") + "\n";
+	if (!info.bundle) {
+		yaml += "mpf:\n    report_crashes: never\n    paths:\n";
+		for (const char *f : { "audits", "machine_vars", "high_scores", "earnings" })
+			yaml += std::string("        ") + f + ": " + yaml_path(work + L"\\data\\" + widen(f) + L".yaml") + "\n";
+	}
 	// MPF-MC's window: made left of every monitor, where the launcher keeps it (out of sight, never active, so no key
 	// reaches the game's keyboard map); Esc does not end the game (Kivy's own setting, and MPF-MC's over it)
 	const int left = GetSystemMetrics(SM_XVIRTUALSCREEN) - std::max(info.width, 640) - 64, top = GetSystemMetrics(SM_YVIRTUALSCREEN);
 	yaml += "window:\n    left: " + std::to_string(left) + "\n    top: " + std::to_string(top) + "\n    exit_on_escape: false\n"
-		"kivy_config:\n    kivy:\n        exit_on_escape: false\n";
+		// a cabinet's bundle asks for the whole monitor; and its older SDL knows no hint to be shown without the focus: made
+		// hidden, the launcher shows it
+		+ (info.bundle ? "    fullscreen: false\n    borderless: true\n" : "") +
+		"kivy_config:\n    kivy:\n        exit_on_escape: false\n" + (info.bundle ? "    graphics:\n        window_state: hidden\n" : "");
 	if (!write_file(config, yaml)) { error = "the game's state folder cannot be written: " + narrow(work); return false; }
 
 	const std::string block = pictures_block(info);
@@ -757,6 +783,8 @@ bool process_start_mpf(const fast_start_info &info, std::string &error)
 		{ L"VPMU_FAST_LINKS", widen(links_env()) },
 		{ L"VPMU_FAST_TOKEN", widen(g_link.token) },
 		{ L"VPMU_FAST_FRAMES", widen(block) },   // the launcher, in MPF-MC's process: its window's pictures go there
+		{ L"VPMU_FAST_SOUND", widen(sound_ring()) },   // and what MPF-MC plays, into PinMAME's sound
+		{ L"VPMU_FAST_SOUND_LOG", work + L"\\sound.log" },
 		{ L"VPMU_FAST_FRAMES_HZ", L"60" },
 		{ L"VPMU_FAST_PARK", L"1" },             // and the window is kept out of sight, never active
 		{ L"SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", L"1" },   // SDL's hint: shown without taking the focus
@@ -768,6 +796,7 @@ bool process_start_mpf(const fast_start_info &info, std::string &error)
 		// the set as one file: the launcher has MPF and MPF-MC read the zip as a folder (none for a folder's)
 		{ L"VPMU_MPF_ZIP", one_file ? game : std::wstring() },
 		{ L"VPMU_MPF_ZIP_WRITES", one_file ? work + L"\\zip" : std::wstring() },
+		{ L"VPMU_MPF_BUNDLE", info.bundle ? config : std::wstring() },
 		// the kit's own Python and packages, whatever the user's settings name
 		{ L"PYTHONHOME", L"" },
 		{ L"PYTHONPATH", L"" },
@@ -778,7 +807,7 @@ bool process_start_mpf(const fast_start_info &info, std::string &error)
 	});
 	// the zip: named as the machine folder, the processes in the state folder's vpmu\; a folder: run in it, as mpf is
 	const std::wstring cmd = L"\"" + python + L"\" \"" + launcher + L"\" both " + (one_file ? L"\"" + game + L"\" " : std::wstring())
-		+ L"-t -c \"config.yaml," + config + L"\" -l \"" + work + L"\\mpf.log\" -L \"" + work + L"\\mpf_mc.log\"";
+		+ (info.bundle ? std::wstring(L"-P -t") : L"-t -c \"config.yaml," + config + L"\"") + L" -l \"" + work + L"\\mpf.log\" -L \"" + work + L"\\mpf_mc.log\"";
 	if (!launch(python, cmd, one_file ? work : game, env, work + L"\\mpf_console.log", error)) { g_pictures.block.close(); return false; }
 	g_proc.mpf = true;
 	return true;
@@ -817,6 +846,8 @@ void process_stop()
 	g_proc.pid = 0;
 	g_proc.mpf = false;
 	g_pictures.block.close();
+	const std::string how = g_sound.close();
+	if (!how.empty()) logf("%s", how.c_str());
 }
 
 int process_alive(std::string &reason)
@@ -883,12 +914,20 @@ void fast_pinmame_set_log(fast_log_fn log) { g_log = log; }
 int fast_pinmame_start(const fast_start_info *info, char *error, int error_size)
 {
 	fast::machine m;
-	if (!info->machine || !fast::machine_named(info->machine, m)) {
+	fast::lisy_machine lisy;
+	g_board.reset();
+	g_lisy.reset();
+	if (info->machine && fast::lisy_machine_named(info->machine, lisy)) {
+		g_lisy.reset(new fast::lisy_board(lisy));
+		g_lisy->log = [](const std::string &s) { logf("board: %s", s.c_str()); };
+	} else if (!info->machine || !fast::machine_named(info->machine, m)) {
 		snprintf(error, size_t(error_size), "the game's boards are ones VPMU does not know: %s", info->machine ? info->machine : "(none)");
 		return 0;
 	}
-	g_board.reset(new fast::board(m));
-	g_board->log = [](const std::string &s) { logf("board: %s", s.c_str()); };
+	if (!g_lisy) {
+		g_board.reset(new fast::board(m));
+		g_board->log = [](const std::string &s) { logf("board: %s", s.c_str()); };
+	}
 	g_pictures.screens = std::min(std::max(info->screens, 0), FAST_MAX_SCREENS);
 	for (int i = 0; i < g_pictures.screens; i++) {
 		g_pictures.screen[i] = screen_state();
@@ -906,7 +945,8 @@ int fast_pinmame_start(const fast_start_info *info, char *error, int error_size)
 	std::string why;
 	// the buses the machine has: the Neuron's NET; EXP for its expansion boards; Fathom's legacy RGB and SEG ports;
 	// Barrels of Fun's mech board (Dune, Winchester: never Labyrinth, which takes any port it is offered as NET)
-	const bool used[k_buses] = { true, g_board->exp_boards() > 0, g_board->has_rgb(), g_board->has_seg(), g_board->has_mech() };
+	const bool used[k_buses] = { true, g_board && g_board->exp_boards() > 0, g_board && g_board->has_rgb(), g_board && g_board->has_seg(),
+		g_board && g_board->has_mech() };
 	if (!link_open(used, why)) {
 		link_close();
 		snprintf(error, size_t(error_size), "%s", why.c_str());
@@ -930,6 +970,7 @@ void fast_pinmame_stop(void)
 	process_stop();
 	link_close();
 	g_board.reset();
+	g_lisy.reset();
 }
 
 int fast_pinmame_running(char *reason, int reason_size)
@@ -963,7 +1004,10 @@ int fast_pinmame_preparing(char *what, int what_size)
 int fast_pinmame_sound(short *left, short *right, int frames)
 {
 #ifdef FAST_PROGRAMS
-	return g_program && g_program->game->sound(left, right, frames) ? 1 : 0;
+	if (g_program) return g_program->game->sound(left, right, frames) ? 1 : 0;
+#endif
+#ifdef _WIN32
+	return g_sound.read(left, right, frames, false) ? 1 : 0;
 #else
 	(void)left; (void)right; (void)frames;
 	return 0;
@@ -972,7 +1016,7 @@ int fast_pinmame_sound(short *left, short *right, int frames)
 
 void fast_pinmame_pump(double now_ms)
 {
-	if (!g_board) return;
+	if (!g_board && !g_lisy) return;
 #ifdef FAST_PROGRAMS
 	if (g_program) { program_pump(now_ms); return; }
 #endif
@@ -988,14 +1032,23 @@ void fast_pinmame_pump(double now_ms)
 	}
 	for (const std::string &n : notes) logf("%s", n.c_str());   // the pause's note among them, before its end
 	if (resumed) logf("the machine runs again: the game resumed (pause %llu)", (unsigned long long)g_pause.pauses);
-	if (!in[k_net].empty()) g_board->net_write(in[k_net].data(), in[k_net].size(), now_ms);
-	if (!in[k_exp].empty()) g_board->exp_write(in[k_exp].data(), in[k_exp].size(), now_ms);
-	if (!in[k_rgb].empty()) g_board->rgb_write(in[k_rgb].data(), in[k_rgb].size(), now_ms);
-	if (!in[k_seg].empty()) g_board->seg_write(in[k_seg].data(), in[k_seg].size(), now_ms);
-	if (!in[k_mech].empty()) g_board->mech_write(in[k_mech].data(), in[k_mech].size(), now_ms);
-	g_board->tick(now_ms);
-	const std::string say[k_buses] = { g_board->net_take(), g_board->exp_take(), g_board->rgb_take(), g_board->seg_take(),
-		g_board->mech_take(now_ms) };
+	std::string say[k_buses];
+	if (g_lisy) {
+		if (!in[k_net].empty()) g_lisy->write(in[k_net].data(), in[k_net].size(), now_ms);
+		say[k_net] = g_lisy->take();
+	} else {
+		if (!in[k_net].empty()) g_board->net_write(in[k_net].data(), in[k_net].size(), now_ms);
+		if (!in[k_exp].empty()) g_board->exp_write(in[k_exp].data(), in[k_exp].size(), now_ms);
+		if (!in[k_rgb].empty()) g_board->rgb_write(in[k_rgb].data(), in[k_rgb].size(), now_ms);
+		if (!in[k_seg].empty()) g_board->seg_write(in[k_seg].data(), in[k_seg].size(), now_ms);
+		if (!in[k_mech].empty()) g_board->mech_write(in[k_mech].data(), in[k_mech].size(), now_ms);
+		g_board->tick(now_ms);
+		say[k_net] = g_board->net_take();
+		say[k_exp] = g_board->exp_take();
+		say[k_rgb] = g_board->rgb_take();
+		say[k_seg] = g_board->seg_take();
+		say[k_mech] = g_board->mech_take(now_ms);
+	}
 	std::lock_guard<std::mutex> lk(g_link.mu);
 	for (int b = 0; b < k_buses; b++) {
 		const socket_t s = g_link.bus[b].client;
@@ -1010,12 +1063,22 @@ void fast_pinmame_pump(double now_ms)
 	}
 }
 
-int fast_pinmame_switches(void) { return g_board ? g_board->switches() : 0; }
-int fast_pinmame_drivers(void) { return g_board ? g_board->drivers() : 0; }
-void fast_pinmame_set_switch(int number, int active, double now_ms) { if (g_board) g_board->set_active(number, active != 0, now_ms); }
-int fast_pinmame_driver_on(int number, double now_ms) { return g_board && g_board->driver_on(number, now_ms) ? 1 : 0; }
-unsigned fast_pinmame_driver_pulses(int number) { return g_board ? g_board->take_pulses(number) : 0; }
-int fast_pinmame_watchdog(double now_ms) { return g_board && g_board->watchdog_running(now_ms) ? 1 : 0; }
+int fast_pinmame_switches(void) { return g_lisy ? g_lisy->switches() : g_board ? g_board->switches() : 0; }
+int fast_pinmame_drivers(void) { return g_lisy ? g_lisy->solenoids() : g_board ? g_board->drivers() : 0; }
+void fast_pinmame_set_switch(int number, int active, double now_ms)
+{
+	if (g_lisy) g_lisy->set_active(number, active != 0, now_ms);
+	else if (g_board) g_board->set_active(number, active != 0, now_ms);
+}
+int fast_pinmame_driver_on(int number, double now_ms)
+{
+	return g_lisy ? g_lisy->level(number, now_ms) > 0 : g_board && g_board->driver_on(number, now_ms) ? 1 : 0;
+}
+unsigned fast_pinmame_driver_pulses(int number) { return g_lisy ? g_lisy->take_pulses(number) : g_board ? g_board->take_pulses(number) : 0; }
+int fast_pinmame_watchdog(double now_ms)
+{
+	return g_lisy ? g_lisy->watchdog_running(now_ms) : g_board && g_board->watchdog_running(now_ms) ? 1 : 0;
+}
 int fast_pinmame_exp_boards(void) { return g_board ? g_board->exp_boards() : 0; }
 int fast_pinmame_exp_leds(int board) { return g_board ? g_board->exp_leds(board) : 0; }
 unsigned fast_pinmame_led(int board, int index) { return g_board ? g_board->led(board, index) : 0; }
@@ -1023,13 +1086,19 @@ int fast_pinmame_exp_motors(int board) { return g_board ? g_board->exp_motors(bo
 int fast_pinmame_motor(int board, int index) { return g_board ? g_board->motor(board, index) : -1; }
 int fast_pinmame_motor_run(int board, int index, double now_ms) { return g_board ? g_board->motor_run(board, index, now_ms) : 0; }
 int fast_pinmame_own_switch(int i) { return g_board ? g_board->own_switch(i) : -1; }
-int fast_pinmame_switch(int number) { return g_board && g_board->switch_active(number) ? 1 : 0; }
+int fast_pinmame_switch(int number) { return g_lisy ? g_lisy->switch_active(number) : g_board && g_board->switch_active(number) ? 1 : 0; }
 int fast_pinmame_mech_steppers(void) { return g_board ? g_board->mech_steppers() : 0; }
 double fast_pinmame_mech_position(int stepper) { return g_board ? g_board->mech_position(stepper) : 0; }
 int fast_pinmame_mech_on(char kind, int id, double now_ms) { return g_board && g_board->mech_on(kind, id, now_ms) ? 1 : 0; }
 unsigned fast_pinmame_mech_fires(char kind, int id) { return g_board ? g_board->mech_take_fires(kind, id) : 0; }
-int fast_pinmame_rgb_leds(void) { return g_board ? g_board->rgb_leds() : 0; }
-unsigned fast_pinmame_rgb_led(int index) { return g_board ? g_board->rgb_led(index) : 0; }
+int fast_pinmame_rgb_leds(void) { return g_lisy ? g_lisy->lamps() / 3 : g_board ? g_board->rgb_leds() : 0; }
+unsigned fast_pinmame_rgb_led(int index, double now_ms)
+{
+	if (!g_lisy) return g_board ? g_board->rgb_led(index) : 0;
+	unsigned rgb = 0;
+	for (int c = 0; c < 3; c++) rgb = rgb << 8 | unsigned(g_lisy->lamp(3 * index + c, now_ms) * 255 + 0.5);
+	return rgb;
+}
 int fast_pinmame_seg_displays(void) { return g_board ? g_board->seg_displays() : 0; }
 int fast_pinmame_seg_digits(int display) { return g_board ? g_board->seg_digits(display) : 0; }
 
@@ -1087,7 +1156,8 @@ void fast_pinmame_counters(char *buffer, int size)
 		}
 		if (g_link.refused && n >= 0 && n < size) n += snprintf(buffer + n, size_t(size - n), "; %llu refused", (unsigned long long)g_link.refused);
 	}
-	if (n >= 0 && n < size && g_board) n += snprintf(buffer + n, size_t(size - n), "%s%s", n ? "; " : "", g_board->summary().c_str());
+	if (n >= 0 && n < size && (g_lisy || g_board))
+		n += snprintf(buffer + n, size_t(size - n), "%s%s", n ? "; " : "", (g_lisy ? g_lisy->summary() : g_board->summary()).c_str());
 	const spooky_frames::Header *h = g_pictures.block.header();
 	if (n >= 0 && n < size) n += snprintf(buffer + n, size_t(size - n), "%spictures %u from the game", n ? "; " : "", h ? h->frames.load() : 0u);
 	for (int i = 0; i < g_pictures.screens && n >= 0 && n < size; i++)

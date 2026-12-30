@@ -72,6 +72,8 @@ void spooky_pinmame_stop(void);
 int spooky_pinmame_running(char *reason, int reason_size);
 /* while a zip set is unpacked: how far, 0-100, and what in a few words; -1 otherwise */
 int spooky_pinmame_preparing(char *what, int what_size);
+/* what the game plays, frames of 44.1 kHz stereo, from PinMAME's sound thread; 0: none (left and right untouched) */
+int spooky_pinmame_sound(short *left, short *right, int frames);
 
 /* the board's I/O, from the machine's thread: the game's bytes in, the board's out, time on */
 void spooky_pinmame_pump(double now_ms);

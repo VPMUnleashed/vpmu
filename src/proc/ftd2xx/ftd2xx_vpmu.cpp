@@ -15,7 +15,14 @@
 // writes that follow it with no read between are one burst and go at once, as the bus carries them: a light show
 // writes each LED channel on its own (Hot Wheels' 154 RGB LEDs over I2C, a write each), and a millisecond for each
 // would hold the game's loop back far more than the machine does.
+//
+// Answers: the board answers a request at once, VPMU when the machine next runs a frame. P-ROC software gives an answer
+// about 100 ms, then asks again, and the late one is taken for another request's: the game ends. So a look at what is
+// there waits for an answer that is still due, up to k_answer_wait_ms, as long as a hitch of the table may last.
 
+#if defined(_M_IX86)
+#include "../proc_sound_dsound.h"   // before windows.h: no min and max of its own
+#endif
 #define FTD2XX_EXPORTS
 #include "ftd2xx.h"
 
@@ -74,6 +81,15 @@ void logf(const char *fmt, ...)
 	fflush(g_log);
 }
 
+constexpr int k_answer_wait_ms = 500;
+
+// the words that go by, one way: a header, then as many words of data as it says (proc_board.cpp's header() and event())
+struct word_stream {
+	uint32_t word = 0, data = 0;   // the word that is coming in; the data still to come
+	unsigned bytes = 0;            // the bytes of it that are here
+	bool counts = false;           // what the data belongs to is counted at its end
+};
+
 struct device {
 	SOCKET s = INVALID_SOCKET;
 	std::mutex mu;
@@ -86,6 +102,9 @@ struct device {
 	uint64_t paced = 0, burst = 0;
 	// a read (FT_GetQueueStatus, FT_Read) since the last write: the next write starts a pass, and is paced
 	std::atomic<bool> read_since_write { true };
+	word_stream to_board, to_game;
+	uint64_t asked = 0, answered = 0;   // the requests, and the answers that are here whole
+	uint64_t waits = 0;                 // the times it waited for an answer longer than 100 ms
 };
 
 LONGLONG counter()
@@ -135,6 +154,26 @@ void pace_wait(device *d)
 	d->last_write = now;
 }
 
+// the requests among the bytes to the board, and the answers among those from it. A header's top bit: a write to the
+// board, an event from it; else it is a request, or its answer
+void count_words(word_stream &w, const uint8_t *p, size_t n, bool from_board, uint64_t &count)
+{
+	for (size_t i = 0; i < n; i++) {
+		w.word = w.word << 8 | p[i];
+		if (++w.bytes < 4) continue;
+		w.bytes = 0;
+		if (w.data) {
+			if (!--w.data && w.counts) count++;
+			continue;
+		}
+		const uint32_t length = (w.word >> 20) & 0x7ff;
+		const bool other = (w.word >> 31) != 0;
+		if (!other && !(from_board && length)) count++;   // a request is whole with its header, an answer with its data
+		w.counts = from_board && !other;
+		w.data = from_board || other ? length : 0;
+	}
+}
+
 // what is waiting on the socket, into rx; false when the link is gone
 bool pull(device *d)
 {
@@ -160,7 +199,29 @@ bool pull(device *d)
 		if (got <= 0) { d->rx.resize(at); return false; }
 		d->rx.resize(at + size_t(got));
 		d->in += unsigned(got);
+		count_words(d->to_game, d->rx.data() + at, size_t(got), true, d->answered);
 	}
+}
+
+// as pull(), and when there is nothing, a wait for more: for the answer that is due, else for idle_us. False when the link is gone
+bool pull_wait(device *d, long idle_us)
+{
+	if (!pull(d)) return false;
+	const bool due = d->asked > d->answered;
+	if (!d->rx.empty() || (!due && !idle_us)) return true;
+	fd_set rd;
+	FD_ZERO(&rd);
+	FD_SET(d->s, &rd);
+	timeval tv { 0, due ? k_answer_wait_ms * 1000 : idle_us };
+	const LONGLONG from = counter();
+	const bool alive = select(0, &rd, nullptr, nullptr, &tv) <= 0 || pull(d);
+	const long long ms = (counter() - from) * 1000 / counter_hz();
+	if (due && ms > 100) {
+		d->waits++;
+		logf("waited %lld ms for an answer%s", ms, d->rx.empty() ? ": none" : "");
+	}
+	if (due && ms >= k_answer_wait_ms && d->rx.empty()) d->answered = d->asked;   // not waited for again
+	return alive;
 }
 
 device *as_device(FT_HANDLE h) { return static_cast<device *>(h); }
@@ -208,6 +269,13 @@ int hide_pc_keyboard()
 	return done;
 }
 
+// what the program plays (DirectSound), into the PinMAME VPMU is: ../proc_sound_dsound.h, the ring's name in
+// VPMU_PROC_SOUND2. Again when it loads, and at its first call, which can say how it went
+void sound_into_pinmame(vpmu_sound_out::log_fn log)
+{
+	if (const char *ring = getenv("VPMU_PROC_SOUND2")) vpmu_sound_out::dsound_into_ring(GetModuleHandleW(nullptr), ring, log);
+}
+
 std::atomic<bool> g_keyboard_hidden {false};
 void hide_pc_keyboard_once()
 {
@@ -216,6 +284,7 @@ void hide_pc_keyboard_once()
 		"the program's GetAsyncKeyState made to see no key down at its first call (no PC keyboard on the machine)",
 		"the program's GetAsyncKeyState sees no key down since this library loaded (no PC keyboard on the machine)" };
 	logf("%s", said[hide_pc_keyboard()]);
+	sound_into_pinmame(&logf);
 }
 #else
 void hide_pc_keyboard_once() {}
@@ -226,7 +295,10 @@ void hide_pc_keyboard_once() {}
 #if defined(_M_IX86)
 BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID)
 {
-	if (reason == DLL_PROCESS_ATTACH) hide_pc_keyboard();
+	if (reason == DLL_PROCESS_ATTACH) {
+		hide_pc_keyboard();
+		sound_into_pinmame(nullptr);
+	}
 	return TRUE;
 }
 #endif
@@ -329,8 +401,9 @@ FT_STATUS FTD2XX_API_CALL FT_Close(FT_HANDLE ftHandle)
 {
 	device *d = as_device(ftHandle);
 	if (!d) return FT_INVALID_HANDLE;
-	logf("FT_Close: %llu bytes in, %llu out, %llu writes paced, %llu in bursts", (unsigned long long)d->in, (unsigned long long)d->out,
-		(unsigned long long)d->paced, (unsigned long long)d->burst);
+	logf("FT_Close: %llu bytes in, %llu out, %llu writes paced, %llu in bursts; %llu requests, %llu answered, %llu late",
+		(unsigned long long)d->in, (unsigned long long)d->out, (unsigned long long)d->paced, (unsigned long long)d->burst,
+		(unsigned long long)d->asked, (unsigned long long)d->answered, (unsigned long long)d->waits);
 	closesocket(d->s);
 	if (d->timer) CloseHandle(d->timer);
 	delete d;
@@ -343,7 +416,7 @@ FT_STATUS FTD2XX_API_CALL FT_GetQueueStatus(FT_HANDLE ftHandle, DWORD *dwRxBytes
 	if (!d || !dwRxBytes) return FT_INVALID_HANDLE;
 	d->read_since_write = true;
 	std::lock_guard<std::mutex> lk(d->mu);
-	if (!pull(d) && d->rx.empty()) return FT_IO_ERROR;
+	if (!pull_wait(d, 0) && d->rx.empty()) return FT_IO_ERROR;
 	*dwRxBytes = DWORD(d->rx.size());
 	return FT_OK;
 }
@@ -356,21 +429,15 @@ FT_STATUS FTD2XX_API_CALL FT_GetStatus(FT_HANDLE ftHandle, DWORD *dwRxBytes, DWO
 }
 
 // FTDI's read waits for the bytes asked for, up to the read timeout; P-ROC software asks only for what
-// FT_GetQueueStatus reported, so this returns what is there, waiting a moment for more only when there is none
+// FT_GetQueueStatus reported, so this returns what is there, and waits only when there is none: a moment, or for the
+// answer that is due
 FT_STATUS FTD2XX_API_CALL FT_Read(FT_HANDLE ftHandle, LPVOID lpBuffer, DWORD dwBytesToRead, LPDWORD lpBytesReturned)
 {
 	device *d = as_device(ftHandle);
 	if (!d || !lpBuffer || !lpBytesReturned) return FT_INVALID_HANDLE;
 	d->read_since_write = true;
 	std::lock_guard<std::mutex> lk(d->mu);
-	bool alive = pull(d);
-	if (alive && d->rx.empty() && dwBytesToRead) {
-		fd_set rd;
-		FD_ZERO(&rd);
-		FD_SET(d->s, &rd);
-		timeval tv { 0, 2000 };
-		if (select(0, &rd, nullptr, nullptr, &tv) > 0) alive = pull(d);
-	}
+	const bool alive = dwBytesToRead ? pull_wait(d, 2000) : pull(d);
 	const DWORD n = DWORD(d->rx.size()) < dwBytesToRead ? DWORD(d->rx.size()) : dwBytesToRead;
 	memcpy(lpBuffer, d->rx.data(), n);
 	d->rx.erase(d->rx.begin(), d->rx.begin() + n);
@@ -393,6 +460,7 @@ FT_STATUS FTD2XX_API_CALL FT_Write(FT_HANDLE ftHandle, LPVOID lpBuffer, DWORD dw
 	{
 		std::lock_guard<std::mutex> lk(d->mu);
 		d->out += done;
+		count_words(d->to_board, static_cast<const uint8_t *>(lpBuffer), done, false, d->asked);
 	}
 	*lpBytesWritten = done;
 	return done == dwBytesToWrite ? FT_OK : FT_IO_ERROR;

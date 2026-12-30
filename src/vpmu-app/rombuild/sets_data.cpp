@@ -3276,6 +3276,18 @@ static const KitPart ap_python27_more[] = {
 #define VPMU_AP_PYTHON27_MORE std::span<const KitPart>()
 #endif
 
+// Oktoberfest 22.09.19: its update is the cabinet's /game itself (procgame, ApiLib, the game in oktoberfest)
+static const KnownFile okto_220919_roms[] = {
+   { "game/oktoberfest/config/oktoberfest.yaml", 0x0000b9a9, 0x46a045f6 },
+   { "game/oktoberfest/config/version.txt", 0x00000009, 0x9dfa046f },
+   { "game/oktoberfest/config.yaml", 0x00000a5f, 0x0bdc3088 },
+   { "game/oktoberfest/oktoberfest.py", 0x00000102, 0x75b240d7 },
+   { "game/oktoberfest/oktoberfest_main.pyc", 0x00009ca4, 0x05fd267f },
+   { "game/oktoberfest/steppers.pyc", 0x00005df3, 0x3432a9ec },
+   { "game/ApiLib/apiGame.pyc", 0x00008d6e, 0x60a6f058 },
+   { "game/procgame/game/skeletongame.pyc", 0x0000ec1c, 0x9e4afa74 },
+};
+
 // Hot Wheels 21.10.24: its update is the cabinet's /game/hw, the game in hw/hotWheels (its display program,
 // a Linux one, is in the set as the maker's file; VPMU draws the display itself)
 static const KnownFile hotwheels_211024_roms[] = {
@@ -3284,6 +3296,17 @@ static const KnownFile hotwheels_211024_roms[] = {
    { "game/hw/hotWheels/launcher.py", 0x00000179, 0x77327a85 },
    { "game/hw/hotWheels/procgame/game/skeletongame.pyc", 0x0000e19c, 0x2532c45a },
    { "game/hw/launcher.py", 0x00000124, 0x5bf50ec4 },
+};
+
+// Legends of Valhalla 25.08.27: its update is the cabinet's /game/legends, procgame in it
+static const KnownFile lov_250827_roms[] = {
+   { "game/legends/config/machine.yaml", 0x00006434, 0xafcb09bf },
+   { "game/legends/config/version.txt", 0x0000000a, 0x17102a11 },
+   { "game/legends/launcher.py", 0x0000018d, 0x88c28b14 },
+   { "game/legends/legend_main.pyc", 0x00009e64, 0x066a98bc },
+   { "game/legends/my_modes/Axe.pyc", 0x000062e5, 0x4aeaacd6 },
+   { "game/legends/attractLegend.pyc", 0x0000136a, 0x55f932c2 },
+   { "game/legends/procgame/game/skeletongame.pyc", 0x0000df8f, 0x747916b9 },
 };
 
 // Galactic Tank Force 26.07.27B: its update is the cabinet's /game itself (launcher.py, procgame, ApiLib, the game in
@@ -3378,8 +3401,12 @@ const ProcGame proc_games[] = {
       rickmorty_230322_roms, VPMU_PYTHON27_KIT, "RickAndMorty" },
    { "Houdini", "houdini_211025", "Houdini (21.10.25)", "21.10.25", "houdini-gamecode_21.10.25.pkg", nullptr, nullptr, nullptr,
       houdini_211025_roms, VPMU_PYTHON27_KIT, "houdini", "American Pinball", VPMU_AP_PYTHON27_MORE },
+   { "Oktoberfest", "okto_220919", "Oktoberfest (22.09.19)", "22.09.19", "okto-gamecode_22.09.19.pkg", nullptr, nullptr, nullptr,
+      okto_220919_roms, VPMU_PYTHON27_KIT, "", "American Pinball", VPMU_AP_PYTHON27_MORE },
    { "Hot Wheels", "hotwheels_211024", "Hot Wheels (21.10.24)", "21.10.24", "hotwheels-gamecode_21.10.24.pkg", nullptr, nullptr, nullptr,
       hotwheels_211024_roms, VPMU_PYTHON27_KIT, "hw", "American Pinball", VPMU_AP_PYTHON27_MORE },
+   { "Legends of Valhalla", "lov_250827", "Legends of Valhalla (25.08.27)", "25.08.27", "lov-gamecode_25.08.27.pkg", nullptr, nullptr, nullptr,
+      lov_250827_roms, VPMU_PYTHON27_KIT, "legends", "American Pinball", VPMU_AP_PYTHON27_MORE },
    { "Galactic Tank Force", "tank_260727b", "Galactic Tank Force (26.07.27B)", "26.07.27B", "tank-gamecode_26.07.27B.pkg", nullptr, nullptr, nullptr,
       tank_260727b_roms, python314_kit, "", "American Pinball", {}, nullptr, nullptr, {}, false, true, nullptr, nullptr, "3.14" },
    { "The Big Lebowski", "tbl_115", "The Big Lebowski (1.15)", "1.15", "TBL-v1.15.zip", nullptr, nullptr, nullptr,
@@ -3410,6 +3437,8 @@ static const char* const alien_files[] = {
    "/lib/libgstvideo-1.0.so.0", "/lib/libogg.so.0", "/lib/libopenh264.so.5", "/lib/libpcre.so.1", "/lib/libpng16.so.16", "/lib/libspeex.so.1",
    "/lib/libstdc++.so.6", "/lib/libswresample.so.3", "/lib/libswscale.so.5", "/lib/libts.so.0", "/lib/libuuid.so.1", "/lib/libvorbis.so.0",
    "/lib/libvorbisenc.so.2", "/lib/libvorbisfile.so.3", "/lib/libx264.so.157", "/lib/libxcb.so.1", "/lib/libxml2.so.2", "/lib/libz.so.1",
+   // pinprog's threads: the ELF host has its own (Windows), on Linux the program runs on the image's
+   "/lib/libpthsem.so.20",
 };
 
 // 4.14 (pbap414.upd, over 4.0): the two programs, the service menu's pictures and sounds
@@ -3420,7 +3449,7 @@ static const KnownFile alien_414_roms[] = {
 
 // Heighway Pinball's Alien (2017), the same game's first maker's: 1.4, the image of its whole disk (its second
 // partition the root), and 1.8, an update over it. The GStreamer plugins one by one: its folder also has those for X11
-// and ALSA, which need libraries nothing here has. Not the C library's own files, nor pthsem: the ELF host has its own
+// and ALSA, which need libraries nothing here has. Not the C library's own files: the ELF host has its own. pthsem as in 4.0's
 static const KnownFile alienh_14_roms[] = {
    { "game/root/game/alien/pinprog", 0x00100be8, 0xdacf3be2 },
    { "game/root/game/alien/vidprog", 0x004353e8, 0xd059dbfd },
@@ -3449,6 +3478,7 @@ static const char* const alienh_files[] = {
    "/usr/lib/gstreamer-0.10/libgstpng.so", "/usr/lib/gstreamer-0.10/libgstpostproc.so", "/usr/lib/gstreamer-0.10/libgstrtp.so",
    "/usr/lib/gstreamer-0.10/libgstrtpmanager.so", "/usr/lib/gstreamer-0.10/libgsttypefindfunctions.so",
    "/usr/lib/gstreamer-0.10/libgstvideoscale.so", "/usr/lib/gstreamer-0.10/libgstvolume.so", "/usr/lib/gstreamer-0.10/libgstwavparse.so",
+   "/usr/lib/libpthsem.so.20",
 };
 
 #if VPMU_FAST
@@ -3580,6 +3610,13 @@ static const KitPart predator_packages[] = {
    { "libpng16-16t64_1.6.48-1+deb13u6_amd64.deb", "Debian", "https://snapshot.debian.org/archive/debian/20261227T000000Z/pool/main/libp/libpng1.6/libpng16-16t64_1.6.48-1%2Bdeb13u6_amd64.deb",
       283368, "0f8034d1c2547760430c81e8d87e5d6acd533a3493c80cf76dbecd0343b6773c", KitPart::deb,
       "libpng16.so.16=libpng16.so.16.48.0" },
+   // GNU Pth, pinprog's threads: the ELF host has its own (Windows), on Linux the program runs on Debian's, from its last
+   // day in Debian's archive (gone from Debian 13)
+#ifdef __linux__   // on Windows the ELF host has its own, and nothing reads this one
+   { "libpth20t64_2.0.7-22.1_amd64.deb", "Debian", "https://snapshot.debian.org/archive/debian/20240601T000000Z/pool/main/p/pth/libpth20t64_2.0.7-22.1_amd64.deb",
+      44052, "4fb83e355859548449061c57fd77deb3978f5578e42810a030667ad947f3c25f", KitPart::deb,
+      "libpth.so.20=libpth.so.20.0.27" },
+#endif
    { "libpulse0_17.0+dfsg1-2+b1_amd64.deb", "Debian", "https://snapshot.debian.org/archive/debian/20261227T000000Z/pool/main/p/pulseaudio/libpulse0_17.0%2Bdfsg1-2%2Bb1_amd64.deb",
       275632, "786aca79119cb249562708fd24dcdf817604cfe75bbfcb8cda3464042e17f40e", KitPart::deb,
       "libpulse.so.0=libpulse.so.0.24.3 libpulsecommon-17.0.so" },
@@ -3725,11 +3762,20 @@ const GodotEngine godot_engines[] = {
      "https://github.com/godotengine/godot/releases/download/4.5.2-stable/Godot_v4.5.2-stable_export_templates.tpz", 1353063159,
      "templates/windows_release_x86_64.exe", 1319423787, 33635600, 8, 96484352, 0x045afe9a,
      "9a31dd7da135283b27d47a6d747550b0e9e1a47a02ea00c79b25c81632ebdfb6" },
-   // for Linux: Labyrinth's alone so far
+   // for Linux: Looney Tunes' (4.1.2: its release build for Linux is at 694,232,080, Deflate, 26,611,085 bytes there),
+   // Labyrinth's (4.4.1), Dune's and Winchester Mystery House's (4.5.2)
+   { "4.1.2", "Godot_v4.1.2-stable_export_templates.tpz",
+     "https://github.com/godotengine/godot/releases/download/4.1.2-stable/Godot_v4.1.2-stable_export_templates.tpz", 966723426,
+     "templates/linux_release.x86_64", 694232080, 26611085, 8, 70332776, 0x7e5c9517,
+     "ddf34532421a9b8a5373df7de6001baab294225ba3db75fd856a5ee2d2dca1c7", true },
    { "4.4.1", "Godot_v4.4.1-stable_export_templates.tpz",
      "https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz", 1206040900,
      "templates/linux_release.x86_64", 786767496, 25814123, 8, 69688024, 0x50eb05dc,
      "820f3fec74869f088dc4509737a5d30a8b54208a75d148ec26da9e0e839d9d9a", true },
+   { "4.5.2", "Godot_v4.5.2-stable_export_templates.tpz",
+     "https://github.com/godotengine/godot/releases/download/4.5.2-stable/Godot_v4.5.2-stable_export_templates.tpz", 1353063159,
+     "templates/linux_release.x86_64", 822316207, 26517422, 8, 70179064, 0xd294174a,
+     "3c0994716982c2f557f7738a789269074520ac0c0a3f11bb7a84a34ee96c683d", true },
 };
 const size_t godot_engine_count = sizeof(godot_engines) / sizeof(godot_engines[0]);
 
@@ -3767,9 +3813,23 @@ static const KnownFile fathomr_240529_roms[] = {
    { "config/variables.yaml", 26163, 0x8eef70ff },
 };
 
+// HEXA Pinball's: the set is the game's folder as the maker's update for the machine has it (hexa-pinball_t3m_1.002.zip,
+// hexa-pinball_space-hunt_0.998.zip), a zip with the script that puts it there; its ROM, the game's configuration as MPF's
+// production bundle
+static const KnownFile t3m_1002_roms[] = {
+   { "mpf_config.bundle", 7118848, 0xcbef9fa0 },
+};
+static const KnownFile spacehunt_0998_roms[] = {
+   { "mpf_config.bundle", 3723176, 0x62262fd7 },
+};
+
 const MpfGame mpf_games[] = {
    { "Fathom Revisited", "Haggis Pinball", "fathomr_240529", "Fathom Revisited (2024.05.29)", "88", "0.57.1", "sda3", "code",
      1172, 815837809, "b85f25b8f5a67250ffb173a16dadd42f77a53285223a2649859d2262f04f1138", fathomr_240529_roms },
+   { "The 3 Musketeers", "HEXA Pinball", "t3m_1002", "The 3 Musketeers (1.002)", "1.002", "0.55.1", "", "",
+     451, 3044679370, "6c237b3c8a2af19daf9714cd957bba66aa1430c9a68abd7a845846b51e3eed74", t3m_1002_roms, "update.sh", "code/__pycache__/t3m.cpython-38.pyc" },
+   { "Space Hunt", "HEXA Pinball", "spacehunt_0998", "Space Hunt (0.998)", "0.998", "0.55.1", "", "",
+     622, 1794387923, "b339e6d2cfd189d8f76510e7f667ddf3e603f575913d187b2528bee6661864ac", spacehunt_0998_roms, "update.sh", "videos/hunt_intro.mp4" },
 };
 const size_t mpf_game_count = sizeof(mpf_games) / sizeof(mpf_games[0]);
 
@@ -3921,9 +3981,159 @@ static const KitPart mpf_0571_kit[] = {
       34166, "3da69048e4540d84af32131829ff948f1e022c1c6bdb8d6102117aac784f6859", KitPart::wheel_data, nullptr, nullptr,
       "MIT" },
 };
+// What runs MPF 0.55.1's games on Windows: Python 3.8.10 (the last 3.8 python.org has an installer of for Windows; the
+// games' compiled code asks for 3.8), and MPF, MPF-MC and what they import, from PyPI: the versions those two name, the
+// newest for Python 3.8 of the rest. MPF looks for every package MPF-MC names as it starts, so the -dev ones (headers) are
+// there too. ruamel.yaml 0.15.100 has no wheel for Windows: its Python code is its source package's, which does without its
+// compiled reader
+static const KitPart mpf_0551_kit[] = {
+   { "core.msi", "python.org",
+      "https://www.python.org/ftp/python/3.8.10/amd64/core.msi",
+      1597440, "9a60963cc3cf59cf9c89224d178ece8b49c327c88a142f41293c7b6a3dc0c244", KitPart::python3_msi, nullptr, nullptr,
+      "PSF (Python 3.8.10): LICENSE.txt" },
+   { "exe.msi", "python.org",
+      "https://www.python.org/ftp/python/3.8.10/amd64/exe.msi",
+      520192, "45d59cf16bc869b0798e640ee983d04c1f3cbc03b172b9deec81c0ba4cacfaea", KitPart::python3_msi, nullptr, nullptr,
+      "PSF (Python 3.8.10): LICENSE.txt" },
+   { "lib.msi", "python.org",
+      "https://www.python.org/ftp/python/3.8.10/amd64/lib.msi",
+      8282112, "2f4e5061c8dbe6d5a85fa216ee7d12195b928363877a1d44bba663908f6bd285", KitPart::python3_msi, nullptr, nullptr,
+      "PSF (Python 3.8.10): LICENSE.txt" },
+   { "mpf-0.55.1-cp34-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/df/be/aee6a2bb974b5fd78ee7d7b2306f3728629900eba211626472f6706ec750/mpf-0.55.1-cp34-none-any.whl",
+      1453556, "9986f9e3dc8581c14916949ea52128ccf32e75ce6133aa601676ebd9ab3d4923", KitPart::wheel_data, nullptr, nullptr,
+      "MIT" },
+   { "mpf_mc-0.55.0-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/63/39/b9b2cfc29eab2b9f39391906584d92eb14271e77c05f9125290ac55f4546/mpf_mc-0.55.0-cp38-cp38-win_amd64.whl",
+      13183715, "38c864ac1a374149e3982d1dd8c059f4de768c6866d531fcf432900587ff1905", KitPart::wheel_data, nullptr, nullptr,
+      "MIT" },
+   { "certifi-2026.11.20-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl",
+      127913, "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f", KitPart::wheel_data, nullptr, nullptr,
+      "MPL 2.0" },
+   { "charset_normalizer-3.5.3-cp37-abi3-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/a3/a5/cc188879ab8e8a36d295f888335f0a2875e39bcdacc6fe3207427c14036f/charset_normalizer-3.5.3-cp37-abi3-win_amd64.whl",
+      200667, "a5a7e0326566759f9a7bc44f4b9a179cc40a297e09e759b0bc7c848c06347527", KitPart::wheel_data, nullptr, nullptr,
+      "MIT" },
+   { "colorama-0.4.6-py2.py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl",
+      25335, "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6", KitPart::wheel_data, nullptr, nullptr,
+      "BSD 3-Clause" },
+   { "docutils-0.20.1-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/26/87/f238c0670b94533ac0353a4e2a1a771a0cc73277b88bff23d3ae35a256c1/docutils-0.20.1-py3-none-any.whl",
+      572666, "96f387a2c5562db4476f09f13bbab2192e764cac08ebbf3a34a95d9b1e4a59d6", KitPart::wheel_data, nullptr, nullptr,
+      "public domain, with parts under BSD 2-Clause and Python's licence" },
+   { "ffpyplayer-4.3.2-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/e5/e0/d1b19e6ef48167f788493d474a0ee1210ad5e3089895ebce521767f51fa9/ffpyplayer-4.3.2-cp38-cp38-win_amd64.whl",
+      29895705, "92bbcc7f125e64e3efa46deee744d6cf25fd088aa578364a61df0ae8a24d3206", KitPart::wheel_data, nullptr, nullptr,
+      "LGPL 3 or later, its wheel GPL 3 for the FFmpeg in it (its source: share/ffpyplayer/ffmpeg/README.txt); SDL2 zlib", "ffpyplayer with its FFmpeg (GPL version 3)" },
+   { "idna-3.15-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/d2/23/408243171aa9aaba178d3e2559159c24c1171a641aa83b67bdd3394ead8e/idna-3.15-py3-none-any.whl",
+      72340, "048adeaf8c2d788c40fee287673ccaa74c24ffd8dcf09ffa555a2fbb59f10ac8", KitPart::wheel_data, nullptr, nullptr,
+      "BSD 3-Clause" },
+   { "Kivy-2.0.0-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/81/d9/4ffd4104dde12a52d53c721ac5d78f341659afdb1ca54bc9494b81533815/Kivy-2.0.0-cp38-cp38-win_amd64.whl",
+      4125282, "86cf1f0e40ef411872c9dbc75fc1e17ec6579d1e55cafe286da6c67c07dba4cb", KitPart::wheel_data, nullptr, nullptr,
+      "MIT" },
+   { "kivy_deps.angle-0.3.3-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/5b/da/d970fd3abfbe386776e2b1b2a3bafb6ea6bd89902aef448f2a5709a60913/kivy_deps.angle-0.3.3-cp38-cp38-win_amd64.whl",
+      4783579, "f044d7e6a9f839222e44f9ae0441ae25ff42e35a5c1b7d1ea9a4d0845dd57172", KitPart::wheel_data, nullptr, nullptr,
+      "MIT (the package); ANGLE BSD 3-Clause; d3dcompiler_47.dll Microsoft's", nullptr, "https://github.com/google/angle/blob/main/LICENSE" },
+   { "kivy_deps.glew-0.3.0-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/e1/b0/604f3e89c49d0bde1a146abf43ca71f42aec1bf2a312adbf0d59ea2a911c/kivy_deps.glew-0.3.0-cp38-cp38-win_amd64.whl",
+      123721, "3e6f3376ea65b3ced19f07c63f831aa8d3028fac6970d01b400b031fbb8bbe4d", KitPart::wheel_data, nullptr, nullptr,
+      "MIT (the package); GLEW BSD 3-Clause and MIT", nullptr, "https://github.com/nigels-com/glew/blob/master/LICENSE.txt" },
+   { "kivy_deps.glew_dev-0.3.0-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/5b/11/26b8932304b6d7956169466f2ebbb7984d15d14c541c9b0cf5cdfdc3dec1/kivy_deps.glew_dev-0.3.0-cp38-cp38-win_amd64.whl",
+      370629, "9dab11cb499c9784ed680edc8841f69b53e5ac56976691cc404fffd9f0bf0e89", KitPart::wheel_data, nullptr, nullptr,
+      "MIT (the package); GLEW BSD 3-Clause and MIT", nullptr, "https://github.com/nigels-com/glew/blob/master/LICENSE.txt" },
+   { "kivy_deps.gstreamer-0.3.1-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/4b/a8/52ae0c01677d29766a5d19fdca2e1a7b60905fe049b160c83fe7db5dea52/kivy_deps.gstreamer-0.3.1-cp38-cp38-win_amd64.whl",
+      138931436, "cebd80301e2f5ed9600a8ef42104e70bf0883ff2a42b2b319e6c659c33213353", KitPart::wheel_data, nullptr, nullptr,
+      "LGPL 2 or later (GStreamer, its FFmpeg and most plugins), each part's own licence, some GPL (above)", "GStreamer's a52dec, dtsdec and x264 plugins with their libraries, and its pkg-config program (GPL version 2 or later)" },
+   { "kivy_deps.gstreamer_dev-0.3.1-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/03/97/aef1d3aae954239cb8a7e15116390a47904ad259ba6427c34cfe9ae9bea6/kivy_deps.gstreamer_dev-0.3.1-cp38-cp38-win_amd64.whl",
+      3841578, "111528540b27b5260540b1c8d70360278375a59b4cde57b0708b5e4c8cb0d5a2", KitPart::wheel_data, nullptr, nullptr,
+      "LGPL 2 or later (headers of GStreamer and GLib)", nullptr, "https://gitlab.freedesktop.org/gstreamer/gstreamer/-/blob/main/LICENSE" },
+   { "kivy_deps.sdl2-0.3.1-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/7d/80/558506d87df6c9ebc206dba95d952b062546cbda88067edb9e25f52e5b8f/kivy_deps.sdl2-0.3.1-cp38-cp38-win_amd64.whl",
+      2490005, "984e7fa9e1fe06fd902bb745e986300b65e00ba0eb4ecfe278f52a1915370cd0", KitPart::wheel_data, nullptr, nullptr,
+      "zlib (SDL2), its libraries' own licences", nullptr, "https://github.com/libsdl-org/SDL/blob/SDL2/LICENSE.txt" },
+   { "kivy_deps.sdl2_dev-0.3.1-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/9f/5e/e54c0e3c82bdbc83e046bc55c34b6bc928b22a06996d82d088774805e52d/kivy_deps.sdl2_dev-0.3.1-cp38-cp38-win_amd64.whl",
+      681850, "90683141b8c2d901517d628e93f2f3c577a52de8aaf7363059f7e11c0f376404", KitPart::wheel_data, nullptr, nullptr,
+      "zlib (SDL2's headers)", nullptr, "https://github.com/libsdl-org/SDL/blob/SDL2/LICENSE.txt" },
+   { "Kivy_Garden-0.1.5-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/6a/55/cd1555bde62f809219cbc5d8a0836b0293399da2f4ba4e8ee84b6a7cc393/Kivy_Garden-0.1.5-py3-none-any.whl",
+      4623, "ef50f44b96358cf10ac5665f27a4751bb34ef54051c54b93af891f80afe42929", KitPart::wheel_data, nullptr, nullptr,
+      "MIT" },
+   { "pillow-10.4.0-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/f2/75/3cb820b2812405fc7feb3d0deb701ef0c3de93dc02597115e00704591bc9/pillow-10.4.0-cp38-cp38-win_amd64.whl",
+      2554594, "5161eef006d335e46895297f642341111945e2c1c899eb406882a6c61a4357ab", KitPart::wheel_data, nullptr, nullptr,
+      "HPND" },
+   { "psutil-5.7.3-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/df/64/8d7b55ac87e67398ffc260d43a5fb327f1e230b09758b7d8caaecf917dd6/psutil-5.7.3-cp38-cp38-win_amd64.whl",
+      243849, "2cb55ef9591b03ef0104bedf67cc4edb38a3edf015cf8cf24007b99cb8497542", KitPart::wheel_data, nullptr, nullptr,
+      "BSD 3-Clause" },
+   { "Pygments-2.6.1-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/2d/68/106af3ae51daf807e9cdcba6a90e518954eb8b70341cee52995540a53ead/Pygments-2.6.1-py3-none-any.whl",
+      914382, "ff7a40b4860b727ab48fad6360eb351cc1b33cbf9b15a0f689ca5353e9463324", KitPart::wheel_data, nullptr, nullptr,
+      "BSD 2-Clause" },
+   { "pypiwin32-223-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/d0/1b/2f292bbd742e369a100c91faa0483172cd91a1a422a6692055ac920946c5/pypiwin32-223-py3-none-any.whl",
+      1674, "67adf399debc1d5d14dffc1ab5acacb800da569754fafdc576b2a039485aa775", KitPart::wheel_data, nullptr, nullptr,
+      "none stated: it holds no program, it names pywin32", nullptr, "https://github.com/mhammond/pywin32" },
+   { "pypng-0.20220715.0-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/3e/b9/3766cc361d93edb2ce81e2e1f87dd98f314d7d513877a342d31b30741680/pypng-0.20220715.0-py3-none-any.whl",
+      58057, "4a43e969b8f5aaafb2a415536c1a8ec7e341cd6a3f957fd5b5f32a4cfeed902c", KitPart::wheel_data, nullptr, nullptr,
+      "MIT" },
+   { "pyserial-3.5-py2.py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl",
+      90585, "c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0", KitPart::wheel_data, nullptr, nullptr,
+      "BSD 3-Clause", nullptr, "https://github.com/pyserial/pyserial/blob/master/LICENSE.txt" },
+   { "pyserial_asyncio-0.4-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/d5/5e/518ace81b212db9a6458bf86ae9626c850bdc06ab133edd11f9b2a29ec47/pyserial_asyncio-0.4-py3-none-any.whl",
+      7084, "861d975029498e777a67c6d6d392e20b84a79c01608f3778c978d0106467c8f8", KitPart::wheel_data, nullptr, nullptr,
+      "BSD 3-Clause", nullptr, "https://github.com/pyserial/pyserial-asyncio/blob/master/LICENSE.txt" },
+   { "pywin32-311-cp38-cp38-win_amd64.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/ff/6c/94c10268bae5d0d0c6509bdfb5aa08882d11a9ccdf89ff1cde59a6161afb/pywin32-311-cp38-cp38-win_amd64.whl",
+      9594743, "c8015b09fb9a5e188f83b7b04de91ddca4658cee2ae6f3bc483f0b21a77ef6cd", KitPart::wheel_data, nullptr, nullptr,
+      "PSF; adodbapi LGPL 2.1 or later; its parts' own licences" },
+   { "qrcode-7.4.2-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/24/79/aaf0c1c7214f2632badb2771d770b1500d3d7cbdf2590ae62e721ec50584/qrcode-7.4.2-py3-none-any.whl",
+      46197, "581dca7a029bcb2deef5d01068e39093e80ef00b4a61098a2182eac59d01643a", KitPart::wheel_data, nullptr, nullptr,
+      "BSD 3-Clause" },
+   { "requests-2.32.4-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/7c/e4/56027c4a6b4ae70ca9de302488c5ca95ad4a39e190093d6c1a8ace08341b/requests-2.32.4-py3-none-any.whl",
+      64847, "27babd3cda2a6d50b30443204ee89830707d396671944c998b5975b031ac2b2c", KitPart::wheel_data, nullptr, nullptr,
+      "Apache 2.0" },
+   { "ruamel.yaml-0.15.100.tar.gz", "PyPI",
+      "https://files.pythonhosted.org/packages/9a/ee/55cd64bbff971c181e2d9e1c13aba9a27fd4cd2bee545dbe90c44427c757/ruamel.yaml-0.15.100.tar.gz",
+      318632, "8e42f3067a59e819935a2926e247170ed93c8f0b2ab64526f888e026854db2e4", KitPart::sdist_package, "ruamel/yaml", "LICENSE",
+      "MIT" },
+   // not a newer one: its pkg_resources, which MPF starts a game by, refuses a line of Kivy 2.0.0's own list of requirements
+   { "setuptools-56.0.0-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/ae/42/2876a3a136f8bfa9bd703518441c8db78ff1eeaddf174baa85c083c1fd15/setuptools-56.0.0-py3-none-any.whl",
+      784941, "7430499900e443375ba9449a9cc5d78506b801e929fef4a186496012f93683b5", KitPart::wheel_data, nullptr, nullptr,
+      "MIT" },
+   { "sortedcontainers-2.3.0-py2.py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/20/4d/a7046ae1a1a4cc4e9bbed194c387086f06b25038be596543d026946330c9/sortedcontainers-2.3.0-py2.py3-none-any.whl",
+      29479, "37257a32add0a3ee490bb170b599e93095eed89a55da91fa9f48753ea12fd73f", KitPart::wheel_data, nullptr, nullptr,
+      "Apache 2.0" },
+   { "typing_extensions-4.13.2-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/8b/54/b1ae86c0973cc6f0210b53d508ca3641fb6d0c56823f288d108bc7ab3cc8/typing_extensions-4.13.2-py3-none-any.whl",
+      45806, "a439e7c04b49fec3e5d3e2beaa21755cadbbdc391694e28ccdd36ca4a1408f8c", KitPart::wheel_data, nullptr, nullptr,
+      "PSF" },
+   { "urllib3-2.2.3-py3-none-any.whl", "PyPI",
+      "https://files.pythonhosted.org/packages/ce/d9/5f4c13cecde62396b0d3fe530a50ccea91e7dfc1ccf0e09c228841bb5ba8/urllib3-2.2.3-py3-none-any.whl",
+      126338, "ca899ca043dcb1bafa3e262d73aa25c465bfb49e0bd9dd5d59f1d0acba2f8fac", KitPart::wheel_data, nullptr, nullptr,
+      "MIT" },
+};
 const MpfKit mpf_kits[] = {
    { "0.57.1", "Python 3.10.11, MPF 0.57.1, MPF-MC 0.57.0 and the packages they import (Kivy, SDL2, GStreamer, FFmpeg)", 760000000, mpf_0571_kit,
       sizeof(mpf_0571_kit) / sizeof(mpf_0571_kit[0]) },
+   { "0.55.1", "Python 3.8.10, MPF 0.55.1, MPF-MC 0.55.0 and the packages they import (Kivy, SDL2, GStreamer, FFmpeg)", 700000000, mpf_0551_kit,
+      sizeof(mpf_0551_kit) / sizeof(mpf_0551_kit[0]) },
 };
 const size_t mpf_kit_count = sizeof(mpf_kits) / sizeof(mpf_kits[0]);
 

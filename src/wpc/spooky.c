@@ -581,6 +581,35 @@ static MACHINE_STOP(spooky)
   spooky_pinmame_stop();
 }
 
+/*-------------------------------------------------
+/  sound: the game plays its own; the host brings it here (spooky_pinmame_sound), so it is VPX's to place and to mix
+/-------------------------------------------------*/
+#define SPOOKY_AUDIO_RATE 44100
+static int spooky_stream = -1;
+
+static void spooky_snd_update(int num, INT16 **buffer, int length)
+{
+  (void)num;
+  if (length <= 0) return;
+  if (!spooky_pinmame_sound(buffer[0], buffer[1], length)) {
+    memset(buffer[0], 0, (size_t)length * sizeof(INT16));
+    memset(buffer[1], 0, (size_t)length * sizeof(INT16));
+  }
+}
+
+static int spooky_sh_start(const struct MachineSound *msound)
+{
+  const char *names[] = { "Spooky Left", "Spooky Right" };
+  const int vol[2] = { MIXER(100, MIXER_PAN_LEFT), MIXER(100, MIXER_PAN_RIGHT) };
+  (void)msound;
+  spooky_stream = stream_init_multi(2, names, vol, SPOOKY_AUDIO_RATE, 0, spooky_snd_update);
+  return spooky_stream < 0;
+}
+
+static void spooky_sh_stop(void) { spooky_stream = -1; }
+
+static struct CustomSound_interface spooky_sndInt = { spooky_sh_start, spooky_sh_stop, 0 };
+
 MACHINE_DRIVER_START(spooky)
   MDRV_IMPORT_FROM(PinMAME)
   MDRV_CORE_INIT_RESET_STOP(spooky, NULL, spooky)
@@ -594,6 +623,8 @@ MACHINE_DRIVER_START(spooky)
   MDRV_SCREEN_SIZE(SPOOKY_WIDTH, SPOOKY_HEIGHT)
   MDRV_VISIBLE_AREA(0, SPOOKY_WIDTH - 1, 0, SPOOKY_HEIGHT - 1)
   MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN)   /* 32-bit colour, as the game's */
+  MDRV_SOUND_ADD(CUSTOM, spooky_sndInt)
+  MDRV_SOUND_ATTRIBUTES(SOUND_SUPPORTS_STEREO)
 MACHINE_DRIVER_END
 
 /* a game with a second program: PinMAME's screen holds that one's below the LCD (spooky_lcd2) */

@@ -72,6 +72,9 @@
 #include <vector>
 
 #include "gdextension_interface.h"
+#ifdef _WIN32
+#include "../../proc/proc_sound_out.h"
+#endif
 #include "../../spooky/spooky_frames.h"   // the frame block's layout, as Spooky's host writes it
 
 #ifdef _WIN32
@@ -313,7 +316,8 @@ std::vector<link_spec> links()
 // Barrels of Fun's mech board (an Arduino, USB 2341), given only when the library has its link (Dune, Winchester).
 // Its hw_id is both forms the games look for: Dune's "PID=2341:" and Winchester's Windows one, VID_2341 ending MI_00
 // (Labyrinth takes any port ending MI_00 as NET: it never has the MECH link). On Linux the games look for the names a
-// cabinet has, /dev/ttyACM*, and take the first of them listed as NET and the next as EXP
+// cabinet has, /dev/ttyACM*, and take the first of them listed as NET and the next as EXP: Labyrinth any of them, Dune and
+// Winchester only those that say "FAST Pinball" in their description. The mech board's does not: they find it by its hw_id
 struct port_name { const char *port, *bus, *desc, *hw_id; };
 const port_name kPorts[] = {
 #ifdef _WIN32
@@ -321,8 +325,8 @@ const port_name kPorts[] = {
 	{ "COM6", "EXP", "FAST Neuron EXP (VPMU)", "USB\\VID_2E8A&PID_103B&MI_02" },
 	{ "COM7", "MECH", "Mech board (VPMU)", "USB VID:PID=2341:0043 USB\\VID_2341&PID_0043&MI_00" },
 #else
-	{ "/dev/ttyACM0", "NET", "FAST Neuron NET (VPMU)", "USB VID:PID=2E8A:103B" },
-	{ "/dev/ttyACM1", "EXP", "FAST Neuron EXP (VPMU)", "USB VID:PID=2E8A:103B" },
+	{ "/dev/ttyACM0", "NET", "FAST Pinball Neuron NET (VPMU)", "USB VID:PID=2E8A:103B" },
+	{ "/dev/ttyACM1", "EXP", "FAST Pinball Neuron EXP (VPMU)", "USB VID:PID=2E8A:103B" },
 	{ "/dev/ttyACM2", "MECH", "Mech board (VPMU)", "USB VID:PID=2341:0043" },
 #endif
 };
@@ -1345,6 +1349,8 @@ extern "C" VPMU_GD_EXPORT GDExtensionBool vpmu_fast_gd_init(GDExtensionInterface
 	logf("Godot %s", g_version.string ? g_version.string : "(version unknown)");
 #ifdef _WIN32
 	park_window();   // now: the engine makes its window before the extension's classes
+	// what the engine plays, into PinMAME's sound: its audio driver starts after this
+	if (const char *ring = std::getenv("VPMU_FAST_SOUND")) vpmu_sound_out::into_ring(GetModuleHandleW(nullptr), ring, &logf);
 #endif
 	if (since(4)) get(classdb_register_class4, "classdb_register_extension_class4");
 	else get(classdb_register_class1, "classdb_register_extension_class");

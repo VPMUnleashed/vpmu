@@ -3,7 +3,7 @@
 // PinMAME Chicago Gaming subsystem - a test of cgc_fh2's FAST board: the driver rules and taps
 // FunHouse 2.0 sends (traced from pinterface 10.10), checked on emulated time - Rudy's mouth and its
 // direction relay, his eyes and lids, the trough's eject, the ramp diverter the board fires itself,
-// the Steps Gate.
+// the Steps Gate, the jets and slingshots the board fires without a rule of the game's.
 // Exit 0 when every check holds. Builds on its own:
 //
 //     g++ -std=c++20 -O2 -static -I src/cgc src/cgc/cgc_fh2_test.cpp src/cgc/cgc_fh2.cpp src/cgc/cgc_memory.cpp -o cgc_fh2_test.exe
@@ -96,6 +96,64 @@ int main()
 	check(on(0x0d, 14001) && on(0x0d, 15999) && !on(0x0d, 16001), "steps gate (14): a tap holds it open 2 s");
 	send("TL:d,01", 16000);
 	check(on(0x0d, 16001) && on(0x0d, 17999) && !on(0x0d, 18001), "steps gate: tapped again as it ends, it stays open");
+
+	// the jets and slingshots (9-13): no DL: rule; the board fires each from its own switch, but only
+	// after the game has freed them (TL:n,0) and until it switches them off (TL:n,2)
+	static const struct { int drv, roster; const char *free, *off; } own[] = {
+		{ 0x08, 8, "TL:8,0", "TL:8,2" }, { 0x09, 55, "TL:9,0", "TL:9,2" }, { 0x0a, 48, "TL:0A,0", "TL:0A,2" },
+		{ 0x0b, 25, "TL:0B,0", "TL:0B,2" }, { 0x0c, 35, "TL:0C,0", "TL:0C,2" },
+	};
+	double t = 20000;
+	auto hit = [&](int roster) { fh2.set_switch(roster, true, ms(t)); fh2.set_switch(roster, false, ms(t + 5)); };
+	auto count = [&]() { uint32_t n = 0; for (const auto &o : own) n += fh2.take_pulses(o.drv); return n; };
+	count();
+	for (const auto &o : own) { hit(o.roster); t += 100; }
+	check(count() == 0, "jets and slings: nothing before the game frees them");
+	for (const auto &o : own) send(o.free, t);
+	check(count() == 0, "... nor as it frees them");
+	bool alone = true, length = true;
+	for (const auto &o : own) {
+		t += 100;
+		hit(o.roster);
+		for (const auto &q : own) alone = alone && on(q.drv, t + 1) == (q.drv == o.drv);
+		length = length && on(o.drv, t + 29) && !on(o.drv, t + 31);
+		alone = alone && count() == 1;
+	}
+	check(alone, "free: each switch fires its own coil, once, and no other");
+	check(length, "... for 30 ms, however short the hit");
+	t += 100;
+	fh2.set_switch(25, true, ms(t));
+	check(count() == 1 && !on(0x0b, t + 500), "a switch that stays closed gives one pulse");
+	fh2.set_switch(25, false, ms(t + 600));
+	check(count() == 0, "... and none as it opens");
+	t += 1000;
+	for (const auto &o : own) send(o.off, t);
+	for (const auto &o : own) { t += 100; hit(o.roster); }
+	check(count() == 0, "off (tilt, game over, attract): their switches do nothing");
+	send("TL:0B,01", t += 100);
+	check(on(0x0b, t + 1) && !on(0x0b, t + 31) && count() == 1, "off: the ball search's tap still pulses");
+	hit(25);
+	check(count() == 0, "... and does not free the coil");
+	for (const auto &o : own) send(o.free, t += 100);
+	hit(25);
+	check(count() == 1, "freed again: fires again");
+	send("DL:0B,01,07,10,0A,FF,00,00,00", t += 100); // on switch 7 = roster 8
+	count();
+	hit(25);
+	check(count() == 0, "a DL: rule replaces the board's own: the old switch no longer fires it");
+	t += 100;
+	hit(8);
+	check(on(0x0b, t + 9) && !on(0x0b, t + 11) && on(0x08, t + 11), "... the new one does, for the rule's time; the jet keeps its own");
+	fh2.reset();
+	hit(25);
+	check(count() == 0, "a restart: off again until the game frees them");
+
+	// Whirlwind's kit has no such rules here: its driver works its jets and slings (src/wpc/cgcww.c)
+	cgc_fh2 ww(mem, cgc_fh2::kit::WHIRLWIND);
+	for (const auto &o : own) { const std::string l = std::string(o.free) + "\r"; ww.write("/dev/ttyACM0", (const uint8_t *)l.data(), uint32_t(l.size()), 0); }
+	uint32_t n = 0;
+	for (const auto &o : own) { ww.set_switch(o.roster, true, ms(100)); for (int d = 0; d < cgc_fh2::DRIVERS; d++) n += ww.take_pulses(d); }
+	check(n == 0, "Whirlwind: unchanged");
 
 	std::printf("%s\n", g_failed ? "FAILED" : "all passed");
 	return g_failed ? 1 : 0;

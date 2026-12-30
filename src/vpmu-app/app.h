@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
 #include <thread>
 
@@ -54,6 +55,14 @@ struct GameGroup
    std::vector<size_t> sets;        // into App's rows
    int have = 0;                    // sets found (ready or not)
    int ready = 0;
+};
+
+// What a set's game runs on beside VPMU that is not there (the ROM builder's needs()): the Games list's short word for
+// it, its tooltip, and whether Install can put it there (false: the set must be made again)
+struct SetNeeds
+{
+   std::string label, tip;
+   bool can_install = true;
 };
 
 class App
@@ -122,7 +131,11 @@ private:
       std::string warning;   // VPMU does not load sets from there
    };
    BuildTarget build_target() const;
-   void start_build(bool go_on);
+   // Add a game's build of the software chosen into build_target(); or of `software` into `out` (players_only: the
+   // Games list's Install, for a set that is there without what its game runs on)
+   void start_build(bool go_on, std::vector<fs::path> software = {}, fs::path out = {}, bool players_only = false);
+   void install_for(const GameRow& g);
+   void start_needs();
    void stop_build();
    void watch(const GameRow& g);
    void start_repair();
@@ -144,11 +157,15 @@ private:
    std::vector<GameRow> m_rows;
    std::vector<GameGroup> m_groups;
    uint64_t m_rows_generation = ~0ull;
+   std::map<std::string, SetNeeds> m_needs;   // by set: the ready sets whose game lacks what it runs on
+   uint64_t m_needs_generation = ~0ull;      // the rows m_needs is of
    bool m_only_mine = true;
    char m_filter[64] = {};
 
    // Add a game: its view, the software chosen, the build running (or last run) and its questions
    bool m_adding = false;
+   bool m_install_page = false;   // Add a game's page shows the Games list's Install (m_run): no choices, no Build
+   std::string m_install_title;   // the game Install is for
    char m_software[4096] = {};
    std::vector<std::string> m_drops;
    std::shared_ptr<Picked> m_picked;
@@ -180,7 +197,7 @@ private:
    std::string m_ini_error;
    std::shared_ptr<Picked> m_ini_picked;
 
-   Job m_refresh, m_search, m_builder, m_repair, m_update, m_download;
+   Job m_refresh, m_search, m_builder, m_repair, m_update, m_download, m_needs_job;
    UpdateResult m_update_result;
    bool m_update_done = false;
    bool m_ask_update = false;

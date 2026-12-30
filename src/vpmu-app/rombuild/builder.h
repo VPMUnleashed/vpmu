@@ -2,9 +2,9 @@
 
 // The ROM builder: a PinMAME ROM set from the game's software for the user's machine (Stern Spike 1 and Spike 2,
 // FunHouse 2.0, Whirlwind: Total Chaos, Tales of the Arabian Nights' remake, Chicago Gaming's Pulp Fiction, Cactus
-// Canyon and WPC remakes, Spooky Pinball's Unity games, Barrels of Fun's Godot games, Haggis Pinball's MPF game), read
-// where it lies - no temporary copy - in a few forward passes, written as <set>.zip (stored), every file checked against
-// the set's CRCs. Given a folder, a set from each game's software in it and its subfolders, one at a time.
+// Canyon and WPC remakes, Spooky Pinball's Unity games, Barrels of Fun's Godot games, Haggis Pinball's and HEXA Pinball's
+// MPF games), read where it lies - no temporary copy - in a few forward passes, written as <set>.zip (stored), every file
+// checked against the set's CRCs. Given a folder, a set from each game's software in it and its subfolders, one at a time.
 #pragma once
 
 #include "sets.h"
@@ -36,6 +36,22 @@ struct KeyRequest
    std::string format;      // what such a key looks like
    std::string wrong;       // why the key given last was not taken; empty the first time it is asked
    bool optional = false;   // the set is made without it: the key goes in a file beside the set
+};
+
+// A game's set made already (a build's, here or on another computer, shared or downloaded) of a game that runs on
+// something VPMU keeps beside itself, in no set: which game, by the files that tell its version at their paths in the
+// set, sizes and CRCs. One of them, or none
+struct MadeSet
+{
+   const ProcGame* proc = nullptr;       // VPMU's Python; Unity's player for a Unity display; the maker's PinMAME
+   const SpookyGame* spooky = nullptr;   // Unity's player (Windows; on Linux the set holds the game's own)
+   const FastGame* godot = nullptr;      // Godot's release build: a Barrels of Fun game, or a Spooky game on Godot
+   bool spooky_godot = false;            //  (Looney Tunes)
+   const MpfGame* mpf = nullptr;         // MPF (Windows)
+   explicit operator bool() const { return proc || spooky || godot || mpf; }
+   std::string set() const;
+   std::string name() const;
+   std::string title() const;
 };
 
 struct Partition;
@@ -94,15 +110,16 @@ public:
    // godot/, each version's in <version>/ there, where the library looks for it. As unity_dir: installed once, in no
    // set; empty: the build says that it installed none
    fs::path godot_dir;
-   // Where what runs an MPF game goes (Haggis Pinball's: Python, MPF and MPF-MC), on Windows: VPMU's own folder's mpf/,
-   // each MPF version's in <version>/ there, where the library looks for it. As unity_dir: installed once, in no set;
-   // empty: the build says that it installed none
+   // Where what runs an MPF game goes (Haggis Pinball's, HEXA Pinball's: Python, MPF and MPF-MC), on Windows: VPMU's own
+   // folder's mpf/, each MPF version's in <version>/ there, where the library looks for it. As unity_dir: installed once,
+   // in no set; empty: the build says that it installed none
    fs::path mpf_dir;
    // The Barrels of Fun games the build knows, and the Godot releases they run on: PinMAME's (sets.h). A test gives
    // its own
    std::span<const FastGame> fast_rows { fast_games, fast_game_count };
    std::span<const GodotEngine> godot_rows { godot_engines, godot_engine_count };
-   // The MPF games the build knows (Haggis Pinball's), and what runs them: PinMAME's (sets.h). A test gives its own
+   // The MPF games the build knows (Haggis Pinball's, HEXA Pinball's), and what runs them: PinMAME's (sets.h). A test
+   // gives its own
    std::span<const MpfGame> mpf_rows { mpf_games, mpf_game_count };
    std::span<const MpfKit> mpf_kit_rows { mpf_kits, mpf_kit_count };
    std::span<const FastGame> spooky_godot_rows { spooky_godot_games };
@@ -126,6 +143,9 @@ public:
    std::function<std::string(const KeyRequest&)> ask_key;
    // The User-Agent of those requests
    std::string user_agent = "VPMU";
+   // Given a game's set made already (MadeSet), install only what the game runs on beside VPMU and leave the set where
+   // it is, not read but for its directory (the app's Install, for a set that is there without it)
+   bool players_only = false;
    // Where a folder's build keeps its record of the files it finished (RunRecord)
    static fs::path records_dir;
 
@@ -150,6 +170,20 @@ public:
 
    // Why the game of these files can not be made on this system, by its name; empty: nothing against it
    static std::string not_on_this_system(const std::vector<fs::path>& inputs);
+
+   // A game's set made already, by its directory; none for a zip that is no such set or can not be read
+   MadeSet made_set(const fs::path& zip) const;
+   // What the game of the set `set` (its zip: `zip`) runs on beside VPMU that is not there now, in the folders this
+   // builder is given (python_dir, unity_dir, pinmame_dir, godot_dir, mpf_dir): what it is, where VPMU fetches it from
+   // ("its set": nothing is fetched), about how many bytes; or why a build of the set can not give it (`cannot`: a set
+   // to make again). Empty: nothing is missing, or the game runs on nothing beside VPMU
+   struct Need
+   {
+      std::string what, from;
+      int64_t bytes = 0;
+      std::string cannot;
+   };
+   std::vector<Need> needs(const std::string& set, const fs::path& zip) const;
 
 private:
    struct Request;
@@ -248,6 +282,8 @@ private:
    std::string build_spooky(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_fast(const std::vector<fs::path>& inputs, const fs::path& out_dir);
    std::string build_mpf(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::string build_mpf_zip(const fs::path& update, const std::vector<fs::path>& given, const fs::path& out_dir);
+   std::string write_mpf(const MpfGame& game, std::vector<std::shared_ptr<FoundFile>>& files, std::vector<std::string>& folders, const fs::path& out_dir);
    const MpfKit* mpf_kit_of(const MpfGame& game) const;   // what runs it, nullptr: a version the build does not know
    bool has_mpf(const MpfGame& game) const;               // it is beside VPMU, whole
    void install_mpf(const MpfGame& game, const std::vector<fs::path>& given, const fs::path& update);
@@ -260,7 +296,8 @@ private:
    void install_godot(const FastGame& game, fs::path templates, const fs::path& update);
    bool has_godot(const FastGame& game) const;   // Godot's release build of the game's version is beside VPMU
    std::string build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir);
-   std::string build_proc_set(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   std::string build_made_set(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   MadeSet made_set_of(const std::vector<ZipMember>& members) const;
    std::string build_proc_image(const ProcGame& game, const fs::path& image, std::function<std::unique_ptr<Stream>()> open_update,
       const std::vector<ZipMember>& members, const std::string& update_file, const fs::path& out_dir);
    std::vector<PlayerFile> unity_player_of(const std::string& game, const std::string& unity, const std::string& changeset,
@@ -294,10 +331,15 @@ private:
    void install_files(const Installed& had, const std::string& record_name, std::string record, const std::vector<PlayerFile>& files,
       const std::string& what, const std::string& made_of);
    bool runs_already(const ProcGame& game) const;   // what the game runs on besides its set is installed
+   // A player put in `dir` some other way (by hand, or by the library out of an older set that held it): no record of
+   // VPMU's files, but a file the library starts the game with is there
+   static bool put_otherwise(const fs::path& dir, const char* record, std::initializer_list<const char*> starts_with);
 
    std::atomic<bool> m_cancel { false }, m_pause { false };
    Builder* m_parent = nullptr;
    std::string m_partial;   // the zip write_zip is writing, until it is finished
+   std::string m_given;     // what the user chose, for the messages ("the update", "the package"); a set made already: "the set"
+   std::string as_chosen(const char* usual) const { return m_given.empty() ? usual : m_given; }
    std::string m_placed;    // the set `place` was asked for last, and what it said
    fs::path m_placed_dir;
 
@@ -341,7 +383,8 @@ bool pb_goes_with_another(const fs::path& p);
 // A Pinball Brothers game's set made already, by the files that tell its version; nullptr for none (machines.cpp)
 const PbGame* pb_game_of_set(const fs::path& p);
 // An MPF game's update (sets.h, MpfGame), by what it holds: a Clonezilla Live ISO image whose Clonezilla image saved a
-// partition of a row's name, or that partition's own file ("<partition>.<file system>-ptcl-img.gz.aa") (machines.cpp)
+// partition of a row's name, or that partition's own file ("<partition>.<file system>-ptcl-img.gz.aa"); or a zip of a
+// game's folder with its script (MpfGame::script) (machines.cpp)
 bool mpf_is_update(const fs::path& p, std::span<const MpfGame> rows = { mpf_games, mpf_game_count });
 // A P-ROC game's set made already (a build's, shared or downloaded): the game whose ROMs its directory lists at their
 // paths in the set, sizes and CRCs, else nullptr (machines.cpp)

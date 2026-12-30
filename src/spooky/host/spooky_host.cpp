@@ -50,6 +50,8 @@
 //   SPOOKY_HOST_WINDOW     "show" leaves the game's window as Unity makes it; by default it is parked while
 //                          there is a frame block
 //   SPOOKY_HOST_JOYSTICKS=1  leaves this computer's joysticks to the game (a bench)
+//   SPOOKY_HOST_SOUND      the name of the library's sound ring (../proc/proc_sound_ring.h): what the game plays goes there, for
+//                          PinMAME's sound (../proc/proc_sound_out.h); none: Windows' default sound device
 //   SPOOKY_HOST_LOADED     a text of the line the game logs once it has loaded (the library's, from the game's entry in
 //                          spooky.c): until then its frames run at the loading rate, not the slower one it asks for
 //                          (Application.targetFrameRate); 300 s after the start at the latest. None: its own rate
@@ -80,6 +82,7 @@
 #include <string>
 #include <vector>
 
+#include "../../proc/proc_sound_out.h"
 #include "spooky_grab_gl.h"
 #include "spooky_zip_fs.h"
 
@@ -3250,6 +3253,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int show) {
     if (HMODULE m = GetModuleHandleW(L"mono-2.0-bdwgc.dll")) hook_mono(m);
     hook_lcd(g_unity);
     hook_joysticks(g_unity);
+    if (const std::wstring ring = env(L"SPOOKY_HOST_SOUND"); !ring.empty()) vpmu_sound_out::into_ring(g_unity, u8(ring.c_str()), &logf);
 
     using UnityMain_t = int (*)(HINSTANCE, HINSTANCE, LPWSTR, int);
     auto unity_main = reinterpret_cast<UnityMain_t>(GetProcAddress(g_unity, "UnityMain"));

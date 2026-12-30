@@ -63,11 +63,15 @@ such a binary on must pass on these notices with it.
   2.7.18 and 3.14.11 from this project's releases, their licences inside their zips), a Godot game's Godot release build from
   Godot's GitHub releases, and, for Fathom Revisited on Windows, Python 3.10.11 from python.org with MPF 0.57.1,
   MPF-MC 0.57.0 and the packages they import from PyPI (36 files, each whole and unchanged, at a pinned version and
-  checked by its SHA-256), after asking. None of it is in this repository or in a VPMU package.
-  Parts of that last download are under the GNU GPL. ffpyplayer 4.5.1's Windows wheel holds FFmpeg 6.0 (a full
+  checked by its SHA-256), and, for HEXA Pinball's The 3 Musketeers and Space Hunt on Windows, Python 3.8.10 from
+  python.org with MPF 0.55.1, MPF-MC 0.55.0 and the packages they import from PyPI (35 files, in the same way), after
+  asking. None of it is in this repository or in a VPMU package.
+  Parts of those last two downloads are under the GNU GPL. For Fathom Revisited, ffpyplayer 4.5.1's Windows wheel holds FFmpeg 6.0 (a full
   build), under GPL version 3; its source is https://github.com/FFmpeg/FFmpeg/commit/ea3d24bbe3. In
   kivy_deps.gstreamer 0.3.3, GStreamer's a52dec, dtsdec and x264 plugins with liba52, libdca and libx264, and the
-  program `pkg-config.exe`, are under GPL version 2 or later. Both licences' texts come with the download. Each
+  program `pkg-config.exe`, are under GPL version 2 or later. For HEXA Pinball's games, ffpyplayer 4.3.2's Windows
+  wheel holds FFmpeg 4.3.1 (a full build), under GPL version 3; its source is https://ffmpeg.org/releases/; and
+  kivy_deps.gstreamer 0.3.1 holds the same three plugins and program. Both licences' texts come with each download. Each
   user's copy comes from PyPI, after they agree; the builder writes the list of all parts and their licences beside
   them (`licences.txt`).
 - **FFmpeg 7** (LGPL-2.1-or-later; on Linux, for Rick and Morty's and Hot Wheels' videos): `libvpmu_video.so` opens the
