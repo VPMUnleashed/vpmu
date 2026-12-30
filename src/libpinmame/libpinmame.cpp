@@ -15,6 +15,8 @@
 #include <chrono>
 #include <map>
 
+#include "display_plugins.h" // before driver.h: windows.h
+
 #if (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64) || defined(__ia64__) || defined(__x86_64__)
  #define SSE_DISPLAY_OPT
  #include <emmintrin.h>
@@ -451,8 +453,11 @@ static bool IsBGRADisplay(const int type)
 	return ((type & CORE_SEGMASK) == CORE_VIDEO) && !IsPacked565Display(type) && (msgLocals.msgApi != nullptr) && msgLocals.hostTakesBGRA;
 }
 
+extern "C" void libpinmame_log_info(const char* format, ...);
+
 /* Whether the plugin host shows SBGRA8888 frames, as it answers CTLPI_DISPLAY_GET_FORMATS_MSG. Older VPX builds, which may
    load this library too (VPMU), do not answer and would show them scrambled (flashers, text boxes) or not at all (B2S).
+   Nor does a plugin from an older VPX that draws displays in a newer one, which answers for it (display_plugins.h).
    PINMAME_DISPLAY_BGRA=1 or 0 overrides the answer (tests). Asked by PinmameRun, before the game thread sets the displays up,
    so on the host's message API thread (VPX: its own, where the script calls Controller.Run) */
 static bool HostTakesBGRA()
@@ -465,7 +470,15 @@ static bool HostTakesBGRA()
 	const unsigned int msgId = msgLocals.msgApi->GetMsgID(CTLPI_NAMESPACE, CTLPI_DISPLAY_GET_FORMATS_MSG);
 	msgLocals.msgApi->BroadcastMsg(msgLocals.endpointId, msgId, &msg);
 	msgLocals.msgApi->ReleaseMsgID(msgId);
-	return (msg.formats & (1u << CTLPI_DISPLAY_FORMAT_SBGRA8888)) != 0;
+	if (!(msg.formats & (1u << CTLPI_DISPLAY_FORMAT_SBGRA8888)))
+		return false;
+	if (const std::string older = display_plugins::WithoutBGRA(); !older.empty())
+	{
+		libpinmame_log_info("Displays: %s is older than this VPX and does not know 32 bit pictures, so they are sent with 24 bit. "
+			"Copy the plugin's folder from the same VPX package as the program", older.c_str());
+		return false;
+	}
+	return true;
 }
 
 /******************************************************

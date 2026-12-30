@@ -11,6 +11,7 @@
 #include "spike2_cpu.h"
 #include "spike2_linux.h"
 #include "spike2_memory.h"
+#include "spike2_paths.h"
 #include "spike2_set.h"
 #include "spike2_tv_stills.h"
 
@@ -82,10 +83,11 @@ void copy_text(const std::string &s, char *dst, unsigned size)
 	std::snprintf(dst, size, "%s", s.c_str());
 }
 
-// Where ANGLE's libEGL and libGLESv2 are: SPIKE2_ANGLE, else beside this library
+// Where ANGLE's libEGL and libGLESv2 are, as UTF-8: SPIKE2_ANGLE, else beside this library
 std::string angle_directory()
 {
-	if (const char *dir = std::getenv("SPIKE2_ANGLE")) if (*dir) return dir;
+	const std::string named = spike2_paths::from_environment("SPIKE2_ANGLE");
+	if (!named.empty()) return named;
 #ifdef _WIN32
 	HMODULE self = nullptr;
 	wchar_t path[MAX_PATH];
@@ -835,7 +837,7 @@ static spike2_tv_stills::picture tv_load(uint32_t still)
 {
 	spike2_tv_stills::picture out;
 	const std::string path = g_tv_folder + "/" + std::to_string(still) + ".ppm";
-	std::FILE *f = std::fopen(path.c_str(), "rb");
+	std::FILE *f = spike2_paths::open(path, "rb");
 	if (!f) {
 		out.problem = "no picture for still " + std::to_string(still) + " in " + g_tv_folder;
 		return out;

@@ -270,8 +270,9 @@ bool open_host(host_api &a, const std::string &dir, std::string &error)
 {
 #ifdef _WIN32
 	auto open = [&](const char *file) {
-		const std::string path = dir + "\\" + file;
-		std::wstring w(path.begin(), path.end());
+		const std::string path = dir + "\\" + file; // UTF-8: a folder may have any letters (a user's name)
+		std::wstring w(path.size(), L'\0');
+		w.resize(size_t(MultiByteToWideChar(CP_UTF8, 0, path.data(), int(path.size()), w.data(), int(w.size()))));
 		return LoadLibraryExW(w.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 	};
 	a.gles_lib = open("libGLESv2.dll");
