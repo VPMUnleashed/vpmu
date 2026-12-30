@@ -20,6 +20,9 @@
 #include <fstream>
 #include <set>
 #include <sstream>
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+#include <unistd.h>
+#endif
 
 namespace rombuild
 {
@@ -3038,6 +3041,22 @@ std::string Builder::not_on_this_system(const std::vector<fs::path>& inputs)
    }
 #endif
 #endif
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD && !VPMU_SPOOKY_PROC
+   // Only the known Galactic Tank Force update is enabled by this experiment.
+   if (inputs.size() == 1)
+   {
+      const std::string name = name_of(inputs.front());
+      for (size_t i = 0; i < proc_game_count; i++)
+      {
+         const ProcGame& game = proc_games[i];
+         if (!iequals(game.set, "tank_260727b"))
+            continue;
+         if (iequals(name, game.package) || (ends_with_i(name, ".zip")
+               && (proc_game_of_zip(inputs.front()) == &game || proc_game_of_set(inputs.front()) == &game)))
+            return "";
+      }
+   }
+#endif
 #if VPMU_SPOOKY_PROC
    (void)inputs;
 #else
@@ -3906,11 +3925,84 @@ fs::path Builder::python_dir_of(const ProcGame& game) const
    return python_dir.parent_path() / path_u8(std::string("python") + game.python);
 }
 
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+namespace {
+bool macos_python_executable(const fs::path& dir)
+{
+   const fs::path python = dir / "bin/python";
+   std::error_code ec;
+   const fs::file_status incomplete = fs::symlink_status(dir / ".vpmu-python-incomplete", ec);
+   if ((!ec && (fs::exists(incomplete) || fs::is_symlink(incomplete)))
+         || (ec && ec != std::errc::no_such_file_or_directory))
+      return false;
+   ec.clear();
+   return fs::is_regular_file(python, ec) && !ec && ::access(u8(python).c_str(), X_OK) == 0;
+}
+}
+
+void Builder::install_macos_tank_python()
+{
+   if (python_dir.empty())
+   {
+      say("Experimental macOS set construction: the game needs the separate macOS test runtime; no plugin folder was supplied.");
+      return;
+   }
+   const fs::path dir = python_dir.parent_path() / "python3.14";
+   std::error_code ec;
+   if (macos_python_executable(dir))
+   {
+      say("An existing Python executable is beside VPMU and was left unchanged (its modules were not checked): " + u8(dir));
+      return;
+   }
+   ec.clear();
+   const fs::file_status existing = fs::symlink_status(dir, ec);
+   if (ec && ec != std::errc::no_such_file_or_directory)
+      throw BuildError("Cannot inspect the existing Python folder: " + ec.message());
+   if (fs::exists(existing) || fs::is_symlink(existing))
+      throw BuildError("The existing Python folder is incomplete and was not changed: " + u8(dir));
+   if (plat::cpu() != "arm64")
+      throw BuildError("The experimental macOS Python runtime is available for Apple Silicon only.");
+
+   if (!may_download || !may_download("Galactic Tank Force needs Python 3.14 and its modules. Download the pinned macOS runtime "
+         "from Astral and PyYAML/oscpy from PyPI (about 24 MB) and install it beside the VPMU plugin? "
+         "FFmpeg 9 with libvpx is still required separately."))
+      throw BuildError("Python 3.14 was not installed; agree to the download to set it up beside VPMU.");
+   check();
+   stage("Installing Python 3.14 for macOS", -1);
+#if defined(VPMU_MACOS_RUNTIME_TEST)
+   if (test_macos_python_install)
+      test_macos_python_install(dir);
+   else
+#endif
+   {
+      const fs::path exe = plat::exe_path();
+      const fs::path installer = exe.parent_path().parent_path() / "Resources" / "install-python314-macos.sh";
+      if (exe.empty() || !fs::is_regular_file(installer, ec))
+         throw BuildError("The macOS Python installer is missing from the VPMU app; reinstall the experimental app.");
+      int code = 0;
+      std::string why;
+      if (!plat::spawn({ "/bin/bash", u8(installer), u8(dir) }, true, &code, why) || code != 0)
+         throw BuildError("The macOS Python installer failed" + (why.empty() ? std::string() : ": " + why)
+            + "; an incomplete folder, if present, was left in " + u8(dir) + ".");
+   }
+   check();
+   if (!macos_python_executable(dir))
+      throw BuildError("The macOS Python installer did not produce bin/python in " + u8(dir));
+   say("Python 3.14 for macOS is installed beside VPMU: " + u8(dir));
+}
+#endif
+
 // What VPMU installs beside itself for the game is there: its Python with the game's parts, Unity's player of the
 // game's version. True where this build installs none (no folder given, or a system whose sets hold their own)
 bool Builder::runs_already([[maybe_unused]] const ProcGame& game) const
 {
-#ifndef _WIN32
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+   if (!python_dir.empty() && std::string(game.set) == "tank_260727b")
+   {
+      return macos_python_executable(python_dir.parent_path() / "python3.14");
+   }
+   return true;
+#elif !defined(_WIN32)
    return true;
 #else
    if (!python_dir.empty() && !(game.kit.empty() && game.more_kit.empty()))
@@ -4579,6 +4671,20 @@ std::vector<Builder::Need> Builder::needs(const std::string& set, const fs::path
                out.push_back({ std::string(g.name) + "'s PinMAME", "its set", 0 });
       if (g.unity)
          unity(g.unity, managed_of(list(), proc_folder(g) + g.player + "/"));
+#elif defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+      if (set == "tank_260727b" && !python_dir.empty())
+      {
+         const fs::path dir = python_dir.parent_path() / "python3.14";
+         std::error_code ec;
+         if (!macos_python_executable(dir))
+         {
+            ec.clear();
+            const fs::file_status status = fs::symlink_status(dir, ec);
+            const bool exists = fs::exists(status) || fs::is_symlink(status);
+            out.push_back({ "Python 3.14 for macOS", "Astral and PyPI", 25 << 20,
+               exists ? "The existing Python folder is incomplete and will not be overwritten: " + u8(dir) : std::string() });
+         }
+      }
 #elif defined(__linux__)
       // the set holds its Python on this system: one made on Windows holds none, and nothing beside VPMU stands in for it
       if (!parts.empty() && !list().empty()
@@ -4758,6 +4864,12 @@ std::string Builder::build_made_set(const std::vector<fs::path>& inputs, const f
          }
          install_maker_pinmame(*game, program);
       }
+#elif defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+      if (std::string(game->set) != "tank_260727b")
+         throw BuildError("This experimental macOS build supports Galactic Tank Force only.");
+      if (!kit.empty() || !installer.empty())
+         throw BuildError("This experimental macOS setup accepts only the Galactic Tank Force set.");
+      install_macos_tank_python();
 #else
       if (game->maker_pinmame)
          say(original_game_here(*game));
@@ -5020,7 +5132,7 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
    if (package.empty())
       throw BuildError("Choose the game's update too (the maker's .pkg, such as ac-gamecode.pkg or houdini-gamecode_21.10.25.pkg): the set "
          "is made of it.");
-#ifdef __APPLE__
+#if defined(__APPLE__) && !VPMU_MACOS_TANK_BUILD
    throw BuildError("A P-ROC game's set (such as Alice Cooper's Nightmare Castle or Houdini) can not be made on a Mac yet: "
       "the game's Python 2.7 and Unity's player for the Mac are still to come.");
 #endif
@@ -5111,6 +5223,10 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
          throw SetSkipped(why);
       throw BuildError(why);
    }
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+   if (!iequals(game->set, "tank_260727b"))
+      throw BuildError("This experimental macOS builder accepts only Galactic Tank Force 26.07.27B.");
+#endif
    const std::string folder = proc_folder(*game);
    if (game->image)
    {
@@ -5169,6 +5285,10 @@ std::string Builder::build_proc(const std::vector<fs::path>& inputs, const fs::p
    install_python(*game, kit, package);
    if (game->maker_pinmame)
       install_maker_pinmame(*game, read_zip_member(open, *code.at(in_zip + game->maker_pinmame), file));
+#elif defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+   if (game->unity || game->maker_pinmame || !kit.empty() || !installer.empty() || !cabinet.empty() || !image.empty())
+      throw BuildError("This experimental macOS builder accepts only the Galactic Tank Force update.");
+   install_macos_tank_python();
 #else
    if (game->unity)
    {

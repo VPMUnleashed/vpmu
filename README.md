@@ -1,5 +1,65 @@
 # VPMU
 
+## Experimental macOS Galactic Tank Force fork
+
+This branch adds experimental Galactic Tank Force support for Apple Silicon Macs, based on the VPMU 1.4.7 development version. Galactic Tank Force has been tested in VPX on one Mac. This is not an official release; other American Pinball P-ROC games, including Hot Wheels, are not supported by this experiment.
+
+### Requirements
+
+- Apple Silicon Mac, with macOS 14 as the build's minimum deployment target. macOS 14 has not been tested separately.
+- Xcode command-line tools, Git, CMake, Homebrew, and internet access.
+- FFmpeg 9 with the `libvpx-vp9` decoder and development headers. It is required for both building and running the game.
+
+Install FFmpeg with Homebrew:
+
+```sh
+brew install ffmpeg
+```
+
+The build checks for FFmpeg 9 and `libvpx-vp9`. Homebrew installs its current version, which may change; a future version other than 9 will not satisfy this build. By default the script looks in `/opt/homebrew/opt/ffmpeg`. For another location, set `VPMU_PROC_FFMPEG_PREFIX` to its absolute prefix when building and `VPMU_PROC_FFMPEG_LIBDIR` to its `lib` directory when launching VPX.
+
+### Build
+
+Run these commands from the root of this repository:
+
+```sh
+mkdir -p build
+scripts/proc/build-local-macos.sh build/tank-auto
+```
+
+`build/tank-auto` must not exist already. The script downloads pinned dependencies, including a standalone Python 3.14 with headers, builds the plugin and app, and runs synthetic tests. It does not install or modify VPX. A previous full build passed 357 ROM-builder tests; tests over 4 GB were skipped. This script is only for local builds and can be removed if GitHub Actions provides an equivalent build and test workflow. The existing macOS job does not yet build this experimental port.
+
+The results are:
+
+```text
+build/tank-auto/artifacts/
+├── VPMU.app
+└── plugins/vpmu/
+    ├── plugin.cfg
+    ├── plugin-vpmu.dylib
+    ├── libvpmu.dylib
+    ├── pinproc.cpython-314-darwin.so
+    └── proc_host.py
+```
+
+This is not a complete installer package. It does not include ANGLE or every file needed by other VPMU systems.
+
+### Manual VPX installation
+
+1. Quit VPX and back up your existing VPMU plugin and VPX settings. First test in a separate VPX configuration if possible.
+2. Locate the VPMU plugin directory actually used by VPX. A typical user-directory location is `~/Library/Application Support/VPinballX/10.9/plugins/vpmu`, but VPX may load a different copy first.
+3. Copy all five files from `build/tank-auto/artifacts/plugins/vpmu/` into that directory. Keep other existing files, including ANGLE libraries and Python directories. Replacing the existing VPMU plugin may affect other systems, which have not been fully tested with this build.
+4. Ensure `[Plugin.VPMU]` has `Enable = 1` in the `VPinballX.ini` actually used by VPX. Install the upstream `spike2.vbs` and `cgc.vbs` stubs from `src/vpx-plugin/stubs/` if your setup requires them.
+5. Use the built `VPMU.app` to create a Galactic Tank Force set or install the runtime for an existing set. If Python 3.14 is missing beside the selected plugin, the app asks before downloading and installing it. Existing Python directories are not overwritten. FFmpeg must still be installed separately.
+
+### TODO
+
+- Consider a Windows-style setup for video playback that does not require users to install FFmpeg through Homebrew.
+
+The app and plugin are experimental; the build does not replace an existing `VPMU.app` automatically. Provide your own game software and ROMs. Do not distribute them. The sections below describe upstream VPMU and its official releases, not this experimental port.
+
+---
+
 **VPMU runs Stern SPIKE 2, Chicago Gaming's, Pedretti Gaming's, Spooky Pinball's, American Pinball's, Dutch Pinball's,
 Barrels of Fun's, Pinball Brothers', Heighway Pinball's, Haggis Pinball's and HEXA Pinball's machines in Visual Pinball X, as a plugin of its own beside VPX's PinMAME.** It is built on [PinMAME](https://github.com/vpinball/pinmame)'s core (the
 emulator framework and libpinmame) with only these machines: no other PinMAME game, CPU or sound chip. VPX's own
@@ -8,6 +68,7 @@ PinMAME keeps running every other machine.
 VPMU is part of VPMUnleashed, an unofficial derivative of PinMAME. It is not affiliated with the PinMAME team, and not
 made, approved or supported by them, nor by any pinball manufacturer.
 
+- [Experimental macOS Galactic Tank Force fork](#experimental-macos-galactic-tank-force-fork)
 - [Download](#download)
 - [Supported machines](#supported-machines)
 - [Making a ROM set](#making-a-rom-set)

@@ -148,6 +148,12 @@ extern const std::span<const KnownFile> totan_files;
 #endif
 #endif
 
+// Test-only macOS Galactic Tank Force set construction. Its game launcher is
+// not available on macOS yet; this must remain off in ordinary builds.
+#ifndef VPMU_MACOS_TANK_BUILD
+#define VPMU_MACOS_TANK_BUILD 0
+#endif
+
 // Barrels of Fun's games (FAST boards, on Godot): off until the builder reads their updates and VPMU's library runs
 // them (Windows first). CMake's VPMU_APP_FAST turns them on, for a test build
 #ifndef VPMU_FAST

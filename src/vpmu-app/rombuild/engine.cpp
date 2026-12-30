@@ -9,6 +9,7 @@
 #include "../sha256.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 #include <chrono>
 #include <cstring>
@@ -28,6 +29,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/stdio.h>
+#endif
 #endif
 
 namespace rombuild
@@ -89,9 +93,9 @@ std::shared_ptr<Nest> Nest::of(const std::vector<uint32_t>& blocks, int64_t part
 // ---------- the zip being written
 
 #ifdef _WIN32
-OutFile::OutFile(const fs::path& p)
+OutFile::OutFile(const fs::path& p, bool exclusive)
 {
-   HANDLE h = CreateFileW(p.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+   HANDLE h = CreateFileW(p.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, exclusive ? CREATE_NEW : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
    if (h == INVALID_HANDLE_VALUE)
       throw BuildError(u8(p) + " can not be written.");
    m_f = reinterpret_cast<std::FILE*>(h);
@@ -138,9 +142,9 @@ size_t OutFile::read_at(int64_t at, void* b, size_t n)
    return done;
 }
 #else
-OutFile::OutFile(const fs::path& p)
+OutFile::OutFile(const fs::path& p, bool exclusive)
 {
-   const int fd = ::open(p.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+   const int fd = ::open(p.c_str(), O_RDWR | O_CREAT | (exclusive ? O_EXCL : O_TRUNC), 0644);
    if (fd < 0)
       throw BuildError(u8(p) + " can not be written.");
    m_f = reinterpret_cast<std::FILE*>(static_cast<intptr_t>(fd + 1));
@@ -1363,7 +1367,22 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
    if (keep_existing && fs::exists(target, ec))
       throw SetSkipped(set_name + ".zip is in " + (dir == out_dir ? std::string("the output folder") : u8(dir)) + " already.");
    const fs::path partial = path_u8(u8(target) + ".partial");
-   m_partial = u8(partial);
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+   // Never replace a user's ROM or partial file in the experimental Mac build.
+   // The final exclusive rename below also protects against a race.
+   const bool exclusive = set_name == "tank_260727b";
+   if (exclusive)
+   {
+      const fs::file_status status = fs::symlink_status(target, ec);
+      if (!ec && fs::exists(status))
+         throw BuildError(u8(target) + " already exists; it was not changed.");
+      if (ec && ec != std::errc::no_such_file_or_directory)
+         throw BuildError("Cannot check " + u8(target) + ": " + ec.message());
+      ec.clear();
+   }
+#else
+   const bool exclusive = false;
+#endif
    int64_t pos = 0, sizes = 0;
    for (auto& f : files)
    {
@@ -1419,7 +1438,8 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
 
    std::string refused;
    {
-      OutFile output(partial);
+      OutFile output(partial, exclusive);
+      m_partial = u8(partial);   // only a partial file this build successfully created
       output.set_length(directory_at);
       // Each input is read once, front to back. Runs that share bytes of it (two names for one file: hard links)
       // are filled from the same read
@@ -1546,9 +1566,20 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
       m_partial.clear();
       throw BuildError(refused);
    }
-   if (fs::exists(target, ec))
-      fs::remove(target, ec);
-   fs::rename(partial, target, ec);
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+   if (exclusive)
+   {
+      ec.clear();
+      if (::renamex_np(partial.c_str(), target.c_str(), RENAME_EXCL) != 0)
+         ec = std::error_code(errno, std::generic_category());
+   }
+   else
+#endif
+   {
+      if (fs::exists(target, ec))
+         fs::remove(target, ec);
+      fs::rename(partial, target, ec);
+   }
    if (ec)
       throw BuildError("The zip can not be named " + u8(target.filename()) + ": " + ec.message());
    m_partial.clear();

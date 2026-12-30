@@ -118,7 +118,7 @@ bool walk_less(const std::string& a, const std::string& b);
 class OutFile
 {
 public:
-   explicit OutFile(const fs::path& p);   // created (or emptied)
+   explicit OutFile(const fs::path& p, bool exclusive = false);   // created (or emptied unless exclusive)
    ~OutFile();
    void set_length(int64_t n);
    void write_at(int64_t at, const void* b, size_t n);

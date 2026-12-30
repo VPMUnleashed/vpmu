@@ -22,6 +22,7 @@ extern "C" {
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -31,7 +32,11 @@ namespace {
 
 #define VPMU_FF_STR2(x) #x
 #define VPMU_FF_STR(x) VPMU_FF_STR2(x)
+#if defined(__APPLE__)
+#define VPMU_FF_LIB(name, major) "lib" name "." VPMU_FF_STR(major) ".dylib"
+#else
 #define VPMU_FF_LIB(name, major) "lib" name ".so." VPMU_FF_STR(major)
+#endif
 
 // FFmpeg's functions, looked up when the first video plays: by the libraries' names with the major version the
 // headers are of, and that version checked again
@@ -86,12 +91,28 @@ struct ff_api {
 private:
 	ff_api()
 	{
-		static const char *const names[4] = { VPMU_FF_LIB("avutil", LIBAVUTIL_VERSION_MAJOR), VPMU_FF_LIB("swscale", LIBSWSCALE_VERSION_MAJOR),
+		static const char *const basenames[4] = { VPMU_FF_LIB("avutil", LIBAVUTIL_VERSION_MAJOR), VPMU_FF_LIB("swscale", LIBSWSCALE_VERSION_MAJOR),
 			VPMU_FF_LIB("avcodec", LIBAVCODEC_VERSION_MAJOR), VPMU_FF_LIB("avformat", LIBAVFORMAT_VERSION_MAJOR) };
+		std::string names[4];
+#ifdef __APPLE__
+		const char *configured = std::getenv("VPMU_PROC_FFMPEG_LIBDIR");
+#if defined(__arm64__) || defined(__aarch64__)
+		const std::string dir = configured && *configured ? configured : "/opt/homebrew/opt/ffmpeg/lib";
+#else
+		const std::string dir = configured && *configured ? configured : "/usr/local/opt/ffmpeg/lib";
+#endif
+		if (dir.empty() || dir[0] != '/') {
+			error = "VPMU_PROC_FFMPEG_LIBDIR must be an absolute directory";
+			return;
+		}
+		for (int i = 0; i < 4; i++) names[i] = dir + "/" + basenames[i];
+#else
+		for (int i = 0; i < 4; i++) names[i] = basenames[i];
+#endif
 		void *lib[4] = {};
 		for (int i = 0; i < 4; i++) {
 			// never closed: the decoders' threads may outlive any one video
-			lib[i] = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+			lib[i] = dlopen(names[i].c_str(), RTLD_NOW | RTLD_LOCAL);
 			if (!lib[i]) {
 				const char *why = dlerror();
 				error = why ? why : names[i];
