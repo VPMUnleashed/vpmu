@@ -110,6 +110,16 @@ emulated at the system-call level.
   machine's thread does not wait on the disk. Before 2026-11-27 a clip was copied whole when it
   opened, on the machine's thread: a Led Zeppelin song's clip (80-400 MB) stopped the machine at the
   song's start - 6.5 s from the USB disk, 18 s while it was busy - flippers, slings and pops with it.
+  Each clip decodes its next pictures ahead, up to two, on a thread of its own
+  (`spike2_clip::set_ahead()`, after vpmu pull request 15), so the machine's thread does not
+  stand still while the system's decoder works: of Metallica's time on that thread this was the largest
+  part, too much for an older CPU (AMD FX-8300, vpmu issue 35). The game sees no difference: it gets the
+  same pictures at the same emulated time on any PC, as `decode_next()` waits for a picture that is not
+  ready - the first after a start or a seek always, as before. The thread starts when the clip plays, and
+  ends when the game drops the clip; the machine does not wait for that (`gst_state::ending`), only its
+  stop does, before the set's files go. `VPMU_VIDEO_AHEAD=<0-8>` sets how many pictures, 0 for no
+  thread; a run that is recorded or played back has none. The log says once a minute how fast the game
+  ran, how much of the time the machine's thread was at work and how much of it went to the clips.
 - `spike2_h264.*` - the clips' H.264 pictures come from the operating system's own decoder, found
   when the first clip plays; none is compiled in or linked (OpenH264 was, until 2026-12-04). Windows:
   Media Foundation's H.264 decoder (msmpeg2vdec.dll, made with CoCreateInstance and fed by hand, in

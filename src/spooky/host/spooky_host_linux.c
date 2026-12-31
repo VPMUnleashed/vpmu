@@ -5,12 +5,15 @@
 //
 //   1. The cabinet's /game. The game names its files by absolute /game paths; every file call with such a path
 //      (open, stat, opendir, mkdir, rename, ...) is given the set's folder instead: SPOOKY_HOST_GAME_ROOT is /game,
-//      SPOOKY_HOST_CODE (when set) is /game/code. Other paths are left alone.
+//      SPOOKY_HOST_CODE (when set) is /game/code. Other paths are left alone. A game that names a function of the C
+//      library itself (DllImport("libc"): Beetlejuice's rename) has Mono look it up in that library, past this one:
+//      Mono's reference to dlsym is pointed here too, and is given this library's function of that name.
 //   2. The board's serial device. A device named in SPOOKY_HOST_LINKS is a pseudo-terminal (so Mono's serial
 //      port gets a real tty: termios, poll) whose other end a thread of ours carries over TCP to the library,
-//      first sending the link's token. Its modem lines (TIOCMGET/SET/BIS/BIC) are answered here, as a tty pair
-//      has none. The host's own serial ports (/dev/ttyS*, ttyUSB*, ttyACM*, ttyAMA*, /dev/serial/) and any other
-//      /dev/spooky* are not there for the game: a device the cabinet has and this machine does not.
+//      first sending the link's token. Its modem lines (TIOCMGET/SET/BIS/BIC) and what it still has to send
+//      (TIOCOUTQ) are answered here, as a tty pair has neither. The host's own serial ports (/dev/ttyS*, ttyUSB*,
+//      ttyACM*, ttyAMA*, /dev/serial/) and any other /dev/spooky* are not there for the game: a device the cabinet has
+//      and this machine does not.
 //   3. Programs. Nothing the game starts runs: the cabinet's shell commands (bash -c "touch ...", a reboot) are
 //      logged and end at once with exit code 0, as on the Windows host (its inert /bin/bash); one that holds a text
 //      SPOOKY_HOST_SHELL lists prints the answer beside it. An exec in the game's own process fails instead (ENOENT),
@@ -154,7 +157,7 @@ static const char *map_path(const char *p, char *buf, size_t n)
 struct link { char dev[64], host[64]; int port; int bps; char token[96]; };
 static struct link g_links[MAX_LINKS];
 static int g_link_count;
-struct port { int slave; int master; int modem; int used; const struct link *link; };
+struct port { int slave; int master; int modem; int used; const struct link *link; double busy_until; };
 static struct port g_ports[MAX_PORTS];
 static pthread_mutex_t g_ports_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -215,6 +218,15 @@ static double now_s(void)
 	return t.tv_sec + t.tv_nsec / 1e9;
 }
 
+// a paced line's bytes leave the wire at that time (TIOCOUTQ below)
+static void line_busy(int master, double until)
+{
+	pthread_mutex_lock(&g_ports_mu);
+	for (int i = 0; i < MAX_PORTS; i++)
+		if (g_ports[i].used && g_ports[i].master == master) g_ports[i].busy_until = until;
+	pthread_mutex_unlock(&g_ports_mu);
+}
+
 struct bridge { int master; const struct link *link; };
 
 // the pseudo-terminal's master <-> the library's TCP port, until either end closes
@@ -241,20 +253,29 @@ static void *bridge_thread(void *arg)
 		if (send(s, line, (size_t)n, MSG_NOSIGNAL) != n) { close(s); close(b.master); return NULL; }
 	}
 	logf_("[serial] %s: linked to %s:%d", b.link->dev, b.link->host, b.link->port);
-	unsigned char buf[4096];
+	unsigned char buf[4096], out[4096];
 	double busy_until = 0;   // the UART's pace: when the bytes sent so far would have left the wire
+	double due = 0;
+	size_t held = 0;         // the game's bytes that wait in out for the ones before them; the board's go on to the game meanwhile
 	for (;;) {
-		struct pollfd p[2] = { { b.master, POLLIN, 0 }, { s, POLLIN, 0 } };
-		if (poll(p, 2, 200) < 0) { if (errno == EINTR) continue; break; }
+		const double left = held ? due - now_s() : 0.2;
+		const struct timespec wait = { 0, left > 0 ? (long)(left < 0.9 ? left * 1e9 : 9e8) : 0 };
+		struct pollfd p[2] = { { held ? -1 : b.master, POLLIN, 0 }, { s, POLLIN, 0 } };
+		if (ppoll(p, 2, &wait, NULL) < 0) { if (errno == EINTR) continue; break; }
 		if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-			const ssize_t n = read(b.master, buf, sizeof buf);
+			const ssize_t n = read(b.master, out, sizeof out);
 			if (n <= 0) break;   // EIO: the game closed its end
+			held = (size_t)n;
+			due = now_s();
 			if (b.link->bps > 0) {
-				const double t = now_s();
-				if (busy_until > t) usleep((useconds_t)((busy_until - t) * 1e6));
-				busy_until = (busy_until > t ? busy_until : t) + (double)n / b.link->bps;
+				if (busy_until > due) due = busy_until;
+				busy_until = due + (double)n / b.link->bps;
+				line_busy(b.master, busy_until);
 			}
-			if (send(s, buf, (size_t)n, MSG_NOSIGNAL) != n) break;
+		}
+		if (held && now_s() >= due) {
+			if (send(s, out, held, MSG_NOSIGNAL) != (ssize_t)held) break;
+			held = 0;
 		}
 		if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
 			const ssize_t n = recv(s, buf, sizeof buf, 0);
@@ -296,7 +317,7 @@ static int serial_open(const struct link *l, int flags)
 	struct port *slot = NULL;
 	for (int i = 0; i < MAX_PORTS && !slot; i++)
 		if (!g_ports[i].used) slot = &g_ports[i];
-	if (slot) { slot->slave = s; slot->master = m; slot->modem = 0; slot->used = 1; slot->link = l; }
+	if (slot) { slot->slave = s; slot->master = m; slot->modem = 0; slot->busy_until = 0; slot->used = 1; slot->link = l; }
 	pthread_mutex_unlock(&g_ports_mu);
 	struct bridge *b = malloc(sizeof *b);
 	pthread_t th;
@@ -415,6 +436,22 @@ EXPORT int ioctl(int fd, unsigned long req, ...)
 			return 0;
 		}
 		pthread_mutex_unlock(&g_ports_mu);
+	}
+	if (req == TIOCOUTQ) {
+		// a pseudo-terminal says 0 always. Beetlejuice sends its next light once the line is empty: told so each time, it
+		// filled the line, and its other commands to the board ran into their time limit and were lost
+		pthread_mutex_lock(&g_ports_mu);
+		struct port *pt = port_of(fd);
+		int n = 0;
+		const int ours = pt && arg && pt->link->bps > 0;
+		if (ours) {
+			const double left = pt->busy_until - now_s();
+			if (REAL(ioctl)(pt->master, FIONREAD, &n) != 0) n = 0;
+			if (left > 0) n += (int)(left * pt->link->bps);
+			*(int *)arg = n;
+		}
+		pthread_mutex_unlock(&g_ports_mu);
+		if (ours) return 0;
 	}
 	return REAL(ioctl)(fd, req, arg);
 }
@@ -1226,10 +1263,16 @@ static void *window_fn(const char *name, void *real, void *handle)
 	return real;
 }
 
+static void point_mono_dlsym(void);
+
 // UnityPlayer.so's dlsym. Unity asks with Mono's handle (an RTLD_NEXT from it would be answered as from this library)
 static void *unity_dlsym(void *handle, const char *name)
 {
 	void *f = dlsym(handle, name);
+	if (f && name && g_root[0] && strncmp(name, "mono_", 5) == 0) {
+		static pthread_once_t once = PTHREAD_ONCE_INIT;
+		pthread_once(&once, point_mono_dlsym);   // Mono is in, and has run nothing of the game's yet
+	}
 	if (f && name && strcmp(name, "mono_add_internal_call") == 0) {
 		real_add_icall = (add_icall_fn)f;
 		g_mono = handle;
@@ -1257,6 +1300,18 @@ static void *unity_dlsym(void *handle, const char *name)
 	return f;
 }
 
+// Mono's dlsym: a function of the C library that this library has its own of is this library's
+static void *mono_dlsym(void *handle, const char *name)
+{
+	void *const f = dlsym(handle, name);
+	if (!f || !name || f != dlsym(RTLD_NEXT, name)) return f;
+	void *const first = dlsym(RTLD_DEFAULT, name);
+	Dl_info ours, its;
+	if (!first || first == f || !dladdr((void *)mono_dlsym, &ours) || !dladdr(first, &its) || its.dli_fbase != ours.dli_fbase) return f;
+	logf_("the game's code calls the C library's %s: the host's", name);
+	return first;
+}
+
 #if defined(__x86_64__)
 #define SLOT_RELOC(t) ((t) == R_X86_64_JUMP_SLOT || (t) == R_X86_64_GLOB_DAT)
 #elif defined(__aarch64__)
@@ -1265,19 +1320,17 @@ static void *unity_dlsym(void *handle, const char *name)
 #define SLOT_RELOC(t) 0
 #endif
 
-// the module whose references to dlsym (its GOT) are pointed at unity_dlsym: Unity's player, UnityPlayer.so, or with
-// SPOOKY_HOST_PARK the program itself, which the loader names ""
-static int is_player(const char *name)
-{
-	const char *b = name ? strrchr(name, '/') : NULL;
-	return name && (g_park_only ? !*name : strcmp(b ? b + 1 : name, "UnityPlayer.so") == 0);
-}
+// a module whose references to dlsym (its GOT) are pointed at one of ours: Unity's player, UnityPlayer.so, or with
+// SPOOKY_HOST_PARK the program itself, which the loader names "" (unity_dlsym); Mono (mono_dlsym)
+struct dlsym_user { const char *module; void *to; int places; };
 
-// that done to it; how many places in *(int *)data
-static int point_unity_dlsym(struct dl_phdr_info *info, size_t size, void *data)
+// that done to it; how many places in the struct dlsym_user that data is
+static int point_dlsym(struct dl_phdr_info *info, size_t size, void *data)
 {
+	struct dlsym_user *const user = data;
+	const char *const path = info->dlpi_name, *const slash = path ? strrchr(path, '/') : NULL;
 	(void)size;
-	if (!is_player(info->dlpi_name)) return 0;
+	if (!path || strcmp(slash ? slash + 1 : path, user->module) != 0) return 0;
 	const ElfW(Addr) base = info->dlpi_addr;
 	const ElfW(Dyn) *dyn = NULL;
 	ElfW(Addr) relro = 0, relro_end = 0;
@@ -1312,12 +1365,19 @@ static int point_unity_dlsym(struct dl_phdr_info *info, size_t size, void *data)
 			void **slot = (void **)(base + r->r_offset);
 			void *const at = (void *)((uintptr_t)slot & ~(uintptr_t)(page - 1));
 			const int ro = (ElfW(Addr))slot >= relro && (ElfW(Addr))slot < relro_end;
-			if (mprotect(at, (size_t)page, PROT_READ | PROT_WRITE) != 0) { logf_("[fps] UnityPlayer.so's dlsym: not writable (%d)", errno); continue; }
-			*slot = (void *)unity_dlsym;
+			if (mprotect(at, (size_t)page, PROT_READ | PROT_WRITE) != 0) { logf_("%s's dlsym: not writable (%d)", user->module, errno); continue; }
+			*slot = user->to;
 			if (ro) mprotect(at, (size_t)page, PROT_READ);
-			++*(int *)data;
+			user->places++;
 		}
 	return 1;
+}
+
+static void point_mono_dlsym(void)
+{
+	struct dlsym_user mono = { "libmonobdwgc-2.0.so", (void *)mono_dlsym, 0 };
+	dl_iterate_phdr(point_dlsym, &mono);
+	if (!mono.places) logf_("no %s with a dlsym: a file the game's code names to the C library itself is not found below /game", mono.module);
 }
 
 // a child the game forks starts with our locks free, whatever another thread held at the fork
@@ -1360,8 +1420,9 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	const char *hz = getenv("SPOOKY_HOST_SCREEN_HZ");
 	if (hz && *hz) g_screen_hz = atoi(hz);
 	const int load_rate = loaded && *loaded && g_load_fps != 0;
-	int places = 0;
-	if (load_rate || g_block || (g_park_only && g_park)) dl_iterate_phdr(point_unity_dlsym, &places);
+	struct dlsym_user player = { g_park_only ? "" : "UnityPlayer.so", (void *)unity_dlsym, 0 };
+	if (load_rate || g_block || (g_park_only && g_park) || g_root[0]) dl_iterate_phdr(point_dlsym, &player);
+	const int places = player.places;
 	if (load_rate) {
 		snprintf(g_load_end, sizeof g_load_end, "%s", loaded);
 		__atomic_store_n(&g_loading, places > 0, __ATOMIC_RELEASE);

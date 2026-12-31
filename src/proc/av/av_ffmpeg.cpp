@@ -414,7 +414,26 @@ private:
 			dst[0] = reinterpret_cast<uint8_t *>(bm->px.data());
 			pitch[0] = dw * 4;
 		}
-		if (s.api.sws_scale(c, f->data, f->linesize, 0, f->height, dst, pitch) != dh) return nullptr;
+		// swscale writes a row in whole vectors. A row with no room for its last one is left without its end (FFmpeg 7, YUV to
+		// RGB) or runs into what lies behind it (planes): at such a width it writes into rows that have the room, copied from there
+		const int unit = m_job.yw ? 64 : 8, step = (dw + unit - 1) / unit * unit, planes = m_job.yw ? 3 : 1;
+		uint8_t *to[4] = { dst[0], dst[1], dst[2] };
+		int to_pitch[4] = { pitch[0], pitch[1], pitch[2] };
+		if (step != dw) {
+			const size_t first = size_t(step) * size_t(m_job.yw ? 1 : 4) * size_t(dh);
+			m_rows.resize(first * 3 / 2 + 64);
+			to[0] = m_rows.data();
+			to_pitch[0] = m_job.yw ? step : step * 4;
+			if (m_job.yw) {
+				to[1] = to[0] + first;
+				to[2] = to[1] + first / 4;
+				to_pitch[1] = to_pitch[2] = step / 2;
+			}
+		}
+		if (s.api.sws_scale(c, f->data, f->linesize, 0, f->height, to, to_pitch) != dh) return nullptr;
+		for (int i = 0; step != dw && i < planes; i++)
+			for (int y = 0; y < (i ? dh / 2 : dh); y++)
+				memcpy(dst[i] + size_t(y) * size_t(pitch[i]), to[i] + size_t(y) * size_t(to_pitch[i]), size_t(pitch[i]));
 		if (m_job.yw) return bm;
 		if (fmt == AV_PIX_FMT_YUVA420P || fmt == AV_PIX_FMT_YUVA422P || fmt == AV_PIX_FMT_YUVA444P) bm->opaque = !premultiply(bm->px);
 		else for (uint32_t &p : bm->px) p |= 0xFF000000u;
@@ -422,6 +441,7 @@ private:
 	}
 
 	ff_job &m_job;
+	std::vector<uint8_t> m_rows;   // a frame's rows with room behind each (frame_of)
 	int m_sw = 0, m_sh = 0;   // the frames swscale's context is for, and the colours' matrix and range it was told
 	AVPixelFormat m_sf = AV_PIX_FMT_NONE;
 	int m_cs = -1;

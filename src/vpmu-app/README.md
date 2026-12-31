@@ -121,8 +121,9 @@ go in `--out`, else in the folder chosen in Add a game, else as its first choice
 shared roms folder; the log says where and why); `--continue` goes on with a folder's build that did not finish. `--key-file <file>` gives the
 key of an encrypted update (32 characters, or 64 hex digits; used for that build only, kept nowhere) or of WWE
 WrestleMania LE's LCD videos (32 hex digits; it goes in `wwe_135h.txt` beside the set), a line of a text file, or of
-standard input for `-`; the window asks for it. `--games` adds where each set
-is (the tables' names, "roms folder").
+standard input for `-`; the window asks for it. Dune's and Winchester Mystery House's updates take two: the update's
+passphrase, then the game's own key (64 hex digits). The window asks for one after the other; the text file has both, a
+line each. `--games` adds where each set is (the tables' names, "roms folder").
 Software of a version VPMU has no set for gives no zip, here and in the window: the build stops, says the game (a Stern
 card's game folder, and its version when the card's install index gives it), VPMU's sets of that game and how this one
 differs from the nearest, and that nothing was written; a folder's build passes it over.

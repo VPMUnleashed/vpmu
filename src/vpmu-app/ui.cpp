@@ -1435,7 +1435,7 @@ void App::start_build(bool go_on, std::vector<fs::path> software, fs::path out, 
       r->key.clear();
       if (ask.wrong.empty())
          r->log += ask.question + "\n" + ask.format + "\n";
-      r->log += key.empty() ? "No key.\n" : "A key was typed.\n";
+      r->log += ask.field + (key.empty() ? ": none.\n" : ": typed.\n");
       return key;
    };
    run->builder.log = [r](const std::string& line) {
@@ -1626,7 +1626,7 @@ void App::draw_build_popups()
    }
    // the build asks for a key: typed or pasted here, shown only when the user wants to see it, and not kept. One that
    // is not taken is asked for again, with what was wrong with it
-   if (ImGui::BeginPopupModal(ask.optional ? "The videos' key###key" : "The update's key###key", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+   if (ImGui::BeginPopupModal((ask.title + "###key").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize))
    {
       ImGui::PushTextWrapPos(wrap);
       ImGui::TextWrapped("%s", question.c_str());
@@ -1644,7 +1644,7 @@ void App::draw_build_popups()
       char* typed = m_run ? m_run->typed : none;
       bool& show = m_run ? m_run->show_key : no_show;
       ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
-      const bool enter = ImGui::InputText("Key", typed, m_run ? sizeof(m_run->typed) : sizeof(none),
+      const bool enter = ImGui::InputText((ask.field + "###typed").c_str(), typed, m_run ? sizeof(m_run->typed) : sizeof(none),
          (show ? 0 : ImGuiInputTextFlags_Password) | ImGuiInputTextFlags_EnterReturnsTrue);
       ImGui::SameLine();
       ImGui::Checkbox("Show", &show);
@@ -1670,7 +1670,7 @@ void App::draw_build_popups()
          m_run->answered.notify_all();
       };
       ImGui::BeginDisabled(length == 0);
-      if (ImGui::Button(ask.optional ? "Save the key" : "Build") || (enter && length > 0))
+      if (ImGui::Button(ask.optional ? "Save the key" : ask.more ? "Next" : "Build") || (enter && length > 0))
          answer(1);
       ImGui::EndDisabled();
       ImGui::SameLine();

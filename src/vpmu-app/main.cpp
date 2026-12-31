@@ -35,7 +35,9 @@
 // its packages), else the build says what it would fetch and stops; --key-file gives the key of an encrypted update (a
 // P-ROC game's .pkg, Spooky's or American Pinball's; the build uses it and keeps it nowhere) or of a Spike 1 game's LCD
 // videos (WWE WrestleMania LE's; it goes in <set>.txt beside the set, where PinMAME reads it): a line of the user's file,
-// or of standard input for "-". Several keys, a line each: the build takes the first that fits. What a game runs on besides its set - Python 2.7 (a P-ROC game's), Unity's
+// or of standard input for "-". Several keys, a line each: the build takes the first that fits; Dune's and Winchester
+// Mystery House's updates take two, the update's passphrase and the game's key.
+// What a game runs on besides its set - Python 2.7 (a P-ROC game's), Unity's
 // player (Evil Dead, Alice Cooper's display), Godot's release build (Barrels of Fun's games, with VPMU_FAST), MPF with
 // its Python (Haggis Pinball's game, with VPMU_FAST) - the build installs once beside VPMU, in the python, unity, godot
 // and mpf folders of VPX's VPMU, and puts in no set; --python, --unity, --godot and --mpf name other folders for them,
@@ -293,11 +295,14 @@ int build_command(const Options& o)
    size_t next_key = 0;
    builder.ask_key = [&](const rombuild::KeyRequest& ask) {
       const bool first = ask.wrong.empty();
+      const std::string what = ask.field == "Key" ? "key" : "passphrase";
       if (o.key_file.empty())
       {
          if (!ask.optional)
-            print(ask.question + " " + ask.format + " No key: give it with --key-file <file> (a text file with the key on a line), or --key-file - to read "
-               "it from standard input.\n");
+            print(ask.question + " " + ask.format + (ask.more ? " Give both with --key-file <file> (a text file with the passphrase and the key, a line each), or "
+                                                                "--key-file - to read them from standard input.\n"
+                                                              : " No " + what + ": give it with --key-file <file> (a text file with the " + what + " on a line), or "
+                                                                "--key-file - to read it from standard input.\n"));
          return std::string();
       }
       if (first)
@@ -327,12 +332,12 @@ int build_command(const Options& o)
          else if (!more)
          {
             if (first)
-               print(ask.question + " " + ask.format + " There is no key in what --key-file names.\n");
+               print(ask.question + " " + ask.format + " There is no " + what + " in what --key-file names.\n");
             return std::string();
          }
       }
       if (first)
-         print(ask.question + " " + ask.format + " A key was given (--key-file).\n");
+         print(ask.question + " " + ask.format + " A " + what + " was given (--key-file).\n");
       return keys[next_key++];
    };
    if (by_game)

@@ -140,6 +140,7 @@ void Builder::video_key_file(const std::string& set, const fs::path& folder)
    }
    KeyRequest ask;
    ask.optional = true;
+   ask.title = "The videos' key";
    ask.question = "The set is made. The game's LCD videos also need their key, which is not in the set and which VPMU does not have: you obtain it "
       "yourself. VPMU puts it in " + name + " beside the set, where PinMAME reads it" + (there ? " (the " + name + " there holds no key: it is replaced)" : "")
       + ". Without it the game runs, but shows no videos.";
@@ -1833,10 +1834,32 @@ std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs:
    return target;
 }
 
+void Builder::EarlyKeys::wipe()
+{
+   for (std::string& key : typed)
+      std::fill(key.begin(), key.end(), '\0');
+   typed.clear();
+}
+
+// Whether what was typed has the shape of a locked pack's key
+static bool is_pack_key(const std::string& typed)
+{
+   try
+   {
+      godot_pack_key(typed).fill(0);
+      return true;
+   }
+   catch (const WrongKey&)
+   {
+      return false;
+   }
+}
+
 // A gzipped tar encrypted with a passphrase (OpenPGP, package.h: the PinHeck games' .pkg, Barrels of Fun's updates): the
-// passphrase asked for, again when it does not open the file, then what reads the tar with it, front to back. The
-// passphrase is kept in what this returns, for the build's passes, and nowhere else
-std::function<std::unique_ptr<ForwardReader>()> Builder::open_with_passphrase(const fs::path& package, const std::string& whose)
+// passphrase asked for, again when it does not open the file, then what reads the tar with it, front to back. It is tried
+// as it was typed, then without what a copy brings along around it. The passphrase is kept in what this returns, for the
+// build's passes, and nowhere else
+std::function<std::unique_ptr<ForwardReader>()> Builder::open_with_passphrase(const fs::path& package, const std::string& whose, EarlyKeys* early)
 {
    const std::string file = name_of(package);
    if (const std::string why = openpgp_unreadable(package); !why.empty())
@@ -1845,8 +1868,12 @@ std::function<std::unique_ptr<ForwardReader>()> Builder::open_with_passphrase(co
       throw BuildError(file + " is encrypted with a passphrase VPMU does not have: build the set in VPMU's window, which asks for it, or "
          "with VPMU --build, which reads it.");
    KeyRequest ask;
-   ask.question = file + " is encrypted. Type or paste its passphrase: the one the cabinet's update program uses for " + whose
-      + " update. VPMU does not have it: you obtain it yourself. It is used for this build only and kept nowhere.";
+   ask.more = early && early->locked;
+   ask.title = ask.more ? "Step 1 of 2: the update's passphrase" : "The update's passphrase";
+   ask.field = "Passphrase";
+   ask.question = file + " is encrypted. Type or paste its passphrase: the one the cabinet's update program uses"
+      + (ask.more ? std::string(". The game's key (64 hex digits) is asked for next. You obtain both yourself; VPMU keeps neither.")
+                  : " for " + whose + " update. VPMU does not have it: you obtain it yourself. It is used for this build only and kept nowhere.");
    ask.format = openpgp_passphrase_format;
    std::function<std::unique_ptr<ForwardReader>()> opened;
    while (!opened)
@@ -1857,30 +1884,66 @@ std::function<std::unique_ptr<ForwardReader>()> Builder::open_with_passphrase(co
          typed.pop_back();
       if (typed.empty())
          throw BuildError(ask.wrong.empty() ? std::string("No passphrase was given: the set is not built.") : ask.wrong);
-      try
+      std::string bare = bare_key(typed);
+      for (const std::string* const passphrase : { &typed, &bare })
       {
-         open_openpgp(package, typed);   // throws WrongKey when the passphrase does not open it
-         opened = [package, typed] { return std::make_unique<ForwardReader>(open_inflate(open_openpgp(package, typed), true)); };
+         if (opened || passphrase->empty() || (passphrase == &bare && bare == typed))
+            continue;
+         try
+         {
+            open_openpgp(package, *passphrase);   // throws WrongKey when the passphrase does not open it
+            opened = [package, passphrase = *passphrase] { return std::make_unique<ForwardReader>(open_inflate(open_openpgp(package, passphrase), true)); };
+         }
+         catch (const WrongKey& x)
+         {
+            ask.wrong = x.what();
+         }
       }
-      catch (const WrongKey& x)
+      if (!opened)
       {
-         ask.wrong = x.what();
+         if (early && is_pack_key(typed))
+         {
+            early->typed.push_back(typed);
+            ask.wrong = early->locked ? "That looks like the game's key: VPMU uses it in the next step. This step needs the update's passphrase."
+                                      : "That looks like a game's key. Here the update's passphrase is needed.";
+         }
          say(ask.wrong);
       }
       std::fill(typed.begin(), typed.end(), '\0');
+      std::fill(bare.begin(), bare.end(), '\0');
    }
    return opened;
 }
 
-// The key of a game's locked pack: asked for as the passphrase is, checked against the pack's own directory
-GodotUnlocked Builder::unlock_pack(const Bytes& header, const Bytes& directory, const std::string& game)
+// The key of a game's locked pack: asked for as the passphrase is, checked against the pack's own directory. One typed
+// already, where the passphrase was asked for, is tried first: when it opens the pack, nothing is asked
+GodotUnlocked Builder::unlock_pack(const Bytes& header, const Bytes& directory, const std::string& game, const EarlyKeys& early)
 {
+   KeyRequest ask;
+   for (const std::string& typed : early.typed)
+   {
+      std::array<uint8_t, 32> key = godot_pack_key(typed);
+      try
+      {
+         GodotUnlocked u = godot_unlock(header, directory, key);
+         key.fill(0);
+         say("The key given before the passphrase opens " + game + ".");
+         return u;
+      }
+      catch (const WrongKey&)
+      {
+         ask.wrong = "The key given before the passphrase does not open the game. Check it and type it again.";
+      }
+      key.fill(0);
+   }
+   if (!ask.wrong.empty())
+      say(ask.wrong);
    if (!ask_key)
       throw BuildError(game + " is locked with a key VPMU does not have: build the set in VPMU's window, which asks for it, or with VPMU --build, "
          "which reads it.");
-   KeyRequest ask;
-   ask.question = game + " is locked with a second key. Type or paste it: the one the cabinet's own program opens the game with. VPMU does not have "
-      "it: you obtain it yourself. It is used for this build only and kept nowhere.";
+   ask.title = "Step 2 of 2: the game's key";
+   ask.question = "The passphrase is right. " + game + " also has a key of its own. Type or paste it: the one the cabinet opens the game with. "
+      "You obtain it yourself; VPMU does not keep it.";
    ask.format = godot_pack_key_format;
    while (true)
    {
@@ -1951,20 +2014,23 @@ std::string Builder::build_fast(const std::vector<fs::path>& inputs, const fs::p
    // the game, by the update's name: a folder's build keeps a set that is there - no passphrase to ask for - when
    // Godot's release build is there too
    std::string games;
+   EarlyKeys early;
    for (const FastGame& g : fast_rows)
    {
       if (!begins_with_i(file, g.package))
          continue;
       games = std::string(g.name) + "'s";
+      early.locked = g.lock.pack_at >= 0;
       const fs::path dir = keep_existing ? set_folder(out_dir, g.set) : fs::path();
       if (keep_existing && fs::exists(dir / path_u8(std::string(g.set) + ".zip"), ec) && (godot_dir.empty() || has_godot(g)))
          throw SetSkipped(std::string(g.set) + ".zip is in " + (dir == out_dir ? std::string("the output folder") : u8(dir)) + " already.");
    }
-   if (games.empty())
+   const bool named = !games.empty();
+   if (!named)
       for (const FastGame& g : fast_rows)
          games += std::string(games.empty() ? "" : " or ") + g.name + "'s";
    say("Update: " + file + " (" + mb_of(u8(update)) + " MB, encrypted)");
-   const auto open_update = open_with_passphrase(update, games);
+   const auto open_update = open_with_passphrase(update, games, named && !early.locked ? nullptr : &early);
    Bytes pack_header, pack_directory;   // a locked pack's
    const std::vector<TarEntry> members = list_tar_of(open_update, file, [this] { check(); }, [this](const std::string& s) { stage(s, -1); },
       "a Barrels of Fun game's update (a gzipped tar)", [this, &pack_header, &pack_directory](const TarEntry& m, ForwardReader& r) {
@@ -2017,7 +2083,8 @@ std::string Builder::build_fast(const std::vector<fs::path>& inputs, const fs::p
    const bool locked = game->lock.pack_at >= 0;
    GodotUnlocked unlocked;
    if (locked)
-      unlocked = unlock_pack(pack_header, pack_directory, game->name);
+      unlocked = unlock_pack(pack_header, pack_directory, game->name, early);
+   early.wipe();
 
    // What it runs on, beside VPMU
    install_godot(*game, templates, update);
@@ -6125,13 +6192,15 @@ std::string Builder::write_pb(const PbGame& game, std::map<std::string, std::sha
          throw BuildError(why);
       }
    }
+   // the programs' threads library: Windows' ELF host has its own, so a set made before sets held it plays there without
+   const bool threads = std::any_of(by_name.begin(), by_name.end(), [](const auto& f) {
+      return ends_with_i(f.first, "/libpthsem.so.20") || ends_with_i(f.first, "/libpth.so.20");
+   });
+   const std::string lacks = std::string("This set of ") + game.name + " plays on Windows only: it lacks a library the game needs on Linux. ";
+   const std::string software = std::string("from the maker's ") + game.image + (game.update ? std::string(" and ") + game.update : std::string()) + ".";
 #ifdef __linux__
-   // the programs' threads library: Windows' ELF host has its own, so a set made there, or before sets held it, may lack it
-   if (std::none_of(by_name.begin(), by_name.end(), [](const auto& f) {
-          return ends_with_i(f.first, "/libpthsem.so.20") || ends_with_i(f.first, "/libpth.so.20");
-       }))
-      throw BuildError(std::string("This set of ") + game.name + " plays on Windows only: it lacks a library the game needs on Linux. Make the set here "
-         "from the maker's " + game.image + (game.update ? std::string(" and ") + game.update : std::string()) + ".");
+   if (!threads)
+      throw BuildError(lacks + "Make the set here " + software);
 #endif
    std::vector<std::shared_ptr<FoundFile>> files;
    for (const auto& entry : by_name)   // the paths in ordinal order
@@ -6153,6 +6222,8 @@ std::string Builder::write_pb(const PbGame& game, std::map<std::string, std::sha
    });
    say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files; the files that tell the version match "
       "the set)");
+   if (!threads)
+      say(lacks + "To play it on Linux too, make it again " + software);
    stage("Done", 1);
    return target;
 }

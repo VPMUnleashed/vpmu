@@ -72,6 +72,9 @@ void spike2_pinmame_set_log(void (*sink)(const char *line));
 void spike2_pinmame_set_lcd(unsigned width, unsigned height);
 /* The other display's size, before spike2_pinmame_start(): 0, 0 for the default, 480x272 */
 void spike2_pinmame_set_mini(unsigned width, unsigned height);
+/* Before spike2_pinmame_start(): how many of a clip's pictures a thread of its own decodes before the
+   game wants them (2 unless set), 0 for none - VPMU_VIDEO_AHEAD=<0-8> in the environment goes before it */
+void spike2_pinmame_set_video_ahead(unsigned pictures);
 /* 1 while the game program runs; when it has stopped, why, in reason */
 int spike2_pinmame_running(char *reason, unsigned reason_size);
 
@@ -173,6 +176,10 @@ void spike2_pinmame_set_coil_numbers(const spike2_coil_number *numbers, unsigned
 /* The host memory the machine's guest holds, in MB, and how much of that is pages of the set's
    files copied in as the game touched them (the rest of the set stays on disk, mapped) */
 void spike2_pinmame_memory(unsigned *held_mb, unsigned *from_files_mb);
+
+/* The host's time spike2_pinmame_run() has taken, in ns, and how much of it went into getting the clips'
+   pictures, both since the library was loaded: for the log's speed line */
+void spike2_pinmame_work(unsigned long long *run_ns, unsigned long long *pictures_ns);
 
 /* For the log's heartbeat: the process's private memory, the guest's threads, what the clip
    pipelines hold (one line of text) */

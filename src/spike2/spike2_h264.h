@@ -44,6 +44,22 @@ public:
 	static std::unique_ptr<spike2_h264> create(bool low_delay);
 	virtual ~spike2_h264() = default;
 
+	// A thread of a clip's own (spike2_clip::set_ahead()) holds one of these from before it makes its
+	// decoder until after it has let go of it: Windows' decoder is a COM object, and the thread joins
+	// COM and leaves it again
+	class on_thread
+	{
+	public:
+		on_thread();
+		~on_thread();
+		on_thread(const on_thread &) = delete;
+		on_thread &operator=(const on_thread &) = delete;
+	private:
+		bool m_joined;
+	};
+	// Whether the process is ending and its other threads are gone: none is to be waited for
+	static bool process_ending();
+
 	// One access unit, Annex B (start codes; the parameter sets before a key frame); the picture it
 	// holds comes out with its tag, now or later (the decoder puts B pictures in the order they are
 	// shown). false: the decoder refused it, and that picture is lost

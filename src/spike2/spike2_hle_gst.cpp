@@ -24,6 +24,7 @@
 #include "spike2_video.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -100,9 +101,20 @@ struct gst_state
 	std::vector<buffer> spare;              // buffers of pipelines that are gone, for the next ones
 	std::vector<uint32_t> spare_messages;   // messages the bus watch has had, for the next ones
 	bool decoder_told = false;              // the log has said which H.264 decoder the pictures come from
+	// Clips the game is done with whose threads still decode the picture they were at: the machine does not
+	// wait for them. They go when they have ended, and all of them with G, before the files they read go
+	std::vector<std::unique_ptr<spike2_clip>> ending;
+	void let_go(std::unique_ptr<spike2_clip> clip)
+	{
+		ending.erase(std::remove_if(ending.begin(), ending.end(), [](const auto &c) { return c->has_ended(); }), ending.end());
+		if (!clip) return;
+		clip->end_ahead();
+		if (!clip->has_ended()) ending.push_back(std::move(clip));
+	}
 };
 std::unique_ptr<gst_state> G;
 const spike2_hle *G_owner = nullptr;      // the HLE that registered G: G goes with it (spike2_hle_release_gst)
+uint64_t g_picture_ns = 0;                // the host's time the machine's thread has spent getting clips' pictures (spike2_hle_gst_picture_ns)
 
 uint32_t new_object(call &c, uint32_t type, uint32_t bytes = 256)
 {
@@ -229,6 +241,7 @@ void retire(call &c, uint32_t addr)
 		if (bi != G->buses.end()) for (uint32_t msg : bi->second.queue) message_done(c, msg); // never delivered
 		G->buses.erase(p.bus);
 	}
+	G->let_go(std::move(p.clip));
 	G->pipelines.erase(it);
 }
 
@@ -239,6 +252,7 @@ void do_seek(call &c, pipeline &p, double rate, uint32_t start_type, uint64_t st
 	if (rate > 0) p.rate = rate;
 	release_ready(p, c);
 	p.clip->seek(target);
+	if (p.state == STATE_PLAYING) p.clip->start_ahead();
 	p.at_end = p.eos_posted = false;
 	restart_clock(p, c.now_ns(), target);
 	note(c, short_name(p.location) + " seek to " + std::to_string(target / 1000000) + " ms, rate " + std::to_string(p.rate));
@@ -270,6 +284,8 @@ bool open_clip(call &c, pipeline &p)
 		return false;
 	}
 	p.clip = std::move(clip);
+	p.clip->set_ahead(cfg.video_ahead);
+	G->let_go(nullptr);
 	// the pictures come from the system's H.264 decoder: which one, or why there is none, once
 	if (!G->decoder_told) {
 		G->decoder_told = true;
@@ -326,7 +342,10 @@ void stream(call &c, uint32_t pipeline_addr)
 		buffer &b = p.pool[size_t(free_slot)];
 		uint8_t *dst = c.mem().host(b.picture, b.bytes);
 		uint64_t pts = 0;
-		if (dst && p.clip->decode_next(dst, pts)) {
+		const auto asked = std::chrono::steady_clock::now();
+		const bool got = dst && p.clip->decode_next(dst, pts);
+		g_picture_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - asked).count());
+		if (got) {
 			p.ready = free_slot;
 			p.ready_pts = pts;
 			c.mem().write32(b.addr + BUF_REFCOUNT, 1);
@@ -419,6 +438,8 @@ void start_thread(call &c, uint32_t fn, uint32_t data, std::function<void (call 
 
 } // anonymous namespace
 
+uint64_t spike2_hle_gst_picture_ns() { return g_picture_ns; }
+
 void spike2_hle_release_gst(const spike2_hle &hle)
 {
 	if (G_owner != &hle) return;
@@ -454,7 +475,7 @@ void spike2_hle_register_gst(spike2_hle &hle)
 			if (name == "location" && e != G->elements.end()) {
 				c.mem().read_string(value, e->second.location, 512);
 				pipeline *p = pipeline_of(obj);
-				if (p && p->location != e->second.location) { p->location = e->second.location; release_ready(*p, c); p->clip.reset(); }
+				if (p && p->location != e->second.location) { p->location = e->second.location; release_ready(*p, c); G->let_go(std::move(p->clip)); }
 			}
 			if (c.hle().cfg().trace) c.hle().log("gst: g_object_set(" + (e != G->elements.end() ? e->second.name : std::string("?")) + ", " + name + ")");
 		}
@@ -658,6 +679,7 @@ void spike2_hle_register_gst(spike2_hle &hle)
 		if (want <= STATE_READY) rewind(c, *p);
 		if (want == STATE_PLAYING && was != STATE_PLAYING) restart_clock(*p, now, p->paused_at_ns);
 		p->state = want;
+		if (want == STATE_PLAYING) p->clip->start_ahead();
 		// a message for each step, as the pipeline goes through the states between
 		for (uint32_t s = was; s != want; ) {
 			message m;

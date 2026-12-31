@@ -58,6 +58,7 @@ public:
 		std::function<void (uint32_t at, spike2_memory &mem)> on_hook;
 		std::vector<std::pair<uint32_t, uint32_t>> pokes; // words of the program to change once it is loaded (bring-up)
 		uint32_t balls = 0;            // balls in the trough at power-on (0: the model's default)
+		unsigned video_ahead = 0;      // pictures of a clip decoded ahead (spike2_hle::config)
 		bool optional_boards = false;  // the boards the title marks optional answer too
 		bool lvds_panel = false;       // a second LCD on the LVDS port (James Bond 60th's): its backlight under /sys
 		uint32_t fitted_boards = 0;    // the optional boards this model has (bit n: node n)

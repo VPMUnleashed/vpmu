@@ -35,6 +35,9 @@ struct KeyRequest
    std::string question;    // what it opens, and what becomes of it
    std::string format;      // what such a key looks like
    std::string wrong;       // why the key given last was not taken; empty the first time it is asked
+   std::string title = "The update's key";   // which key it is, in a few words
+   std::string field = "Key";                // what is typed: "Key", "Passphrase"
+   bool more = false;       // another is asked for after it: a passphrase, then the game's key
    bool optional = false;   // the set is made without it: the key goes in a file beside the set
 };
 
@@ -288,11 +291,22 @@ private:
    bool has_mpf(const MpfGame& game) const;               // it is beside VPMU, whole
    void install_mpf(const MpfGame& game, const std::vector<fs::path>& given, const fs::path& update);
    std::string build_spooky_godot(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   // The keys of a game's locked pack that were typed where its update's passphrase was asked for: kept for that question
+   // of the same build, wiped after it, or when the build stops before
+   struct EarlyKeys
+   {
+      bool locked = false;   // the update is a locked game's, by its name: its key is asked for next
+      std::vector<std::string> typed;
+      void wipe();
+      ~EarlyKeys() { wipe(); }
+   };
    // A gzipped tar encrypted with a passphrase (OpenPGP): the passphrase asked for until it opens the file, then what
-   // reads the tar with it. `whose`: whose update it is, for the question ("Halloween's")
-   std::function<std::unique_ptr<ForwardReader>()> open_with_passphrase(const fs::path& package, const std::string& whose);
-   // A game's pack unlocked (package.h), by its header and directory: the key asked for until it opens it, and kept nowhere
-   GodotUnlocked unlock_pack(const Bytes& header, const Bytes& directory, const std::string& game);
+   // reads the tar with it. `whose`: whose update it is, for the question ("Halloween's"); `early`: for an update whose
+   // game may be locked with a key of its own
+   std::function<std::unique_ptr<ForwardReader>()> open_with_passphrase(const fs::path& package, const std::string& whose, EarlyKeys* early = nullptr);
+   // A game's pack unlocked (package.h), by its header and directory: with a key typed early, else the key asked for until
+   // it opens it, and kept nowhere
+   GodotUnlocked unlock_pack(const Bytes& header, const Bytes& directory, const std::string& game, const EarlyKeys& early);
    void install_godot(const FastGame& game, fs::path templates, const fs::path& update);
    bool has_godot(const FastGame& game) const;   // Godot's release build of the game's version is beside VPMU
    std::string build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir);

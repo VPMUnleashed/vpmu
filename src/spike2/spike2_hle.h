@@ -153,6 +153,8 @@ public:
 		// ... or where they lie, when they stay there while the machine runs (a set file, mapped, which
 		// the operating system reads as it is touched); false for a file that is not so
 		std::function<bool (const std::string &path, const uint8_t *&data, size_t &size)> map_file;
+		// Pictures of a clip decoded ahead on a thread of its own (spike2_clip::set_ahead()); 0: none
+		unsigned video_ahead = 0;
 		// Ends the wait of a thread waiting in a host function (wait_until with retry), so it looks again now
 		std::function<void (uint32_t tid)> wake;
 	};
@@ -231,6 +233,8 @@ private:
 
 // What the clip pipelines hold on the host, for the log's heartbeat
 std::string spike2_hle_gst_counters();
+// The host's time the machine's thread has spent getting the clips' pictures, since the library was loaded
+uint64_t spike2_hle_gst_picture_ns();
 
 // Lets go of the clip pipelines `hle` registered (their clips and decoders), when it goes with the
 // machine: a decoder must not outlive the game's stop - Windows' is gone with its threads at the

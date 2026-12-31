@@ -3611,12 +3611,10 @@ static const KitPart predator_packages[] = {
       283368, "0f8034d1c2547760430c81e8d87e5d6acd533a3493c80cf76dbecd0343b6773c", KitPart::deb,
       "libpng16.so.16=libpng16.so.16.48.0" },
    // GNU Pth, pinprog's threads: the ELF host has its own (Windows), on Linux the program runs on Debian's, from its last
-   // day in Debian's archive (gone from Debian 13)
-#ifdef __linux__   // on Windows the ELF host has its own, and nothing reads this one
+   // day in Debian's archive (gone from Debian 13). In every set, wherever it is made: it plays on both
    { "libpth20t64_2.0.7-22.1_amd64.deb", "Debian", "https://snapshot.debian.org/archive/debian/20240601T000000Z/pool/main/p/pth/libpth20t64_2.0.7-22.1_amd64.deb",
       44052, "4fb83e355859548449061c57fd77deb3978f5578e42810a030667ad947f3c25f", KitPart::deb,
       "libpth.so.20=libpth.so.20.0.27" },
-#endif
    { "libpulse0_17.0+dfsg1-2+b1_amd64.deb", "Debian", "https://snapshot.debian.org/archive/debian/20261227T000000Z/pool/main/p/pulseaudio/libpulse0_17.0%2Bdfsg1-2%2Bb1_amd64.deb",
       275632, "786aca79119cb249562708fd24dcdf817604cfe75bbfcb8cda3464042e17f40e", KitPart::deb,
       "libpulse.so.0=libpulse.so.0.24.3 libpulsecommon-17.0.so" },

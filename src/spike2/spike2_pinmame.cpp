@@ -15,6 +15,7 @@
 #include "spike2_set.h"
 #include "spike2_tv_stills.h"
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -76,6 +77,8 @@ struct machine
 std::unique_ptr<machine> g_machine;
 std::mutex g_machine_lock; // the machine coming and going (start, stop) against spike2_pinmame_read_memory() on another thread
 bool g_log_all = false;
+unsigned g_video_ahead = 2;
+uint64_t g_run_ns = 0;
 
 void copy_text(const std::string &s, char *dst, unsigned size)
 {
@@ -370,6 +373,10 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 		if (*v && !spike2_linux::parse_utc(v, cfg.wall_start_ns)) std::fprintf(stderr, "[spike2] SPIKE2_DATE wants YYYY-MM-DD[THH:MM[:SS]], not '%s': the host's clock\n", v);
 	if (nvram && nvram_size) cfg.nvram.assign(nvram, nvram + nvram_size);
 	cfg.log = machine_log;
+	// VPMU_VIDEO_AHEAD=<0-8>: so many pictures of a clip decoded ahead on its own thread, 0: on the machine's
+	cfg.video_ahead = g_video_ahead;
+	if (const char *v = std::getenv("VPMU_VIDEO_AHEAD"); v && std::isdigit(static_cast<unsigned char>(*v)))
+		cfg.video_ahead = unsigned((std::min)(8ul, std::strtoul(v, nullptr, 10)));
 
 	// A program that chooses the code, when the set has one and its list of codes: it runs first, reading the flippers
 	// and START through the game's boards, and the game starts when it has chosen (start_after_menu). It does not
@@ -555,13 +562,23 @@ int spike2_pinmame_running(char *reason, unsigned reason_size)
 	return 0;
 }
 
+void spike2_pinmame_set_video_ahead(unsigned pictures) { g_video_ahead = pictures; }
+
+void spike2_pinmame_work(unsigned long long *run_ns, unsigned long long *pictures_ns)
+{
+	if (run_ns) *run_ns = g_run_ns;
+	if (pictures_ns) *pictures_ns = spike2_hle_gst_picture_ns();
+}
+
 int spike2_pinmame_run(int cycles)
 {
+	const auto began = std::chrono::steady_clock::now();
 	if (g_machine && cycles > 0 && g_machine->os.state() == spike2_linux::status::running)
 		g_machine->os.run(cycles);
 	if (g_machine && g_machine->menu && g_machine->os.state() != spike2_linux::status::running) start_after_menu();
 	else if (g_machine && g_machine->menu) watch_chooser();
 	else if (g_machine) watch_back();
+	g_run_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count());
 	return cycles;
 }
 

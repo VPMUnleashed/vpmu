@@ -114,6 +114,9 @@ static const spike2_tGameData *spike2_game(void) { return (const spike2_tGameDat
 
 static struct {
   int running, warned;
+  unsigned lastFrames;    /* the log's speed line: how things were at the last one */
+  double lastWall;
+  unsigned long long lastRun, lastPictures;
   int jitOpen;            /* the list of translated blocks is in use and its file left empty (spike2_save_blocks()) */
   int sw[256];            /* the title's switch numbers, and how many */
   int nsw;
@@ -467,6 +470,23 @@ static INTERRUPT_GEN(spike2_vblank)
       snprintf(line, sizeof(line), "%u frames run (%.0f s), %u LCD pictures, %.0f s of wall-clock time; guest memory %u MB (%u MB from the set's files); sound ran dry %u times, %u of them stalls (now waits %d ms)",
         locals.frames, locals.frames / 60.0, spike2_pinmame_lcd(NULL), wall, held, from_files, fifo.dry, fifo.stalls, fifo.mark * 1000 / (int)(locals.audioRate ? locals.audioRate : SPIKE2_AUDIO_RATE));
       spike2_log(line);
+      /* how fast that was since the last line, and where the time went: a machine at work nearly all the time
+         is more than the PC can do on one core; one with time to spare waited for something else */
+      {
+        unsigned long long run, pictures;
+        const double since = wall - locals.lastWall;
+        spike2_pinmame_work(&run, &pictures);
+        if (since > 0.0) {
+          snprintf(line, sizeof(line), "speed %.0f%% since the last line: %.1f s for %.1f s of the game; the machine was at work %.0f%% of the time, %.0f%% on the clips' pictures",
+            100.0 * (locals.frames - locals.lastFrames) / 60.0 / since, since, (locals.frames - locals.lastFrames) / 60.0,
+            (double)(run - locals.lastRun) / since / 1e7, (double)(pictures - locals.lastPictures) / since / 1e7);
+          spike2_log(line);
+        }
+        locals.lastFrames = locals.frames;
+        locals.lastWall = wall;
+        locals.lastRun = run;
+        locals.lastPictures = pictures;
+      }
       spike2_pinmame_counters(counters, sizeof(counters));
       snprintf(line, sizeof(line), "counters: %s", counters);
       spike2_log(line);
@@ -1241,6 +1261,9 @@ static MACHINE_INIT(spike2)
   }
   spike2_pinmame_set_model(spike2_game()->model);
   spike2_parent_coil_numbers();
+  /* the LCD's clips decoded ahead on threads of their own; the game sees the same either way, but a run that is
+     recorded or played back does without them */
+  spike2_pinmame_set_video_ahead(options.record || options.playback ? 0 : 2);
   {
     /* the blocks translated in earlier runs, kept beside the NVRAM as <set>.jit, to translate ahead */
     char name[64];
@@ -1275,6 +1298,7 @@ static MACHINE_INIT(spike2)
   spike2_map_outputs();
   spike2_devices_start();
   locals.start = osd_cycles();
+  spike2_pinmame_work(&locals.lastRun, &locals.lastPictures);
   spike2_log("the machine runs");
 }
 

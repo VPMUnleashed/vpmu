@@ -419,6 +419,7 @@ bool spike2_linux::start(const config &cfg, std::string &error)
 	hcfg.trace = m_cfg.trace_hle;
 	hcfg.log = m_cfg.log;
 	hcfg.display = m_cfg.display;
+	hcfg.video_ahead = m_cfg.video_ahead;
 	hcfg.display_width = m_cfg.display.width;
 	hcfg.display_height = m_cfg.display.height;
 	hcfg.read_file = [this](const std::string &path, std::vector<uint8_t> &out) { return read_whole(guest_absolute(path), out); };

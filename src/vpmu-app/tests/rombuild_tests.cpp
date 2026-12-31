@@ -1420,7 +1420,7 @@ void test_openpgp(const fs::path& dir)
    {
       Log log;
       rombuild::Builder b;
-      answers = { "Another made-up passphrase", passphrase + "\r\n" };
+      answers = { "Another made-up passphrase", "\xC2\xA0" + passphrase + " \r\n" };   // and what a copy brings along around it
       why = build(pkg, log, b);
       check(asked.size() == 2 && asked[0].wrong.empty() && asked[0].question.find("passphrase") != std::string::npos
             && asked[0].question.find("Halloween") != std::string::npos && asked[1].wrong.find("does not open") != std::string::npos,
@@ -2781,7 +2781,10 @@ void test_fast(const fs::path& dir)
       const fs::path to = dir / "fast-locked";
       fs::create_directories(to);
       const std::string why = build(locked_update, to, log, b, locked_game);
-      check(why.empty() && asked.size() == 4 && asked[1].question.find("Lockedgame is locked with a second key") != std::string::npos && asked[1].wrong.empty()
+      check(asked.size() == 4 && asked[0].title == "Step 1 of 2: the update's passphrase" && asked[0].field == "Passphrase" && asked[0].more
+            && asked[0].question.find("The game's key (64 hex digits) is asked for next") != std::string::npos
+            && asked[1].title == "Step 2 of 2: the game's key" && asked[1].field == "Key" && !asked[1].more, "a locked Godot game's set: each question says which step it is, the first that a key follows");
+      check(why.empty() && asked.size() == 4 && asked[1].question.find("Lockedgame also has a key of its own") != std::string::npos && asked[1].wrong.empty()
             && asked[2].wrong.find("not such a key") != std::string::npos && asked[3].wrong.find("does not open the game") != std::string::npos,
          "a locked Godot game's set: its key asked for after the passphrase, again when it is no key, again when it is another");
       const Bytes z = load(to / "vpmu_lockedtest.zip");
@@ -2798,6 +2801,64 @@ void test_fast(const fs::path& dir)
          log.show();
       }
    }
+   // The two mixed up: the key typed where the passphrase is asked for
+   const auto mixed = [&](const char* folder, const std::vector<std::string>& given, size_t questions, const std::string& what, const fs::path& from, const auto& also) {
+      Log log;
+      rombuild::Builder b;
+      b.godot_dir = godot;
+      answers = given;
+      const fs::path to = dir / folder;
+      fs::create_directories(to);
+      const std::string why = build(from, to, log, b, locked_game);
+      const Bytes z = load(to / "vpmu_lockedtest.zip");
+      const bool ok = why.empty() && asked.size() == questions && !z.empty() && no_key(z, log) && no_passphrase(log) && also(log);
+      check(ok, what);
+      if (!ok)
+      {
+         std::printf("     | %zu questions; %s\n", asked.size(), why.c_str());
+         log.show();
+      }
+   };
+   std::string wrong_key = key_text, wrong_key_2 = key_text;
+   wrong_key[20] = wrong_key[20] == '0' ? '1' : '0';
+   wrong_key_2[30] = wrong_key_2[30] == '0' ? '1' : '0';
+   const std::string looks = "That looks like the game's key";
+   mixed("fast-mixed-1", { key_text, passphrase }, 2, "the key first, then the passphrase: said so, and the key not asked for again", locked_update, [&](const Log& log) {
+      return asked[1].wrong.find(looks) == 0 && asked[1].title.find("Step 1 of 2") == 0 && log.has("The key given before the passphrase opens Lockedgame");
+   });
+   mixed("fast-mixed-2", { " \"" + key_text + "\"\r\n", "\t" + passphrase + "  " }, 2, "both with what a copy brings along around them", locked_update,
+      [&](const Log&) { return asked[1].wrong.find(looks) == 0; });
+   mixed("fast-mixed-3", { wrong_key, passphrase, key_text }, 3, "a wrong key first: asked for again after the passphrase, with what was wrong", locked_update,
+      [&](const Log&) { return asked[2].title.find("Step 2 of 2") == 0 && asked[2].wrong.find("given before the passphrase does not open the game") != std::string::npos; });
+   mixed("fast-mixed-4", { wrong_key, key_text, wrong_key_2, passphrase }, 4, "several keys first, as a key file may have them: the one that opens the game is found", locked_update,
+      [&](const Log&) { return asked[2].wrong.find(looks) == 0 && asked[3].wrong.find(looks) == 0; });
+   const fs::path renamed = updates / "renamed.fun";
+   fs::copy_file(locked_update, renamed);
+   mixed("fast-mixed-5", { key_text, passphrase }, 2, "an update of another name: no steps promised, the key taken all the same", renamed,
+      [&](const Log&) { return asked[0].title == "The update's passphrase" && !asked[0].more && asked[1].wrong.find("That looks like a game's key") == 0; });
+   fs::remove(renamed);
+   {
+      // a passphrase that has a key's shape opens its file as it was typed, and is no key for the game
+      const fs::path hexed = updates / "lockedtest-hex.fun";
+      save(hexed, pgp_message(tar_gz_files({ { "Test_linux.x86_64", two_programs.locked } }), wrong_key));
+      mixed("fast-mixed-6", { wrong_key, key_text }, 2, "a passphrase that is 64 hex digits: taken as the passphrase", hexed, [&](const Log& log) {
+         return asked[1].wrong.empty() && asked[1].title.find("Step 2 of 2") == 0
+            && std::none_of(log.lines.begin(), log.lines.end(), [&](const std::string& l) { return l.find(wrong_key) != std::string::npos; });
+      });
+      fs::remove(hexed);
+   }
+   {
+      // a game that is not locked, by its update's name: one question, and nothing said of a key
+      Log log;
+      rombuild::Builder b;
+      b.godot_dir = godot;
+      answers = { key_text, passphrase };
+      const fs::path to = dir / "fast-mixed-7";
+      fs::create_directories(to);
+      const std::string why = build(update, to, log, b, game);
+      check(why.empty() && asked.size() == 2 && asked[0].title == "The update's passphrase" && !asked[0].more && asked[1].wrong.find("That passphrase does not open") == 0,
+         "a game that is not locked: 64 hex digits are a wrong passphrase like any other: " + why);
+   }
    const auto locked_refused = [&](const rombuild::FastGame& r, const std::string& folder, const std::string& expect, const std::string& what) {
       fs::create_directories(dir / folder);
       Log log;
@@ -2811,6 +2872,8 @@ void test_fast(const fs::path& dir)
    };
    answers = { passphrase };
    locked_refused(locked_game, "fast-locked-none", "No key was given", "a locked Godot game, no key: the build stops");
+   answers = { wrong_key, passphrase };
+   locked_refused(locked_game, "fast-locked-early", "given before the passphrase does not open the game", "a wrong key before the passphrase and none after: the build stops, and says why");
    answers = { passphrase, key_text };
    rombuild::FastGame off = locked_game;
    off.lock.pack.crc ^= 1;
@@ -4388,7 +4451,8 @@ void test_pb_update(const fs::path& dir)
       check(holds(r3, "goes over Alien 4.0"), "an update over the version it makes: refused: " + r3);
    }
    {
-      // a set without the threads library: as good as any on Windows; on Linux it is refused, and says what to do
+      // a set without the threads library: made on Windows, with a line that it plays there only and what to do; on Linux
+      // it is refused, and says the same
       const fs::path older_set = dir / "pb-older" / "alien_40.zip", to = dir / "pb-older-out";
       fs::create_directories(older_set.parent_path());
       save(older_set, without_threads);
@@ -4396,6 +4460,17 @@ void test_pb_update(const fs::path& dir)
       const std::string r = build({ older_set }, to, log), r2 = build({ older_set, update_file }, to, log2);
 #ifdef _WIN32
       check(r.rfind("built ", 0) == 0 && r2.rfind("built ", 0) == 0, "an older set, alone and with the update: made: " + r + " / " + r2);
+      const auto told = [&holds](const Log& l, const std::string& what) {
+         return std::count_if(l.lines.begin(), l.lines.end(), [&](const std::string& s) {
+                   return holds(s, "plays on Windows only") && holds(s, "To play it on Linux too") && holds(s, what);
+                }) == 1;
+      };
+      check(told(log, older->image) && told(log2, std::string(older->image) + " and " + newer->update),
+         "each says once that it plays on Windows only, and what a set for both is made from");
+      Log log3, log4;
+      const std::string r3 = build({ set_file }, dir / "pb-both-out", log3), r4 = build({ set_file, update_file }, dir / "pb-both-out", log4);
+      check(r3.rfind("built ", 0) == 0 && r4.rfind("built ", 0) == 0 && !log3.has("plays on Windows only") && !log4.has("plays on Windows only"),
+         "a set with the library says nothing of it: " + r3 + " / " + r4);
 #else
       check(holds(r, "plays on Windows only") && holds(r, older->image) && holds(r2, "plays on Windows only") && holds(r2, newer->update)
             && !fs::exists(to / "alien_40.zip") && !fs::exists(to / "alien_414.zip"), "an older set, alone and with the update: refused on Linux: " + r + " / " + r2);
@@ -4498,12 +4573,8 @@ void test_pb_whole(const fs::path& dir)
       good = good && p.kind == rombuild::KitPart::deb && p.take && *p.take && p.size > 0 && std::string(p.sha256).size() == 64
          && std::string(p.url).rfind("https://snapshot.debian.org/archive/debian/", 0) == 0 && names.insert(p.file).second;
    check(good, "each package: a pinned address, a size, a SHA-256, what is taken of it");
-   const bool threads = std::any_of(names.begin(), names.end(), [](const std::string& n) { return n.rfind("libpth", 0) == 0; });
-#ifdef __linux__
-   check(threads, "the threads library is among them on Linux");
-#else
-   check(!threads, "the threads library is not among them where nothing uses it");
-#endif
+   check(std::any_of(names.begin(), names.end(), [](const std::string& n) { return n.rfind("libpth", 0) == 0; }),
+      "the threads library is among them everywhere: a set made on Windows plays on Linux too");
 #if VPMU_SPOOKY_PROC && !defined(__APPLE__)
    const std::string program = std::string(row->roms[0].name).substr(10);
    const fs::path in = dir / "pb-whole", alone = dir / "pb-whole-alone";
