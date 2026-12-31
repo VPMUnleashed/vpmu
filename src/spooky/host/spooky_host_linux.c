@@ -456,19 +456,20 @@ EXPORT int ioctl(int fd, unsigned long req, ...)
 	return REAL(ioctl)(fd, req, arg);
 }
 
-// --- 1. the other file calls with a path
+// --- 1. the other file calls with a path. A linked device is there: stat has this machine's /dev/null for it, a device too
+#define STATTED(var, p) char var##_buf[PATH_MAX + 64]; const char *var = link_for(p) ? "/dev/null" : map_path((p), var##_buf, sizeof var##_buf)
 EXPORT FILE *fopen(const char *p, const char *m) { static FILE *(*real_fopen)(const char *, const char *); if (link_for(p)) return serial_fopen(link_for(p), m); MAPPED(q, p); return REAL(fopen)(q, m); }
 EXPORT FILE *fopen64(const char *p, const char *m) { static FILE *(*real_fopen64)(const char *, const char *); if (link_for(p)) return serial_fopen(link_for(p), m); MAPPED(q, p); return REAL(fopen64)(q, m); }
 EXPORT FILE *freopen(const char *p, const char *m, FILE *f) { static FILE *(*real_freopen)(const char *, const char *, FILE *); MAPPED(q, p); return REAL(freopen)(q, m, f); }
 EXPORT FILE *freopen64(const char *p, const char *m, FILE *f) { static FILE *(*real_freopen64)(const char *, const char *, FILE *); MAPPED(q, p); return REAL(freopen64)(q, m, f); }
 
-EXPORT int stat(const char *p, struct stat *st) { static int (*real_stat)(const char *, struct stat *); MAPPED(q, p); return REAL(stat)(q, st); }
-EXPORT int lstat(const char *p, struct stat *st) { static int (*real_lstat)(const char *, struct stat *); MAPPED(q, p); return REAL(lstat)(q, st); }
-EXPORT int stat64(const char *p, struct stat64 *st) { static int (*real_stat64)(const char *, struct stat64 *); MAPPED(q, p); return REAL(stat64)(q, st); }
-EXPORT int lstat64(const char *p, struct stat64 *st) { static int (*real_lstat64)(const char *, struct stat64 *); MAPPED(q, p); return REAL(lstat64)(q, st); }
+EXPORT int stat(const char *p, struct stat *st) { static int (*real_stat)(const char *, struct stat *); STATTED(q, p); return REAL(stat)(q, st); }
+EXPORT int lstat(const char *p, struct stat *st) { static int (*real_lstat)(const char *, struct stat *); STATTED(q, p); return REAL(lstat)(q, st); }
+EXPORT int stat64(const char *p, struct stat64 *st) { static int (*real_stat64)(const char *, struct stat64 *); STATTED(q, p); return REAL(stat64)(q, st); }
+EXPORT int lstat64(const char *p, struct stat64 *st) { static int (*real_lstat64)(const char *, struct stat64 *); STATTED(q, p); return REAL(lstat64)(q, st); }
 EXPORT int fstatat(int d, const char *p, struct stat *st, int f) { static int (*real_fstatat)(int, const char *, struct stat *, int); MAPPED(q, p); return REAL(fstatat)(d, q, st, f); }
 EXPORT int fstatat64(int d, const char *p, struct stat64 *st, int f) { static int (*real_fstatat64)(int, const char *, struct stat64 *, int); MAPPED(q, p); return REAL(fstatat64)(d, q, st, f); }
-EXPORT int statx(int d, const char *p, int f, unsigned int mask, struct statx *st) { static int (*real_statx)(int, const char *, int, unsigned int, struct statx *); MAPPED(q, p); return REAL(statx)(d, q, f, mask, st); }
+EXPORT int statx(int d, const char *p, int f, unsigned int mask, struct statx *st) { static int (*real_statx)(int, const char *, int, unsigned int, struct statx *); STATTED(q, p); return REAL(statx)(d, q, f, mask, st); }
 
 // glibc before 2.33 had programs call these for stat (Unity's and Mono's builds are older)
 static void *real_xstat_of(const char *name, void **slot)
@@ -478,10 +479,10 @@ static void *real_xstat_of(const char *name, void **slot)
 	return *slot;
 }
 #define REALX(name, type) ((type)real_xstat_of(#name, (void **)&real_##name))
-EXPORT int __xstat(int v, const char *p, struct stat *st) { static void *real___xstat; MAPPED(q, p); int (*f)(int, const char *, struct stat *) = REALX(__xstat, int (*)(int, const char *, struct stat *)); if (f) return f(v, q, st); return stat(q, st); }
-EXPORT int __lxstat(int v, const char *p, struct stat *st) { static void *real___lxstat; MAPPED(q, p); int (*f)(int, const char *, struct stat *) = REALX(__lxstat, int (*)(int, const char *, struct stat *)); if (f) return f(v, q, st); return lstat(q, st); }
-EXPORT int __xstat64(int v, const char *p, struct stat64 *st) { static void *real___xstat64; MAPPED(q, p); int (*f)(int, const char *, struct stat64 *) = REALX(__xstat64, int (*)(int, const char *, struct stat64 *)); if (f) return f(v, q, st); return stat64(q, st); }
-EXPORT int __lxstat64(int v, const char *p, struct stat64 *st) { static void *real___lxstat64; MAPPED(q, p); int (*f)(int, const char *, struct stat64 *) = REALX(__lxstat64, int (*)(int, const char *, struct stat64 *)); if (f) return f(v, q, st); return lstat64(q, st); }
+EXPORT int __xstat(int v, const char *p, struct stat *st) { static void *real___xstat; STATTED(q, p); int (*f)(int, const char *, struct stat *) = REALX(__xstat, int (*)(int, const char *, struct stat *)); if (f) return f(v, q, st); return stat(q, st); }
+EXPORT int __lxstat(int v, const char *p, struct stat *st) { static void *real___lxstat; STATTED(q, p); int (*f)(int, const char *, struct stat *) = REALX(__lxstat, int (*)(int, const char *, struct stat *)); if (f) return f(v, q, st); return lstat(q, st); }
+EXPORT int __xstat64(int v, const char *p, struct stat64 *st) { static void *real___xstat64; STATTED(q, p); int (*f)(int, const char *, struct stat64 *) = REALX(__xstat64, int (*)(int, const char *, struct stat64 *)); if (f) return f(v, q, st); return stat64(q, st); }
+EXPORT int __lxstat64(int v, const char *p, struct stat64 *st) { static void *real___lxstat64; STATTED(q, p); int (*f)(int, const char *, struct stat64 *) = REALX(__lxstat64, int (*)(int, const char *, struct stat64 *)); if (f) return f(v, q, st); return lstat64(q, st); }
 EXPORT int __fxstatat(int v, int d, const char *p, struct stat *st, int fl) { static void *real___fxstatat; MAPPED(q, p); int (*f)(int, int, const char *, struct stat *, int) = REALX(__fxstatat, int (*)(int, int, const char *, struct stat *, int)); if (f) return f(v, d, q, st, fl); return fstatat(d, q, st, fl); }
 EXPORT int __fxstatat64(int v, int d, const char *p, struct stat64 *st, int fl) { static void *real___fxstatat64; MAPPED(q, p); int (*f)(int, int, const char *, struct stat64 *, int) = REALX(__fxstatat64, int (*)(int, int, const char *, struct stat64 *, int)); if (f) return f(v, d, q, st, fl); return fstatat64(d, q, st, fl); }
 

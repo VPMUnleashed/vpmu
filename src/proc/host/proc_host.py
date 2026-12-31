@@ -29,7 +29,8 @@
 #   - The aux port's output command of a PDB machine (Lebowski's bowling alley and rug), which pypinproc builds for
 #     the WPC alphanumeric and Stern machines only: the cabinet's pinproc builds it for a PDB machine too, with the
 #     data and delay given, no extra data, no enables, no mux enables (VPMU_PROC_STANDINS aux).
-#   - os.fdatasync where the OS has none (Windows): the game's saves call it.
+#   - os.fdatasync where the OS has none (Windows): the game's saves call it. One of the same file every second does not
+#     wait for the disk.
 #   - The cabinet's locale names (en_US.UTF-8) as Windows names them, when Windows does not take them.
 #   - locale.format, which Python 3.12 took out (Galactic Tank Force's high scores call it): locale.format_string, the
 #     same call.
@@ -60,6 +61,9 @@
 #   - A game that plays videos with ffpyplayer in processes of its own (Rick and Morty): VPMU's decoder stands in for
 #     the player and reads them where they lie, in the set's zip, and a thread runs what the process would
 #     (VPMU_PROC_PLAYER).
+#   - A topper that is a board on a USB serial line of its own (Alice Cooper's: the first of /dev/ttyUSB0 to 9 that opens,
+#     commands of three letters, no answers): pyserial finds it on /dev/ttyUSB0, and what the game writes to it goes to
+#     VPMU on the board's link (VPMU_PROC_STANDINS topper).
 #   - /proc/meminfo and os.getloadavg, which that game logs, where the OS has none (Windows).
 #
 # The library sets it up through the environment:
@@ -86,7 +90,7 @@
 #                     empty value: the key left out)
 #   VPMU_PROC_FILES   <file below /game>,... made empty when it is not there (Lebowski's serial)
 #   VPMU_PROC_STANDINS which of the stand-ins above marked so the game gets (aux, pygame, numpy, sqlite, pywin32,
-#                     multiprocessing, by commas; set by the game's own VPMU_PROC_START): a game that names none runs as
+#                     multiprocessing, topper, by commas; set by the game's own VPMU_PROC_START): a game that names none runs as
 #                     it did before them, and numpy, which VPMU's Python carries for such a game, is hidden from it
 #                     (pygame imports numpy when it is there)
 #   VPMU_PROC_FRAMES  <block>=<width>x<height> ..., the game's windows by their size
@@ -1974,7 +1978,24 @@ subprocess.check_call = no_check('subprocess.check_call')
 subprocess.check_output = no_check('subprocess.check_output')
 if hasattr(subprocess, 'run'): subprocess.run = no_process('subprocess.run')
 
-if not hasattr(os, 'fdatasync'): os.fdatasync = os.fsync
+_forced = {}     # the files the game had put on the disk, and when it last asked
+
+def forced(f):
+    """fsync, fdatasync: a file the game saves over and over (Galactic Tank Force and Barry O's BBQ Challenge: the
+    players' data, once a second, in the thread that runs the game) is on the disk soon after without the game waiting
+    for it, which on a busy one is a third of a second in every second. The first time, and one not asked for in the
+    last 5 s (settings, high scores), it waits, as on the cabinet"""
+    def g(file, *a, **k):
+        name = getattr(file, 'name', None)
+        if isinstance(name, _text):
+            now, last = time.time(), _forced.get(name, 0)
+            _forced[name] = now
+            if 0 <= now - last < 5: return None
+        return f(file, *a, **k)
+    return _func(g)
+
+os.fsync = forced(os.fsync)
+os.fdatasync = forced(os.fdatasync) if hasattr(os, 'fdatasync') else os.fsync
 
 
 # --- the cabinet's memory and load, which a game logs (Rick and Morty, at each reset), where the OS has neither
@@ -2530,6 +2551,40 @@ def resolve(name, default):
     return getattr(default, name)
 
 
+# --- a topper on a USB serial line of its own (VPMU_PROC_STANDINS topper): what the game writes to it goes to VPMU on
+#     the board's link, "<token> topper" its first line
+TOPPER_PORT = '/dev/ttyUSB0'
+
+class TopperLine(object):
+    """pyserial's Serial, as a game uses it that only writes"""
+    def __init__(self, port):
+        import re, socket
+        self.port, self.is_open = port, False
+        link = re.match(r'tcp:([0-9.]+):([0-9]+)#([0-9a-f]+)$', os.environ.get('VPMU_PROC_LINK', ''))
+        if not link: raise IOError(errno.ENOENT, 'no board link', port)
+        self._s = socket.create_connection((link.group(1), int(link.group(2))), 5)
+        self._s.sendall(('%s topper\n' % link.group(3)).encode('ascii'))
+        self.is_open = True
+        note("the topper's line, %s, is VPMU's" % port)
+    def write(self, data):
+        if not isinstance(data, bytes): data = data.encode('ascii') if hasattr(data, 'encode') else bytes(data)
+        self._s.sendall(data)
+        return len(data)
+    def isOpen(self): return self.is_open
+    def flush(self): pass
+    def read(self, size=1): return b''
+    def close(self):
+        if self.is_open: self._s.close()
+        self.is_open = False
+
+def topper_line():
+    serial = sys.modules['serial']
+    real = serial.Serial
+    def Serial(port=None, *a, **k):
+        return TopperLine(port) if port == TOPPER_PORT else real(port, *a, **k)
+    serial.Serial = Serial
+
+
 # --- the game
 def main():
     if not WINDOWS and os.environ.get('VPMU_PROC_LIFELINE'): lifeline(os.environ['VPMU_PROC_LIFELINE'])
@@ -2561,13 +2616,14 @@ def main():
         _chdir(CODE)
     sdl_loaders()   # the set as one file: SDL reads its files from the zip; unpacked: cabinet paths as its folder has them
     standins = STANDINS
-    for x in sorted(standins - set(['aux', 'pygame', 'numpy', 'sqlite', 'pywin32', 'multiprocessing', 'pinmame'])):
+    for x in sorted(standins - set(['aux', 'pygame', 'numpy', 'sqlite', 'pywin32', 'multiprocessing', 'pinmame', 'topper'])):
         note('VPMU_PROC_STANDINS: no stand-in %r' % x)
     sys.meta_path[0:0] = [AfterImport('pygame', pygame_sounds, *([pygame_files, pygame_windows] if 'pygame' in standins else []))]
     sys.meta_path.insert(0, AfterImport('numpy', numpy_files) if 'numpy' in standins else Hidden('numpy'))
     if 'sqlite' in standins: sys.meta_path.insert(0, AfterImport('sqlite3', sqlite_paths))
     if 'pywin32' in standins and (WINDOWS or 'pinmame' in standins): win32_standins(WINDOWS and 'pinmame' in standins)
     if 'pinmame' in standins and not WINDOWS: sys.meta_path.insert(0, AfterImport('game.modes.alphanumeric', original_display))
+    if 'topper' in standins: sys.meta_path.insert(0, AfterImport('serial', topper_line))
     if not WINDOWS: ssl_standin()
     if 'multiprocessing' in standins: multiprocessing_standins()
     for var, setup in (('VPMU_PROC_CONFIG', cabinet_config), ('VPMU_PROC_FILES', made_files), ('VPMU_PROC_FRAMES', screens),

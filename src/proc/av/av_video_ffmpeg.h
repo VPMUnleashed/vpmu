@@ -15,6 +15,7 @@ struct ff_job {
 	const av_blob file;
 	const bool loop;
 	const int yw, yh;   // the size of the planes asked for; 0: RGB at the video's own
+	const bool see;     // RGB with its transparency
 
 	// waits until a frame can be taken; false: the video was put away
 	virtual bool room() = 0;
@@ -26,7 +27,7 @@ struct ff_job {
 	virtual void set_note(const std::string &text) = 0;   // av_video::note
 
 protected:
-	ff_job(const av_blob &f, bool l, int w, int h) : file(f), loop(l), yw(w), yh(h) {}
+	ff_job(const av_blob &f, bool l, int w, int h, bool s) : file(f), loop(l), yw(w), yh(h), see(s && !w) {}
 	~ff_job() {}
 };
 

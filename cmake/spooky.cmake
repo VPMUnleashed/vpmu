@@ -22,6 +22,8 @@ set(_PINMAME_SPOOKY_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
 include(${CMAKE_CURRENT_LIST_DIR}/godot_extension.cmake)
 
 set(_PINMAME_SPOOKY_SOURCES
+   src/spooky/avr328p.cpp
+   src/spooky/spooky_kit.cpp
    src/spooky/spooky_pinmame.cpp
    src/spooky/spooky_pinheck.cpp
    src/spooky/spooky_unpack.cpp

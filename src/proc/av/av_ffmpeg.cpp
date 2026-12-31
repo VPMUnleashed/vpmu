@@ -6,8 +6,8 @@
 // headers are of) are looked up when the first video plays: nothing is linked.
 // The file is read where its bytes lie, through a stream of our own; the frames come as Media Foundation's do on
 // Windows (av_video.cpp): 0xFFRRGGBB at the picture's own size, or I420 planes at the size asked for. A WebM's
-// transparency (AlphaMode 1) is decoded by libvpx's decoders, for FFmpeg's own VP8 and VP9 ones leave it out: such a
-// video's RGB frames are premultiplied ARGB, as on Windows.
+// transparency (AlphaMode 1), when asked for, is decoded by libvpx's decoders, for FFmpeg's own VP8 and VP9 ones leave it
+// out: such a video's RGB frames are premultiplied ARGB, as on Windows.
 
 #include "av_video_ffmpeg.h"
 #include "av_draw.h"
@@ -242,6 +242,7 @@ public:
 		codec = decoder_for(api, st, codec);
 		s.cc = api.avcodec_alloc_context3(codec);
 		if (!s.cc) return "no decoder for the video";
+		s.cc->log_level_offset = AV_LOG_VERBOSE - AV_LOG_INFO;   // libvpx's says its version for every video
 		r = api.avcodec_parameters_to_context(s.cc, st->codecpar);
 		if (r < 0) return ff_text(api, "no decoder for the video", r);
 		// a game that asks for planes keeps up to 24 videos open ahead of their turn: one thread each, without the
@@ -335,11 +336,11 @@ private:
 		return seethrough;
 	}
 
-	// libvpx's decoder for a video that has transparency; else, or with none in this FFmpeg, the one FFmpeg chose
+	// libvpx's decoder for a video whose transparency is asked for; else, or with none in this FFmpeg, the one FFmpeg chose
 	const AVCodec *decoder_for(const ff_api &api, const AVStream *st, const AVCodec *chosen)
 	{
 		const AVCodecID id = st->codecpar->codec_id;
-		if (m_job.yw || (id != AV_CODEC_ID_VP8 && id != AV_CODEC_ID_VP9)) return chosen;
+		if (!m_job.see || (id != AV_CODEC_ID_VP8 && id != AV_CODEC_ID_VP9)) return chosen;
 		const AVDictionaryEntry *mode = api.av_dict_get(st->metadata, "alpha_mode", nullptr, 0);
 		if (!mode || !mode->value || strcmp(mode->value, "1") != 0) return chosen;
 		if (const AVCodec *vpx = api.avcodec_find_decoder_by_name(id == AV_CODEC_ID_VP9 ? "libvpx-vp9" : "libvpx")) return vpx;
@@ -348,8 +349,8 @@ private:
 	}
 
 	// the frame as 0xFFRRGGBB at its own size, or as I420 planes at the size asked for: swscale converts (and
-	// scales, bilinear), with the colours' matrix and range the frame says it has (unsaid: BT.709 from 720 rows up,
-	// BT.601 below, limited range)
+	// scales, bilinear), with the matrix av_video.h says, whatever the frame says, and the range the frame says it has
+	// (unsaid: limited)
 	std::shared_ptr<av_bitmap> frame_of(ff_state &s, const AVFrame *f)
 	{
 		AVPixelFormat fmt = AVPixelFormat(f->format);
@@ -376,21 +377,9 @@ private:
 			m_sf = fmt;
 		}
 		SwsContext *c = s.sws;
-		int cs;
-		switch (f->colorspace) {
-		case AVCOL_SPC_BT709: cs = SWS_CS_ITU709; break;
-		case AVCOL_SPC_FCC: cs = SWS_CS_FCC; break;
-		case AVCOL_SPC_BT470BG:
-		case AVCOL_SPC_SMPTE170M: cs = SWS_CS_ITU601; break;
-		case AVCOL_SPC_SMPTE240M: cs = SWS_CS_SMPTE240M; break;
-		case AVCOL_SPC_BT2020_NCL:
-		case AVCOL_SPC_BT2020_CL: cs = SWS_CS_BT2020; break;
-		default: cs = f->height >= 720 ? SWS_CS_ITU709 : SWS_CS_ITU601; break;
-		}
-		if (fresh || cs != m_cs || full != m_full) {
-			const int *t = s.api.sws_getCoefficients(cs);
+		if (fresh || full != m_full) {
+			const int *t = s.api.sws_getCoefficients(m_job.see && f->height > av_video::k_sd ? SWS_CS_ITU709 : SWS_CS_ITU601);
 			s.api.sws_setColorspaceDetails(c, t, full ? 1 : 0, t, m_job.yw ? 0 : 1, 0, 1 << 16, 1 << 16);
-			m_cs = cs;
 			m_full = full;
 		}
 		auto bm = std::make_shared<av_bitmap>();
@@ -442,9 +431,8 @@ private:
 
 	ff_job &m_job;
 	std::vector<uint8_t> m_rows;   // a frame's rows with room behind each (frame_of)
-	int m_sw = 0, m_sh = 0;   // the frames swscale's context is for, and the colours' matrix and range it was told
+	int m_sw = 0, m_sh = 0;   // the frames swscale's context is for, and the range it was told
 	AVPixelFormat m_sf = AV_PIX_FMT_NONE;
-	int m_cs = -1;
 	bool m_full = false;
 };
 

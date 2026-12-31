@@ -53,14 +53,22 @@ typedef struct {
 	const char *board;      /* the game's playfield board: NULL the Warden (/dev/WARDEN, paced at its line rate), "pinheck"
 	                           the PinHeck (/dev/pinheck, USB: unpaced) */
 	int board_title;        /* the PinHeck's: the game its flash names (0 Halloween, 1 Ultraman) */
+	int snake;              /* the Warden's: Beetlejuice's snake topper is on it (spooky_pinmame_topper_line) */
 	const char *seed;       /* files the game needs in the state folder before its first boot, from the set's game/:
 	                           "target=source ...", space-separated ("highscores.config=code/config/default_highscores.config").
 	                           One there already is kept. NULL: none */
+	const char *first;      /* a file of the game's settings its state folder starts with, so that a part of the machine VPMU has
+	                           is on from the first boot: "target=its text" ("game_settings/mech_settings.json={...}"). One
+	                           there already is the player's, and is kept. NULL: none */
 	const char *godot;      /* a game on Godot (Looney Tunes): the engine's version (4.1.2). Its set's zip is its pack, which
 	                           the official Godot of that version runs (godot\<version>\ beside VPMU, with vpmu_fast_gd.dll
 	                           for the class its board opens through). Windows; NULL: a Unity game */
 	const char *port;       /* the name the game opens its board by, where it is not /dev/WARDEN (Looney Tunes on Windows:
 	                           COM3); NULL: the board's own */
+	const char *kit;        /* the light kit, a board of its own (spooky_kit.h): "the device the game opens it by=its firmware",
+	                           the firmware a file of the set's game/ ("/dev/spookynano=code/uptest/speaker_kit.hex"). The game
+	                           finds the device, and the firmware gone, as once a cabinet has put it on the board. NULL: none */
+	const char *kit_chains; /* its LEDs, in the order VPMU numbers them: "pin:LEDs:order on the wire ..." ("6:84:grb 5:26:grb") */
 } spooky_start_info;
 
 void spooky_pinmame_set_log(spooky_log_fn log);
@@ -86,7 +94,10 @@ int spooky_pinmame_stepper_mm(void);
 int spooky_pinmame_number_sign(void);           /* the number the sign shows (0-99), -1 when it is off or not there */
 int spooky_pinmame_led_count(void);
 void spooky_pinmame_led(int index, unsigned char rgb[3], double now_ms);
+int spooky_pinmame_topper_line(int k);         /* 1 while the game has the snake's k-th line on: head, right eye, left eye, tail */
 int spooky_pinmame_cabinet_lights(void);
+void spooky_pinmame_kit_led(int index, unsigned char rgb[3]); /* the light kit's, from 0; black where it is not there */
+int spooky_pinmame_kit_show(void);                   /* the show a kit without its firmware was asked for last; 0: none */
 int spooky_pinmame_flippers_enabled(void);
 int spooky_pinmame_autocoils_on(void);          /* 1 while the board has a coil to fire from a switch by itself (slingshots) */
 /* the k-th flipper rule the game put on the board (0-7): 1 and its switches and coils, 0 for none */

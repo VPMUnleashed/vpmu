@@ -83,6 +83,7 @@
 #define PROC_HEIGHTF      1080
 #define PROC_WIDTH2       640    /* a game's second window (Houdini's marquee), below the first: display 1 */
 #define PROC_HEIGHT2      480
+#define PROC_WIDTHF2      800    /* the same below a 1920x1080 LCD (Barry O's BBQ Challenge's, in its playfield) */
 #define PROC_SIDE2        480    /* a square second window, below a wide display: machine driver proc_wide2 */
 #define PROC_WIDTHW       1366   /* a wide display's screen (machine driver proc_wide): The Big Lebowski's */
 #define PROC_HEIGHTW      512
@@ -103,6 +104,7 @@ typedef struct {
    is, in the game's own units (0 to max), sets the switches along its travel, and is mech 16 + its number for a table.
    It goes a little past either end, where it stops; or, one that turns round (a crank), it goes on past max, as 0 */
 #define PROC_STEPPERS 4
+#define PROC_TOPPERMECH (PROC_SERVOS + PROC_STEPPERS)   /* mechs 20-23 */
 #define PROC_FAR      0x3fffffff   /* a zone's end beyond the travel */
 typedef struct {
   int aux;            /* the step input: the aux port's data line 0-7; -1: the driver 'step' */
@@ -687,11 +689,13 @@ static INTERRUPT_GEN(proc_vblank)
 }
 
 /* what the vblank took of it this frame: the host (a VPX table's GetMech) asks from its own thread. Mechs 0-15 are
-   the servos (microseconds), 16 on the steppers (where each is, in the game's units) */
+   the servos (microseconds), 16-19 the steppers (where each is, in the game's units), 20-23 Alice Cooper's topper
+   (proc_pinmame_topper: its lights, its brain, its wiper, the commands so far) */
 static int proc_getMech(int mechNo)
 {
   if (mechNo >= 0 && mechNo < PROC_SERVOS) return locals.mech[mechNo];
   if (mechNo >= PROC_SERVOS && mechNo < PROC_SERVOS + PROC_STEPPERS) return (int)locals.stepPos[mechNo - PROC_SERVOS];
+  if (mechNo >= PROC_TOPPERMECH && mechNo < PROC_TOPPERMECH + 4) return proc_pinmame_topper(mechNo - PROC_TOPPERMECH);
   return 0;
 }
 
@@ -784,6 +788,13 @@ static PINMAME_VIDEO_UPDATE(proc_video2)
 static core_tLCDLayout proc_lcd2[] = {
   {0, 0, PROC_HEIGHT, PROC_WIDTH, CORE_VIDEO, (genf *)proc_video, NULL},
   {PROC_HEIGHT, 0, PROC_HEIGHT2, PROC_WIDTH2, CORE_VIDEO, (genf *)proc_video2, NULL},
+  {0}
+};
+
+/* a 1920x1080 LCD with an 800x480 display below it: machine driver proc_1080_2 */
+static core_tLCDLayout proc_lcd1080_2[] = {
+  {0, 0, PROC_HEIGHTF, PROC_WIDTHF, CORE_VIDEO, (genf *)proc_video, NULL},
+  {PROC_HEIGHTF, 0, PROC_HEIGHT2, PROC_WIDTHF2, CORE_VIDEO, (genf *)proc_video2, NULL},
   {0}
 };
 
@@ -1007,6 +1018,13 @@ MACHINE_DRIVER_START(proc_1080)
   MDRV_VISIBLE_AREA(0, PROC_WIDTHF - 1, 0, PROC_HEIGHTF - 1)
 MACHINE_DRIVER_END
 
+/* the same with a second display, 800x480, below it (proc_lcd1080_2) */
+MACHINE_DRIVER_START(proc_1080_2)
+  MDRV_IMPORT_FROM(proc_snd)
+  MDRV_SCREEN_SIZE(PROC_WIDTHF, PROC_HEIGHTF + PROC_HEIGHT2)
+  MDRV_VISIBLE_AREA(0, PROC_WIDTHF - 1, 0, PROC_HEIGHTF + PROC_HEIGHT2 - 1)
+MACHINE_DRIVER_END
+
 /*-------------------------------------------------
 /  the games
 /-------------------------------------------------*/
@@ -1068,6 +1086,9 @@ MACHINE_DRIVER_END
 / in a game the GI's outputs read 0 and the unlit inserts' 255. Start 15, launch 11, coin 0, tilt 13; the
 / service buttons exit 7, down 6, up 5, enter 4. Its servos: 1 Frank's riser, 2 the lab's lock arm, 15 the
 / guillotine.
+/ Its topper is a board on a USB serial line of its own, which the game looks for as it starts and tells in commands of
+/ three letters what to show: mech 20 its lights, 21 the brain, 22 the wiper, 23 the commands so far (the values:
+/ proc_pinmame_topper, proc_public.h). The single LEDs are its own firmware's, which is not in the update
 / The set: the maker's update 1.1.0.5 (ac-gamecode.pkg, decrypted with the key the user gives VPMU's ROM
 / builder) as game/code, and the players of the system the set is built on: on Windows the Unity
 / 2019.3.0b10 Windows player for its display (game/code/uptest) as player/windows and Python 2.7 with the
@@ -1076,7 +1097,7 @@ MACHINE_DRIVER_END
 / 127.0.0.1:9999; the display's window is 1368x768
 /-------------------------------------------------------------------*/
 PROC_INIT_LCD(acnc, proc_lcd1368, 3, FLIP_SW(FLIP_L | FLIP_UR) | FLIP_SOL(FLIP_L | FLIP_UR),
-  0, "ACGame:run_proc_game:ACGame", "uptest", 9999, 1368, 768, "",
+  0, "VPMU_PROC_STANDINS=topper ACGame:run_proc_game:ACGame", "uptest", 9999, 1368, 768, "",
   { { 14, 10, -1, -1, -1, 9, -1, -1 }, { 48, 49, 66, 68, -1, -1, 58, 60 }, 0, 15, 11, 13, { 7, 6, 5, 4 } },
   { 24, 30, 33, 34, 51, 52, 60, -1 }, { 1, 2, 3, -1 }, 1, 0x40, NULL, NULL, NULL, NULL, NULL, "2019.3.0b10")
 ROM_START(acnc_1105)
@@ -1346,6 +1367,54 @@ ROM_START(tank_260727b)
     ROM_LOAD("game/procgame/game/skeletongame.py", 0x00018000, 0x00010f9a, CRC(cd11d071) SHA1(cf520b615d85d48604b52fbcfd2a94a95efffc1b))
 ROM_END
 CORE_GAMEDEF(tank, 260727b, "Galactic Tank Force (26.07.27B)", 2023, "American Pinball", proc_1080, 0)
+
+/*-------------------------------------------------------------------
+/ Barry O's BBQ Challenge (American Pinball, 2024)
+/ A P3-ROC with one PD-16 (board 4: drivers 32-47) and 43 PCA9685 LED boards on its I2C bus (0x40-0x42, 0x44, 0x46,
+/ 0x48, 0x4A, 0x4C-0x52, 0x55-0x59, 0x5B-0x5F, 0x61, 0x62, 0x64, 0x65, 0x68, 0x69, 0x6C-0x6F, 0x72, 0x74-0x76, 0x78,
+/ 0x79 and 0x7C-0x7E): 193 LEDs (config/bbq.yaml APLEDs), which the game writes with write_i2c_data(device << 9 |
+/ register, byte), as Galactic Tank Force's. They are lamps 1-688: an LED's A<chip>-R<r>-G<g>-B<b> is lamps
+/ 16 j + r + 1, + g + 1 and + b + 1 (red, green, blue), j the chip's place in that list (0x40 is 0, 0x7E is 42); one of
+/ one colour, A<chip>-R<r>, is lamp 16 j + r + 1.
+/ Solenoids 1-16 are drivers 32-47: 1 right sling, 2 left sling, 3 and 4 the left flipper's main and hold, 5 and 6 the
+/ right one's hold and main, 7 trough kicker, 8 autoFire (it plunges), 12 left pop, 13 bottom pop, 14 right pop, 15 the
+/ drop targets' reset, 16 right saucer; 9-11 are not used. 51-59 are the direct drivers C1-C4, C9 and C12-C15 (PDB
+/ numbering: drivers 1-15): 51 the start button's light, 52 the backglass, 53 the shaker, 54 the cabinet's GI, 55 the
+/ knocker, 56 top saucer, 57 and 58 the left and right gates, 59 left saucer. It has no motors.
+/ Flipper buttons: left 0, right 1; EOS left 67, right 68. 12 NC switches: 24, 25 and 31 (the drop targets), 72-77 (the
+/ trough's six, trough1-6), 78 (its jam opto), 81 and 83 (the ramps'). At rest the six balls are on 72-77, the coin door
+/ shut (9). Start 8, coin 10 (coin1), tilt 7, no launch button; the service buttons exit 4, down 5, up 6, enter 3.
+/ The set: the maker's update 24.07.04 (bbq-gamecode_24.07.04.pkg, decrypted with the key the user gives VPMU's ROM
+/ builder, or the maker's .zip of it) as game, the cabinet's /game: the game is in bbq and imports procgame, ApiLib
+/ and its own package bbq from /game (VPMU_PROC_IMPORT). It is made for Python 3.12 and comes with its sources, which
+/ VPMU's Python 3.14 runs. It starts in /game/bbq, with its display program reached at 127.0.0.1:16726
+/ (USING_AVCONTROLLER): run_proc_game(BbqGame, .005). VPMU's display program stands in for the maker's (its 1.6B) and
+/ draws both screens from the game's assets (src/proc/av): the main one, 1920x1080, and the small one in the playfield
+/ (hud), 800x480, PinMAME's second display. The game reads the cabinet's own settings, ../local_config/config.yaml,
+/ made at the first boot: no desktop, none of procgame's own display or service modes, no OSC listener
+/-------------------------------------------------------------------*/
+static const int bbq_cust[] = { 1, 2, 3, 4, 9, 12, 13, 14, 15, -1 };
+static const int bbq_leds[] = { 0x40, 0x41, 0x42, 0x44, 0x46, 0x48, 0x4a, 0x4c, 0x4d, 0x4e, 0x4f, 0x50, 0x51, 0x52,
+  0x55, 0x56, 0x57, 0x58, 0x59, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x61, 0x62, 0x64, 0x65, 0x68, 0x69, 0x6c, 0x6d, 0x6e,
+  0x6f, 0x72, 0x74, 0x75, 0x76, 0x78, 0x79, 0x7c, 0x7d, 0x7e, -1 };
+PROC_INIT_LEDS_LCD(bbq, proc_lcd1080_2, 43, FLIP_SW(FLIP_L) | FLIP_SOL(FLIP_L),
+  0, "USING_AVCONTROLLER=1 VPMU_PROC_IMPORT=. procgame.game.skeletongame:run_proc_game:bbq.bbq_main.BbqGame:0.005",
+  NULL, 16726, 1920, 1080, "local_config",
+  { { 0, 1, 67, 68, -1, -1, -1, -1 }, { 34, 35, 37, 36, -1, -1, -1, -1 }, 10, 8, -1, 7, { 4, 5, 6, 3 } },
+  { 24, 25, 31, 72, 73, 74, 75, 76, 77, 78, 81, 83, -1 }, { -1 }, 0, -1,
+  "bbq", "1920x1080 800x480",
+  "local_config/config.yaml=;use_desktop=false;default_modes.dmd=false;default_modes.osc_input=false;"
+  "default_modes.service_mode=false",
+  bbq_cust, bbq_leds, NULL, NULL, NULL, 0, 0, 0, "3.14", "1.6B")
+ROM_START(bbq_240704)
+  ROM_REGION(0x00029000, REGION_USER1, 0)
+    ROM_LOAD("game/bbq/config/bbq.yaml", 0x00000000, 0x0000ca30, CRC(ac04cb8b) SHA1(0aa254031559c0c2bf8bae257c5354398374a82b))
+    ROM_LOAD("game/bbq/config/version.txt", 0x0000d000, 0x00000009, CRC(50c9a7f3) SHA1(52cf9ad0b4e84db04940f3da0d20a28cba28827a))
+    ROM_LOAD("game/bbq/bbq_main.py", 0x0000e000, 0x00009720, CRC(01feb5fa) SHA1(6b0fa071361bb98947e3ebbb225f51760078245b))
+    ROM_LOAD("game/launcher.py", 0x00017800, 0x00000274, CRC(61f3c01e) SHA1(c0149c981033f41a68f3744e2b05a186c1a9efa8))
+    ROM_LOAD("game/procgame/game/skeletongame.py", 0x00018000, 0x00010f9a, CRC(cd11d071) SHA1(cf520b615d85d48604b52fbcfd2a94a95efffc1b))
+ROM_END
+CORE_GAMEDEF(bbq, 240704, "Barry O's BBQ Challenge (24.07.04)", 2024, "American Pinball", proc_1080_2, 0)
 
 /*-------------------------------------------------------------------
 / Rick and Morty (Spooky Pinball, 2020)

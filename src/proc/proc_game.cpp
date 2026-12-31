@@ -423,6 +423,17 @@ struct game::impl {
 		if (!screens_spec.empty()) note("the game's windows, taken in its process: " + screens_spec);
 	}
 
+	// a picture of the game's display (av_display) into its screen's block
+	void put_frame(int screen, const uint32_t *px, int w, int h)
+	{
+		if (screen > int(more_frames.size())) return;   // no block: the game's entry names no such screen
+		spooky_frames::Writer out((screen ? *more_frames[size_t(screen - 1)] : frames).header());
+		if (uint8_t *p = out.begin(uint32_t(w), uint32_t(h), uint32_t(w) * 4, 0)) {
+			memcpy(p, px, size_t(w) * size_t(h) * 4);
+			out.commit();
+		}
+	}
+
 	// a Linux program's sound for PinMAME's (game_setup::sound): a ring the host's /dev/dsp writes into
 	void make_sound()
 	{
@@ -708,7 +719,7 @@ bool game::start_processes(std::string &error)
 		if (!setup.screens.empty()) m->make_screens();
 		if (setup.display_port > 0) {
 			// VPMU stands in for the game's display program: it listens before the game tries it, as the cabinet's does,
-			// and draws the screen from the game's assets (in the set's zip, or the set's folder) into the first block
+			// and draws its screens from the game's assets (in the set's zip, or the set's folder), each into its block
 			m->av.reset(new av_link([this](const std::string &line) { m->note(line); }));
 			m->avd.reset(new av_display([this](const std::string &line) { m->note(line); }));
 			const std::string code = setup.code.empty() ? std::string("code") : setup.code;
@@ -718,13 +729,7 @@ bool game::start_processes(std::string &error)
 			const bool drawn = m->avd->start(m->one_file ? setup.zip : std::string(), "game/" + code + "/assets/",
 				narrow(m->code + L"\\assets"), narrow(m->work + L"\\sound.log"),
 				[this](const std::string &json) { return m->av && m->av->send(json); },
-				[this](const uint32_t *px, int w, int h) {
-					spooky_frames::Writer out(m->frames.header());
-					if (uint8_t *p = out.begin(uint32_t(w), uint32_t(h), uint32_t(w) * 4, 0)) {
-						memcpy(p, px, size_t(w) * size_t(h) * 4);
-						out.commit();
-					}
-				}, why);
+				[this](int screen, const uint32_t *px, int w, int h) { m->put_frame(screen, px, w, h); }, why);
 			if (!drawn) {
 				m->note("the game's screen is not drawn: " + why);
 				m->avd.reset();
@@ -1525,6 +1530,17 @@ struct game::impl {
 		if (!screens_spec.empty()) note("the game's windows, taken in its process: " + screens_spec);
 	}
 
+	// a picture of the game's display (av_display) into its screen's block
+	void put_frame(int screen, const uint32_t *px, int w, int h)
+	{
+		if (screen > int(more_frames.size())) return;   // no block: the game's entry names no such screen
+		spooky_frames::Writer out((screen ? *more_frames[size_t(screen - 1)] : frames).header());
+		if (uint8_t *p = out.begin(uint32_t(w), uint32_t(h), uint32_t(w) * 4, 0)) {
+			memcpy(p, px, size_t(w) * size_t(h) * 4);
+			out.commit();
+		}
+	}
+
 	bool start_game(std::string &error)
 	{
 		if (native) {
@@ -1747,7 +1763,7 @@ bool game::start_processes(std::string &error)
 		if (!setup.screens.empty()) m->make_screens();
 		if (setup.display_port > 0) {
 			// VPMU stands in for the game's display program: it listens before the game tries it, as the cabinet's does,
-			// and draws the screen from the game's assets (in the set's folder) into the first block
+			// and draws its screens from the game's assets (in the set's folder), each into its block
 			m->av.reset(new av_link([this](const std::string &line) { m->note(line); }));
 			m->avd.reset(new av_display([this](const std::string &line) { m->note(line); }));
 			const std::string version = setup.display_version.empty() ? std::string(k_display_version) : setup.display_version;
@@ -1756,13 +1772,7 @@ bool game::start_processes(std::string &error)
 			const bool drawn = m->avd->start(std::string(), "game/" + (setup.code.empty() ? std::string("code") : setup.code) + "/assets/",
 				m->code + "/assets", m->work + "/sound.log",
 				[this](const std::string &json) { return m->av && m->av->send(json); },
-				[this](const uint32_t *px, int w, int h) {
-					spooky_frames::Writer out(m->frames.header());
-					if (uint8_t *p = out.begin(uint32_t(w), uint32_t(h), uint32_t(w) * 4, 0)) {
-						memcpy(p, px, size_t(w) * size_t(h) * 4);
-						out.commit();
-					}
-				}, why);
+				[this](int screen, const uint32_t *px, int w, int h) { m->put_frame(screen, px, w, h); }, why);
 			if (!drawn) {
 				m->note("the game's screen is not drawn: " + why);
 				m->avd.reset();

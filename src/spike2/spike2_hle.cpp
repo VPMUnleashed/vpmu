@@ -287,6 +287,7 @@ spike2_hle::spike2_hle(spike2_cpu &cpu, spike2_memory &mem) : m_cpu(cpu), m_mem(
 spike2_hle::~spike2_hle()
 {
 	spike2_hle_release_gst(*this);
+	spike2_hle_release_gl(*this);
 }
 
 void spike2_hle::register_handlers()

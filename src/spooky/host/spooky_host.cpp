@@ -36,7 +36,7 @@
 //                          game's folder, the player copied in)
 //   SPOOKY_HOST_CODE       the folder that is /game/code, when it is not <game root>\code (the game's files apart
 //                          from what it writes)
-//   SPOOKY_HOST_CODE_WRITES  "config;...": folders of /game/code the game writes in, which are <game root>\code\...
+//   SPOOKY_HOST_CODE_WRITES  "config;...": folders (or files) of /game/code the game writes in, which are <game root>\code\...
 //                          all the same
 //   SPOOKY_HOST_SHELL      "uname -r=5.10.0-19-amd64;...": a shell command that holds the text gets the answer
 //   SPOOKY_HOST_LINKS      "/dev/WARDEN=tcp:127.0.0.1:49070@11520#token;..."  (@bps = UART pacing, optional;
@@ -386,8 +386,11 @@ bool map_game(LPCWSTR p, std::wstring& out) {
     out = g_game_root;
     if (!g_code_dir.empty() && sep(rest[0]) && _wcsnicmp(rest + 1, L"code", 4) == 0 && (rest[5] == 0 || sep(rest[5]))) {
         bool own = false;
-        for (const std::wstring& w : g_code_writes)
-            if (rest[5] && _wcsnicmp(rest + 6, w.c_str(), w.size()) == 0 && (rest[6 + w.size()] == 0 || sep(rest[6 + w.size()]))) own = true;
+        for (const std::wstring& w : g_code_writes) {   // either slash, as the game has them
+            size_t n = 0;
+            while (rest[5] && n < w.size() && rest[6 + n] && (sep(w[n]) ? sep(rest[6 + n]) : towlower(w[n]) == towlower(rest[6 + n]))) ++n;
+            if (rest[5] && n == w.size() && (rest[6 + n] == 0 || sep(rest[6 + n]))) own = true;
+        }
         if (!own) {
             out = g_code_dir;
             rest += 5;
@@ -945,7 +948,22 @@ HANDLE WINAPI h_CreateFileW(LPCWSTR p, DWORD a, DWORD s, LPSECURITY_ATTRIBUTES s
     HANDLE h = zip_create(m, a, s, sa, c, f, t, handled);
     return handled ? h : real_CreateFileW(m, a, s, sa, c, f, t);
 }
+// a device the game's links name (/dev/<name>, \dev\<name>, X:\dev\<name>): it is there, as on the cabinet
+bool dev_linked(LPCWSTR p) {
+    if (!p) return false;
+    if (wcsncmp(p, L"\\\\?\\", 4) == 0) p += 4;
+    if (p[0] && p[1] == L':') p += 2;
+    std::string n = u8(p);
+    for (char& c : n)
+        if (c == '\\') c = '/';
+    if (n.compare(0, 5, "/dev/") != 0) return false;
+    for (const Link& L : g_links)
+        if (_stricmp(L.dev.c_str(), n.c_str()) == 0) return true;
+    return false;
+}
+
 DWORD WINAPI h_GetFileAttributesW(LPCWSTR p) {
+    if (dev_linked(p)) return FILE_ATTRIBUTE_NORMAL;
     std::wstring k;
     LPCWSTR m = mapped("GetFileAttributesW", p, k);
     WIN32_FILE_ATTRIBUTE_DATA d{};
@@ -954,6 +972,12 @@ DWORD WINAPI h_GetFileAttributesW(LPCWSTR p) {
     return real_GetFileAttributesW(m);
 }
 BOOL WINAPI h_GetFileAttributesExW(LPCWSTR p, GET_FILEEX_INFO_LEVELS l, LPVOID d) {
+    if (l == GetFileExInfoStandard && d && dev_linked(p)) {
+        WIN32_FILE_ATTRIBUTE_DATA x{};
+        x.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        *static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(d) = x;
+        return TRUE;
+    }
     std::wstring k;
     LPCWSTR m = mapped("GetFileAttributesExW", p, k);
     if (g_zip_on && l == GetFileExInfoStandard && d) {

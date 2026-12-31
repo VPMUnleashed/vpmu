@@ -108,6 +108,9 @@ struct host_api
 	EGLSurface (GLAPI *eglCreatePbufferSurface)(EGLDisplay, EGLConfig, const EGLint *) = nullptr;
 	EGLContext (GLAPI *eglCreateContext)(EGLDisplay, EGLConfig, EGLContext, const EGLint *) = nullptr;
 	EGLBoolean (GLAPI *eglMakeCurrent)(EGLDisplay, EGLSurface, EGLSurface, EGLContext) = nullptr;
+	EGLBoolean (GLAPI *eglDestroyContext)(EGLDisplay, EGLContext) = nullptr;
+	EGLBoolean (GLAPI *eglDestroySurface)(EGLDisplay, EGLSurface) = nullptr;
+	EGLBoolean (GLAPI *eglTerminate)(EGLDisplay) = nullptr;
 	EGLint (GLAPI *eglGetError)() = nullptr;
 	void *(GLAPI *eglGetProcAddress)(const char *) = nullptr;
 	// GL ES
@@ -235,6 +238,7 @@ struct gl_state
 	std::set<uint32_t> draw_error;                    // contexts owed GL_INVALID_OPERATION for a draw not sent
 };
 std::unique_ptr<gl_state> S;
+const spike2_hle *S_owner = nullptr;              // the HLE that registered S: S goes with it (spike2_hle_release_gl)
 
 constexpr uint64_t FRAME_NS = 1000000000ull / 60; // the LCD's refresh
 
@@ -297,7 +301,7 @@ bool open_host(host_api &a, const std::string &dir, std::string &error)
 	ok &= load(a, a.eglGetProcAddress, "eglGetProcAddress");
 #define L(name) ok &= load(a, a.name, #name)
 	L(eglGetDisplay); L(eglInitialize); L(eglBindAPI); L(eglChooseConfig); L(eglCreatePbufferSurface); L(eglCreateContext);
-	L(eglMakeCurrent); L(eglGetError);
+	L(eglMakeCurrent); L(eglDestroyContext); L(eglDestroySurface); L(eglTerminate); L(eglGetError);
 	L(glActiveTexture); L(glAttachShader); L(glBindAttribLocation); L(glBindBuffer); L(glBindFramebuffer); L(glBindTexture);
 	L(glBindVertexArray); L(glBlendEquation); L(glBlendEquationSeparate); L(glBlendFunc); L(glBlendFuncSeparate); L(glBufferData);
 	L(glBufferSubData); L(glCheckFramebufferStatus); L(glClear); L(glClearColor); L(glClientWaitSync); L(glCompileShader);
@@ -701,12 +705,33 @@ void check_program(call &c, GLuint program)
 
 } // anonymous namespace
 
+// Gives back what the game made on the host, when its machine ends: the game itself never does, it runs until the power
+// goes. Its contexts share their textures and buffers, which go with the last of them. On the thread that ran the game,
+// which has one of them current. On Windows the display closes too: ANGLE keeps each game's last off-screen surface (15 MB
+// of a 1360x768 LCD's on the graphics card) until then, and the ANGLE beside the library is nobody else's. Elsewhere it
+// stays open: it can be the system's, and another part of the host program may use the same one
+void spike2_hle_release_gl(const spike2_hle &hle)
+{
+	if (S_owner != &hle) return;
+	S_owner = nullptr;
+	if (!S) return;
+	host_api &a = S->api;
+	a.eglMakeCurrent(S->display, nullptr, nullptr, nullptr);
+	for (const auto &x : S->contexts) a.eglDestroyContext(S->display, x.second);
+	for (const auto &s : S->surfaces) a.eglDestroySurface(S->display, s.second.host);
+#ifdef _WIN32
+	a.eglTerminate(S->display);
+#endif
+	S.reset();
+}
+
 // Sets up the host's drawing if the host named ANGLE's directory and it loads; false: the null renderer stays
 bool spike2_hle_register_gl(spike2_hle &hle)
 {
 	const std::string dir = hle.cfg().display.gl_dir;
 	if (dir.empty()) return false;
 	S = std::make_unique<gl_state>();
+	S_owner = &hle;
 	std::string error;
 	if (!open_host(S->api, dir, error) || !start_host(nullptr, hle, error)) {
 		hle.log("gl: " + error + " - nothing is drawn");
@@ -728,6 +753,8 @@ bool spike2_hle_register_gl(spike2_hle &hle)
 			hle.log(std::string("gl: host renderer ") + (renderer ? renderer : "?") + (S->etc1 ? "" : "; ETC1 goes in as ETC2") + (S->read_bgra ? "" : "; frames read back as RGBA"));
 			a.eglMakeCurrent(S->display, nullptr, nullptr, nullptr);
 		}
+		if (x) a.eglDestroyContext(S->display, x);
+		if (s) a.eglDestroySurface(S->display, s);
 	}
 
 	// ---- the board's EGL

@@ -37,14 +37,19 @@
     solenoid 33       GAME ON, as SAM's and Spike's: on while the game has flipper rules on the board
     solenoid 67       SLINGS ON: on while the board has coils to fire from a switch by itself (the slingshots;
                       the game takes them off with the ball over, at a tilt and when the game ends)
+    solenoids 68-71   Beetlejuice's snake topper: its head, right eye, left eye and tail
     lamps 1-n         the RGB LEDs' channels: LED k (counted from 0 across both chains) is lamps
-                      3k+1, 3k+2, 3k+3 (red, green, blue); then the start and launch buttons' lights
+                      3k+1, 3k+2, 3k+3 (red, green, blue); then the start and launch buttons' lights; then the
+                      light kit's RGB LEDs in the same way (topper, speaker panel, buttons: each title's comment)
     mech 0-15         the servos, from the title's first servo output on (Evil Dead: 32, Scooby-Doo:
                       29; the PinHeck's from servo 0): the angle (0-180), for a continuous servo its
                       value (a 0xBF command); -1 before the game set one
     mech 16           the stepper's position, mm from home
     mech 17           the number sign (Beetlejuice's NOW SERVING, Looney Tunes' turn-o-matic): 0-99, -1 while
                       it is off
+    mech 18           a topper's motor that VPMU turns (spooky_sync_topper; Evil Dead's): where it stands, 0-359
+                      degrees, 0 with the topper down; -1 for none
+    mech 19           Looney Tunes' light kit: the show the game asks it for, 0 for none
   Coils, flashers and LEDs are levels: modulated outputs hold them as 0-1, the solenoid and lamp
   bits say whether they are on at all.
 ************************************************************************************************/
@@ -68,13 +73,16 @@
 #define SPOOKY_GAMEONSOL  33
 #define SPOOKY_GAMEONBIT  0x10   /* its bit in solenoids2, where the core takes SAM's */
 #define SPOOKY_FIRSTCUSTSOL CORE_FIRSTCUSTSOL /* 51: outputs 48-63 */
-#define SPOOKY_NCUSTSOLS  17
-#define SPOOKY_SLINGSOL   67     /* the last custom one: no output, SLINGS ON */
+#define SPOOKY_NCUSTSOLS  21
+#define SPOOKY_SLINGSOL   67     /* no output: SLINGS ON */
+#define SPOOKY_SNAKESOL   68     /* Beetlejuice's snake topper, four of them */
 #define SPOOKY_SERVOS     16
 #define SPOOKY_STEPPERMECH 16
 #define SPOOKY_SIGNMECH   17
+#define SPOOKY_TOPPERMECH 18
+#define SPOOKY_SHOWMECH   19
 #define SPOOKY_COILSHOW_MS 40.0 /* the least time a pulse shows to a table (spooky_sync_coils) */
-#define SPOOKY_MECHS      18
+#define SPOOKY_MECHS      20
 #define SPOOKY_WIDTH      1280   /* PinMAME's screen: the game's LCD (spooky_video), scaled to this size */
 #define SPOOKY_HEIGHT     720
 #define SPOOKY_WIDTH2     540    /* a second screen, upright (Scooby-Doo's topper), below the first */
@@ -86,6 +94,23 @@ typedef struct {
   int coin, start, launch, action, tilt;
   int menu[4];   /* back, minus (volume down), plus (volume up), select (menu) */
 } spooky_tSwitches;
+
+/* A topper: a motor and the switch it closes once a turn, which the game stops it by (spooky_sync_topper); or
+   Beetlejuice's snake, on lines of the board's own */
+typedef struct {
+  int motor;     /* the board's output */
+  int sw;        /* the switch, active while the topper is down */
+  int turnMs;    /* a turn at full level; 0: no such topper */
+  int snake;     /* the snake */
+} spooky_tTopper;
+
+/* A machine's light kit, a board of its own on a serial line of its own, which runs its own firmware out of the set
+   (Looney Tunes' set has none: "the device=", and the LEDs of its topper, speakers and buttons for chains) */
+typedef struct {
+  int leds;
+  const char *line;      /* "the device the game opens it by=its firmware" (spooky_public.h) */
+  const char *chains;    /* its LEDs' pins, in the order the lamps have them */
+} spooky_tKit;
 
 typedef struct {
   core_tGameData core;
@@ -108,6 +133,9 @@ typedef struct {
   const char *rest;      /* switches the machine starts closed, space-separated: those closed at rest (a table may change them) */
   const char *godot;     /* a game on Godot: the engine's version (NULL: a Unity game); its set's zip is its pack */
   const char *port;      /* the name it opens its board by, where it is not /dev/WARDEN (NULL: the board's own) */
+  const char *first;     /* a settings file its state folder starts with, "target=text" (NULL: none) */
+  spooky_tTopper topper;
+  const spooky_tKit *kit;   /* NULL: none */
 } spooky_tGameData;
 
 static const spooky_tGameData *spooky_game(void) { return (const spooky_tGameData *)core_gameData; }
@@ -124,6 +152,12 @@ static struct {
   double coilShowUntil[SPOOKY_OUTPUTS];
   unsigned frames;
   int slingsOn;                        /* solenoid 67 */
+  UINT8 snake[4];                      /* solenoids 68-71 */
+  double topperTurn, topperAt;         /* the topper: where in its turn (0-1, 0 down), and when that was */
+  double topperStop;                   /* until when its motor runs on once the game stops it */
+  int topperLevel;                     /* the level it runs on at */
+  int topperDown, topperTheirs;        /* its switch as VPMU set it last; a table sets it itself */
+  UINT32 topperSeen;                   /* the switch's changes after VPMU's own last one */
   int lcdShown, lcdShown2;             /* the screens have had a frame of the game's */
   int lcdCalled, lcdCalled2;           /* their renderers have run (core_video_unchanged) */
 } locals;
@@ -279,6 +313,41 @@ static void spooky_sync_switches(double now)
   }
 }
 
+/* A topper that a motor opens and closes, once a turn, with a switch closed while it is down (Evil Dead's book: the
+   game runs the motor and stops it at the switch, or half a turn on to leave it open; with no switch it logs an
+   error and runs it blind). A table need not play the switch's part: the motor turns here, at the level the game gives
+   it, and closes it. A table that sets the switch itself has it from then on */
+#define SPOOKY_TOPPER_DOWN 0.06   /* the switch is closed this part of a turn either side of down */
+#define SPOOKY_TOPPER_COAST 40.0  /* the motor runs on this long (ms): two halves of a turn, as the game times them, reach the switch */
+static void spooky_sync_topper(double now)
+{
+  const spooky_tTopper *t = &spooky_game()->topper;
+  int down, level;
+  if (!t->turnMs || locals.topperTheirs) return;
+  if (spooky_swChanges[spooky_sw2m(t->sw) & 127] != locals.topperSeen) {
+    locals.topperTheirs = 1;
+    locals.mech[SPOOKY_TOPPERMECH] = -1;
+    spooky_log("the table sets the topper's switch: VPMU's own motor is off");
+    return;
+  }
+  level = spooky_pinmame_output(t->motor);
+  if (level) {
+    locals.topperLevel = level;
+    locals.topperStop = now + SPOOKY_TOPPER_COAST;
+  }
+  else if (now < locals.topperStop) level = locals.topperLevel;
+  locals.topperTurn += (now - locals.topperAt) / t->turnMs * level / 255.0;
+  locals.topperTurn -= (int)locals.topperTurn;
+  locals.topperAt = now;
+  locals.mech[SPOOKY_TOPPERMECH] = (int)(locals.topperTurn * 360.0);
+  down = locals.topperTurn < SPOOKY_TOPPER_DOWN || locals.topperTurn >= 1.0 - SPOOKY_TOPPER_DOWN;
+  if (down != locals.topperDown) {
+    locals.topperDown = down;
+    core_setSw(t->sw, down);
+    locals.topperSeen = spooky_swChanges[spooky_sw2m(t->sw) & 127];
+  }
+}
+
 /* the flipper rule on a button, for the core's flipper outputs: its coils' level */
 static int spooky_flipper_on(int button)
 {
@@ -332,12 +401,17 @@ static void spooky_sync_coils(double now)
   }
   locals.slingsOn = spooky_pinmame_autocoils_on();
   coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + SPOOKY_SLINGSOL - 1].value = locals.slingsOn ? 1.0f : 0.0f;
+  for (i = 0; i < 4; i++) {
+    locals.snake[i] = (UINT8)spooky_pinmame_topper_line(i);
+    coreGlobals.physicOutputState[CORE_MODOUT_SOL0 + SPOOKY_SNAKESOL + i - 1].value = locals.snake[i] ? 1.0f : 0.0f;
+  }
 }
 
 static INTERRUPT_GEN(spooky_io)
 {
   if (locals.running) {
     const double now = spooky_now();
+    spooky_sync_topper(now);
     spooky_sync_switches(now);
     spooky_pinmame_pump(now);
     spooky_sync_coils(now);
@@ -366,6 +440,18 @@ static void spooky_sync_lamps(void)
     coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = on ? 1.0f : 0.0f;
     if (on) matrix[lamp / 8] |= 1 << (lamp % 8);
   }
+  /* then the light kit's LEDs */
+  locals.mech[SPOOKY_SHOWMECH] = spooky_pinmame_kit_show();
+  if (spooky_game()->kit)
+    for (i = 0; i < spooky_game()->kit->leds; i++) {
+      unsigned char rgb[3];
+      spooky_pinmame_kit_led(i, rgb);
+      for (c = 0; c < 3; c++) {
+        const int lamp = 3 * (leds + i) + 2 + c;
+        coreGlobals.physicOutputState[CORE_MODOUT_LAMP0 + lamp].value = rgb[c] / 255.0f;
+        if (rgb[c]) matrix[lamp / 8] |= 1 << (lamp % 8);
+      }
+    }
   /* each column written once: a table reads them from its own thread, and must not see lit lamps go off in between */
   for (i = 0; i < CORE_MAXLAMPCOL; i++) coreGlobals.lampMatrix[i] = matrix[i];
 }
@@ -416,11 +502,12 @@ static int spooky_getMech(int mechNo)
   return mechNo >= 0 && mechNo < SPOOKY_MECHS ? locals.mech[mechNo] : 0;
 }
 
-/* the solenoids PinMAME numbers 51 on: outputs 48-63, then SLINGS ON */
+/* the solenoids PinMAME numbers 51 on: outputs 48-63, then SLINGS ON and the snake topper's */
 static int spooky_getSol(int solNo)
 {
   if (solNo < SPOOKY_FIRSTCUSTSOL || solNo >= SPOOKY_FIRSTCUSTSOL + SPOOKY_NCUSTSOLS) return 0;
   if (solNo == SPOOKY_SLINGSOL) return locals.slingsOn;
+  if (solNo >= SPOOKY_SNAKESOL) return locals.snake[solNo - SPOOKY_SNAKESOL];
   return locals.coilLevel[48 + solNo - SPOOKY_FIRSTCUSTSOL]; /* as spooky_sync_coils shows it */
 }
 
@@ -536,6 +623,12 @@ static MACHINE_INIT(spooky)
       while (*p == ' ') p++;
     }
   }
+  if (spooky_game()->topper.turnMs) {   /* the topper starts down */
+    core_setSw(spooky_game()->topper.sw, 1);
+    locals.topperDown = 1;
+    locals.topperAt = spooky_now();
+    locals.topperSeen = spooky_swChanges[spooky_sw2m(spooky_game()->topper.sw) & 127];
+  }
   for (i = 0; i < SPOOKY_SWITCHES; i++) {
     locals.swState[i] = core_getSw(i) ? 1 : 0;
     locals.swSeen[i] = spooky_swChanges[spooky_sw2m(i) & 127];
@@ -559,7 +652,10 @@ static MACHINE_INIT(spooky)
   info.height = spooky_game()->height;
   info.board = spooky_game()->board;
   info.board_title = spooky_game()->boardTitle;
+  info.snake = spooky_game()->topper.snake;
   info.seed = spooky_game()->seed;
+  info.first = spooky_game()->first;
+  if (spooky_game()->kit) { info.kit = spooky_game()->kit->line; info.kit_chains = spooky_game()->kit->chains; }
   info.godot = spooky_game()->godot;
   info.port = spooky_game()->port;
   if (!spooky_pinmame_start(&info, error, sizeof(error))) {
@@ -643,38 +739,45 @@ MACHINE_DRIVER_END
     SPOOKY_COMPORTS \
   INPUT_PORTS_END
 
-/* lamps: the LEDs' three channels each, then the two buttons' lights, in whole columns past the 8
+/* lamps: the LEDs' three channels each, then the two buttons' lights, then the light kit's LEDs, in whole columns past the 8
    standard ones */
 #define SPOOKY_LAMPCOLS(leds) ((3 * (leds) + 2 + 7) / 8 > CORE_CUSTLAMPCOL ? (3 * (leds) + 2 + 7) / 8 - CORE_CUSTLAMPCOL : 0)
 #define SPOOKY_CORE(leds, lcd) \
   { GEN_SPOOKY, lcd, \
     { FLIP_SW(FLIP_L | FLIP_UL | FLIP_UR) | FLIP_SOL(FLIP_L), 0, SPOOKY_LAMPCOLS(leds), SPOOKY_NCUSTSOLS, 0, 0, 0, 0, spooky_getSol, NULL, spooky_getMech } }
-#define SPOOKY_INIT(name, lcd, player, second, line, unity, folders, shell, loaded, leds, servo, start, width, height, ...) \
+#define SPOOKY_INIT(name, kitLeds, kit, lcd, player, second, line, unity, folders, shell, loaded, leds, servo, start, width, height, ...) \
   SPOOKY_INPUT_PORTS(name) \
-  static spooky_tGameData name##GameData = { SPOOKY_CORE(leds, lcd), player, unity, folders, __VA_ARGS__, leds, width, height, servo, start, shell, second, line, loaded }; \
+  static spooky_tGameData name##GameData = { SPOOKY_CORE((leds) + (kitLeds), lcd), player, unity, folders, __VA_ARGS__, leds, width, height, servo, start, shell, second, line, loaded, NULL, 0, NULL, NULL, NULL, NULL, NULL, { 0, 0, 0, 0 }, kit }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
 /* a game on the Warden whose machine starts with switches closed: those closed at rest (its trough's balls, a home
-   switch), which the game asks the board for as it starts, before a table may have set them */
-#define SPOOKY_REST_INIT(name, rest, lcd, player, second, line, unity, folders, shell, loaded, leds, servo, start, width, height, ...) \
+   switch), which the game asks the board for as it starts, before a table may have set them; 1 with Beetlejuice's
+   snake topper on the board */
+#define SPOOKY_REST_INIT(name, rest, snake, kitLeds, kit, lcd, player, second, line, unity, folders, shell, loaded, leds, servo, start, width, height, ...) \
   SPOOKY_INPUT_PORTS(name) \
-  static spooky_tGameData name##GameData = { SPOOKY_CORE(leds, lcd), player, unity, folders, __VA_ARGS__, leds, width, height, servo, start, shell, second, line, loaded, NULL, 0, NULL, rest }; \
+  static spooky_tGameData name##GameData = { SPOOKY_CORE((leds) + (kitLeds), lcd), player, unity, folders, __VA_ARGS__, leds, width, height, servo, start, shell, second, line, loaded, NULL, 0, NULL, rest, NULL, NULL, NULL, { 0, 0, 0, snake }, kit }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
+/* a game on the Warden with a topper whose motor VPMU turns: the settings file that switches it on from the first boot,
+   the motor's output, its switch and a turn's length at full level */
+#define SPOOKY_TOPPER_INIT(name, first, motor, sw, turnMs, kitLeds, kit, lcd, player, second, line, unity, folders, shell, loaded, leds, servo, start, width, height, ...) \
+  SPOOKY_INPUT_PORTS(name) \
+  static spooky_tGameData name##GameData = { SPOOKY_CORE((leds) + (kitLeds), lcd), player, unity, folders, __VA_ARGS__, leds, width, height, servo, start, shell, second, line, loaded, NULL, 0, NULL, NULL, NULL, NULL, first, { motor, sw, turnMs, 0 }, kit }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
 /* a game on the PinHeck: its flash's title, the files it needs before its first boot, the switches closed at rest */
-#define SPOOKY_PINHECK_INIT(name, title, seed, rest, player, unity, folders, loaded, leds, width, height, ...) \
+#define SPOOKY_PINHECK_INIT(name, title, seed, rest, kitLeds, kit, player, unity, folders, loaded, leds, width, height, ...) \
   SPOOKY_INPUT_PORTS(name) \
-  static spooky_tGameData name##GameData = { SPOOKY_CORE(leds, spooky_lcd), player, unity, folders, __VA_ARGS__, leds, width, height, 0, 0, NULL, NULL, NULL, loaded, "pinheck", title, seed, rest }; \
+  static spooky_tGameData name##GameData = { SPOOKY_CORE((leds) + (kitLeds), spooky_lcd), player, unity, folders, __VA_ARGS__, leds, width, height, 0, 0, NULL, NULL, NULL, loaded, "pinheck", title, seed, rest, NULL, NULL, NULL, { 0, 0, 0, 0 }, kit }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
 /* a game on Godot (Looney Tunes): on the Warden, its engine's version, the name it opens its board by on Windows, the
    switches closed at rest */
-#define SPOOKY_GODOT_INIT(name, godot, port, rest, leds, servo, start, width, height, ...) \
+#define SPOOKY_GODOT_INIT(name, godot, port, rest, kitLeds, kit, leds, servo, start, width, height, ...) \
   SPOOKY_INPUT_PORTS(name) \
-  static spooky_tGameData name##GameData = { SPOOKY_CORE(leds, spooky_lcd), NULL, NULL, NULL, __VA_ARGS__, leds, width, height, servo, start, NULL, NULL, NULL, NULL, NULL, 0, NULL, rest, godot, port }; \
+  static spooky_tGameData name##GameData = { SPOOKY_CORE((leds) + (kitLeds), spooky_lcd), NULL, NULL, NULL, __VA_ARGS__, leds, width, height, servo, start, NULL, NULL, NULL, NULL, NULL, 0, NULL, rest, godot, port, NULL, { 0, 0, 0, 0 }, kit }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
 
 /*-------------------------------------------------------------------
 / Evil Dead (Spooky Pinball, 2025)
 / 129 RGB LEDs on two chains (53 + 76); 34 coils (0-23 and ten of 49-63), the flashers on outputs
-/ 24-29 and 31 (30: the topper's motor); seven servos on 32-38 (32 the tape deck's, a continuous
+/ 24-29 and 31 (30, solenoid 31: the topper's motor); seven servos on 32-38 (32 the tape deck's, a continuous
 / servo: 85 runs it, 90 stops it, 140 rewinds); the hand on the stepper. Flipper buttons: left 86
 / (EOS 52), right 80 (EOS 21), the lower playfield's flipper on the left upper button 83 (EOS 17),
 / the sling flipper on the right sling flipper button 95 or the right upper button 82 (EOS 20).
@@ -686,8 +789,17 @@ MACHINE_DRIVER_END
 / media and screenshots. It caps its frames at 30 a second and loads its 2,393 voices and effects (WAV) one a frame
 / in each of two loaders: its start runs faster until it logs "Load complete, starting attract mode" (a minute
 / less; its game time does not follow the frame rate)
+/ The topper: the game's own setting for it (TOPPER INSTALLED in its topper test) starts off, on the cabinet too, so
+/ VPMU starts a new player's settings with it on; one who has settings switches it on there. Its motor opens and closes
+/ it once a turn, 1.28 s by the game's own count (64 ticks of 20 ms, which it corrects from the turns it sees), and
+/ closes switch 6 while it is down: VPMU turns it (spooky_sync_topper), and mech 18 says where it stands
+/ The light kit (Spooky's own firmware out of the set): 58 RGB LEDs, the topper on lamps 390-473,
+/ the speaker panel on lamps 474-545 and the cabinet's buttons on lamps 546-563
 /-------------------------------------------------------------------*/
-SPOOKY_INIT(evildead, spooky_lcd, "code/uptest", NULL, NULL, "2022.3.6f1", "audits game_settings logs media screenshots", NULL, "Load complete, starting attract mode", 129, 32, 0, 1280, 720,
+#define EVILDEAD_FIRST "game_settings/mech_settings.json={\"topperInstalled\":{\"options\":[false,true],\"increments\":0,\"which\":1," \
+  "\"name\":\"TOPPER INSTALLED\",\"value_type\":\" \",\"index\":0,\"value\":true},\"filename\":\"mech_settings.json\"}"
+static const spooky_tKit evildead_kit = { 58, "/dev/spookynano=code/uptest/speaker_kit.hex", "6:28:grb 4:24:grb 3:6:grb" };
+SPOOKY_TOPPER_INIT(evildead, EVILDEAD_FIRST, 30, 6, 1280, 58, &evildead_kit, spooky_lcd, "code/uptest", NULL, NULL, "2022.3.6f1", "audits game_settings logs media screenshots", NULL, "Load complete, starting attract mode", 129, 32, 0, 1280, 720,
   { { 86, 80, 52, 21, 83, 82, 17, 20 }, 90, 87, 85, 81, 84, { 94, 93, 92, 91 } })
 ROM_START(evildead_261030)
   ROM_REGION(0x00170000, REGION_USER1, 0)
@@ -718,8 +830,12 @@ CORE_GAMEDEF(evildead, 261030, "Evil Dead (2026.10.30)", 2025, "Spooky Pinball",
 / kernel which PC it is on, and takes its light shows from the set only on one it knows
 / The bookcase topper: a program of its own in the update (uptest/topper), on an upright LCD and a serial line to the
 / game. VPMU starts it with the game; its picture is display 1 (machine driver spooky2)
+/ The light kit (Spooky's own firmware out of the set): 128 RGB LEDs, the topper on lamps 360-551,
+/ the speaker panel on lamps 552-647 and the cabinet's buttons on lamps 648-743; the topper's third
+/ (lamps 366-368) is the bookcase topper's motor: white while the bookcase is to stand open, dark for shut
 /-------------------------------------------------------------------*/
-SPOOKY_INIT(scooby, spooky_lcd2, "code/uptest", "code/uptest/topper/topper", "/dev/sd_main=/dev/sd_topper", "2022.3.36f1", "code/config logs media tmp", "uname -r=5.10.0-19-amd64", NULL, 119, 29, 1, 1280, 720,
+static const spooky_tKit scooby_kit = { 128, "/dev/spookynano=code/uptest/speaker_kit.hex", "6:64:grb 4:32:grb 3:32:grb" };
+SPOOKY_INIT(scooby, 128, &scooby_kit, spooky_lcd2, "code/uptest", "code/uptest/topper/topper", "/dev/sd_main=/dev/sd_topper", "2022.3.36f1", "code/config logs media tmp", "uname -r=5.10.0-19-amd64", NULL, 119, 29, 1, 1280, 720,
   { { 86, 80, 13, 21, 83, 82, 72, 67 }, 90, 87, 85, 81, 84, { 94, 93, 92, 91 } })
 ROM_START(scooby_260930)
   ROM_REGION(0x00110000, REGION_USER1, 0)
@@ -756,8 +872,13 @@ CORE_GAMEDEF(scooby, 260930, "Scooby-Doo, Where Are You! (2026.09.30)", 2023, "S
 / builder). The game writes its settings and high scores to /game itself, and logs; on its first boot it
 / takes its high scores from the update's defaults, which VPMU puts there before it starts. Its board's flash
 / names the title, as Spooky sets the board up for it
+/ The light kit, the same in both: 54 RGB LEDs, the topper on lamps 441-494,
+/ the speaker panel on lamps 495-566 and a third chain that breathes white by itself on lamps 567-602.
+/ The cabinet puts its firmware on it and deletes the file, and the game uses the kit only from then on: VPMU keeps
+/ the file from it
 /-------------------------------------------------------------------*/
-SPOOKY_PINHECK_INIT(halloween, 0, "highscores.config=code/config/default_highscores.config", "3 27 28 29 66 67 68 69 70 71 73 74 75 76 77 78 79", "code/uptest", "2022.3.36f1", "logs", NULL, 146, 1280, 720,
+static const spooky_tKit halloween_kit = { 54, "/dev/ttyUSB0=code/config/speaker_kit.hex", "9:18:grb 10:24:grb 8:12:grb" };
+SPOOKY_PINHECK_INIT(halloween, 0, "highscores.config=code/config/default_highscores.config", "3 27 28 29 66 67 68 69 70 71 73 74 75 76 77 78 79", 54, &halloween_kit, "code/uptest", "2022.3.36f1", "logs", NULL, 146, 1280, 720,
   { { 81, 80, 49, 36, 83, 82, 4, 15 }, 56, 87, 84, -1, 85, { 63, 62, 61, 60 } })
 ROM_START(halloween_119)
   ROM_REGION(0x00100000, REGION_USER1, 0)
@@ -766,7 +887,8 @@ ROM_START(halloween_119)
 ROM_END
 CORE_GAMEDEF(halloween, 119, "Halloween (v1.19)", 2019, "Spooky Pinball", spooky, 0)
 
-SPOOKY_PINHECK_INIT(ultraman, 1, "highscores.config=code/config/default_highscores.config", "3 27 28 29 66 67 68 69 70 71 73 74 75 76 77 78 79", "code/uptest", "2022.3.36f1", "logs", NULL, 146, 1280, 720,
+static const spooky_tKit ultraman_kit = { 54, "/dev/ttyUSB0=code/config/speaker_kit.hex", "9:18:grb 10:24:grb 8:12:grb" };
+SPOOKY_PINHECK_INIT(ultraman, 1, "highscores.config=code/config/default_highscores.config", "3 27 28 29 66 67 68 69 70 71 73 74 75 76 77 78 79", 54, &ultraman_kit, "code/uptest", "2022.3.36f1", "logs", NULL, 146, 1280, 720,
   { { 81, 80, 49, 36, 83, 82, 4, 15 }, 56, 87, 84, -1, 85, { 63, 62, 61, 60 } })
 ROM_START(ultraman_119)
   ROM_REGION(0x00100000, REGION_USER1, 0)
@@ -791,9 +913,14 @@ CORE_GAMEDEF(ultraman, 119, "Ultraman: Kaiju Rumble! (v1.19)", 2021, "Spooky Pin
 / switch). Start 87, launch 85, action 81, tilt 84, coin 90.
 / The set: Spooky's update as game/code/uptest (from VPMU's ROM builder). The game writes its settings and
 / high scores to /game/code/config, and logs, and reads its light shows from the update (/game/code/uptest/
-/ lightshows). Its voice topper (a dummy switch above the board's 96) reads as not there
+/ lightshows). Its "Speak & Spook" snake topper is on solenoids 68-71 (head, right eye, left eye, tail). What a player
+/ says to it goes to a program of the cabinet's own, with a microphone, which VPMU has not: the action button answers
+/ instead, as when the game has started and waits to hear its name three times (its setting SPEAK AND SPOOK)
+/ The light kit (Spooky's own firmware out of the set): 54 RGB LEDs, the topper on lamps 357-428,
+/ the speaker panel on lamps 429-500 and the cabinet's buttons on lamps 501-518
 /-------------------------------------------------------------------*/
-SPOOKY_REST_INIT(beetlejuice, "1 3 4 5 6 7", spooky_lcd, "code/uptest", NULL, NULL, "2022.3.36f1", "code/config logs media/lightshows tmp", NULL, NULL, 118, 32, 0, 1280, 720,
+static const spooky_tKit beetlejuice_kit = { 54, "/dev/spookynano=code/uptest/speaker_kit.hex", "6:24:grb 4:24:grb 3:6:grb" };
+SPOOKY_REST_INIT(beetlejuice, "1 3 4 5 6 7", 1, 54, &beetlejuice_kit, spooky_lcd, "code/uptest", NULL, NULL, "2022.3.36f1", "code/config logs media/lightshows tmp", NULL, NULL, 118, 32, 0, 1280, 720,
   { { 86, 80, 21, 13, 83, 82, -1, 35 }, 90, 87, 85, 81, 84, { 94, 93, 92, 91 } })
 ROM_START(beetlejuice_261119)
   ROM_REGION(0x00210000, REGION_USER1, 0)
@@ -817,8 +944,11 @@ CORE_GAMEDEF(beetlejuice, 261119, "Beetlejuice (2026.11.19)", 2024, "Spooky Pinb
 / shows in assets, its defaults in config. The game writes its audits, settings and logs to /game, its
 / light settings over the set's /game/code/config/lightconfig.json (kept beside the set, as every write into
 / the set's files). It runs on Unity 2019.3, as Alice Cooper's display does
+/ The light kit (Spooky's own firmware out of the set): 64 RGB LEDs, the topper on lamps 309-392,
+/ the speaker panel on lamps 393-464 and the cabinet's buttons on lamps 465-500
 /-------------------------------------------------------------------*/
-SPOOKY_REST_INIT(tcm, "49 6 5 4 3 2 1 43", spooky_lcd, "code/uptest", NULL, NULL, "2019.3.0b10", "audits game_settings logs media settings tmp", NULL, NULL, 102, 42, 1, 1280, 720,
+static const spooky_tKit tcm_kit = { 64, "/dev/spookynano=code/uptest/speaker_kit.hex", "6:28:grb 4:24:grb 3:12:grb" };
+SPOOKY_REST_INIT(tcm, "49 6 5 4 3 2 1 43", 0, 64, &tcm_kit, spooky_lcd, "code/uptest", NULL, NULL, "2019.3.0b10", "audits game_settings logs media settings tmp", NULL, NULL, 102, 42, 1, 1280, 720,
   { { 86, 80, 21, 13, 83, 82, 27, 35 }, 90, 87, 85, 81, 84, { 94, 93, 92, 91 } })
 ROM_START(tcm_121)
   ROM_REGION(0x00140000, REGION_USER1, 0)
@@ -832,13 +962,17 @@ CORE_GAMEDEF(tcm, 121, "Texas Chainsaw Massacre (v1.21)", 2023, "Spooky Pinball"
 / Looney Tunes (Spooky Pinball, 2025)
 / Made with Godot 4.1.2, on the Warden: VPMU runs Godot's official 4.1.2 release build for Windows with the update's
 / program as its main pack (godot_start, spooky_pinmame.cpp), and the board through VPMU's SerialPort extension
-/ (src/fast/gd), as COM3 (the game's name for its board on Windows); COM4, the speaker kit's, is not there.
+/ (src/fast/gd), as COM3 (the game's name for its board on Windows).
 / 104 RGB LEDs on two chains (98 + 6, the second one's from 98). 24 coils (solenoid = coil + 1): 0 and 13 the
 / slingshots, 1 + 2 the left flipper (power, hold), 8 + 10 the right one's, 16 + 23 the upper left one's, 20 + 18
 / the upper right one's; 17 the magnet, 11 the shaker, 14 the knocker. Levels on 24 (the apron's lights) and 25 (the
 / playfield's). Servos on 42-46 (mech 0-4: 42 the TNT plunger, 43 Taz, turning, 44 the lock's diverter, 45 the
 / grinder, 46 the crate's door).
 / Flipper buttons: left 86 (EOS 21), right 80 (EOS 13), upper left 83 (EOS 27), upper right 82 (EOS 35).
+/ The light kit is on COM4. Its firmware is not in the update, so VPMU reads the game's commands: the topper's colour
+/ is on lamps 315-317, the speaker panel's on 318-320, the cabinet's buttons' on 321-356 (12 of them, by the game's
+/ numbers). The kit's own light shows, which the game asks for by number, are mech 19 (0: none, the colours count): 1
+/ attract's rainbow, 18 Toon, 19 the rocket multiball, 21 the base show, 33 TNT, 34 Marvin, 36 the anvil multiball.
 / At rest the trough's seven places are full, 49 and 6-1 (7 the shooter lane), the orbit diverter's switch 43 reads
 / active, and Taz is home (59: a table opens it while servo 43 turns, once a turn). Start 87, launch 85, action 81,
 / tilt 84, coin 90.
@@ -846,7 +980,8 @@ CORE_GAMEDEF(tcm, 121, "Texas Chainsaw Massacre (v1.21)", 2023, "Spooky Pinball"
 / directory (from VPMU's ROM builder, build_spooky_godot); the game writes its settings to Godot's user folder,
 / in the machine's folder below nvram
 /-------------------------------------------------------------------*/
-SPOOKY_GODOT_INIT(looney, "4.1.2", "COM3", "49 6 5 4 3 2 1 43 59", 104, 42, 1, 1280, 720,
+static const spooky_tKit looney_kit = { 14, "COM4=", "1 1 12" };
+SPOOKY_GODOT_INIT(looney, "4.1.2", "COM3", "49 6 5 4 3 2 1 43 59", 14, &looney_kit, 104, 42, 1, 1280, 720,
   { { 86, 80, 21, 13, 83, 82, 27, 35 }, 90, 87, 85, 81, 84, { 94, 93, 92, 91 } })
 ROM_START(looney_261016)
   ROM_REGION(0x00001000, REGION_USER1, 0)

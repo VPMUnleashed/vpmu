@@ -6,10 +6,18 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <random>
 
 namespace vpmu_proc {
+
+uint32_t av_random_seed()
+{
+	const char *e = std::getenv("VPMU_PROC_AV_SEED");
+	return e && *e ? uint32_t(std::strtoul(e, nullptr, 10)) : uint32_t(std::random_device()());
+}
 
 namespace {
 
@@ -150,7 +158,21 @@ json lerp_value(const json &s, const json &e, double q)
 		for (size_t i = 0; i < n; i++) out.push_back(std::round(cs[i] + (ce[i] - cs[i]) * q));
 		return out;
 	}
-	if (s.is_number() && e.is_number()) return s.get<double>() + (e.get<double>() - s.get<double>()) * q;
+	// the start says what the values are: whole numbers from a whole one to the last, which one with a fraction is not read
+	// as (the maker's reader takes the low half of its double's bits: 0 for 2.5 or 120.0); else none is whole, nor the end
+	if (s.is_number_integer() && e.is_number()) {
+		long long end = 0;
+		if (e.is_number_integer()) end = e.get<long long>();
+		else {
+			const double d = e.get<double>();
+			int32_t low;
+			memcpy(&low, &d, sizeof low);
+			end = low;
+		}
+		if (q >= 1.0) return end;
+		return s.get<long long>() + (long long)((double(end) - s.get<double>()) * q);
+	}
+	if (s.is_number() && e.is_number()) return q >= 1.0 ? e.get<double>() : s.get<double>() + (e.get<double>() - s.get<double>()) * q;
 	if (s.is_array() && e.is_array() && s.size() == e.size()) {
 		json out = json::array();
 		for (size_t i = 0; i < s.size(); i++) out.push_back(lerp_value(s[i], e[i], q));
@@ -161,13 +183,15 @@ json lerp_value(const json &s, const json &e, double q)
 
 } // namespace
 
-av_scene::av_scene(av_files &files, log_fn log) : m_files(files), m_log(std::move(log))
+av_scene::av_scene(av_files &files, log_fn log, int version) : m_files(files), m_log(std::move(log)), m_v16(version >= k_version_16b), m_v171(version >= k_version_171)
 {
 	m_all.emplace_back(new av_obj);
 	m_root = m_all.back().get();
 	m_root->kind = "Container";
 	m_root->id = "__root__";
 	m_root->enabled = true;
+	m_root->geo.w = 1366;
+	m_root->geo.h = 768;
 	m_globals["SYMBOL_COPYRIGHT"] = "\xC2\xA9";
 	m_globals["SYMBOL_REGISTERED"] = "\xC2\xAE";
 	m_globals["SYMBOL_TRADEMARK"] = "\xE2\x84\xA2";
@@ -209,7 +233,8 @@ bool av_scene::load_root(std::string &error)
 	}
 	if (m_screens.empty()) add_screens(json::array({ { { "main", { { "width", 1366 }, { "height", 768 } } } } }));
 	if (m_log) m_log("display: " + std::to_string(files) + " definition files, " + std::to_string(m_objs.size()) + " named objects, "
-		+ std::to_string(m_all.size()) + " in all; screen " + std::to_string(m_width) + "x" + std::to_string(m_height));
+		+ std::to_string(m_all.size()) + " in all; screen " + std::to_string(m_screens[0].width) + "x" + std::to_string(m_screens[0].height));
+	for (size_t i = 0; i < m_screens.size(); i++) show_defined(m_screens[i].root);
 	return true;
 }
 
@@ -269,26 +294,34 @@ const av_obj *av_scene::sheet(const std::string &id) const
 	return it == m_sheets.end() ? nullptr : it->second;
 }
 
+// a text with its settings ({$NAME}) filled in, as the display program does it: from 1.6B on until nothing changes any
+// more, so a setting may name others; 1.1.3 goes once through the settings, in the order of their names. A name that is no
+// setting stays as it is
 std::string av_scene::subst(const std::string &s) const
 {
 	if (s.find("{$") == std::string::npos) return s;
-	std::string out;
-	size_t at = 0;
-	for (;;) {
-		const size_t a = s.find("{$", at);
-		if (a == std::string::npos) break;
-		const size_t b = s.find('}', a + 2);
-		if (b == std::string::npos) break;
-		const std::string name = s.substr(a + 2, b - a - 2);
-		bool ok = !name.empty();
-		for (char c : name) ok = ok && (std::isalnum(static_cast<unsigned char>(c)) || c == '_');
-		out.append(s, at, a - at);
-		auto g = ok ? m_globals.find(name) : m_globals.end();
-		if (g != m_globals.end()) out += g->second;
-		else out.append(s, a, b + 1 - a);
-		at = b + 1;
+	std::string out = s;
+	if (!m_v16) {
+		for (auto g = m_globals.begin(); g != m_globals.end() && out.find("{$") != std::string::npos; ++g) {
+			const std::string mark = "{$" + g->first + "}";
+			for (size_t a = out.find(mark); a != std::string::npos; a = out.find(mark, a + g->second.size())) out.replace(a, mark.size(), g->second);
+		}
+		return out;
 	}
-	out.append(s, at, std::string::npos);
+	// (a setting that names itself would never end)
+	int left = 1000;
+	for (size_t a = out.find("{$"); a != std::string::npos && left > 0; ) {
+		const size_t b = out.find('}', a + 2);
+		if (b == std::string::npos) break;
+		const auto g = m_globals.find(out.substr(a + 2, b - a - 2));
+		if (g == m_globals.end()) {
+			a = out.find("{$", a + 2);
+			continue;
+		}
+		out.replace(a, b + 1 - a, g->second);
+		left--;
+		a = out.find("{$");   // from the start: what is filled in may complete a name before it
+	}
 	return out;
 }
 
@@ -301,30 +334,14 @@ json av_scene::subst(const json &v) const
 	return v;
 }
 
-json av_scene::get_in(const json &attrs, const char *name, int depth, bool &found) const
-{
-	auto it = attrs.find(name);
-	if (it != attrs.end()) { found = true; return subst(*it); }
-	auto st = attrs.find("style");
-	if (st == attrs.end() || depth > 8) { found = false; return json(); }
-	const json list = st->is_array() ? *st : json::array({ *st });
-	for (const json &s : list) {
-		if (!s.is_string()) continue;
-		auto so = m_styles.find(subst(s.get<std::string>()));
-		if (so == m_styles.end()) continue;
-		bool f = false;
-		json v = get_in(so->second->attrs, name, depth + 1, f);
-		if (f) { found = true; return v; }
-	}
-	found = false;
-	return json();
-}
-
 json av_scene::get(const av_obj *o, const char *name) const
 {
 	if (!o) return json();
-	bool found = false;
-	return get_in(o->attrs, name, 0, found);
+	const auto it = o->attrs.find(name);
+	if (it != o->attrs.end()) return subst(*it);
+	if (!o->styled) return json();
+	const auto st = o->styled->find(name);
+	return st == o->styled->end() ? json() : subst(st->second);
 }
 
 double av_scene::to_num(const json &v, double def)
@@ -383,6 +400,94 @@ std::string av_scene::str(const av_obj *o, const char *name, const std::string &
 	return def;
 }
 
+// ---------------------------------------------------------------- where an object lies
+// x, y, width, height: a whole number of pixels, or its text; "NN%" of side. As the display program reads them, a
+// number with a fraction is 0
+int av_scene::pixels(const json &v, int side, int def) const
+{
+	if (v.is_number_integer()) return int(v.get<long long>());
+	if (!v.is_string()) return 0;
+	const std::string s = subst(v.get_ref<const std::string &>());
+	char *end = nullptr;
+	const long n = strtol(s.c_str(), &end, 10);
+	if (end == s.c_str()) return def;
+	return s.back() == '%' ? int((long long)n * side / 100) : int(n);
+}
+
+av_rect av_scene::container_rect(const av_obj *o) const
+{
+	if (o->parent) return av_within(container_rect(o->parent), o->geo, o->geo.w, o->geo.h);
+	av_rect r;
+	r.w = o->geo.w;
+	r.h = o->geo.h;
+	return r;
+}
+
+void av_scene::place_attr(av_obj *o, const std::string &k, const json &v)
+{
+	av_geom &g = o->geo;
+	m_changes++;
+	const bool across = k == "x" || k == "width" || k == "halign";
+	if (across || k == "y" || k == "height" || k == "valign") {
+		int side = 0;
+		av_rect in;
+		if (o->parent && v.is_string()) {
+			in = container_rect(o->parent);
+			side = across ? in.w : in.h;
+		}
+		if (k == "x") g.x = pixels(v, side, g.x);
+		else if (k == "y") g.y = pixels(v, side, g.y);
+		else if (k == "width") g.w = pixels(v, side, g.w);
+		else if (k == "height") g.h = pixels(v, side, g.h);
+		else {
+			const std::string s = v.is_string() ? subst(v.get_ref<const std::string &>()) : std::string();
+			int &a = across ? g.ax : g.ay;
+			if (s == "center" || s == "middle") a = 2;
+			else if (s == (across ? "right" : "bottom")) a = 3;
+			else if (m_v16 && !s.empty() && s.back() == '%') {
+				const int own = across ? int(float(g.w) * (g.sx * in.cx)) : int(float(g.h) * (g.sy * in.cy));
+				(across ? g.x : g.y) = std::max(0, pixels(v, side, 0) - own / 2);
+			} else a = 1;
+		}
+	} else if (k == "scale" || k == "scale_x" || k == "scale_y") {
+		float s = 0;
+		if (v.is_number()) s = v.get<float>();
+		else if (v.is_string()) s = strtof(subst(v.get_ref<const std::string &>()).c_str(), nullptr);
+		if (k != "scale_y") g.sx = s;
+		if (k != "scale_x") g.sy = s;
+	} else if (o->kind == "Text" && (k == "textColor" || k == "fillColor")) o->ink = v;
+}
+
+// what a "style" gives: a style, or a list of them, one over the other; a style's own values over those of the styles it
+// names. Only those defined by now count, and a "{$NAME}" in the name of one is not filled in
+void av_scene::styled(const json &style, std::map<std::string, json> &out) const
+{
+	const json list = style.is_array() ? style : json::array({ style });
+	for (const json &s : list) {
+		if (!s.is_string()) continue;
+		auto so = m_styles.find(s.get_ref<const std::string &>());
+		if (so == m_styles.end()) continue;
+		const json &a = so->second->attrs;
+		if (so->second->styled) for (const auto &kv : *so->second->styled) out[kv.first] = kv.second;
+		for (auto kv = a.begin(); kv != a.end(); ++kv) if (kv.key() != "id" && kv.key() != "style") out[kv.key()] = kv.value();
+	}
+}
+
+void av_scene::place(av_obj *o)
+{
+	if (o->styled) for (const auto &kv : *o->styled) place_attr(o, kv.first, kv.second);
+	if (m_v16) {
+		for (auto kv = o->attrs.begin(); kv != o->attrs.end(); ++kv) place_attr(o, kv.key(), kv.value());
+	} else {
+		std::map<std::string, json> by_name;
+		for (auto kv = o->attrs.begin(); kv != o->attrs.end(); ++kv) by_name[kv.key()] = kv.value();
+		for (const auto &kv : by_name) place_attr(o, kv.first, kv.second);
+	}
+	if (o->kind == "Image" || !o->parent) return;
+	if (!o->geo.w) o->geo.w = o->parent->geo.w;
+	if (!o->geo.h) o->geo.h = o->parent->geo.h;
+}
+
 av_callbacks av_scene::parse_callbacks(const json &v)
 {
 	av_callbacks out;
@@ -415,16 +520,19 @@ av_callbacks av_scene::parse_callbacks(const json &v)
 av_obj *av_scene::screen_root(const std::string &name) const
 {
 	std::string n = name.compare(0, 7, "Screen_") == 0 ? name.substr(7) : name;
-	auto it = m_screens.find(n);
-	if (it != m_screens.end()) return it->second;
+	for (const av_screen &s : m_screens) if (s.name == n) return s.root;
 	return n == "main" ? m_root : nullptr;
 }
 
 bool av_scene::default_enabled(const av_obj *o) const
 {
 	const json v = get(o, "enabled");
-	if (v.is_null()) return !(o->kind == "Container" || o->kind == "Trigger");
-	return truthy(v);
+	return v.is_null() ? on_by_kind(o) : truthy(v);
+}
+
+bool av_scene::on_by_kind(const av_obj *o)
+{
+	return !(o->kind == "Container" || o->kind == "Trigger" || o->kind == "Transformer");
 }
 
 av_obj *av_scene::define(const json &item, av_obj *cur)
@@ -436,14 +544,12 @@ av_obj *av_scene::define(const json &item, av_obj *cur)
 		kind = item.begin().key();
 		a = item.begin().value();
 	} else {
-		// e.g. {"Container": {...}, "enableSync": [...]}: the kind is the capitalised key, the others join it
+		// e.g. {"Video": {...}, "enabled": false}: the kind is the capitalised key; the display program does not read the
+		// others
 		for (auto kv = item.begin(); kv != item.end(); ++kv)
 			if (!kv.key().empty() && std::isupper(static_cast<unsigned char>(kv.key()[0]))) { kind = kv.key(); break; }
 		if (kind.empty()) return cur;
 		a = item[kind];
-		if (a.is_object())
-			for (auto kv = item.begin(); kv != item.end(); ++kv)
-				if (kv.key() != kind && !a.contains(kv.key())) a[kv.key()] = kv.value();
 	}
 	if (kind == "GLOBALS") { set_globals(a); return cur; }
 	if (kind == "SCREENS") { add_screens(a); return cur; }
@@ -468,7 +574,17 @@ av_obj *av_scene::define(const json &item, av_obj *cur)
 	}
 	auto id = a.find("id");
 	if (id != a.end() && id->is_string()) o->id = full_id(id->get<std::string>(), parent);
-	if (kind == "Style") { m_styles[o->id] = o; return cur; }
+	const auto style = a.find("style");
+	if (style != a.end()) {   // read once, here, a style's own too: one defined or changed later does nothing to what is there
+		auto &kept = m_styled[style->dump(-1, ' ', false, json::error_handler_t::replace)];
+		if (!kept) {
+			auto by_name = std::make_shared<std::map<std::string, json>>();
+			styled(*style, *by_name);
+			kept = by_name;
+		}
+		o->styled = kept;
+	}
+	if (kind == "Style") { m_styles[o->id] = o; m_styled.clear(); return cur; }
 	if (kind == "Font") { m_fonts[o->id] = o; return cur; }
 	if (kind == "Spritesheet") { m_sheets[o->id] = o; return cur; }
 	if (!o->id.empty()) m_objs[o->id] = o;   // a later definition wins
@@ -478,8 +594,12 @@ av_obj *av_scene::define(const json &item, av_obj *cur)
 	}
 	o->parent = parent;
 	parent->children.push_back(o);
+	place(o);
+	o->geo.tx = o->geo.ax;
+	o->geo.ty = o->geo.ay;
 	o->enabled = default_enabled(o);
-	if (o->enabled && parent->shown) show(o);
+	if (o->enabled && parent->shown) show_defined(o);
+	if (!m_v16 && o->enabled != on_by_kind(o)) push_sync(o, o->enabled, true);
 	return kind == "Container" ? o : cur;
 }
 
@@ -490,22 +610,30 @@ void av_scene::add_screens(const json &items)
 		if (!it.is_object()) continue;
 		for (auto kv = it.begin(); kv != it.end(); ++kv) {
 			const std::string &name = kv.key();
-			if (m_screens.count(name)) continue;
-			av_obj *root = m_root;
+			bool known = false;
+			for (const av_screen &s : m_screens) known = known || s.name == name;
+			if (known) continue;
+			av_screen s;
+			s.name = name;
+			s.root = m_root;
 			if (!m_screens.empty()) {
 				m_all.emplace_back(new av_obj);
-				root = m_all.back().get();
-				root->kind = "Container";
-				root->id = "__screen_" + name + "__";
-				root->enabled = true;
-				warn_once("screen:" + name, "display: screen " + name + " is kept, not drawn (VPMU draws the first screen)");
-			} else if (kv.value().is_object()) {
-				m_width = int(to_num(kv.value().value("width", json(1366)), 1366));
-				m_height = int(to_num(kv.value().value("height", json(768)), 768));
-				if (m_width <= 0 || m_width > 8192) m_width = 1366;
-				if (m_height <= 0 || m_height > 8192) m_height = 768;
+				s.root = m_all.back().get();
+				s.root->kind = "Container";
+				s.root->id = "__screen_" + name + "__";
+				s.root->enabled = true;
 			}
-			m_screens[name] = root;
+			if (kv.value().is_object()) {
+				const auto side = [&](const char *k, int def) {
+					const double n = to_num(kv.value().value(k, json(def)), def);
+					return n >= 1 && n <= 8192 ? int(n) : def;
+				};
+				s.width = side("width", s.width);
+				s.height = side("height", s.height);
+			}
+			s.root->geo.w = s.width;
+			s.root->geo.h = s.height;
+			m_screens.push_back(s);
 		}
 	}
 }
@@ -522,6 +650,7 @@ void av_scene::set_globals(const json &items)
 			else m_globals[it.key()] = v.dump();
 		}
 	}
+	m_changes++;
 }
 
 // ---------------------------------------------------------------- the game's messages
@@ -554,8 +683,10 @@ void av_scene::set_attribute(const json &a)
 	}
 	auto del = a.find("deleted");
 	if (del != a.end() && truthy(*del)) { remove(o); return; }
+	const auto style = a.find("style");   // first, wherever it stands: the rest counts over it
+	if (style != a.end()) set_attr(o, "style", *style);
 	for (auto kv = a.begin(); kv != a.end(); ++kv)
-		if (kv.key() != "id") set_attr(o, kv.key(), kv.value());
+		if (kv.key() != "id" && kv.key() != "style") set_attr(o, kv.key(), kv.value());
 }
 
 void av_scene::remove(av_obj *o)
@@ -584,13 +715,19 @@ void av_scene::set_attr(av_obj *o, const std::string &k, const json &v)
 		else if (k != "enabled") o->attrs[k] = v;
 		return;
 	}
+	if (k == "style") {   // given later: what it gives is set on the object, by name, over what it has; the rest stays
+		std::map<std::string, json> by_name;
+		styled(v, by_name);
+		for (const auto &kv : by_name) set_attr(o, kv.first, kv.second);
+		return;
+	}
 	if (k == "enabled") { set_enabled(o, truthy(v)); return; }
 	if (k == "enableOnlyChild") { enable_only_child(o, v); return; }
 	if (k == "enableRandomChild") {
 		std::vector<av_obj *> kids;
 		for (av_obj *c : o->children) if (visual(c->kind)) kids.push_back(c);
 		if (truthy(v) && !kids.empty()) {
-			static std::mt19937 rng(12345u);
+			static std::mt19937 rng(av_random_seed());
 			av_obj *pick = kids[std::uniform_int_distribution<size_t>(0, kids.size() - 1)(rng)];
 			for (av_obj *c : kids) set_attr(c, "enabled", c == pick);
 		}
@@ -601,7 +738,9 @@ void av_scene::set_attr(av_obj *o, const std::string &k, const json &v)
 		return;
 	}
 	o->attrs[k] = v;
-	if (k == "text" || k == "pathname" || k == "pathnames" || k == "frameIndex") o->dirty = true;
+	place_attr(o, k, v);
+	if (k == "text") o->dirty = true;
+	if (k == "frameIndex" && o->kind == "Image") o->seek = int(to_num(subst(v), -1));   // (in a definition it does nothing)
 }
 
 void av_scene::enable_only_child(av_obj *o, const json &ref)
@@ -737,6 +876,7 @@ void av_scene::tick_transformer(av_obj *tr)
 				continue;
 			}
 			const double p = at + 1 >= n ? 1.0 : double(at) / n;
+			// (what is no number stays as it starts when there is no second frame)
 			const std::string e = spec.contains("easing") && spec["easing"].is_string() ? spec["easing"].get<std::string>() : easing;
 			json s0 = subst(spec.value("start", json())), e0 = subst(spec.value("end", json()));
 			if (s0.is_null()) {
@@ -744,7 +884,7 @@ void av_scene::tick_transformer(av_obj *tr)
 				if (f == tr->from.end()) f = tr->from.emplace(attr, get(target, attr.c_str())).first;
 				s0 = f->second;
 			}
-			set_attr(target, attr, lerp_value(s0, e0, ease(e, p)));
+			set_attr(target, attr, n == 1 && !s0.is_number() && !s0.is_array() ? s0 : lerp_value(s0, e0, ease(e, p)));
 		}
 	}
 	// the frame's callbacks: on the way there only, and the first frame's (0) only of a pass that follows another
@@ -761,7 +901,7 @@ void av_scene::tick_transformer(av_obj *tr)
 	}
 	fire_callbacks(tr, tr->cbs, -1);   // also when its last frame hid it, as one that closes its own container does
 	tr->running = false;   // (these cannot start it again)
-	if (flag(tr, "autoDisable", false)) set_enabled(tr, false);
+	if (m_v171 && flag(tr, "autoDisable", false)) set_enabled(tr, false);
 }
 
 // ---------------------------------------------------------------- what shows and hides
@@ -770,12 +910,27 @@ void av_scene::set_enabled(av_obj *o, bool on)
 	o->attrs["enabled"] = on;
 	if (o->enabled == on) return;
 	o->enabled = on;
+	const bool was = o->shown;
 	if (!on) {
 		if (o->shown) hide(o);
-		return;
+	} else {
+		if (o->kind == "Video" || o->kind == "Image" || o->kind == "Text") o->restart = true;
+		if (o->parent && o->parent->shown && !o->shown) show(o);
 	}
-	if (o->kind == "Video" || o->kind == "Image" || o->kind == "Text") o->restart = true;
-	if (o->parent && o->parent->shown && !o->shown) show(o);
+	if (m_v16 || m_depth > 200) return;
+	m_depth++;
+	if (!was && !o->shown) run_actions(o, get(o, on ? "onActivate" : "onDeactivate"));   // out of sight too
+	if (o->enabled == on) push_sync(o, on);
+	m_depth--;
+}
+
+// what its definition switches on: it shows, and what is in it, without actions of its own
+void av_scene::show_defined(av_obj *o)
+{
+	const bool before = m_defining;
+	m_defining = true;
+	show(o);
+	m_defining = before;
 }
 
 // o shows, and what is enabled in it: a container before what it holds, in the order of the definitions. What its
@@ -791,8 +946,10 @@ void av_scene::show(av_obj *o)
 	m_shown++;
 	m_shows++;
 	if (o->kind == "Transformer") start_transformer(o);
-	run_actions(o, get(o, "onActivate"));
-	if (o->shown) push_sync(o, true);
+	if (!m_defining) {
+		run_actions(o, get(o, "onActivate"));
+		if (o->shown && m_v16) push_sync(o, true);
+	}
 	if (o->shown && on_show) on_show(o);
 	const std::vector<av_obj *> kids = o->children;   // an action may define or delete one
 	for (av_obj *c : kids)
@@ -808,7 +965,7 @@ void av_scene::hide(av_obj *o)
 	m_shown--;
 	o->running = false;
 	run_actions(o, get(o, "onDeactivate"));
-	push_sync(o, false);
+	if (m_v16) push_sync(o, false);
 	if (!o->shown && on_hide) on_hide(o);
 	const std::vector<av_obj *> kids = o->children;
 	for (av_obj *c : kids)
@@ -816,7 +973,8 @@ void av_scene::hide(av_obj *o)
 	m_depth--;
 }
 
-void av_scene::push_sync(av_obj *o, bool state)
+// defining: by its definition (1.1.3): only to what is defined already
+void av_scene::push_sync(av_obj *o, bool state, bool defining)
 {
 	const json sync = get(o, "enableSync");
 	if (sync.is_null() || (sync.is_array() && sync.empty())) return;
@@ -825,6 +983,7 @@ void av_scene::push_sync(av_obj *o, bool state)
 		if (!r.is_string()) continue;
 		const std::string ref = r.get<std::string>();
 		av_obj *t = lookup(ref, o);
+		if (defining && (!t || is_audio(t->kind))) continue;
 		if (!t) {
 			if (m_audio.count(ref)) { if (audio) audio(ref, json { { state ? "play" : "stop", true } }); }
 			else warn_once("sync:" + ref, "display: enableSync target " + ref + " not found");
@@ -852,7 +1011,7 @@ av_scene::kids_t av_scene::layers(const av_obj *o) const
 	return out;
 }
 
-void av_scene::step(av_obj *o, double w, double h)
+void av_scene::step(av_obj *o)
 {
 	const kids_t all = o->children;   // a callback may define or delete one
 	for (av_obj *c : all)
@@ -863,20 +1022,17 @@ void av_scene::step(av_obj *o, double w, double h)
 	const auto look = [&] {
 		open.clear();
 		for (const auto &a : at) open.push_back(a.second);
-		if (uncover) uncover(open, w, h);
+		if (uncover) uncover(open, container_rect(o));
 	};
 	look();
 	for (size_t i = 0; i < at.size();) {
 		const std::pair<double, av_obj *> now = at[i++];
 		av_obj *c = now.second;
-		if (!c->shown || (c->kind != "Video" && c->kind != "Container") || std::find(open.begin(), open.end(), c) == open.end()) continue;
-		if (c->kind == "Video") {
-			if (on_video) on_video(c);
-		} else {
-			double cw = w, ch = h;
-			if (size) size(c, cw, ch);
-			step(c, cw, ch);
-		}
+		const bool media = c->kind == "Video" || c->kind == "Image";
+		if (!c->shown || (!media && c->kind != "Container") || std::find(open.begin(), open.end(), c) == open.end()) continue;
+		if (media) {
+			if (on_frame) on_frame(c);
+		} else step(c);
 		if (m_shows == shows) continue;
 		shows = m_shows;   // what it showed further up has its turn too
 		at = by_z(o);
@@ -890,11 +1046,10 @@ void av_scene::tick()
 {
 	m_ticks++;
 	m_ticking = true;
-	std::vector<av_obj *> roots { m_root };
-	for (auto &s : m_screens) if (s.second != m_root) roots.push_back(s.second);
-	for (av_obj *r : roots) {
-		if (!r->shown) show(r);
-		step(r, m_width, m_height);
+	for (size_t i = 0; i < m_screens.size(); i++) {
+		const av_screen s = m_screens[i];
+		if (!s.root->shown) show_defined(s.root);
+		step(s.root);
 	}
 	m_ticking = false;
 }

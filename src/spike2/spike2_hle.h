@@ -240,3 +240,4 @@ uint64_t spike2_hle_gst_picture_ns();
 // machine: a decoder must not outlive the game's stop - Windows' is gone with its threads at the
 // library's unload, and releasing it then waits for them forever
 void spike2_hle_release_gst(const spike2_hle &hle);
+void spike2_hle_release_gl(const spike2_hle &hle);

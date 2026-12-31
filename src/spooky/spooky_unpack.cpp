@@ -718,6 +718,58 @@ bool seed_file(const std::string &set_or_zip, bool zip, const std::string &name,
 	return true;
 }
 
+bool read_file(const std::string &set_or_zip, bool zip, const std::string &name, std::string &out, std::string &error)
+{
+	const uint64_t most = 16u << 20;
+	const path_t rel = safe_path(name);
+	if (rel.empty()) { error = "not a file of the set: " + name; return false; }
+	in_file f;
+	out.clear();
+	if (!zip) {
+		uint64_t n = 0;
+		if (!f.open(to_path(set_or_zip) + k_sep + to_path("game") + k_sep + rel) || !f.size(n)) { error = "the set has no game/" + name; return false; }
+		if (n > most) { error = "the set's game/" + name + " is larger than it should be"; return false; }
+		out.resize(size_t(n));
+		if (n && !f.read_at(0, reinterpret_cast<uint8_t *>(&out[0]), size_t(n))) { error = "the set's game/" + name + " cannot be read"; return false; }
+		return true;
+	}
+	std::vector<zip_entry> entries;
+	if (!f.open(to_path(set_or_zip))) { error = "the set's zip cannot be opened"; return false; }
+	if (!zip_list(f, entries, error)) { error = "the set's zip: " + error; return false; }
+	const zip_entry *z = nullptr;
+	for (const zip_entry &e : entries)
+		if (e.name == "game/" + name) z = &e;
+	if (!z) { error = "the set's zip has no game/" + name; return false; }
+	uint8_t lh[30];
+	// a set that is read where it lies is stored (one_file)
+	if (z->method != 0 || (z->flags & 1) || z->size != z->packed || z->size > most) { error = "the set's zip does not store game/" + name + " as it is"; return false; }
+	out.resize(size_t(z->size));
+	if (!f.read_at(z->local, lh, 30) || le32(lh) != 0x04034b50 ||
+		(z->size && !f.read_at(z->local + 30 + le16(lh + 26) + le16(lh + 28), reinterpret_cast<uint8_t *>(&out[0]), out.size())) ||
+		uint32_t(crc32(0L, reinterpret_cast<const Bytef *>(out.data()), uInt(out.size()))) != z->crc) {
+		error = "the set's zip is damaged at game/" + name;
+		return false;
+	}
+	return true;
+}
+
+bool seed_text(const std::string &text, const std::string &target_u8, bool &made, std::string &error)
+{
+	made = false;
+	const path_t target = to_path(target_u8);
+	uint64_t have = 0;
+	if (size_of(target, have)) return true;
+	const size_t slash = target.find_last_of(k_sep);
+	if (slash != path_t::npos && !make_dirs(target.substr(0, slash))) { error = "the folder for " + target_u8 + " cannot be made"; return false; }
+	const path_t part = target + to_path(".vpmu-part");
+	out_file w;
+	const bool put = w.create(part) && w.write(reinterpret_cast<const uint8_t *>(text.data()), text.size());
+	w.close();
+	if (!put || !replace_file(part, target)) { remove_file(part); error = "the file cannot be written: " + target_u8; return false; }
+	made = true;
+	return true;
+}
+
 bool unity_player(const std::string &libdir, const std::string &version, const std::string &zip, std::string &player,
 	std::string &note, std::string &error)
 {

@@ -22,6 +22,7 @@ namespace fast_linux {
 struct setup {
 	std::string pack, state;            // the set; the folder for what the game writes
 	std::string version;                // Godot's
+	std::string first;                  // the settings it starts with before its first boot (fast_public.h)
 	std::string links, token, frames;   // what the extension is told: the board's links, their token, the frame block
 };
 

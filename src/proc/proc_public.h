@@ -122,6 +122,17 @@ int proc_pinmame_servo_us(int device, int channel, int *powered);
 /* an LED on a PCA9685 channel of the P3-ROC's I2C bus (device 0x40-0x7f, channel 0-15): how much it lights, its
    PWM on-time in counts of the 4096-count cycle (0-4096); -1 before the game has written to that chip */
 int proc_pinmame_led(int device, int channel);
+/* Alice Cooper's topper, a board on a serial line of its own that takes commands of three letters and answers none. Its
+   firmware, which has the lights' pictures, is not in the update: a table gets what the game asked for last. Part 0,
+   the lights:
+     1 MAD normal, 10-19 M0D-M9D the monsters (Frankenstein's, Ethyl, Igor, the vampire, Alice, the wolf, the zombie, the
+     insect, the pi-creature, BDB), 20 ARC and 21 ADD arcs, 22 BLD blood, 23 C1W filled red, 24 FAR a strobe, 25 CIS the
+     strobe on, 26 C0S off, 27 CSS the electrodes, 28 SWT a strobe both ways, 29 TAR the theatre, 30 RON the rainbow, 31 ROF
+     it (or the magnet) off, 32 MON the magnet on
+   part 1, the brain: 1 left, 2 centre, 3 right (BRL, BRC, BRR), 4-6 the same, shaken (SBL, SBC, SBR); part 2, the wiper: 0-9
+   where it stands (W0W-W9W), 10 shaken (SHK); part 3: the commands so far, for one that repeats. -1 before the first
+   command to a part, 0 for a machine whose game has opened no such line */
+int proc_pinmame_topper(int part);
 /* 1 while the watchdog has run out (the game stopped tickling it: every driver is off) */
 int proc_pinmame_watchdog_expired(void);
 

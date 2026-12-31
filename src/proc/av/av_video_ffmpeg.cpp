@@ -63,7 +63,7 @@ int g_live = 0;
 
 class ff_decoder : private ff_job {
 public:
-	ff_decoder(const av_blob &file, bool loop, int yuv_w, int yuv_h) : ff_job(file, loop, yuv_w, yuv_h) {}
+	ff_decoder(const av_blob &file, bool loop, int yuv_w, int yuv_h, bool see_through) : ff_job(file, loop, yuv_w, yuv_h, see_through) {}
 	static void start(const std::shared_ptr<ff_decoder> &self)
 	{
 		{
@@ -185,10 +185,10 @@ private:
 
 } // namespace
 
-std::unique_ptr<av_video> av_video::open(const av_blob &file, const std::string &, bool loop, int yuv_w, int yuv_h)
+std::unique_ptr<av_video> av_video::open(const av_blob &file, const std::string &, bool loop, int yuv_w, int yuv_h, bool see_through)
 {
 	if (!file || yuv_w < 0 || yuv_h < 0 || (yuv_w & 1) || (yuv_h & 1) || !yuv_w != !yuv_h) return nullptr;
-	auto d = std::make_shared<ff_decoder>(file, loop, yuv_w, yuv_h);
+	auto d = std::make_shared<ff_decoder>(file, loop, yuv_w, yuv_h, see_through);
 	ff_decoder::start(d);
 	return std::unique_ptr<av_video>(new ff_video(d));
 }

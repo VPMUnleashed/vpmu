@@ -213,9 +213,9 @@ public:
 	static constexpr int k_most = 3;   // on their way at once
 	int sent() const { return m_sent; }
 
-	// the sample's picture (its part) sent to be made w x h, 0xFFRRGGBB (sent() < k_most); bt709, full: its colours'
-	// matrix and range. Empty: sent
-	std::string send(IMFSample *s, const RECT &part, int w, int h, bool bt709, bool full)
+	// the sample's picture (its part) sent to be made w x h, 0xFFRRGGBB (sent() < k_most); full: its colours'
+	// range; hd: by BT.709's matrix, else by BT.601's. Empty: sent
+	std::string send(IMFSample *s, const RECT &part, int w, int h, bool full, bool hd)
 	{
 		IMFMediaBuffer *mb = nullptr;
 		IMFDXGIBuffer *xb = nullptr;
@@ -227,7 +227,7 @@ public:
 		if (SUCCEEDED(hr)) hr = xb->GetSubresourceIndex(&slice);
 		std::string error;
 		if (FAILED(hr)) error = "the card does not decode this file";
-		else error = convert(tex, slice, part, w, h, bt709, full);
+		else error = convert(tex, slice, part, w, h, full, hd);
 		release(tex);
 		release(xb);
 		release(mb);
@@ -325,7 +325,7 @@ private:
 		return std::string();
 	}
 
-	std::string convert(ID3D11Texture2D *tex, UINT slice, const RECT &part, int w, int h, bool bt709, bool full)
+	std::string convert(ID3D11Texture2D *tex, UINT slice, const RECT &part, int w, int h, bool full, bool hd)
 	{
 		gpu_device &g = *m_dev;
 		slot &b = m_slots[(m_first + m_sent) % k_most];
@@ -353,7 +353,7 @@ private:
 		hr = g.vd->CreateVideoProcessorInputView(tex, m_en, &iv, &view);
 		if (FAILED(hr)) return gpu_hr("the card's video processor does not take the picture", hr);
 		D3D11_VIDEO_PROCESSOR_COLOR_SPACE cs {};
-		cs.YCbCr_Matrix = bt709 ? 1 : 0;
+		cs.YCbCr_Matrix = hd ? 1 : 0;
 		cs.Nominal_Range = full ? D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255 : D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
 		D3D11_VIDEO_PROCESSOR_COLOR_SPACE rgb {};
 		rgb.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;

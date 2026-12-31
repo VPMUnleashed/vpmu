@@ -96,6 +96,19 @@ std::vector<char *> pointers(const std::vector<std::string> &strings)
 
 } // namespace
 
+// the settings the game starts with before its first boot (fast_public.h's first), in the engine's folder of the
+// game's files (user://, below XDG_DATA_HOME). True: written; nothing when the game has run, or has none
+static bool first_settings(const std::string &first, const std::string &state, std::string &name)
+{
+	const size_t eq = first.find('='), slash = first.find('/');
+	if (eq == std::string::npos || slash == std::string::npos || slash > eq) return false;
+	const std::string folder = state + "/godot/app_userdata/" + first.substr(0, slash);
+	std::error_code ec;
+	if (fs::exists(folder, ec)) return false;   // they are the player's
+	name = first.substr(slash + 1, eq - slash - 1);
+	return make_dirs(folder) && write_file(folder + "/" + name, first.substr(eq + 1));
+}
+
 bool game::is_file(const std::string &path)
 {
 	struct stat st;
@@ -133,6 +146,8 @@ bool game::start(const setup &s, std::string &error)
 		return false;
 	}
 	fs::remove(work + "/vpmu_fast_gd.log", ec);
+	std::string made;
+	if (first_settings(s.first, s.state, made)) m_log("the game starts with a %s of VPMU's: what it names is on, all else as the game has it", made.c_str());
 
 	// the lifeline: the game holds the read end, and the shim ends the game's process group when ours closes
 	int life[2];

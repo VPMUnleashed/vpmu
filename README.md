@@ -217,6 +217,7 @@ Valhalla have run on Windows only so far.
 
 | Machine | Set |
 |---|---|
+| Barry O's BBQ Challenge (24.07.04) | `bbq_240704` |
 | Galactic Tank Force (26.07.27B) | `tank_260727b` |
 | Hot Wheels (21.10.24) | `hotwheels_211024` |
 | Houdini (21.10.25) | `houdini_211025` |

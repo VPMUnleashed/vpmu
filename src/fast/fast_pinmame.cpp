@@ -667,6 +667,20 @@ bool launch(const std::wstring &exe, std::wstring cmd, const std::wstring &folde
 	return true;
 }
 
+// the settings the game starts with before its first boot (fast_public.h's first), in the engine's folder of the
+// game's files (user://, below APPDATA). Without them it plays with its own
+void first_settings(const fast_start_info &info, const std::wstring &state)
+{
+	const std::string first = info.first ? info.first : "";
+	const size_t eq = first.find('='), slash = first.find('/');
+	if (eq == std::string::npos || slash == std::string::npos || slash > eq) return;
+	const std::wstring folder = state + L"\\Godot\\app_userdata\\" + widen(first.substr(0, slash));
+	if (GetFileAttributesW(folder.c_str()) != INVALID_FILE_ATTRIBUTES) return;   // it has run: they are the player's
+	const std::string name = first.substr(slash + 1, eq - slash - 1);
+	const bool ok = make_dirs(folder) && write_file(folder + L"\\" + widen(name), first.substr(eq + 1));
+	logf(ok ? "the game starts with a %s of VPMU's: what it names is on, all else as the game has it" : "the game's %s cannot be written: it starts with its own", name.c_str());
+}
+
 bool process_start_godot(const fast_start_info &info, std::string &error)
 {
 	if (!info.pack || !*info.pack || !is_file(widen(info.pack))) { error = std::string("the set is not there: ") + (info.pack ? info.pack : "(none)"); return false; }
@@ -697,6 +711,7 @@ bool process_start_godot(const fast_start_info &info, std::string &error)
 		logf("vpmu_fast_gd.dll in the game's folder is in use: the one there is used");
 	}
 
+	first_settings(info, state);
 	const std::string block = pictures_block(info);
 	std::vector<wchar_t> env = environment({
 		{ L"VPMU_FAST_LINKS", widen(links_env()) },
@@ -873,6 +888,7 @@ bool process_start(const fast_start_info &info, std::string &error)
 	s.pack = info.pack;
 	s.state = info.state;
 	s.version = info.godot ? info.godot : "";
+	s.first = info.first ? info.first : "";
 	s.links = links_env();
 	s.token = g_link.token;
 	s.frames = pictures_block(info);

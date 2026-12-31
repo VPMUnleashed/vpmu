@@ -52,6 +52,9 @@ typedef struct {
 	int bundle;            /* an MPF game: 1 when its maker ships its config as MPF's production bundles (mpf_config.bundle,
 	                          mpf_mc_config.bundle), which MPF loads by -P; it then keeps its data below vpmu\zip\data\ */
 	const char *set;       /* its set's folder on the ROM path, there or not (game/root/ in it is the machine's root); pack: its zip, or NULL */
+	const char *first;     /* a Godot game: the settings it starts with before its first boot, so that a part of the machine VPMU
+	                          has is on: "file=text", the file in the engine's app_userdata ("GDCraze/user_settings.cfg").
+	                          Once the game has a folder there, its settings are the player's. NULL: none */
 } fast_start_info;
 
 void fast_pinmame_set_log(fast_log_fn log);

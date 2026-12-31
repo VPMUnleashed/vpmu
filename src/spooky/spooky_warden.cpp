@@ -11,6 +11,8 @@
 //                                               no answer and it reconnects)
 //   0xA8 c           a coil's configuration  -> 3C A8 c pulse_ms pulse_pwm hold_ms hold_pwm
 //   0xD4             the stepper's status    -> 3C D4 status
+//   0xBD s v         a switch line as an output; with the snake topper on, its loop line's change comes back as
+//                    any switch's does
 // and the board sends 3C 01 s / 3C 00 s when a switch goes active / inactive. The firmware
 // information (0x96) has no answer the game can read, so it gets none.
 
@@ -116,6 +118,8 @@ void spooky_warden::reset()
 	for (auto &layer : m_led) for (led_state &l : layer) l = led_state();
 	m_chain[0] = m_chain[1] = 0;
 	m_cabinet = 0;
+	std::memset(m_line, 1, sizeof(m_line));
+	m_loop_inverted = false;
 	m_sign = -1;
 	m_pwm_enabled = m_hv_enabled = false;
 	m_flip_high_ms = 100;
@@ -256,17 +260,24 @@ void spooky_warden::command(const uint8_t *c, size_t n, double now)
 		if (p[0] < SWITCHES) {
 			m_configured[p[0]] = 1;
 			send({ 0x98, p[0], uint8_t(active(p[0]) ? 1 : 0) });
-		}
+		} else if (m_snake && p[0] == SNAKE_LOOP) send({ 0x98, p[0], uint8_t((m_line[SNAKE_LOOP - SNAKE_LINES] != 0) != m_loop_inverted) });
 		break;
 	case 0xA1: // the board only notes it: it reports nothing and moves no coil until the switch does (its firmware)
 		if (p[0] < SWITCHES) {
 			m_inverted[p[0]] = p[1] ? 1 : 0;
 			if (!m_inversion_known[p[0]]) m_wired[p[0]] = m_inverted[p[0]];
 			m_inversion_known[p[0]] = m_configured[p[0]] = 1;
-		}
+		} else if (p[0] == SNAKE_LOOP) m_loop_inverted = p[1] != 0;
 		break;
 	case 0xA5: if (p[0] < SWITCHES) { m_debounce[p[0]] = p[1]; m_configured[p[0]] = 1; } break;
-	case 0xBD: break; // a switch line driven as an output: nothing a table sees
+	case 0xBD: // a switch line driven as an output: the snake's, else nothing a table sees
+		if (m_snake && p[0] >= SNAKE_LINES && p[0] <= SNAKE_LOOP) {
+			uint8_t &line = m_line[p[0] - SNAKE_LINES];
+			const bool changed = (line != 0) != (p[1] != 0);
+			line = p[1] ? 1 : 0;
+			if (changed && p[0] == SNAKE_LOOP) send({ uint8_t((line != 0) != m_loop_inverted ? 1 : 0), p[0] });
+		}
+		break;
 
 	// --- coils and PWM outputs
 	case 0x8F:

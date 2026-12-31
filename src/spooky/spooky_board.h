@@ -56,6 +56,8 @@ public:
 	virtual int led_count() const = 0;
 	// the start and launch buttons' lights: bit 0 and bit 1, each on when CLEAR (the Warden's own sense)
 	virtual uint8_t cabinet_lights() const = 0;
+	// a topper on switch lines of the board that the game drives as outputs: the k-th one on (the Warden's snake)
+	virtual bool topper_line(int k) const { (void)k; return false; }
 	virtual bool flippers_enabled() const = 0;                   // GAME ON: the flipper rules are live
 	virtual bool autoactions_on() const = 0;                     // a coil the board fires from a switch by itself
 	// the k-th flipper rule: 1 and its button, coils and EOS switch (-1 for none), 0 for no k-th rule

@@ -782,8 +782,8 @@ private:
 
 class mf_decoder {
 public:
-	mf_decoder(const av_blob &file, const std::string &ext, bool loop, int yuv_w, int yuv_h)
-		: m_file(file), m_ext(ext), m_loop(loop), m_yw(yuv_w), m_yh(yuv_h) {}
+	mf_decoder(const av_blob &file, const std::string &ext, bool loop, int yuv_w, int yuv_h, bool see_through)
+		: m_file(file), m_ext(ext), m_loop(loop), m_yw(yuv_w), m_yh(yuv_h), m_see(see_through && !yuv_w) {}
 	static void start(const std::shared_ptr<mf_decoder> &self)
 	{
 		{
@@ -891,8 +891,9 @@ private:
 			m_aw = std::min<int>(area.Area.cx, m_w - m_ax);
 			m_ah = std::min<int>(area.Area.cy, m_h - m_ay);
 		}
-		UINT32 matrix = 0, range = 0;
-		m_bt709 = SUCCEEDED(t->GetUINT32(MF_MT_YUV_MATRIX, &matrix)) && matrix ? matrix != MFVideoTransferMatrix_BT601 : m_ah > 576;
+		GUID sub {};
+		m_nv12 = SUCCEEDED(t->GetGUID(MF_MT_SUBTYPE, &sub)) && sub == MFVideoFormat_NV12;
+		UINT32 range = 0;
 		m_full = SUCCEEDED(t->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &range)) && range == MFNominalRange_0_255;
 		UINT32 num = 0, den = 0;
 		if (m_file_fps > 0) m_fps = m_file_fps;   // a WebM's own
@@ -901,6 +902,44 @@ private:
 		m_pw = m_aw;
 		m_ph = m_ah;
 		return m_w > 0 && m_h > 0 && m_aw > 0 && m_ah > 0;
+	}
+
+	bool bt709() const { return m_see && m_ah > av_video::k_sd; }
+
+	// a row of a frame's planes (Y, then U and V a byte each in turn at half the size) as pixels, by BT.601's matrix
+	// or BT.709's
+	static void nv12_row(const uint8_t *y, const uint8_t *uv, uint32_t *out, int w, bool full, bool hd)
+	{
+		// times 8192: Y; red's V, green's U and V, blue's U
+		static const int k[4][5] = { { 9539, 13075, 3209, 6660, 16525 }, { 8192, 11485, 2819, 5850, 14516 },
+			{ 9539, 14686, 1747, 4366, 17305 }, { 8192, 12901, 1535, 3835, 15201 } };
+		const int *of = k[(hd ? 2 : 0) + (full ? 1 : 0)];
+		const int from = full ? 0 : 16, ky = of[0], rv = of[1], gu = of[2], gv = of[3], bu = of[4];
+		int x = 0;
+#if defined(_M_X64)
+		const __m128i zero = _mm_setzero_si128(), low = _mm_set1_epi16(255), half = _mm_set1_epi16(8), mid = _mm_set1_epi16(128), black = _mm_set1_epi16(short(from));
+		const __m128i Ky = _mm_set1_epi16(short(ky)), Rv = _mm_set1_epi16(short(rv)), Gu = _mm_set1_epi16(short(gu)), Gv = _mm_set1_epi16(short(gv)), Bu = _mm_set1_epi16(short(bu));
+		for (; x + 8 <= w; x += 8) {
+			const __m128i c = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(uv + x));
+			__m128i u = _mm_and_si128(c, low), v = _mm_srli_epi16(c, 8);
+			u = _mm_slli_epi16(_mm_sub_epi16(_mm_unpacklo_epi16(u, u), mid), 7);
+			v = _mm_slli_epi16(_mm_sub_epi16(_mm_unpacklo_epi16(v, v), mid), 7);
+			__m128i l = _mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(y + x)), zero);
+			l = _mm_add_epi16(_mm_mulhi_epi16(_mm_slli_epi16(_mm_sub_epi16(l, black), 7), Ky), half);
+			const __m128i r = _mm_srai_epi16(_mm_add_epi16(l, _mm_mulhi_epi16(v, Rv)), 4);
+			const __m128i g = _mm_srai_epi16(_mm_sub_epi16(_mm_sub_epi16(l, _mm_mulhi_epi16(u, Gu)), _mm_mulhi_epi16(v, Gv)), 4);
+			const __m128i b = _mm_srai_epi16(_mm_add_epi16(l, _mm_mulhi_epi16(u, Bu)), 4);
+			const __m128i bg = _mm_unpacklo_epi8(_mm_packus_epi16(b, b), _mm_packus_epi16(g, g));
+			const __m128i ra = _mm_unpacklo_epi8(_mm_packus_epi16(r, r), _mm_set1_epi8(-1));
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(out + x), _mm_unpacklo_epi16(bg, ra));
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(out + x + 4), _mm_unpackhi_epi16(bg, ra));
+		}
+#endif
+		const auto byte = [](int v) { return uint32_t(std::max(0, std::min(255, (v + 4096) >> 13))); };
+		for (; x < w; x++) {
+			const int l = (y[x] - from) * ky, u = uv[x & ~1] - 128, v = uv[(x & ~1) + 1] - 128;
+			out[x] = 0xFF000000u | byte(l + v * rv) << 16 | byte(l - u * gu - v * gv) << 8 | byte(l + u * bu);
+		}
 	}
 
 	std::shared_ptr<av_bitmap> frame_of(IMFSample *s)
@@ -924,7 +963,7 @@ private:
 			locked = true;
 			pitch = m_stride;
 			scan0 = pitch < 0 ? p + size_t(-pitch) * size_t(m_h - 1) : p;
-			const uint64_t rows = m_yw ? uint64_t(m_h) * 3 / 2 : uint64_t(m_h);
+			const uint64_t rows = m_nv12 ? uint64_t(m_h) * 3 / 2 : uint64_t(m_h);
 			if (uint64_t(pitch < 0 ? -pitch : pitch) * rows > len) scan0 = nullptr;
 		}
 		if (scan0 && m_yw) {   // NV12: the Y plane, then U and V a byte each in turn, at half the size
@@ -933,6 +972,10 @@ private:
 			scale_plane(scan0 + ptrdiff_t(pitch) * m_ay + m_ax, pitch, 1, m_aw, m_ah, bm->yuv.data(), m_yw, m_yh);
 			scale_plane(uv, pitch, 2, m_aw / 2, m_ah / 2, bm->yuv.data() + ys, m_yw / 2, m_yh / 2);
 			scale_plane(uv + 1, pitch, 2, m_aw / 2, m_ah / 2, bm->yuv.data() + ys + ys / 4, m_yw / 2, m_yh / 2);
+		} else if (scan0 && m_nv12) {
+			for (int y = 0; y < m_ah; y++)
+				nv12_row(scan0 + ptrdiff_t(pitch) * (y + m_ay) + m_ax, scan0 + ptrdiff_t(pitch) * (m_h + (y + m_ay) / 2) + (m_ax & ~1),
+					&bm->px[size_t(y) * size_t(m_aw)], m_aw, m_full, bt709());
 		} else if (scan0) {
 			for (int y = 0; y < m_ah; y++) {
 				const uint32_t *row = reinterpret_cast<const uint32_t *>(scan0 + ptrdiff_t(y + m_ay) * pitch) + m_ax;
@@ -962,7 +1005,7 @@ private:
 		}
 		bm->opaque = true;
 		const RECT part { m_ax, m_ay, m_ax + m_aw, m_ay + m_ah };
-		why = gpu.send(s, part, bm->w, bm->h, m_bt709, m_full);
+		why = gpu.send(s, part, bm->w, bm->h, m_full, bt709());
 		return why.empty() ? bm : nullptr;
 	}
 
@@ -1000,8 +1043,12 @@ private:
 		}
 		const bool planes = m_yw || gpu;
 		t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-		t->SetGUID(MF_MT_SUBTYPE, planes ? MFVideoFormat_NV12 : MFVideoFormat_RGB32);
+		t->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
 		hr = r->SetCurrentMediaType(DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, t);
+		if (FAILED(hr) && !planes) {   // a decoder without them: Windows makes the pixels
+			t->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+			hr = r->SetCurrentMediaType(DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, t);
+		}
 		release(t);
 		if (FAILED(hr) || !read_type(r)) {
 			release(r);
@@ -1038,9 +1085,9 @@ private:
 			error = open_reader(api, nullptr, r);
 			if (!error.empty()) return error;
 		}
-		// a WebM's transparency (RGB only: the planes a game asks for have no alpha)
+		// a WebM's transparency, when it is asked for
 		std::unique_ptr<alpha_decoder> alpha;
-		if (!m_yw && webm && wt.alpha) {
+		if (m_see && webm && wt.alpha) {
 			alpha.reset(new alpha_decoder(std::move(wt)));
 			const std::string e = alpha->open(api);
 			if (!e.empty()) {
@@ -1160,6 +1207,7 @@ private:
 	std::string m_ext;
 	bool m_loop;
 	const int m_yw, m_yh;   // the size of the planes asked for; 0: RGB at the video's own
+	const bool m_see;       // with its transparency
 	mutable std::mutex m_mu;
 	std::condition_variable m_cv;
 	std::deque<item> m_q;
@@ -1170,7 +1218,7 @@ private:
 	std::atomic<uint64_t> m_want { 0 };   // the size its frames are shown at, w << 32 | h (0: its own)
 	std::atomic<bool> m_on_gpu { false };
 	std::shared_ptr<frame_pool> m_pool = std::make_shared<frame_pool>();
-	bool m_bt709 = false, m_full = false;   // its colours' matrix and range
+	bool m_nv12 = false, m_full = false;   // planes, not RGB; their full range
 	std::atomic<int> m_pw { 0 }, m_ph { 0 };
 	int m_w = 0, m_h = 0, m_ax = 0, m_ay = 0, m_aw = 0, m_ah = 0;
 	LONG m_stride = 0;
@@ -1197,10 +1245,10 @@ private:
 
 } // namespace
 
-std::unique_ptr<av_video> av_video::open(const av_blob &file, const std::string &ext, bool loop, int yuv_w, int yuv_h)
+std::unique_ptr<av_video> av_video::open(const av_blob &file, const std::string &ext, bool loop, int yuv_w, int yuv_h, bool see_through)
 {
 	if (!file || yuv_w < 0 || yuv_h < 0 || (yuv_w & 1) || (yuv_h & 1) || !yuv_w != !yuv_h) return nullptr;
-	auto d = std::make_shared<mf_decoder>(file, ext, loop, yuv_w, yuv_h);
+	auto d = std::make_shared<mf_decoder>(file, ext, loop, yuv_w, yuv_h, see_through);
 	mf_decoder::start(d);
 	return std::unique_ptr<av_video>(new mf_video(d));
 }
@@ -1223,7 +1271,7 @@ std::string av_video::gpu() { return gpu_device::name(); }
 
 namespace vpmu_proc {
 
-std::unique_ptr<av_video> av_video::open(const av_blob &, const std::string &, bool, int, int)
+std::unique_ptr<av_video> av_video::open(const av_blob &, const std::string &, bool, int, int, bool)
 {
 	return nullptr;
 }

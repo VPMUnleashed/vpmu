@@ -40,6 +40,10 @@ bool zip_copy_out(const std::string &zip, const std::string &prefix, const std::
 // already is kept. made: whether it was made; false with why
 bool seed_file(const std::string &set_or_zip, bool zip, const std::string &name, const std::string &target, bool &made,
 	std::string &error);
+// a small file of the set's game/ (name as above) as it is; false with why
+bool read_file(const std::string &set_or_zip, bool zip, const std::string &name, std::string &out, std::string &error);
+// the same as seed_file for a file whose content is VPMU's own (a setting the game starts with)
+bool seed_text(const std::string &text, const std::string &target, bool &made, std::string &error);
 // Unity's Windows player for a game run from its zip: once beside VPMU for every game of that Unity version, in
 // <libdir>/unity/<version>/ (player). The ROM builder puts it there when it makes the set; a set that holds one
 // under player/windows/ (an earlier builder's) has it put there from the zip (but its python/).

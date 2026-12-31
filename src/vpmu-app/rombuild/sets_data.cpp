@@ -3319,7 +3319,17 @@ static const KnownFile tank_260727b_roms[] = {
    { "game/procgame/game/skeletongame.py", 0x00010f9a, 0xcd11d071 },
 };
 
-// VPMU's Python 3.14, with what Galactic Tank Force imports (PyYAML, oscpy; pinproc's build for it is beside the
+// Barry O's BBQ Challenge 24.07.04: its update is the cabinet's /game itself too (the game in bbq). Its .pyc are Python
+// 3.12's, its sources are there as well: it runs on VPMU's Python 3.14
+static const KnownFile bbq_240704_roms[] = {
+   { "game/bbq/config/bbq.yaml", 0x0000ca30, 0xac04cb8b },
+   { "game/bbq/config/version.txt", 0x00000009, 0x50c9a7f3 },
+   { "game/bbq/bbq_main.py", 0x00009720, 0x01feb5fa },
+   { "game/launcher.py", 0x00000274, 0x61f3c01e },
+   { "game/procgame/game/skeletongame.py", 0x00010f9a, 0xcd11d071 },
+};
+
+// VPMU's Python 3.14, with what these two import (PyYAML, oscpy; pinproc's build for it is beside the
 // library: pinproc.cp314-win_amd64.pyd, Linux: pinproc.cpython-314-x86_64-linux-gnu.so). Windows: python.org's
 // embeddable build. Linux: VPMU's own build (scripts/proc/build-python314-linux.sh), in the game's set
 #ifdef _WIN32
@@ -3409,6 +3419,8 @@ const ProcGame proc_games[] = {
       lov_250827_roms, VPMU_PYTHON27_KIT, "legends", "American Pinball", VPMU_AP_PYTHON27_MORE },
    { "Galactic Tank Force", "tank_260727b", "Galactic Tank Force (26.07.27B)", "26.07.27B", "tank-gamecode_26.07.27B.pkg", nullptr, nullptr, nullptr,
       tank_260727b_roms, python314_kit, "", "American Pinball", {}, nullptr, nullptr, {}, false, true, nullptr, nullptr, "3.14" },
+   { "Barry O's BBQ Challenge", "bbq_240704", "Barry O's BBQ Challenge (24.07.04)", "24.07.04", "bbq-gamecode_24.07.04.pkg", nullptr, nullptr, nullptr,
+      bbq_240704_roms, python314_kit, "", "American Pinball", {}, nullptr, nullptr, {}, false, true, nullptr, nullptr, "3.14" },
    { "The Big Lebowski", "tbl_115", "The Big Lebowski (1.15)", "1.15", "TBL-v1.15.zip", nullptr, nullptr, nullptr,
       tbl_115_roms, VPMU_PYTHON27_KIT, "code", "Dutch Pinball", dp_python27_more, "1.15", "start", tbl_modules, true },
    { "Bride of Pinbot 2.0", "bop2_121", "Bride of Pinbot 2.0 (1.21)", "1.21", "BOP2-v1.21.zip", nullptr, nullptr, nullptr,
