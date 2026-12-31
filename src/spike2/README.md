@@ -298,7 +298,8 @@ emulated at the system-call level.
     equipment is marked optional in its board table and does not answer unless the driver names it
     (`SPIKE2_BOARD(n)` in `spike2.c`; the harness: `--board n`, or `--optional-boards` for all).
     Dungeons & Dragons LE fits node 10, the stepper board that turns and nods its dragon, and node
-    12, its topper (a treasure chest: lights and a lid motor, below).
+    12, its topper (a treasure chest: lights and a lid motor, below). Black Knight: Sword of Rage
+    fits its topper too (both models, below).
   - **Backbox speaker lights.** Node 7 on sixteen titles (both models where there are two): a
     ws2812node with 69 channels, 23 RGB lights, each channel 3n green, 3n+1 red, 3n+2 blue, all
     marked optional. They are fitted, so the game drives them (a sweep at boot, then its own
@@ -319,6 +320,30 @@ emulated at the system-call level.
     Fighters' Pro does not. The games' EXPRESSION LIGHTS MODE and its adjustments set what they show;
     King Kong turns its own off as a ball starts, and in play lights them for shots and modes. The
     other titles' board tables name a node 2 as well, but no LED is on it.
+  - **Toppers: the numbers a table uses.** Each title's program looks for its topper's board, which its
+    table marks optional, and uses it when it answers: there is nothing to switch on. Fitted here
+    (lamps and switches by the game's own numbers, a solenoid's level 0-1; the rest of the titles'
+    toppers do not answer yet):
+    - Dungeons & Dragons LE, the treasure chest: lamps 300-312 the chest, 314-326 gold, warrior, eyes
+      and torches, 328-333 its sides, 335-343 its lid (RGB); the lid is mech 2 (0 open on the teeth, 500
+      shut, 1000 open on the gold), which the library moves, closing 232 Teeth, 233 Closed (1.10 on)
+      and 231 Gold itself.
+    - Black Knight: Sword of Rage, both models, the knight's head: lamp 200 Flame Panel, 201-203 Face
+      (R, G, B), 207 and 208 Left and Right Eye, 210-212 Left Side, 213-215 Right Side; solenoid 54 its
+      place up (45/255) - centre (85) - down (114), 55 left (74) - centre (93) - right (112). 0 (the
+      coin door open) means "stay". No switches.
+    - Batman 66, every model, the LE/SLE Topper: lamps 176 Bat Signal, 177 Logo, 178 and 179 beacons,
+      180-191 Mars Lights, 192-197 Robin GI, 199-204 Batman GI, 208-212 and 215-218 speaker lights.
+      Nothing moves.
+    - Lights only, nothing in play depends on them (every model and version of the title): Aerosmith 165-179
+      Wing Left 1-5, 180-194 Wing Right 1-5, 195-209 Logo 1-5; The Beatles 170-183 Lamps 1-14 and
+      186-196 the letters of BEATLEMANIA (single lights); Guardians of the Galaxy 300 Front, 301-315
+      Center 1-5, 316-324 Right 1-3 and 325-331 Right LED 1-7 (single), 332-340 Left 1-3 and 341-347 Left
+      LED 1-7 (single); Iron Maiden and its Beastie Boys MOD, the Spitfire (single): 220-224 Back Left,
+      225-229 Back Right, 230 Pilot, 231 Plane, 232 and 233 Left and Right Wing (its other topper, node 13,
+      240-253, is not fitted: the game picks by the board that answers); Stranger Things 180-395,
+      Topper 1-72; James Bond 007 200-514 and Bond 60th 180-494, Topper 1-105. RGB lights are three
+      lamps each, red, green, blue.
   - **Spike 2's stepper board**, tmc5041node (D&D's dragon, Bond's score reels): six motors (three
     TMC5041 chips of two), as the spike2docs notes (below) read its firmware. 0x32 sets a motor up
     (19 bytes): [motor][keep position][home distance, u16][limit A][limit B][run, hold current]
@@ -1061,13 +1086,24 @@ libpinmame build expects.)
   22 is on it lets it go once, the other way round it lowers it twice more - so a table closes 58
   while 22 is on (a guess to check in play). core.vbs has a `SolMagnet(m, e)` of its own, so a table's
   callback for the magnet needs another name.
+  **Its topper** (both models; node 12, a coil4node, fitted since 2026-12-30) is a knight's head on two
+  hobby servos without position switches. The game sets the board's PWM up for them once (0x42: 50 Hz,
+  1280 steps a period) and then sends each place as an ordinary coil fire whose power is the place, again
+  every 10 s or so: Head Up/Down (36, solenoid 54) 45 up, 85 centre, 114 down, Head Left/Right (37,
+  solenoid 55) 74 left, 93 centre, 112 right, of 255 - so the solenoids' levels are the head's place, not
+  a coil's strength, and 0 with the coin door open means "stay". Its lights: Flame Panel 200, Face 201-203
+  (R, G, B), Left and Right Eye 207, 208, Left Side 210-212, Right Side 213-215. The head nods and the
+  face glows with the Black Knight's speech, and it looks to the side of the shot made (Left Orbit left;
+  Right Orbit, Shield Target right; Center Target up). There is no "topper installed" setting: the game
+  finds the board, and then has four topper adjustments, the BK TOPPER MOTOR TEST (Diagnostics > B.K. >
+  B.K.) and a few more spoken lines; no rule asks for it.
   The Pro is `bksor_119` (1.19.0, 2026-11-26; Stern's `sword_of_rage_pro` card: its own program,
   conagent, image.bin and 14 LCD scenes; it calls itself BLACK KNIGHT SWORD OF RAGE PRO and stops on a
   Premium or LE). The LE's cabinet numbers, boards and flail (mech 0: 75 at power-on, home and back at a
   game's start), without the upper playfield (no upper flipper - button 14, EOS 24, coil 9 - and no U/P
   lock, 17 and 80-85), the left 1-bank drop (41, coil 16) and the inline drop reset switch (42); a Castle
-  Spinner (44) instead. Lamps to 172. lptest: the LE's Guided Setup recipe; four coins on 106 = CREDITS 1,
-  START 103 = GAME ON (33), the trough (1) and the shield's four pulses (22). spike2.vbs leaves the
+  Spinner (44) instead. Lamps to 172, the topper's to 215. lptest: the LE's Guided Setup recipe; four coins on
+  106 = CREDITS 1, START 103 = GAME ON (33), the trough (1) and the shield's four pulses (22). spike2.vbs leaves the
   Pro's swURFlip at 0.
   Elvira's House of Horrors (`ehoh_113h`, 1.13.0) has no table yet. One program serves every model
   (folder elvira3: the Premium and the LE, the Blood Red Kiss LE with its own attract and splash
