@@ -105,7 +105,7 @@ spooky_unpack::set_unpack g_unpack;
 
 // what start() was given, kept for a start after the unpack
 struct start_copy {
-	std::string set, zip, state, player, folders, unity_args, unity, shell, second, second_line, loaded, seed, first, kit, kit_chains;
+	std::string set, zip, state, player, folders, unity_args, unity, shell, second, second_line, loaded, seed, first, kit, kit_chains, speech;
 	std::string device = "/dev/WARDEN";   // the board's serial device, as the game opens it
 	std::string godot;       // a game on Godot: the engine's version (empty: Unity)
 	bool one_file = false;   // Windows: the game runs from the zip as it is (spooky_unpack::one_file)
@@ -157,18 +157,21 @@ std::string narrow(const std::wstring &w)
 // --- the link
 // What the games' hosts connect their serial devices to. The board's is read and answered here; the two ends of the
 // line between the game and its second program are joined: what one sends goes to the other, kept until it is there. The
-// light kit's is its model's (g_kit)
-enum { k_board, k_line_game, k_line_second, k_kit, k_ends };
+// light kit's is its model's (g_kit). The game and what listens to its player for it (its line to the cabinet's speech
+// program) are joined in the same way
+enum { k_board, k_line_game, k_line_second, k_kit, k_speech_game, k_speech_ear, k_ends };
 constexpr size_t k_line_keep = 65536;   // bytes kept for an end that is not there: then dropped, as a full UART would
 struct link_state {
 	SOCKET listener = INVALID_SOCKET;
-	SOCKET client[k_ends] = { INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET };   // each once it gave its token
+	SOCKET client[k_ends] = { INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET };   // each once it gave its token
 	int port = 0;
 	std::string token;                // the board's; the others have it with their number after it
 	std::mutex mu;                    // client, incoming, notes
 	std::vector<uint8_t> incoming;
 	std::vector<uint8_t> line[k_ends];   // what waits to go to each end of the line (the link's thread's)
 	uint64_t line_bytes[k_ends] = {};    // what each end sent
+	bool ball = false;                   // what listens to the player was told that a ball is in play
+	std::string said;                    // what the one that listens to the player sent, up to a line's end
 	std::vector<std::string> notes;   // log lines from the link's thread, logged by the machine's
 	bool fresh = false;               // a new connection since the last pump
 	std::atomic<bool> run { false };
@@ -180,6 +183,7 @@ struct link_state {
 #ifdef _WIN32
 struct process_state {
 	HANDLE job = nullptr, process = nullptr, second = nullptr;   // second: the game's second program
+	HANDLE ear = nullptr;                                        // what listens to the player for it
 	DWORD pid = 0, second_pid = 0;
 	bool wsa = false;
 } g_proc;
@@ -228,6 +232,7 @@ bool game_suspend(bool on)
 	const nt_process_fn fn = on ? suspend : resume;
 	if (!fn || fn(g_proc.process) < 0) return false;
 	if (g_proc.second) fn(g_proc.second);
+	if (g_proc.ear) fn(g_proc.ear);
 	g_pause.suspended = on;
 	g_kit.pause(on);
 	if (on) g_pause.pauses++;
@@ -279,6 +284,27 @@ int check_token(SOCKET s)
 	return -1;
 }
 
+// the other end of a line that joins two programs
+int joined_to(int end)
+{
+	return end == k_line_game ? k_line_second : end == k_line_second ? k_line_game : end == k_speech_game ? k_speech_ear : k_speech_game;
+}
+
+// what listens to the player speaks in whole lines: its own to VPMU ("VPMU:...") are for the log, the others the game's.
+// The start of one that is not whole yet stays in g_link.said
+void from_ear(const char *data, size_t n)
+{
+	g_link.said.append(data, n);
+	for (size_t end; (end = g_link.said.find('\n')) != std::string::npos; g_link.said.erase(0, end + 1)) {
+		if (g_link.said.compare(0, 5, "VPMU:") == 0) {
+			std::string line = g_link.said.substr(5, end - 5);
+			while (!line.empty() && line.back() == '\r') line.pop_back();
+			g_link.notes.push_back(line);
+		} else g_link.line[k_speech_game].insert(g_link.line[k_speech_game].end(), g_link.said.begin(), g_link.said.begin() + ptrdiff_t(end + 1));
+	}
+	if (g_link.said.size() > k_line_keep) g_link.said.clear();
+}
+
 // what waits for an end of the line, as far as its socket takes it now (it does not block)
 void line_send(int end)
 {
@@ -314,6 +340,8 @@ void link_thread()
 		pause_watch();
 		line_send(k_line_game);
 		line_send(k_line_second);
+		line_send(k_speech_game);
+		line_send(k_speech_ear);
 		g_kit.take_sent(g_link.line[k_kit]);
 		line_send(k_kit);
 		if (ready <= 0) continue;
@@ -351,6 +379,8 @@ void link_thread()
 					if (end == k_kit) note(old != INVALID_SOCKET ? "the game opened its light kit again" : "the game opened its light kit");
 					else if (end == k_line_game) note("the game opened its line to the second program");
 					else if (end == k_line_second) note("the second program opened its line to the game");
+					else if (end == k_speech_game) note("the game opened its line to what listens to the player");
+					else if (end == k_speech_ear) note("what listens to the player is there");
 					else note(old != INVALID_SOCKET ? "the game opened its board again (the old link is closed)" : "the game opened its board");
 					clients[end] = INVALID_SOCKET; // read the new one on the next round
 				} else {
@@ -376,14 +406,18 @@ void link_thread()
 				g_link.bytes_in += unsigned(n);
 			} else if (n > 0 && end == k_kit) {
 				g_kit.receive(buf.data(), size_t(n));
+			} else if (n > 0 && end == k_speech_ear) {
+				from_ear(reinterpret_cast<const char *>(buf.data()), size_t(n));
+				line_send(k_speech_game);
 			} else if (n > 0) {
-				const int to = end == k_line_game ? k_line_second : k_line_game;
+				const int to = joined_to(end);
 				g_link.line[to].insert(g_link.line[to].end(), buf.begin(), buf.begin() + n);
 				g_link.line_bytes[end] += unsigned(n);
 				line_send(to);
 			} else {
 				static const char *const closed[k_ends] = { "the game closed its board", "the game closed its line to the second program",
-					"the second program closed its line to the game", "the game closed its light kit" };
+					"the second program closed its line to the game", "the game closed its light kit",
+					"the game closed its line to what listens to the player", "nothing listens to the player any more" };
 				closesocket(client);
 				g_link.client[end] = INVALID_SOCKET;
 				g_link.notes.push_back(closed[end]);
@@ -442,6 +476,8 @@ void link_close()
 	g_link.listener = INVALID_SOCKET;
 	g_link.incoming.clear();
 	g_link.notes.clear();
+	g_link.said.clear();
+	g_link.ball = false;
 }
 
 // the game's own folders in /game/code, which are the state folder's: "config" of "code/config logs", ;-separated. The
@@ -473,7 +509,8 @@ struct program {
 
 std::string link_of(const std::string &device, int end)
 {
-	return device.empty() ? std::string() : device + "=tcp:127.0.0.1:" + std::to_string(g_link.port) + ((end == k_board && g_unpaced) || end == k_kit ? "" : "@11520") +
+	return device.empty() ? std::string() : device + "=tcp:127.0.0.1:" + std::to_string(g_link.port) +
+		((end == k_board && g_unpaced) || end == k_kit || end == k_speech_game ? "" : "@11520") +
 		"#" + end_token(end);
 }
 
@@ -483,6 +520,9 @@ program main_program(const start_copy &info)
 	const size_t eq = info.second_line.find('=');
 	if (!info.second.empty() && eq != std::string::npos) links += ";" + link_of(info.second_line.substr(0, eq), k_line_game);
 	if (g_kit.running()) links += ";" + link_of(info.kit.substr(0, info.kit.find('=')), k_kit);
+#ifdef _WIN32
+	if (!info.speech.empty()) links += ";" + link_of("tcp:" + info.speech.substr(0, info.speech.find('=')), k_speech_game);
+#endif
 	return { 0, info.player.empty() ? "code/uptest" : info.player, "main", links, "", info.unity_args, info.shell,
 		info.width > 0 ? info.width : 1280, info.height > 0 ? info.height : 720, info.fullscreen, info.loaded };
 }
@@ -1029,6 +1069,45 @@ bool second_start(const start_copy &info, std::string &error)
 	return true;
 }
 
+// what listens to the player for the game (host/spooky_listen.h), once the game wants it: the host once more, in the job
+bool ear_start(const start_copy &info, std::string &error)
+{
+	const size_t file = info.speech.find('=') + 1, more = std::min(info.speech.find('=', file), info.speech.size());
+	std::wstring phrases = g_places.root + L"\\" + widen(info.speech.substr(file, more - file));
+	for (wchar_t &c : phrases) if (c == L'/') c = L'\\';
+	std::vector<wchar_t> env = environment({
+		{ L"SPOOKY_HOST_LISTEN", widen(std::to_string(g_link.port) + "#" + end_token(k_speech_ear)) },
+		{ L"SPOOKY_HOST_PHRASES", phrases },
+		{ L"SPOOKY_HOST_PHRASES_MORE", widen(more < info.speech.size() ? info.speech.substr(more + 1) : std::string()) },
+		{ L"SPOOKY_HOST_LOG", g_places.work + L"\\listen.log" },
+	});
+	std::wstring cmd = L"\"" + g_places.host + L"\" --listen";
+	STARTUPINFOW si {};
+	si.cb = sizeof si;
+	PROCESS_INFORMATION pi {};
+	if (!CreateProcessW(g_places.host.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+			env.data(), g_places.work.c_str(), &si, &pi)) {
+		error = "error " + std::to_string(GetLastError());
+		return false;
+	}
+	// it must not outlive the game with the microphone open: without the job it does not run
+	if (!g_proc.job || !AssignProcessToJobObject(g_proc.job, pi.hProcess)) {
+		error = "it cannot be stopped with the game (error " + std::to_string(GetLastError()) + ")";
+		TerminateProcess(pi.hProcess, 1);
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+		return false;
+	}
+	{
+		std::lock_guard<std::mutex> lk(g_pause.mu);
+		g_proc.ear = pi.hProcess;
+	}
+	ResumeThread(pi.hThread);
+	CloseHandle(pi.hThread);
+	logf("this computer's microphone listens for the game when it asks: process %lu", pi.dwProcessId);
+	return true;
+}
+
 void process_stop()
 {
 	// a paused game is let go first, so it can close
@@ -1036,6 +1115,11 @@ void process_stop()
 	{
 		std::lock_guard<std::mutex> lk(g_pause.mu);
 		g_pause.watch = false;
+		if (g_proc.ear) {   // the microphone first
+			TerminateProcess(g_proc.ear, 0);
+			CloseHandle(g_proc.ear);
+			g_proc.ear = nullptr;
+		}
 	}
 	g_pause.last_pump = 0;
 	if (g_proc.process) {
@@ -1634,6 +1718,7 @@ int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_s
 	g_start.first = info->first ? info->first : "";
 	g_start.kit = info->kit ? info->kit : "";
 	g_start.kit_chains = info->kit_chains ? info->kit_chains : "";
+	g_start.speech = info->speech ? info->speech : "";
 	g_start.set = info->set ? info->set : "";
 	g_start.zip = info->zip ? info->zip : "";
 	g_start.unity = info->unity ? info->unity : "";
@@ -1772,10 +1857,11 @@ void spooky_pinmame_pump(double now_ms)
 	}
 	std::vector<uint8_t> in;
 	std::vector<std::string> notes;
-	bool fresh, line_up;
+	bool fresh, line_up, speech_up;
 	{
 		std::lock_guard<std::mutex> lk(g_link.mu);
 		line_up = g_link.client[k_line_game] != INVALID_SOCKET;
+		speech_up = g_link.client[k_speech_game] != INVALID_SOCKET;
 		in.swap(g_link.incoming);
 		notes.swap(g_link.notes);
 		fresh = g_link.fresh;
@@ -1788,9 +1874,27 @@ void spooky_pinmame_pump(double now_ms)
 		if (!second_start(g_start, why)) logf("the game plays without its second program: %s", why.c_str());
 		g_start.second.clear();
 	}
+#ifdef _WIN32
+	// what listens to the player, once the game opened its line to it
+	if (!g_start.speech.empty() && speech_up) {
+		std::string why;
+		if (!ear_start(g_start, why)) logf("the game does not hear its player: %s", why.c_str());
+		g_start.speech.clear();
+	}
+#else
+	(void)speech_up;
+#endif
 	if (fresh) g_board->restart_link();
 	if (!in.empty()) g_board->receive(in.data(), in.size(), now_ms);
 	else g_board->tick(now_ms);
+	// the game asks to listen and never to stop, though it takes no words with a ball in play: what listens is told of the
+	// ball and closes the microphone itself (spooky_listen.h's k_ball and k_no_ball)
+	if (speech_up && g_board->flippers_enabled() != g_link.ball) {
+		std::lock_guard<std::mutex> lk(g_link.mu);
+		g_link.ball = !g_link.ball;
+		const std::string word = g_link.ball ? "VPMU:BALL" : "VPMU:NONE";
+		g_link.line[k_speech_ear].insert(g_link.line[k_speech_ear].end(), word.begin(), word.end());
+	}
 	const int unknown = g_board->take_unknown_opcode();
 	if (unknown) logf("the board took a command it does not know: %s %02X", g_unpaced ? "3C" : "3E", unknown & 0xFF);
 	std::vector<uint8_t> out;

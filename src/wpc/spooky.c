@@ -104,6 +104,12 @@ typedef struct {
   int snake;     /* the snake */
 } spooky_tTopper;
 
+/* What a player says to the snake: the port the game looks for the cabinet's speech program at, its file of the phrases
+   it knows, which it writes at each start, and the sentences it knows without it; the name with the * counts in the
+   middle of a sentence as well (spooky_public.h's speech) */
+#define SPOOKY_SNAKE_HEARS "12346=code/config/beetlejuice_trained_phrases.json=" \
+  "*BEETLEJUICE;WHAT IS YOUR NAME;WHAT'S YOUR NAME;TAKE THE GLASS OFF;TAKE OFF THE GLASS;BY ALL MEANS;BARLOW;GADGET"
+
 /* A machine's light kit, a board of its own on a serial line of its own, which runs its own firmware out of the set
    (Looney Tunes' set has none: "the device=", and the LEDs of its topper, speakers and buttons for chains) */
 typedef struct {
@@ -163,6 +169,7 @@ static struct {
 } locals;
 
 #ifdef LIBPINMAME
+extern int libpinmame_microphone;   /* the host lets a game listen to its player (PinmameSetMicrophone) */
 extern void libpinmame_log_info(const char *format, ...);
 static void spooky_log(const char *line) { libpinmame_log_info("Spooky: %s", line); }
 #else
@@ -653,6 +660,9 @@ static MACHINE_INIT(spooky)
   info.board = spooky_game()->board;
   info.board_title = spooky_game()->boardTitle;
   info.snake = spooky_game()->topper.snake;
+#ifdef LIBPINMAME
+  if (spooky_game()->topper.snake && libpinmame_microphone) info.speech = SPOOKY_SNAKE_HEARS;
+#endif
   info.seed = spooky_game()->seed;
   info.first = spooky_game()->first;
   if (spooky_game()->kit) { info.kit = spooky_game()->kit->line; info.kit_chains = spooky_game()->kit->chains; }
@@ -914,8 +924,9 @@ CORE_GAMEDEF(ultraman, 119, "Ultraman: Kaiju Rumble! (v1.19)", 2021, "Spooky Pin
 / The set: Spooky's update as game/code/uptest (from VPMU's ROM builder). The game writes its settings and
 / high scores to /game/code/config, and logs, and reads its light shows from the update (/game/code/uptest/
 / lightshows). Its "Speak & Spook" snake topper is on solenoids 68-71 (head, right eye, left eye, tail). What a player
-/ says to it goes to a program of the cabinet's own, with a microphone, which VPMU has not: the action button answers
-/ instead, as when the game has started and waits to hear its name three times (its setting SPEAK AND SPOOK)
+/ says to it the cabinet hears with a microphone and a program of its own; VPMU has one in its place on Windows
+/ (host/spooky_listen.h, when the host lets it use the microphone). The action button answers as well, as when the
+/ game has started and waits to hear its name three times (its setting SPEAK AND SPOOK)
 / The light kit (Spooky's own firmware out of the set): 54 RGB LEDs, the topper on lamps 357-428,
 / the speaker panel on lamps 429-500 and the cabinet's buttons on lamps 501-518
 /-------------------------------------------------------------------*/

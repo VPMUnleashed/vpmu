@@ -64,11 +64,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "gdextension_interface.h"
@@ -747,6 +749,101 @@ bool patch_import(const char *name, void *hook, void **real = nullptr)
 
 bool guard_processes() { return patch_import("CreateProcessW", reinterpret_cast<void *>(&no_process)); }
 
+// ---------------------------------------------------------------------------------------------------- the scripts not there
+// A game's scripts are in its pack, compiled. Whenever the engine compiles one that names another, it also looks for that
+// one's source (res://....gd) and its .import, which no pack has, in the folder it was started in: Labyrinth 2.2 million
+// times before its first picture, two thirds of its start. So what Windows once said is not there is remembered, and Windows
+// is not asked again. Only .gd and .gd.import, and only in this library's own folder, which VPMU makes for the start and puts
+// nothing else in. The first file the game itself writes there ends it: from then on Windows is asked each time.
+
+decltype(&GetFileAttributesW) real_GetFileAttributesW;
+FILE *(__cdecl *real_wfsopen)(const wchar_t *, const wchar_t *, int);
+int *(__cdecl *g_engine_errno)();   // of the C runtime the engine opens files with, which is not this library's
+std::wstring g_own_folder;          // with its last backslash
+std::mutex g_absent_mutex;
+std::unordered_set<std::wstring> *g_absent = nullptr;   // null: nothing is remembered
+std::atomic<uint64_t> g_absent_answers{0};
+
+bool in_own_folder(const wchar_t *path)
+{
+	if (!path) return false;
+	if (std::wcsncmp(path, L"\\\\?\\", 4) == 0) path += 4;
+	return _wcsnicmp(path, g_own_folder.c_str(), g_own_folder.size()) == 0;
+}
+
+bool own_script(const wchar_t *path)
+{
+	if (!in_own_folder(path)) return false;
+	const size_t n = std::wcslen(path);
+	return (n > 3 && _wcsicmp(path + n - 3, L".gd") == 0) || (n > 10 && _wcsicmp(path + n - 10, L".gd.import") == 0);
+}
+
+bool absent(const wchar_t *path)
+{
+	std::lock_guard<std::mutex> lock(g_absent_mutex);
+	if (!g_absent || !g_absent->count(path)) return false;
+	g_absent_answers++;
+	return true;
+}
+
+DWORD WINAPI h_GetFileAttributesW(LPCWSTR path)
+{
+	const bool script = own_script(path);
+	if (script && absent(path)) {
+		SetLastError(ERROR_FILE_NOT_FOUND);
+		return INVALID_FILE_ATTRIBUTES;
+	}
+	const DWORD attributes = real_GetFileAttributesW(path);
+	if (script && attributes == INVALID_FILE_ATTRIBUTES) {
+		const DWORD error = GetLastError();
+		if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+			std::lock_guard<std::mutex> lock(g_absent_mutex);
+			if (g_absent) g_absent->insert(path);
+		}
+		SetLastError(error);
+	}
+	return attributes;
+}
+
+FILE *__cdecl h_wfsopen(const wchar_t *path, const wchar_t *mode, int share)
+{
+	if (mode && mode[0] == L'r') {
+		if (own_script(path) && absent(path)) {
+			*g_engine_errno() = ENOENT;
+			return nullptr;
+		}
+	} else if (in_own_folder(path)) {
+		// before the file is there: what another thread was just told is not there is not remembered after this
+		std::lock_guard<std::mutex> lock(g_absent_mutex);
+		if (g_absent) logf("the game writes in its own folder: scripts are looked for each time from here on");
+		g_absent = nullptr;   // the set is left as it is: once in a process
+	}
+	return real_wfsopen(path, mode, share);
+}
+
+bool remember_absent_scripts()
+{
+	// pinned: the engine's calls come here until the process ends, after it is done with its extensions too
+	HMODULE self = nullptr, runtime = nullptr;
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&h_wfsopen), &self)) return false;
+	std::wstring file(32768, L'\0');
+	file.resize(GetModuleFileNameW(self, &file[0], DWORD(file.size())));
+	if (file.compare(0, 4, L"\\\\?\\") == 0) file.erase(0, 4);
+	const size_t slash = file.rfind(L'\\');
+	if (slash == std::wstring::npos) return false;
+	g_own_folder = file.substr(0, slash + 1);
+	if (!patch_import("_wfsopen", reinterpret_cast<void *>(&h_wfsopen), reinterpret_cast<void **>(&real_wfsopen))) return false;
+	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(real_wfsopen), &runtime))
+		g_engine_errno = reinterpret_cast<int *(__cdecl *)()>(GetProcAddress(runtime, "_errno"));
+	if (!g_engine_errno) return false;   // nothing is remembered, so every call goes on to Windows
+	{
+		std::lock_guard<std::mutex> lock(g_absent_mutex);
+		g_absent = new std::unordered_set<std::wstring>;   // for the process's life
+	}
+	real_GetFileAttributesW = GetFileAttributesW;
+	return patch_import("GetFileAttributesW", reinterpret_cast<void *>(&h_GetFileAttributesW));
+}
+
 // ---------------------------------------------------------------------------------------------------- the window, parked
 // In VPMU the game's screens go to PinMAME's displays, so its own window must not be seen or take the focus. With
 // VPMU_FAST_PARK set, the engine's window ("Engine", Godot's class) is made left of every monitor, kept off the
@@ -1281,6 +1378,7 @@ void initialize(void *, GDExtensionInitializationLevel level)
 	WSADATA wsa;
 	WSAStartup(MAKEWORD(2, 2), &wsa);
 	logf("Linux commands %s", guard_processes() ? "answered here (none runs)" : "NOT guarded: the engine imports no CreateProcessW");
+	logf("scripts that are not in the game's folder are looked for %s", remember_absent_scripts() ? "once" : "each time: the engine opens files another way");
 #endif
 
 	g_class_name = sname("SerialPort");
@@ -1329,6 +1427,7 @@ void deinitialize(void *, GDExtensionInitializationLevel level)
 	if (g_pictures) logf("the picture: %llu in all", (unsigned long long)g_pictures);
 	if (g_deliveries) logf("data_received: %llu times, %llu bytes", (unsigned long long)g_deliveries, (unsigned long long)g_delivered_bytes);
 #ifdef _WIN32
+	if (g_absent_answers) logf("scripts not there: %llu looks answered here", (unsigned long long)g_absent_answers.load());
 	logf("done: %llu of the game's commands not run", (unsigned long long)g_commands.load());
 #else
 	logf("done");

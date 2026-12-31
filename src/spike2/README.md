@@ -356,6 +356,29 @@ emulated at the system-call level.
       Bottom, 283-294 Lasher, Riot, Phage, Agony, 295-300 Left Spotlights, 301-312 Right Bottom, 313-327 Ghost
       Rider and the bike, 328-333 Right Spotlights, 334-336 Flash, 337-357 Gwen, Peter, Eddie, Hulk,
       Wolverine, Captain, Ghost Rider's portrait (Ghost Rider as a character).
+    - Hobby servos (every model and version; a servo is a solenoid whose level is its place, n/255 below;
+      0, a board just started or the coin door open, means "stay"):
+      Led Zeppelin 180-182 Left GI and 183-185 Right GI (RGB), 186-189 Front, 190-193 Back, 195 Spotlights;
+      29 Left and 30 Right Servo (42-148).
+      Teenage Mutant Ninja Turtles 200 Back Left, 201 and 202 Building Left, 203 Michelangelo, 204 Technodrome
+      Left, 205 Leonardo, 206 and 207 Back Right, 208 and 209 Building Right, 210 Raphael, 211 Technodrome
+      Right, 212 Donatello; 30 the eyeball (125-248).
+      Elvira's House of Horrors 200-204 Gargoyle Left, 205 Skull Left Eyes, 206-208 Center, 209-213 Gargoyle
+      Right, 214 Skull Right Eyes, 215 Lid GI; 54 the lid, a coil and no servo: with a scream it opens, 1 for
+      0.1 s, then 0.25 for 2.5 s, and falls shut (one time in five, by two adjustments: read in the program,
+      not seen in the harness).
+      Foo Fighters (RGB) 530-715 the band, their risers, the UFOs, the Foobots and the stage lights (623-658),
+      720-722 Glasses, 723-725 Mouth; 54 the head, 150 - 200 (centre) - 250; its switches 241 and 242
+      only serve the service menu's centring.
+      King Kong (RGB) 300-371 the marquee's GI 1-24, 372-443 its Top 1-24, 444-479 left corner, top and
+      back, 480-491 Kong left and right, 492-527 right corner, top and back; 54 the body (81-111), 55 the
+      left arm (58-95), 56 the right arm (75-134). With it the game has a mode of its own.
+      Star Wars LE and Pro, C-3PO (RGB; nodes 13 and 15): 300-374 Front Panel 1-25, 375-392 Lower Left,
+      393-401 and 402-410 Left and Right Eye, 411-428 Lower Right, 429-479, 480-530 and 531-581 Left, Center
+      and Right Panel 1-17, 582-584 Right Screen; 54 the head up/down (75-95), 55 left/right (80-106).
+      The game's other topper, R2-D2 (node 12), is not fitted.
+    - Dungeons & Dragons Pro: the LE's treasure chest and its numbers, but the lid is mech 0 (the Pro
+      has no dragon steppers).
   - **Spike 2's stepper board**, tmc5041node (D&D's dragon, Bond's score reels): six motors (three
     TMC5041 chips of two), as the spike2docs notes (below) read its firmware. 0x32 sets a motor up
     (19 bytes): [motor][keep position][home distance, u16][limit A][limit B][run, hold current]
@@ -714,7 +737,7 @@ libpinmame build expects.)
   numbers: no coin switches (free play), START 66, Tilt Pendulum 68, no slam, interlock 124, flipper buttons 8/10
   (EOS 9/11, coils 3/4), no upper flipper; 9 coils (trough 1, auto plunger 2, control gate 5, T-Rex 7 - a coil, no
   mechs -, pops 8 and slings 10 one coil each, 3-bank reset 9), 79 switches (trough 6-1 = 16-21, shooter lane opto
-  1), lights 1-98 and the optional topper's 200-221. Bond 60th's kernel (0x5c2e70), not the others'. spike2.vbs's
+  1), lights 1-98 and the topper's 200-226 (fitted). Bond 60th's kernel (0x5c2e70), not the others'. spike2.vbs's
   `jpark` case gives a set ending in `e` these numbers. A fresh NVRAM opens GAME SETUP (volume, a QR code): hold
   START 3 s (`--press 25:66:3000`). Then START 66 -> GAME ON (33), the trough (1; lptest `--react 1:21:0 --react
   1:1:1`: Trough 1 opens, not Trough 6 - with 16 opened the game fires the trough again and again); no Action
@@ -900,8 +923,8 @@ libpinmame build expects.)
   numbers, upper right flipper (14; EOS 24; coil 9) and QR scanner board, without the dragon's lock
   (Dragon Hold 1-4 and Stack, 44-48; the Diverter, 13), the Dragon VUK (12), the Dungeon (coil 16,
   optos 56, 57) and the dragon's steppers (node 10); a Dragon Up Down coil (19) instead. Its program
-  has the treasure chest topper (node 12) as the LE's does, as an optional board: not fitted (lamps to
-  288; `SPIKE2_BOARD(12)` would give a Pro the chest). spike2.vbs's `dnd` case fits it as is. With no
+  has the treasure chest topper (node 12) as the LE's does, and it is fitted: lamps to 343, its lid
+  mech 0. spike2.vbs's `dnd` case fits it as is. With no
   dragon hold, six balls in the trough are all of them: START starts a game. lptest: Guided Setup takes
   Minus, Select (`--press 16:1011:200 --press 19:1009:200`); four coins on 96 = a credit, START 93 =
   GAME ON (33) and the trough (1), the next ball ~6 s after a drain; flippers 3, 4, 9, slings 5, 6 and
@@ -912,8 +935,8 @@ libpinmame build expects.)
   boards 1, 8, 9 and 10: no Back Panel (node 11), so no accelerator (magnets 26-29, optos 64-67); no
   Fork Ramp (61-63, its motor 191-193: no mech), Outlane Gate (18), Diverter (20) or Death Star (coil
   11 is a Double Post; lights 167-169). It adds Left Loop Enter (37) and a flasher behind the Death
-  Star (182); Tatooine and Endor swap numbers (27-30, 32-35); the R2-D2 topper's head is 36, 37 (the
-  LE's 40, 41). Lamps to 190. spike2.vbs's `swars` case fits it as is. lptest: Guided Setup ~24 s in,
+  Star (182); Tatooine and Endor swap numbers (27-30, 32-35); the C-3PO topper's head is 36, 37 (the
+  LE's 40, 41; solenoids 54 and 55 on both). Lamps to 190, the topper's to 584. spike2.vbs's `swars` case fits it as is. lptest: Guided Setup ~24 s in,
   Minus, Select (`--press 30:111:200 --press 33:109:200`); four coins on 76 = a credit, START 73 =
   GAME ON (33) and the trough (1); flippers, slings, the top sling and pops fire in play, 33 goes off
   at each drain and nothing fires after the game; ~40 fps. A busy I: (set builds) can stall the boot
@@ -1493,7 +1516,7 @@ libpinmame build expects.)
   CPU board's 101-124, interlock 124; an upper right flipper (14, EOS 24, coil 9). Six balls, boards
   1, 8 and 9, and the cabinet lights (2, 200-487) and backbox speaker lights (7, 500-568), optional
   but fitted; the QR scanner (4) and the topper (12: lights 180-195 and its two motors, Left and
-  Right Servo, coils 29 and 30) are optional and stay dark (`spike2boot --list`). No motor channels or steppers, so no mechs. What the
+  Right Servo, coils 29 and 30) are optional; the topper is fitted (`spike2boot --list`). No motor channels or steppers, so no mechs. What the
   game wants of a table (harness and lptest, 2026-11-26): Electric Magic (Premium/LE) is plain drivers
   and switches - its motor (24) runs one way until Electric Magic Motor Up (70) or Down (71) closes,
   half a turn apart, and the library turns it (mech 0, degrees: Down 0, Up 180; 1.5 s a move, the game

@@ -54,6 +54,8 @@ int g_fDumpFrames = 0;
 int g_fPause = 0;
 PINMAME_DMD_MODE g_fDmdMode = PINMAME_DMD_MODE_BRIGHTNESS;
 
+int libpinmame_microphone = 0; // PinmameSetMicrophone(): a game may listen to its player (src/wpc/spooky.c)
+
 char g_szGameName[256] = {}; // String containing requested game name (may be different from ROM if aliased), set by PinmameRun
 }
 
@@ -1677,6 +1679,24 @@ PINMAMEAPI void PinmameSetDmdMode(const PINMAME_DMD_MODE dmdMode)
 PINMAMEAPI PINMAME_DMD_MODE PinmameGetDmdMode()
 {
 	return g_fDmdMode;
+}
+
+/******************************************************
+ * PinmameGetMicrophone
+ ******************************************************/
+
+PINMAMEAPI int PinmameGetMicrophone()
+{
+	return libpinmame_microphone;
+}
+
+/******************************************************
+ * PinmameSetMicrophone
+ ******************************************************/
+
+PINMAMEAPI void PinmameSetMicrophone(const int microphone)
+{
+	libpinmame_microphone = microphone != 0;
 }
 
 /******************************************************

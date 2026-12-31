@@ -191,10 +191,16 @@ Spooky Pinball's games run on a PC in the cabinet, their screen a Unity program 
 in the background, under a small host program of its own, and emulates the board behind it: the Warden (Evil Dead, Scooby-Doo),
 the PinHeck board (Halloween, Ultraman: Kaiju Rumble!) or Multimorphic's P3-ROC (Alice Cooper's Nightmare Castle, Rick and Morty).
 On Windows; on Linux x64 Alice Cooper's Nightmare Castle and Rick and Morty, and Spooky's Unity games with Spooky's own
-Linux player (Evil Dead has run there; Beetlejuice does not get past its loading screen there yet; the others are not yet tested) and Looney Tunes (it has run there without a sound card or a graphics card, and not in VPX yet). On Linux the game runs inside bubblewrap (`bwrap`, which must be installed): it sees the system
+Linux player (Evil Dead, Beetlejuice, Scooby-Doo, Halloween and Texas Chainsaw Massacre have run there; Ultraman is not yet tested) and Looney Tunes (it has run there without a sound card or a graphics card, and not in VPX yet). On Linux the game runs inside bubblewrap (`bwrap`, which must be installed): it sees the system
 read-only, its set and the VPMU files it needs read-only, its state folder, and a home of its own. `SPOOKY_SANDBOX=0` runs
 it without. Each game's switches, coils, servos and lamps: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c)
 and [src/wpc/proc.c](src/wpc/proc.c).
+
+Beetlejuice listens to its player: say his name three times. On Windows it uses the default microphone and Windows' own
+English speech recogniser, which works offline. The microphone is open while the game waits for your voice and closes when
+a ball is in play; Windows shows the program as `spooky_host.exe`. Only the game's own phrases are used, and no recording
+is kept. Without a microphone, or with the plugin's setting Microphone switched off, press the action button instead. On
+Linux the action button is the only way.
 
 | Machine | Set |
 |---|---|
@@ -215,8 +221,8 @@ game as its maker ships it, on Python 2.7, and shows both of Houdini's screens. 
 set carries its own Python 2.7 (VPMU's build of it) and the game runs inside bubblewrap, as Spooky's do. Each game's
 switches, coils, servos and lamps: [src/wpc/proc.c](src/wpc/proc.c). Galactic Tank Force is made for Python 3.14: VPMU runs it on
 python.org's embeddable Python 3.14 (fetched once, as below), on Linux on VPMU's own build of it, which goes in the set. Its WebM videos
-play with their transparency, at their own frame rate; on Linux that needs an FFmpeg built with libvpx. Oktoberfest and Legends of
-Valhalla have run on Windows only so far.
+play with their transparency, at their own frame rate; on Linux that needs an FFmpeg built with libvpx. Legends of Valhalla
+has run on Windows only so far.
 
 | Machine | Set |
 |---|---|

@@ -68,6 +68,10 @@ typedef struct {
 	const char *kit;        /* the light kit, a board of its own (spooky_kit.h): "the device the game opens it by=its firmware",
 	                           the firmware a file of the set's game/ ("/dev/spookynano=code/uptest/speaker_kit.hex"). The game
 	                           finds the device, and the firmware gone, as once a cabinet has put it on the board. NULL: none */
+	const char *speech;     /* the game listens to its player through a program of the cabinet's, which it connects to: "the port
+	                           on 127.0.0.1=the file of the state folder with the phrases it knows=more of them;...". VPMU's
+	                           own is started for it then, on this computer's microphone (Windows; host/spooky_listen.h). NULL: none, and the
+	                           game finds nobody at that port */
 	const char *kit_chains; /* its LEDs, in the order VPMU numbers them: "pin:LEDs:order on the wire ..." ("6:84:grb 5:26:grb") */
 } spooky_start_info;
 

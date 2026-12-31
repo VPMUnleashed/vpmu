@@ -28,6 +28,9 @@
 //   8. Joysticks: there are none, as on the cabinet, whose buttons come in through the board. Unity's menus move their
 //      selection by any joystick's stick, seen by a program in the background too: a pinball controller's nudge
 //      or plunger axes would choose for the player.
+//   9. The cabinet's speech program. Beetlejuice opens a line to one on 127.0.0.1:12346; the host takes that connection to
+//      the library's link, so the port is never used, and the library starts a second process of this program for it
+//      (spooky_host.exe --listen, spooky_listen.h).
 //
 // Settings come from the environment, so Unity's command line stays exactly what the caller passed:
 //   SPOOKY_HOST_GAME       the game's folder, holding main_Data (default: the current directory)
@@ -40,7 +43,8 @@
 //                          all the same
 //   SPOOKY_HOST_SHELL      "uname -r=5.10.0-19-amd64;...": a shell command that holds the text gets the answer
 //   SPOOKY_HOST_LINKS      "/dev/WARDEN=tcp:127.0.0.1:49070@11520#token;..."  (@bps = UART pacing, optional;
-//                          #token = the first line sent on the link, which the board's end checks, optional)
+//                          #token = the first line sent on the link, which the board's end checks, optional). "tcp:12346"
+//                          for a device is a port of this computer the game connects to
 //   SPOOKY_HOST_GAME_ROOT  the folder that is /game on the cabinet (default: two folders above the player)
 //   SPOOKY_HOST_OS         answer for GetOSName (default linux; "-" leaves Mono's own answer)
 //   SPOOKY_HOST_LOG        log file;  SPOOKY_HOST_TRACE=1 also logs every new path and P/Invoke name
@@ -84,6 +88,7 @@
 
 #include "../../proc/proc_sound_out.h"
 #include "spooky_grab_gl.h"
+#include "spooky_listen.h"
 #include "spooky_zip_fs.h"
 
 #pragma comment(lib, "ws2_32.lib")
@@ -223,6 +228,25 @@ bool patch_import(HMODULE mod, const char* func, void* repl) {
             hit = true;
         }
     }
+    return hit;
+}
+
+// The same for a function a module may import by its number alone (Winsock's): every place that holds its address.
+bool patch_import_of(HMODULE mod, void* real, void* repl) {
+    auto base = reinterpret_cast<BYTE*>(mod);
+    auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress || !real) return false;
+    bool hit = false;
+    for (auto imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); imp->Name; ++imp)
+        for (auto at = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imp->FirstThunk); at->u1.Function; ++at) {
+            if (at->u1.Function != reinterpret_cast<ULONG_PTR>(real)) continue;
+            DWORD old;
+            VirtualProtect(&at->u1.Function, sizeof(void*), PAGE_READWRITE, &old);
+            at->u1.Function = reinterpret_cast<ULONG_PTR>(repl);
+            VirtualProtect(&at->u1.Function, sizeof(void*), old, &old);
+            hit = true;
+        }
     return hit;
 }
 
@@ -1423,6 +1447,43 @@ HANDLE open_port(const char* dev) {
     logf("[serial] open %s -> tcp %s:%d, handle %p, pacing %.0f B/s", dev, L->host.c_str(), L->port, p->token, p->bps);
     SetLastError(ERROR_SUCCESS);
     return p->token;
+}
+
+// The game's connections to this computer's own ports: one that has a link ("tcp:12346") goes there, its token first
+decltype(&connect) real_connect;
+
+int WSAAPI h_connect(SOCKET s, const sockaddr* name, int len) {
+    const auto* to = reinterpret_cast<const sockaddr_in*>(name);
+    const Link* L = nullptr;
+    if (to && len >= int(sizeof *to) && to->sin_family == AF_INET && to->sin_addr.s_addr == htonl(INADDR_LOOPBACK))
+        L = find_link(("tcp:" + std::to_string(ntohs(to->sin_port))).c_str());
+    if (!L) return real_connect(s, name, len);
+    sockaddr_in a = *to;
+    a.sin_port = htons(u_short(L->port));
+    int rc = real_connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    if (rc != 0 && WSAGetLastError() == WSAEWOULDBLOCK) {   // a socket that does not wait: it is there in a moment
+        fd_set up;
+        FD_ZERO(&up);
+        FD_SET(s, &up);
+        const timeval tv{ 2, 0 };
+        rc = select(0, nullptr, &up, nullptr, &tv) == 1 ? 0 : -1;
+    }
+    const std::string line = L->token + "\n";
+    if (rc == 0 && send(s, line.data(), int(line.size()), 0) != int(line.size())) rc = -1;
+    logf("[net] the game's connection to %s -> %s:%d%s", L->dev.c_str(), L->host.c_str(), L->port, rc ? ": refused" : "");
+    if (rc) WSASetLastError(WSAECONNREFUSED);
+    else WSASetLastError(0);
+    return rc;
+}
+
+// Mono's connect, when a link stands for a port
+void hook_connect(HMODULE mono) {
+    bool any = false;
+    for (auto& L : g_links) any = any || L.dev.compare(0, 4, "tcp:") == 0;
+    if (!any) return;
+    real_connect = reinterpret_cast<decltype(real_connect)>(GetProcAddress(GetModuleHandleW(L"ws2_32.dll"), "connect"));
+    if (!patch_import_of(mono, reinterpret_cast<void*>(real_connect), reinterpret_cast<void*>(&h_connect)))
+        logf("[net] mono does not import connect: the game's ports are this computer's");
 }
 
 u_long pending_in(Port& p) {
@@ -3019,6 +3080,7 @@ void hook_mono(HMODULE m) {
     patch_import(m, "LoadLibraryExW", reinterpret_cast<void*>(&unity_LoadLibraryExW));
     patch_paths(m);
     patch_zip(m);
+    hook_connect(m);
 }
 
 void on_loaded(HMODULE m) {
@@ -3173,6 +3235,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int show) {
     std::wstring logp = env(L"SPOOKY_HOST_LOG");
     if (!logp.empty()) g_log = _wfopen(logp.c_str(), L"w");
     g_trace = env(L"SPOOKY_HOST_TRACE") == L"1";
+    if (cmdline && wcsncmp(cmdline, L"--listen", 8) == 0) {   // not a game: what listens to the player for one
+        WSADATA wsa;
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        return spooky_listen::run(&logf, g_trace);
+    }
     g_fps_log = env(L"SPOOKY_HOST_FPS_LOG") == L"1";
     g_joysticks = env(L"SPOOKY_HOST_JOYSTICKS") == L"1";
     {

@@ -546,6 +546,10 @@ PINMAMEAPI int PinmameGetHandleMechanics();
 PINMAMEAPI void PinmameSetHandleMechanics(const int handleMechanics);
 PINMAMEAPI PINMAME_DMD_MODE PinmameGetDmdMode();
 PINMAMEAPI void PinmameSetDmdMode(const PINMAME_DMD_MODE dmdMode);
+// Nonzero lets a game that listens to its player (Beetlejuice) open this computer's default microphone, from the next
+// PinmameRun() on. 0 unless the host sets it: no game does. Windows only, elsewhere no game listens
+PINMAMEAPI int PinmameGetMicrophone();
+PINMAMEAPI void PinmameSetMicrophone(const int microphone);
 PINMAMEAPI PINMAME_STATUS PinmameRun(const char* const p_name);
 PINMAMEAPI int PinmameIsRunning();
 PINMAMEAPI PINMAME_STATUS PinmamePause(const int pause);

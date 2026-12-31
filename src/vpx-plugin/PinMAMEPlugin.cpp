@@ -253,6 +253,7 @@ LPI_IMPLEMENT_CPP // Implement shared log support
 
 MSGPI_FOLDER_VAL_SETTING(pinMAMEPathProp, "PinMAMEPath", "PinMAME Folder", "Folder that contains PinMAME subfolders (roms, nvram, ...)", true, "", 1024);
 MSGPI_BOOL_VAL_SETTING(cheatProp, "Cheat", "Cheat Mode", "Enable the PinMAME cheat option (applied when a game starts)", true, false);
+MSGPI_BOOL_VAL_SETTING(microphoneProp, "Microphone", "Microphone", "Let a game that listens to its player (Beetlejuice: say his name three times) use Windows' default microphone while it runs. What it hears stays on this computer and is not recorded (applied when a game starts)", true, true);
 MSGPI_BOOL_VAL_SETTING(updateNoticeProp, "UpdateNotice", "Table Update Notice", "Show a notice each time a table that loads spike2.vbs or cgc.vbs itself starts (the older start of a table's script: it runs, but should be updated)", true, true);
 
 void PINMAMECALLBACK OnLogMessage(PINMAME_LOG_LEVEL logLevel, const char* format, va_list args, void* const pUserData)
@@ -553,6 +554,7 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
 
    msgApi->RegisterSetting(endpointId, &pinMAMEPathProp);
    msgApi->RegisterSetting(endpointId, &cheatProp);
+   msgApi->RegisterSetting(endpointId, &microphoneProp);
    msgApi->RegisterSetting(endpointId, &updateNoticeProp);
 
    // Contribute our API to the script engine
@@ -698,6 +700,7 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
       pController->SetOnGameEndHandler(OnControllerGameEnd);
       pController->SetOnGameNamedHandler(OnControllerGameNamed);
       pController->SetCheat(cheatProp_Val);
+      PinmameSetMicrophone(microphoneProp_Val);
       controller = pController;
 
       return static_cast<void*>(pController);

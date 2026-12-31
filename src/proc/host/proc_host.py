@@ -841,11 +841,52 @@ def sdl_loaders():
     done = ['SDL_RWFromFile']
     try:
         from sdl2 import sdlimage as img
-        img.IMG_Load = via(img.IMG_Load, lambda rw: img.IMG_Load_RW(rw, 1))
+        by_pillow = {}     # the files SDL_image gave nothing for: whether Pillow reads them
+
+        def grey(name):
+            """a greyscale picture that SDL_image gave nothing for, as a new surface; None for any other file, and the
+            game then has SDL_image's own answer. SDL_image 2.6, which a Linux set has, takes no greyscale PNG; the
+            game's Pillow does. As SDL_image has a colour picture: 24 bits a pixel, 32 with transparency"""
+            if not isinstance(name, (bytes, _text)): return None
+            path = for_read(name.decode('utf-8') if not PY2 and isinstance(name, bytes) else name)
+            i = SET.entry(path) if SET is not None else None
+            if not by_pillow.get(path, True) or (i is None and not _isfile(path)): return None
+            s = None
+            try:
+                from PIL import Image
+                f = io.BytesIO(SET.read(i)) if i is not None else _open(path, 'rb')
+                try:
+                    p = Image.open(f)
+                    if p.mode not in ('1', 'L', 'LA'): raise ValueError('its kind is %s' % p.mode)
+                    n = 4 if p.mode == 'LA' or 'transparency' in p.info else 3
+                    (w, h), dots = p.size, p.convert('RGBA' if n == 4 else 'RGB').tobytes()
+                finally:
+                    f.close()
+                s = sdl2.SDL_CreateRGBSurface(0, w, h, 8 * n, 0xff, 0xff00, 0xff0000, 0xff000000 if n == 4 else 0)
+                for y in range(h):     # a surface's lines may be longer than the picture's
+                    ctypes.memmove(s.contents.pixels + y * s.contents.pitch, dots[y * w * n:(y + 1) * w * n], w * n)
+            except Exception as e:
+                if s: sdl2.SDL_FreeSurface(s)
+                s = None
+                note('%s: no picture that SDL_image or Pillow reads (%s)' % (path, e))
+            if s and path not in by_pillow: note('%s: a greyscale picture, read by Pillow' % path)
+            by_pillow[path] = bool(s)
+            return s
+
+        load = via(img.IMG_Load, lambda rw: img.IMG_Load_RW(rw, 1))
+        def load_picture(name):
+            s = load(name)
+            return s if s else grey(name) or s
+        img.IMG_Load = load_picture
         real_texture = img.IMG_LoadTexture
         def load_texture(renderer, name):
             rw = set_rw(name)
-            return img.IMG_LoadTexture_RW(renderer, rw, 1) if rw is not None else real_texture(renderer, here(name))
+            t = img.IMG_LoadTexture_RW(renderer, rw, 1) if rw is not None else real_texture(renderer, here(name))
+            s = None if t else grey(name)
+            if not s: return t
+            t = sdl2.SDL_CreateTextureFromSurface(renderer, s)
+            sdl2.SDL_FreeSurface(s)
+            return t
         img.IMG_LoadTexture = load_texture
         done += ['IMG_Load', 'IMG_LoadTexture']
     except Exception as e:
