@@ -45,10 +45,13 @@ The plugin folder:
 | what starts Barrels of Fun's, Pinball Brothers', Heighway Pinball's, Haggis Pinball's and HEXA Pinball's games | `vpmu_fast_gd.dll` (the Godot extension Barrels of Fun's games and Looney Tunes load), `elf_host.exe` (runs the Linux programs of Alien and Predator), the `mpf` folder (starts Fathom Revisited, The 3 Musketeers and Space Hunt on MPF) | x64: `vpmu_fast_gd.so` (the Godot extension of Barrels of Fun's games and Looney Tunes), `libproc_native.so` (the pictures and the sound of Alien and Predator); the others not yet | not yet |
 | ANGLE, which draws the SPIKE 2 games' screens, and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` (OpenGL ES on Direct3D 11) | none: the system's EGL and OpenGL ES | `libEGL.dylib`, `libGLESv2.dylib`, `ANGLE-NOTICES.txt` (OpenGL ES on Metal) |
 
-It needs Visual Pinball X 10.9 or newer. Tested
-on Windows and on Linux x64 (VPX standalone). The Linux packages need glibc 2.38 or newer (Debian 13, Ubuntu 24.04
-and later; on a Raspberry Pi, Raspberry Pi OS based on Debian 13). The macOS packages need macOS 14 or newer, as
-VPX does; the plugin has been tested on Apple silicon (an M1 Pro), not yet on an Intel Mac.
+It needs Visual Pinball X 10.9 or newer. Tested on Windows and on Linux x64 (VPX standalone).
+
+- Windows: 64-bit Windows 10 or newer (version 1607 or newer for Alien and Predator). There is no Visual C++ runtime to
+  install: the package has it built in.
+- Linux: glibc 2.38 or newer and the libstdc++ of GCC 14 or newer (Debian 13, Ubuntu 24.04 and later; on a Raspberry Pi,
+  Raspberry Pi OS based on Debian 13).
+- macOS: macOS 14 or newer, as VPX does. Tested on Apple silicon (an M1 Pro), not yet on an Intel Mac.
 
 ## Supported machines
 
@@ -635,7 +638,8 @@ cmake --build build --target vpmu_plugin
 
 The three files land in `build/Release`, and nothing else does. `libvpmu.so` is one file (no versioned name behind
 links), and `plugin-vpmu.so` finds it beside itself. Built this way they need glibc 2.38 or newer and the libstdc++
-of GCC 13 or newer (Debian 13, Ubuntu 24.04 and later); on an older system, build them there.
+of the GCC that built them or a newer one (GCC 14's for the released packages: Debian 13, Ubuntu 24.04 and later); on
+an older system, build them there.
 
 Barrels of Fun's games need `-DPINMAME_FAST=ON`, Alien and Predator `-DPINMAME_PROC=ON` with `-DPINMAME_PB=ON` and `-DPINMAME_FAST=ON`. Spooky Pinball's, American Pinball's and Dutch Pinball's games also need `pinproc.so`, built
 against VPMU's own Python 2.7 for Linux, and Galactic Tank Force the same built against VPMU's own Python 3.14. Build those Pythons first (from python.org's sources,

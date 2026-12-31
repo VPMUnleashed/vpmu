@@ -135,7 +135,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: _deps/angle
-          key: angle-${{ env.VCPKG_SHA }}-x64-windows-1
+          key: angle-${{ env.VCPKG_SHA }}-x64-windows-static-crt-1
 
       - name: ANGLE (vcpkg's angle port)
         if: runner.os == 'Windows' && steps.angle.outputs.cache-hit != 'true'
@@ -147,9 +147,10 @@ jobs:
           git checkout -q FETCH_HEAD
           export VCPKG_ROOT="$(cygpath -w "$PWD")"  # this vcpkg, not the runner's own
           ./bootstrap-vcpkg.bat -disableMetrics
-          # x64, release only, the C runtime shared (as the library's), everything static but ANGLE's two DLLs
+          # x64, release only, everything static but ANGLE's two DLLs, the C runtime too (as in every other file of the
+          # package): the PC needs no VC++ runtime, and VPX's process may have loaded an older one
           mkdir -p triplets
-          printf '%s\n' 'set(VCPKG_TARGET_ARCHITECTURE x64)' 'set(VCPKG_CRT_LINKAGE dynamic)' \
+          printf '%s\n' 'set(VCPKG_TARGET_ARCHITECTURE x64)' 'set(VCPKG_CRT_LINKAGE static)' \
             'set(VCPKG_LIBRARY_LINKAGE static)' 'if(PORT STREQUAL "angle")' '  set(VCPKG_LIBRARY_LINKAGE dynamic)' \
             'endif()' 'set(VCPKG_BUILD_TYPE release)' > triplets/x64-windows-vpmu.cmake
           ./vcpkg.exe install angle:x64-windows-vpmu --overlay-triplets=triplets --disable-metrics
@@ -314,6 +315,14 @@ jobs:
             cp _deps/angle/libEGL.dll _deps/angle/libGLESv2.dll _deps/angle/ANGLE-NOTICES.txt "$pkg/plugins/vpmu/"
             # the viewer beside the app (whose Watch starts it with the plugin's library), not in the plugin folder
             cp build-view/Release/vpmu_view.exe "$pkg/"
+            # no file of the package may need the VC++ runtime's DLLs: it does not carry them, and a PC may have none, or
+            # an older one
+            bad=0
+            while IFS= read -r -d '' f; do
+              crt="$(grep -aoiE '(msvcp|vcruntime)[0-9_]+\.dll|api-ms-win-crt-[a-z]+-l1-1-0\.dll' "$f" | sort -u | tr '\n' ' ')" || true
+              if [ -n "$crt" ]; then echo "$f needs the VC++ runtime: $crt"; bad=1; fi
+            done < <(find "$pkg" -type f \( -iname '*.dll' -o -iname '*.exe' -o -iname '*.pyd' \) -print0)
+            [ "$bad" = 0 ] || exit 1
           fi
           # the plugin holds spike2.vbs and cgc.vbs (built in): the scripts folder gets only the stubs, for a table that
           # loads the file itself (the setup refuses a package whose scripts are the full ones)
