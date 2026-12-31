@@ -995,6 +995,55 @@ void test_viewer(const fs::path& root)
    CHECK(viewer_path(x, app) == app / "vpmu_view.exe", "beside the app, with no plugin folder found");
 }
 
+// VPMU in VPX's settings folder: the offer to move it to VPX's own, when its setup can (Windows), and that setup's command
+void test_move(const fs::path& root)
+{
+   const fs::path m = root / "move", state = m / "VPMU" / "vpmu-setup.ini", user = m / "user" / "10.9", plugin = user / "plugins" / "vpmu";
+   mkdir(m / "VPMU" / "setup");
+   mkdir(plugin);
+   mkdir(m / "vpx" / "plugins");
+   Vpx x;
+   x.app = m / "vpx";
+   x.app_plugins = x.app / "plugins";
+   x.user = user;
+   x.ini = user / "VPinballX.ini";
+   x.plugins = { plugin };
+   x.setup.file = state;
+   x.setup.kept = m / "VPMU" / "setup" / "VPMU-setup.exe";
+   x.setup.keys = { { "plugin", u8(plugin) }, { "vpx", u8(x.app) } };
+   CHECK(!can_move_plugin(x), "no kept setup: nothing can move it");
+   write_file(x.setup.kept, "x");
+   auto row = [&x]() -> const Check* {
+      static std::vector<Check> checks;
+      checks = run_checks(x, {});
+      return find_check(checks, "place");
+   };
+#ifdef _WIN32
+   const Check* c = row();
+   CHECK(can_move_plugin(x) && c && c->level == Level::Info && c->fix == "move" && contains(c->text, "settings folder"), "VPMU in the settings folder: the move is offered: " + (c ? c->text : ""));
+   std::string all;
+   for (const std::string& part : move_command(x, true))
+      all += part + " ";
+   CHECK(contains(all, "/VPMUIN=vpx") && contains(all, "/VPXAPP=" + u8(x.app)) && contains(all, "/REOPEN=1"), "the setup's command for it: " + all);
+   all.clear();
+   for (const std::string& part : repair_command(x, true))
+      all += part + " ";
+   CHECK(!contains(all, "/VPMUIN"), "a repair leaves it where it is: " + all);
+   CHECK(move_problem(x).empty() || contains(move_problem(x), "close Visual Pinball X"), "nothing in its way: " + move_problem(x));
+   CHECK(list_dir(x.app_plugins, false).empty() && list_dir(x.app, false).empty(), "the look whether it can be written leaves nothing there");
+   x.setup.keys["place"] = "user";
+   CHECK(can_move_plugin(x) && !row(), "not offered to a user who chose the settings folder");
+   x.setup.keys.erase("place");
+   x.setup.keys["vpx"] = u8(m / "another");
+   CHECK(!can_move_plugin(x) && !row(), "nor for a VPX the setup did not install for");
+   x.setup.keys["vpx"] = u8(x.app);
+   x.plugins = { x.app_plugins / "vpmu", plugin };
+   CHECK(!can_move_plugin(x) && !row() && !move_problem(x).empty(), "nor when VPX loads the one in its own folder");
+#else
+   CHECK(!can_move_plugin(x) && !row(), "Linux, macOS: not offered");
+#endif
+}
+
 int main(int argc, char** argv)
 {
    // test_settings's stand-in for a running VPX: it waits, then ends
@@ -1026,6 +1075,7 @@ int main(int argc, char** argv)
    test_tables_not_opened(root);
    test_folders(root);
    test_viewer(root);
+   test_move(root);
    test_update_text();
    test_update(root);
    if (plat::env("VPMU_TEST_NETWORK") == "1")

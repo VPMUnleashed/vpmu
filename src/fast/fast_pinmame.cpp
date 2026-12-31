@@ -205,13 +205,13 @@ using socket_t = SOCKET;
 constexpr socket_t k_none = INVALID_SOCKET;
 void close_socket(socket_t s) { closesocket(s); }
 void not_inherited(socket_t) {}   // the game's process is given only the handle of its log
-unsigned long this_process() { return GetCurrentProcessId(); }
+std::string this_process() { return std::to_string(GetCurrentProcessId()); }
 #else
 using socket_t = int;
 constexpr socket_t k_none = -1;
 void close_socket(socket_t s) { close(s); }
 void not_inherited(socket_t s) { fcntl(s, F_SETFD, FD_CLOEXEC); }
-unsigned long this_process() { return (unsigned long)getpid(); }
+std::string this_process() { return shm_leftovers::mine(); }
 #endif
 #ifdef MSG_NOSIGNAL
 constexpr int k_send_flags = MSG_NOSIGNAL;   // a link the game closed is an error here, no SIGPIPE
@@ -499,7 +499,7 @@ std::string sound_ring()
 std::string pictures_block(const fast_start_info &info)
 {
 	static unsigned made = 0;
-	const std::string block = "vpmu_fast_frames_" + std::to_string(this_process()) + "_" + std::to_string(++made);
+	const std::string block = "vpmu_fast_frames_" + this_process() + "_" + std::to_string(++made);
 	const uint32_t room = uint32_t(std::max(info.width, 640) * 3 / 2) * uint32_t(std::max(info.height, 480) * 3 / 2) * 4;
 	g_pictures.width = info.width;
 	g_pictures.height = info.height;
@@ -889,6 +889,8 @@ bool process_start(const fast_start_info &info, std::string &error)
 	s.state = info.state;
 	s.version = info.godot ? info.godot : "";
 	s.first = info.first ? info.first : "";
+	s.width = info.width;
+	s.height = info.height;
 	s.links = links_env();
 	s.token = g_link.token;
 	s.frames = pictures_block(info);
@@ -911,7 +913,12 @@ void process_stop()
 	g_pictures.block.close();
 }
 
-int process_alive(std::string &reason) { return g_game.alive(reason) ? 1 : 0; }
+int process_alive(std::string &reason)
+{
+	if (g_game.alive(reason)) return 1;
+	const spooky_frames::Header *h = g_pictures.block.header();
+	return h && !h->frames.load() && g_game.start_in_window(reason) ? 1 : 0;
+}
 
 #else
 

@@ -63,7 +63,8 @@ function(_pinmame_spooky_add_libraries reference_target)
       pinmame_add_godot_extension()
    elseif(UNIX AND NOT APPLE)
       # Linux: preloaded under the game's own player, in the output folder beside the library (no versioned name)
-      add_library(spooky_host SHARED ${_PINMAME_SPOOKY_LIST_DIR}/../src/spooky/host/spooky_host_linux.c)
+      add_library(spooky_host SHARED ${_PINMAME_SPOOKY_LIST_DIR}/../src/spooky/host/spooky_host_linux.c
+         ${_PINMAME_SPOOKY_LIST_DIR}/../src/spooky/host/godot_screen.c)
       set_target_properties(spooky_host PROPERTIES
          C_STANDARD 11 C_EXTENSIONS ON C_VISIBILITY_PRESET hidden
          LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>

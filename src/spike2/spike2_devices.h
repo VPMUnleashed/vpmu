@@ -146,6 +146,7 @@ public:
 	static constexpr uint16_t CPU_SWITCH_BASE = 100;
 	static constexpr uint16_t CPU_SWITCH_BASE_HIGH = 1000;
 	static constexpr uint16_t TOPPER_SWITCH_BASE = 120;
+	static constexpr uint8_t TOPPER_NODE = 12; // a topper's boards are nodes 12 and up
 	const std::vector<output_info> &coils() const { return m_coils; }
 	const std::vector<output_info> &leds() const { return m_leds; }
 	uint8_t coil_level(uint8_t node, uint8_t position, uint64_t now_ns) const;
@@ -394,9 +395,10 @@ private:
 		int16_t out[3] = { -1, -1, -1 }; // a coil: [0]; LED lines: the enable (-1: none), toward B, toward A
 		bool loop = false, open_at_place = false;
 		uint64_t travel_ns = 1000000000ull;
-		uint8_t ref_power = 0;         // a channel's: travel_ns is end to end at this power (0: at any power)
+		uint8_t ref_power = 0;         // a channel's, or an LED line's level: travel_ns is end to end at this power (0: at any power)
 		double half = 0.03, x = 0.0;
-		std::vector<std::pair<uint8_t, double>> places; // input, place 0-1
+		std::vector<std::pair<uint8_t, double>> places; // input, place 0-1; an input may have several places (Munsters' hours)
+		uint8_t repeat = 0;            // the second switch is made this many times a turn, the first once (toy_rules)
 		int8_t lock = -1;
 		uint64_t lock_ns = 0;
 		uint64_t at_ns = 0;            // moved up to here
@@ -461,6 +463,17 @@ private:
 		uint64_t settled_ns = 0;       // when its status inputs show the end of the last move
 	};
 	std::map<uint32_t, stepper> m_steppers;  // (node << 8 | motor)
+	// One of motor_at()'s: a board's motor or stepper (key: node << 8 | its number there), a toy a coil or LED
+	// lines drive, or a magnet sensor board's magnet. mech_find() gives the i-th, false past the last
+	struct mech
+	{
+		uint32_t key = 0;
+		const motor *m = nullptr;
+		const stepper *s = nullptr;
+		const toy *t = nullptr;
+		const board *magnet = nullptr;
+	};
+	bool mech_find(size_t i, mech &found) const;
 	static constexpr int32_t STEPS_PER_TURN = 200;     // a turning axis (Bond's reels: 20 steps a digit)
 	static constexpr uint32_t PINNODE_STEPS_PER_S = 200; // a pinnode stepper's home, and a move that names no speed
 	static constexpr int32_t OPTO_STEPS = 3;           // ... its home opto sees the notch over these steps

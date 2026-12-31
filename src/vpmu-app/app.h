@@ -120,6 +120,7 @@ private:
    void draw_check();
    void draw_about();
    void draw_repair_popup();
+   void draw_move_popup();
    void rebuild_groups();
    void build_clicked();
    // Where Add a game's sets go: the output folder, and each set's own when they go with their tables
@@ -138,7 +139,7 @@ private:
    void start_needs();
    void stop_build();
    void watch(const GameRow& g);
-   void start_repair();
+   void start_repair(bool move = false);   // move: VPMU's plugin to VPX's program folder (Windows)
    void fix(const std::string& id);
    void message(std::string text, bool error = false);
    std::string report();
@@ -206,7 +207,7 @@ private:
    std::string m_message;
    bool m_message_error = false;
    bool m_quit = false;
-   bool m_ask_repair = false;
+   bool m_ask_repair = false, m_ask_move = false;
    bool m_select_check = false;
    std::function<void(const std::string&)> m_open_url;
 };

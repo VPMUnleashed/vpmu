@@ -376,9 +376,30 @@ emulated at the system-call level.
       Star Wars LE and Pro, C-3PO (RGB; nodes 13 and 15): 300-374 Front Panel 1-25, 375-392 Lower Left,
       393-401 and 402-410 Left and Right Eye, 411-428 Lower Right, 429-479, 480-530 and 531-581 Left, Center
       and Right Panel 1-17, 582-584 Right Screen; 54 the head up/down (75-95), 55 left/right (80-106).
-      The game's other topper, R2-D2 (node 12), is not fitted.
+      The game's other topper, R2-D2, runs beside him: with the motors, below.
     - Dungeons & Dragons Pro: the LE's treasure chest and its numbers, but the lid is mech 0 (the Pro
       has no dragon steppers).
+    - With a motor the library moves (every model and version; it closes the topper's switches itself, so a
+      table only draws the place it reads from the mech, below):
+      Deadpool (single lights): lamps 180-191 Back Left and Right 1-6, 192 Hand Spotlight, 194 the LED
+      strip; mech 0 (0-359 degrees), Motor Up 220 at 0, Mid 221 at 120, Down 222 at 240: that order
+      round is chosen, no text of the game's tells it.
+      Rush: 500-529; the drum of four awards, the LE's mech 2, the Pro's 0 (0-359): Extra Ball, front
+      left, 220 at 0, Advance Time Machine, back left, 221 at 90, Millions, back right, 223 at 180,
+      Frenzy, front right, 222 at 270 (which way it turns is chosen). 224, the Topper Frenzy Switch, is
+      the player's to
+      press: a table closes it.
+      The Munsters: 200-214 (single), solenoid 30 the raven; the clock, mech 0 (0-359, 12 o'clock at 0),
+      Topper Hour 227 at every 30, Topper Home 226 at 0. Its motor's line has lamp number 1 as the Coin
+      Enable has: 1 stays the Coin Enable.
+      Uncanny X-Men (its MOD too): 400-404; the LE's mech 1, the Pro's 0, 0-1000: Opto 1 (120) at 0,
+      Opto 2 (121) at 500, Opto 3 (122) at 1000.
+      John Wick (RGB): 600-866; the hourglass, the LE's mech 1, the Pro's 0, in steps within its turn of
+      200: its opto 241 at 0, upright at 196, turned over at 96.
+      Star Wars LE and Pro, R2-D2 (node 12): 201-207; his head, the LE's mech 1 (0 stays the fork ramp),
+      the Pro's 0, 0-1000: Away 180, Mid 179, Home 178 (0, 500, 1000).
+      Star Wars Home Edition, R2-D2: 194-196; his head, mech 0, 0-1000: Away 180, Mid 179, Home 178 (0,
+      500, 1000).
   - **Spike 2's stepper board**, tmc5041node (D&D's dragon, Bond's score reels): six motors (three
     TMC5041 chips of two), as the spike2docs notes (below) read its firmware. 0x32 sets a motor up
     (19 bytes): [motor][keep position][home distance, u16][limit A][limit B][run, hold current]
@@ -809,24 +830,28 @@ libpinmame build expects.)
   the library at the axis' end, 8250 and up - is made). **Motor toys the library moves** (2026-12-09): on a board's motor channel,
   Iron Maiden's lock ramp and diverter, Batman 66's crane and turntable, Elvira's crypt, house
   diverter, house ramp and turret, JAWS' shark fin, Jurassic Park's T-Rex head, D&D's topper chest,
-  John Wick's car, The Mandalorian's mini playfield and Star Wars' fork ramp (a channel set up with
-  no ends: its toy is found by the input its first run goes to); on a coil that turns them one way
+  John Wick's car, The Mandalorian's mini playfield, X-Men's topper, and Star Wars' fork ramp and
+  R2-D2 and Deadpool's topper (these three on a channel set up with
+  no ends: the toy is found by the input its first run goes to); on a coil that turns them one way
   while it is on, JAWS' shark (Shark Motor Up/Down), Godzilla's shield (Shield Motor), Led
   Zeppelin's Electric Magic, Avengers' disc scoop (Motor-Disc Up/Down), X-Men's Sentinel head
-  (Sentinel Motor), Jurassic Park's raptor bank (Motor-Raptor Pit), Metallica's grave marker and
-  Venom's 180 scoop; on LED lines as an H-bridge (an enable, if any, and a line each way; both off is
-  the brake), Guardians' Orb and Groot's jaw, Aerosmith's toy box (one way round) and Stranger
-  Things' screen ramp. The library moves each while its channel drives (not while the board
+  (Sentinel Motor), Jurassic Park's raptor bank (Motor-Raptor Pit), Metallica's grave marker,
+  Venom's 180 scoop and Rush's topper drum; on LED lines as an H-bridge (an enable, if any, and a line
+  each way; both off is
+  the brake), Guardians' Orb and Groot's jaw, Aerosmith's toy box (one way round), Stranger
+  Things' screen ramp and The Munsters' topper clock (one line, one way). The library moves each while
+  its channel drives (not while the board
   settles: a cam's or Geneva drive's dwell), its coil is on or its lines drive, sets its switches as
   it passes them - the game's own order and senses, from its tables - and its mech is its place: 0
   at A (the first place) to 1000 at B, or a one-way toy's 0-359 degrees, its places evenly round
   (`toy_rules` in `spike2_devices.cpp`: times chosen, inside each game's limits). Mechs: the board's
-  motors and steppers first, then the coil and LED-line toys in that order (JAWS: 0 the fin, 1 the
+  motors and steppers first, then the coil and LED-line toys in that order, and a topper's (nodes 12 and
+  up) after all of these, so that fitting one moves no number in use (JAWS: 0 the fin, 1 the
   shark; Godzilla: 0 the building, 1 the shield; Jurassic Park: 2 the raptor bank; Guardians: 0 the
   Orb, 1 Groot's jaw) - a mech number a toy takes is no longer a motor LED's level (below); a set's device list (above) has
   each toy's mech, switches and places. Not moved:
-  Rush's topper (four places, their order round not known), X-Men's topper (its places by three optos,
-  not read), TMNT's pizza disc and the Mandalorian's Razor Crest (no switches). A table only animates these and closes none of their switches; `SPIKE2_TOYS=0`
+  TMNT's pizza disc and the Mandalorian's Razor Crest (no switches). A table only animates these and
+  closes none of their switches; `SPIKE2_TOYS=0`
   leaves them to the table as before (mech: the drive), `SPIKE2_TOYS_AT=<0-1>` starts every toy
   there (tests). Without that: Iron Maiden's mech 0 the lock ramp's drive (-1 toward CPU Unload, +1 toward
   Load) and 1 the diverter's (-1 toward Down, +1 toward Up); Batman 66's mech 0 the crane's (node 9's
@@ -945,7 +970,7 @@ libpinmame build expects.)
   a model of its own, so its own `CORE_GAMEDEFNV` (no file but the root files is the LE's; the kernel is
   James Bond 60th's). One node board (node 8, Core) runs the playfield and the cabinet: free play, no coin
   switches, slam or Action Button; START 56, tilt 58, flipper buttons 8 and 10 (EOS 9, 11); 9 coils, 72
-  switches, Light References 1-98; the R2-D2 topper (node 12) optional, not fitted; one 800x480 LCD
+  switches, Light References 1-98; the R2-D2 topper (node 12) optional, fitted; one 800x480 LCD
   (`spike2_lcd800`, `spike2_800`). spike2.vbs's `swars` case takes these for a set ending in e. lptest:
   Game Setup at boot (`--press 20:56:4000`: hold START to skip it); START 56 = GAME ON (33) and the trough
   (1, Trough 1 = 21; shooter lane opto 1, auto plunger 2); flippers 3, 4, slings 5, pops 7, 8 and the
@@ -1072,8 +1097,8 @@ libpinmame build expects.)
   off at each drain and nothing fires after the game; 57-58 fps. No Pro table yet.
   The Munsters (`munsters_128`, the Pro's 1.28.0: it calls itself MUNSTERS PRO). What the game wants
   of a table (harness, 2026-11-19): six balls,
-  boards 1, 8 and 9 (the QR scanner, 4, and the Raven topper, 12 - its motor, coil 30 and lights 200-214
-  - are optional), no motor channels or steppers, so no mechs. Spot's Trap Door (15) is a held coil:
+  boards 1, 8 and 9 (the QR scanner, 4, is optional, as is the Raven topper, 12, which is fitted), no
+  motor channels or steppers, so no mechs but the topper's clock. Spot's Trap Door (15) is a held coil:
   Spot pops up (the door open, the ball can go up his ramp to the Spot Opto, 68) at a game's start and
   while a ball is plunged. The Up Post (13) is held ~3 s as a ball leaves the shooter lane. The Herman
   Opto (45) sees the lane in front of Herman: after Herman shots the game turns his Magnet (16) on, and

@@ -35,6 +35,8 @@
 //   SPOOKY_HOST_LOADED  a text of the line the game logs once it has loaded (the library's, from spooky.c); none: off
 //   SPOOKY_HOST_LOAD_FPS  the loading rate: 240 frames a second when not given, -1 as many as it can, 0 off
 //   SPOOKY_HOST_SIZE    "1280x720", with SPOOKY_HOST_PARK: the program's window that big and never full screen (section 6)
+//   SPOOKY_HOST_SCREEN  "3286x768": a Godot game with no window system, on a screen that big (godot_screen.c)
+//   SPOOKY_HOST_SCREEN_CPU  1, with it: also when only a driver that draws on the CPU is there
 //   SPOOKY_HOST_SCREEN_HZ  the refresh rate of the game's screen: the cabinet's 60 when not given, 0 the user's screen's
 //                       (a game that follows its screen draws at this rate, or at a half or less of it as it asks)
 //
@@ -46,6 +48,8 @@
 // is then the program's own, as Godot is one program that opens libX11 itself.
 
 #define _GNU_SOURCE
+#include "godot_screen.h"
+
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <dlfcn.h>
@@ -758,6 +762,7 @@ _Static_assert(sizeof(struct sf_slot) == 32 && sizeof(struct sf_header) == 96, "
 
 static struct sf_header *g_block;
 static int g_park;                 // park the game's window
+static int g_screen;               // SPOOKY_HOST_SCREEN: a Godot game with no window system (godot_screen.c)
 static int g_park_only;            // SPOOKY_HOST_PARK: that alone, no frames; the program finds libX11 itself
 static unsigned long g_parked;     // the parked window (an X11 Window); 0: none yet
 static uint64_t g_swaps;
@@ -1297,6 +1302,10 @@ static void *unity_dlsym(void *handle, const char *name)
 			return frame_fn(name, f, handle);
 		}
 	}
+	if (name && g_screen) {
+		void *const ours = godot_screen_fn(name, f);
+		if (ours) return ours;
+	}
 	if (f && name && g_park && name[0] == 'X') return window_fn(name, f, handle);
 	return f;
 }
@@ -1322,7 +1331,7 @@ static void *mono_dlsym(void *handle, const char *name)
 #endif
 
 // a module whose references to dlsym (its GOT) are pointed at one of ours: Unity's player, UnityPlayer.so, or with
-// SPOOKY_HOST_PARK the program itself, which the loader names "" (unity_dlsym); Mono (mono_dlsym)
+// SPOOKY_HOST_PARK or SPOOKY_HOST_SCREEN the program itself, which the loader names "" (unity_dlsym); Mono (mono_dlsym)
 struct dlsym_user { const char *module; void *to; int places; };
 
 // that done to it; how many places in the struct dlsym_user that data is
@@ -1409,6 +1418,8 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	open_block(getenv("SPOOKY_HOST_FRAMES"));
 	const char *show = getenv("SPOOKY_HOST_WINDOW"), *park = getenv("SPOOKY_HOST_PARK");
 	g_park_only = !g_block && park && strcmp(park, "1") == 0;
+	g_screen = !g_block && !g_park_only && godot_screen_init(getenv("SPOOKY_HOST_SCREEN"), logf_);
+	unsetenv("SPOOKY_HOST_SCREEN");   // the engine's own, not for the programs the game starts
 	g_park = (g_block || g_park_only) && !(show && strcmp(show, "show") == 0);
 	const char *size = getenv("SPOOKY_HOST_SIZE");
 	unsigned sw = 0, sh = 0;
@@ -1421,14 +1432,20 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	const char *hz = getenv("SPOOKY_HOST_SCREEN_HZ");
 	if (hz && *hz) g_screen_hz = atoi(hz);
 	const int load_rate = loaded && *loaded && g_load_fps != 0;
-	struct dlsym_user player = { g_park_only ? "" : "UnityPlayer.so", (void *)unity_dlsym, 0 };
-	if (load_rate || g_block || (g_park_only && g_park) || g_root[0]) dl_iterate_phdr(point_dlsym, &player);
+	struct dlsym_user player = { g_park_only || g_screen ? "" : "UnityPlayer.so", (void *)unity_dlsym, 0 };
+	if (load_rate || g_block || (g_park_only && g_park) || g_screen || g_root[0]) dl_iterate_phdr(point_dlsym, &player);
 	const int places = player.places;
 	if (load_rate) {
 		snprintf(g_load_end, sizeof g_load_end, "%s", loaded);
 		__atomic_store_n(&g_loading, places > 0, __ATOMIC_RELEASE);
 		logf_(places ? "[fps] Unity's player finds Mono through the host (%d place(s)): the loading rate until the game's line"
 			: "[fps] no UnityPlayer.so with a dlsym (%d): the game's own rate", places);
+	}
+	if (g_park_only || g_screen) setvbuf(stdout, NULL, _IOLBF, 0);   // what Godot says, in its log as it says it
+	if (g_screen && !places) {
+		logf_("[screen] the program has no dlsym to point here");
+		fprintf(stderr, "vpmu: this Godot does not take a screen without a window\n");
+		_exit(1);
 	}
 	if (g_park_only)
 		logf_(!g_park ? "[lcd] the program's window stays in sight (%d)"

@@ -1239,7 +1239,7 @@ struct game::impl {
 	{
 		static unsigned made = 0;
 		char name[64];
-		snprintf(name, sizeof name, "proc_sound_%ld_%u", long(getpid()), ++made);
+		snprintf(name, sizeof name, "proc_sound_%s_%u", shm_leftovers::mine().c_str(), ++made);
 		sound_read = 0;
 		sound_short = 0;
 		if (sound_ring.create(name)) {
@@ -1433,7 +1433,7 @@ struct game::impl {
 		// the LCD: a block for its frames, with room for its window or 1080p, whichever is bigger
 		static unsigned made = 0;
 		char name[64];
-		snprintf(name, sizeof name, "proc_frames_%ld_%u", long(getpid()), ++made);
+		snprintf(name, sizeof name, "proc_frames_%s_%u", shm_leftovers::mine().c_str(), ++made);
 		const uint32_t w = uint32_t(std::max(s.width > 0 ? s.width : 1280, 1920));
 		const uint32_t h = uint32_t(std::max(s.height > 0 ? s.height : 720, 1080));
 		frames_seen = 0;
@@ -1513,7 +1513,7 @@ struct game::impl {
 			unsigned w = 0, h = 0;
 			if (sscanf(size.c_str(), "%ux%u", &w, &h) != 2 || !w || !h || w > 8192 || h > 8192) continue;
 			char name[64];
-			snprintf(name, sizeof name, "proc_frames_%ld_%u", long(getpid()), ++made);
+			snprintf(name, sizeof name, "proc_frames_%s_%u", shm_leftovers::mine().c_str(), ++made);
 			spooky_frames::Mapping *block = &frames;
 			if (!screens_spec.empty()) {
 				more_frames.emplace_back(new spooky_frames::Mapping);

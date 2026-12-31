@@ -36,6 +36,7 @@
 #endif
 #include <windows.h>
 #else
+#include "shm_leftovers.h"
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -96,6 +97,7 @@ public:
 		if (!m_handle) return false;
 		void *p = MapViewOfFile(m_handle, FILE_MAP_ALL_ACCESS, 0, 0, size);
 #else
+		shm_leftovers::clear();
 		m_name = os_name(name);
 		m_owner = true;
 		const int fd = shm_open(m_name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);

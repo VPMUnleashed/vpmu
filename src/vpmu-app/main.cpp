@@ -86,7 +86,7 @@ const char* const usage_text =
    "usage: VPMU [<where>] [<file|folder>...]\n"
    "       VPMU --report [--out <file>] [<where>]\n"
    "       VPMU --games [<where>]\n"
-   "       VPMU --fix <enable|pinmame|roms|unquarantine|repair> [<where>]\n"
+   "       VPMU --fix <enable|pinmame|roms|unquarantine|repair|move> [<where>]\n"
    "       VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [--download] [--key-file <file|->]\n"
    "                    [--install-only]\n"
 #if VPMU_FAST
@@ -602,9 +602,16 @@ int command_line(const Options& o)
    if (!o.fix.empty())
    {
       std::string text;
-      if (o.fix == "repair")
+      const bool move = o.fix == "move";   // VPMU's plugin to VPX's program folder: its setup does it, as a repair
+      if (move)
+         if (const std::string why = move_problem(x); !why.empty())
+         {
+            std::fprintf(stderr, "VPMU: not moved: %s\n", why.c_str());
+            return 1;
+         }
+      if (o.fix == "repair" || move)
       {
-         const std::vector<std::string> cmd = repair_command(x, false);
+         const std::vector<std::string> cmd = move ? move_command(x, false) : repair_command(x, false);
          if (cmd.empty())
          {
             std::fprintf(stderr, "VPMU: the installer's copy is gone: download VPMU again (%s)\n", releases_url);
@@ -620,7 +627,8 @@ int command_line(const Options& o)
             return 1;
          }
          if constexpr (plat::os == plat::Os::Windows)
-            print("VPMU's setup is repairing VPMU (its log: " + u8(repair_log()) + ")\n");
+            print((move ? "VPMU's setup is moving VPMU to " + u8(x.app_plugins / "vpmu") : std::string("VPMU's setup is repairing VPMU"))
+               + " (its log: " + u8(repair_log()) + ")\n");
          else
             print(code == 0 ? "VPMU is repaired\n" : "the repair failed\n");
          return code == 0 ? 0 : 1;

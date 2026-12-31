@@ -423,6 +423,7 @@ void App::draw(float width, float height)
       ImGui::PopStyleColor();
    }
    draw_repair_popup();
+   draw_move_popup();
    draw_build_popups();
    draw_vpx_popup();
    draw_ini_popup();
@@ -1864,6 +1865,11 @@ void App::fix(const std::string& id)
       m_ask_repair = true;
       return;
    }
+   if (id == "move")
+   {
+      m_ask_move = true;
+      return;
+   }
    if (id == "download")
    {
       // the newest VPMU, downloaded and installed for this VPX: the update's window asks first
@@ -1931,9 +1937,47 @@ void App::draw_repair_popup()
    ImGui::EndPopup();
 }
 
-void App::start_repair()
+// VPMU's plugin from VPX's settings folder to its program folder: the setup does it, as a repair
+void App::draw_move_popup()
 {
-   const std::vector<std::string> cmd = repair_command(m_vpx, true);
+   if (m_ask_move)
+   {
+      ImGui::OpenPopup("Move VPMU");
+      m_ask_move = false;
+   }
+   ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 34, 0));
+   if (!ImGui::BeginPopupModal("Move VPMU", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+      return;
+   ImGui::TextWrapped("VPMU's setup runs again from the copy it kept and moves VPMU's plugin from %s to %s, with all that is in its folder. "
+                      "It copies the files, checks the copy, then removes the old ones. VPMU closes while it runs, and opens again when it is done.",
+      u8(m_vpx.plugin()).c_str(), u8(m_vpx.app_plugins / "vpmu").c_str());
+   ImGui::Spacing();
+   ImGui::TextWrapped("Only this Visual Pinball X loads it from there. If another one on this PC loads VPMU from the settings folder, run VPMU's setup "
+                      "for that one too.");
+   std::string running;
+   const bool vpx = vpx_running(running);
+   if (vpx)
+      ImGui::TextColored(red, "Close Visual Pinball X first: %s", running.c_str());
+   ImGui::Spacing();
+   ImGui::BeginDisabled(vpx);
+   if (ImGui::Button("Move it"))
+   {
+      ImGui::CloseCurrentPopup();
+      if (const std::string why = move_problem(m_vpx); !why.empty())
+         message("Not moved: " + why + ".", true);
+      else
+         start_repair(true);
+   }
+   ImGui::EndDisabled();
+   ImGui::SameLine();
+   if (ImGui::Button("Cancel"))
+      ImGui::CloseCurrentPopup();
+   ImGui::EndPopup();
+}
+
+void App::start_repair(bool move)
+{
+   const std::vector<std::string> cmd = move ? move_command(m_vpx, true) : repair_command(m_vpx, true);
    if (cmd.empty())
    {
       message("The installer's copy is gone: download VPMU again.", true);

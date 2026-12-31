@@ -255,7 +255,8 @@ and its boards, which VPMU emulates (their I/O boards' switches and drivers, the
 Winchester also the maker's own board, with the worm's and the hall's motors). VPMU runs the game's own Godot project on
 Godot's official release build of the same version, with an extension of VPMU's own (`vpmu_fast_gd`) in place of
 the serial link. The game draws one picture: VPMU cuts it into the backbox screen and the playfield screen.
-All three run on Windows and on Linux x64 (there in bubblewrap, as Spooky's do). Their switches, coils, LEDs and servos: the notes at the top of
+All three run on Windows and on Linux x64 (there in bubblewrap, as Spooky's do, and without a window: see "Good to know"
+under "Installing in Visual Pinball X"). Their switches, coils, LEDs and servos: the notes at the top of
 [src/wpc/fast.c](src/wpc/fast.c).
 
 | Machine | Set |
@@ -385,9 +386,13 @@ share a set: it is the makers' software.
 Start Visual Pinball X once and quit it first: VPX makes its settings folder on its first start. Then:
 
 - Windows: run `VPMU-<version>-windows-x64-setup.exe`. It finds VPX, shows where each file goes and turns VPMU on.
-  It asks where the VPMU app and its viewer go (your Programs folder, or any folder you pick, such
-  as one beside VPX); the plugin and the two script stubs go where VPX loads them. Updates keep that folder. It is not
-  signed, so Windows may say "Windows protected your PC": click "More info", then "Run anyway". To remove VPMU:
+  The plugin goes in VPX's own folder (`plugins\vpmu`), or, if you choose that, in VPX's settings folder
+  (`%APPDATA%\VPinballX\10.9\plugins\vpmu`): VPX loads plugins from those two only. What Add a game fetches for a game to
+  run on goes in the plugin's folder too. If the plugin is in the settings folder already (VPMU 1.4.6 and older put it
+  there), the setup offers to move it, with everything in its folder. The two script stubs go in the settings folder's
+  `scripts`. The setup also asks where the VPMU app and its viewer go (it suggests a folder beside VPX). Updates keep these
+  places. If you replace VPX's folder with a new one, run the setup again, or Repair in the VPMU app. It is not signed,
+  so Windows may say "Windows protected your PC": click "More info", then "Run anyway". To remove VPMU:
   Settings > Apps > VPMU (a VPMU you had copied in by hand comes back; the `unity`, `python`, `python3.14`, `godot` and
   `mpf` folders that Add a game made in the plugin folder stay, and you can delete them).
 - Linux: unpack the package and run `sh install.sh` in its folder; `sh install.sh --uninstall` removes VPMU.
@@ -401,17 +406,19 @@ set came along from another PC ("Install", beside a set that says what it needs)
 puts VPMU's files back as the installer left them), and checks for a newer release when asked. It changes nothing
 until you click a fix.
 
-The installers need no administrator rights and change only VPMU's own files and its two settings below
+The installers need no administrator rights (Windows: unless VPX is in a folder only an administrator can change, such as
+Program Files, and you want the plugin in it) and change only VPMU's own files and its two settings below
 (`installer/README.md` has the details). To install by hand instead:
 
-VPMU goes in your own VPX folder, not in VPX's program folder (VPX loads plugins and scripts from both). That way no
-administrator rights are needed, VPX's own PinMAME stays as VPX ships it, and a VPX update or reinstall leaves VPMU
-alone. The folder is named after the VPX version: `10.9` for VPX 10.9.
+VPX loads plugins and scripts from its program folder and from your own VPX folder, which is named after the VPX version
+(`10.9` for VPX 10.9). On Windows the plugin goes in the program folder, the one that holds `VPinballX_BGFX64.exe` (your own
+folder works too, and every VPX 10.9 on the PC then loads it), and the two scripts in your own folder. On Linux and macOS
+both go in your own folder. VPX's own PinMAME stays as VPX ships it.
 
 | | Windows | Linux (VPX standalone, x64 or ARM64) | macOS (arm64 or x64) |
 |---|---|---|---|
 | your VPX folder | `%APPDATA%\VPinballX\10.9` | `~/.local/share/VPinballX/10.9` | `~/Library/Application Support/VPinballX/10.9` |
-| its `plugins\vpmu` folder | the package's `plugins\vpmu` folder, all of it | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` (and, for the Spooky, American and Dutch Pinball games, `libspooky_host.so`, `proc_host.py`, `pinproc.so`, `libvpmu_video.so`) | the package's `plugins/vpmu` folder, all of it |
+| its `plugins\vpmu` folder (Windows: VPX's program folder's) | the package's `plugins\vpmu` folder, all of it | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` (and, for the Spooky, American and Dutch Pinball games, `libspooky_host.so`, `proc_host.py`, `pinproc.so`, `libvpmu_video.so`) | the package's `plugins/vpmu` folder, all of it |
 | its `scripts` folder | `spike2.vbs`, `cgc.vbs` (the stubs) | `spike2.vbs`, `cgc.vbs` (the stubs) | `spike2.vbs`, `cgc.vbs` (the stubs) |
 
 1. Make the `plugins\vpmu` and `scripts` folders if they are not there, and copy the files in.
@@ -430,9 +437,9 @@ alone. The folder is named after the VPX version: `10.9` for VPX 10.9.
 
 Good to know:
 
-- Keep one copy of each file. VPX looks in its program folder first: a `plugins\vpmu` there is loaded and yours is
-  skipped, and a `spike2.vbs` or `cgc.vbs` beside the table or in VPX's own `Scripts` folder is used before yours.
-  (VPX's program folder works too, if you prefer it.)
+- Keep one copy of each file. VPX looks in its program folder first: a `plugins\vpmu` there is loaded and one in your own
+  VPX folder is skipped, and a `spike2.vbs` or `cgc.vbs` beside the table or in VPX's own `Scripts` folder is used before
+  one in your own.
 - The system scripts, `spike2.vbs` and `cgc.vbs`, are in the plugin: when a table names its game, the plugin adds
   the one the game needs to the table's script (see "Making a table"). The package's `spike2.vbs` and `cgc.vbs` are
   small stubs for a table that loads the file itself (`LoadVPMALT "", "spike2.vbs", 3.61`, the older start of a
@@ -455,6 +462,14 @@ Good to know:
   Spooky, American Pinball, Dutch Pinball, Barrels of Fun and Haggis Pinball games played on Windows' default device
   themselves.) A volume you set for one of those games in Windows' volume mixer no longer does anything: use VPX's, or the
   game's own menu. A table that turns the ROM's sound off turns theirs off too. On Linux those games still play for themselves.
+- On Linux, Labyrinth, Dune, Winchester and Looney Tunes draw without a window: nothing of theirs is on your desktop,
+  whatever its window rules, and they need no X server or `DISPLAY`. There is nothing more to install, only the graphics
+  card's own driver (Vulkan for Barrels of Fun's, OpenGL through EGL for Looney Tunes, which takes another card before
+  Intel's when there are two). Where that comes to nothing, or the driver draws on the CPU (llvmpipe, lavapipe), the game
+  starts once more in a window parked out of sight, as up to 1.4.6; that window needs X11, or XWayland. Without either, a
+  driver on the CPU draws without a window too, slowly. `VPMU_GODOT_SCREEN` in VPX's environment chooses: `window` is
+  always the parked window, `none` never one. The log says which was taken and why, and the graphics card is named in
+  `engine_host.log` (Looney Tunes: `host.log`) in the `vpmu` folder of the game's NVRAM folder.
 - The games have no network here: their online features are not emulated.
 
 ## Watching a game without VPX

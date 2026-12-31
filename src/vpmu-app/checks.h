@@ -16,7 +16,7 @@ struct Check
    Level level = Level::Ok;
    std::string title;       // what is checked
    std::string text;        // what was found
-   std::string fix;         // the fix's id ("" if none): enable, pinmame, roms, choose-roms, repair, download, unquarantine
+   std::string fix;         // the fix's id ("" if none): enable, pinmame, roms, choose-roms, repair, move, download, unquarantine
    std::string fix_label;   // its button
    std::string other_fix;   // a second one ("" if none), and its button
    std::string other_label;
@@ -43,6 +43,11 @@ bool use_pinmame_folder(const fs::path& pinmame, const Vpx& x, std::string& mess
 // this app, so the app quits once it started it; from the window its progress shows and it opens the app again,
 // from the command line nothing shows. Its log: repair_log()
 std::vector<std::string> repair_command(const Vpx& x, bool from_window);
+// Windows: VPMU's plugin is in VPX's settings folder, and the kept setup can move it to VPX's program folder. Why it
+// cannot do that now ("" if it can: VPX closed, that folder writable), and the setup's command for it, as a repair's
+bool can_move_plugin(const Vpx& x);
+std::string move_problem(const Vpx& x);
+std::vector<std::string> move_command(const Vpx& x, bool from_window);
 // The installers' options for this VPX (a repair's, an update's): its user and program folders, and its settings
 // files when they are not VPX's own alone (Windows: /VPXUSER=, /VPXAPP=, /VPXINI=<file>|<file>; install.sh:
 // --vpx-user, --vpx-app, --vpx-ini each)

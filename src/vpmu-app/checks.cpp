@@ -270,6 +270,12 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
    else
       add(out, "shadow", Level::Ok, "Other VPMU copies", "none");
 
+   // VPMU in VPX's settings folder, where setups before 1.4.7 put it without asking (not when the user chose it): its
+   // setup can move it to VPX's own
+   if (can_move_plugin(x) && x.setup.get("place") != "user")
+      add(out, "place", Level::Info, "VPMU's folder", "VPMU's plugin is in Visual Pinball X's settings folder, " + P(x.plugin())
+         + ". It can go in Visual Pinball X's own folder, with all that is in its folder", "move", "Move it...");
+
    // [Plugin.VPMU] Enable, in each settings file
    std::vector<std::string> off;
    for (const SettingsFile& sf : x.settings)
@@ -429,6 +435,41 @@ int problems(const std::vector<Check>& checks)
 fs::path repair_log()
 {
    return plat::temp_dir() / "vpmu-repair.log";
+}
+
+bool can_move_plugin(const Vpx& x)
+{
+   if (plat::os != plat::Os::Windows || !has_kept_copy(x) || x.app.empty() || !x.app_problem.empty() || x.user.empty() || x.plugins.empty())
+      return false;
+   // the one VPX loads, which the setup installed, for this VPX
+   const std::string setup_vpx = x.setup.get("vpx"), setup_plugin = x.setup.get("plugin");
+   return same_path(x.plugin().parent_path(), x.user / "plugins") && !same_path(x.app_plugins, x.user / "plugins")
+      && !setup_plugin.empty() && same_path(path_u8(setup_plugin), x.plugin()) && (setup_vpx.empty() || same_path(path_u8(setup_vpx), x.app));
+}
+
+std::string move_problem(const Vpx& x)
+{
+   if (!can_move_plugin(x))
+      return "VPMU's setup has nothing to move for this Visual Pinball X";
+   std::string running;
+   if (vpx_running(running))
+      return "close Visual Pinball X first: " + running;
+   std::error_code ec;
+   const fs::path dir = is_dir(x.app_plugins) ? x.app_plugins : x.app;
+   const fs::path probe = dir / "vpmu-write-check.tmp";
+   const bool ok = write_file(probe, "x");
+   fs::remove(probe, ec);
+   if (!ok)
+      return "VPMU cannot write in " + u8(dir) + ": Windows lets only an administrator change that folder. VPMU can stay where it is";
+   return {};
+}
+
+std::vector<std::string> move_command(const Vpx& x, bool from_window)
+{
+   std::vector<std::string> cmd = repair_command(x, from_window);
+   if (!cmd.empty())
+      cmd.push_back("/VPMUIN=vpx");
+   return cmd;
 }
 
 std::vector<std::string> repair_command(const Vpx& x, bool from_window)

@@ -371,7 +371,8 @@ const spike2_devices::board *spike2_devices::board_at(uint8_t node) const
 }
 
 // Switches, coils and LED channels from the device table, with the manual's numbers. The CPU
-// board's switches are numbered apart (101 and up), a topper's from 121, as on Spike 1
+// board's switches are numbered apart (101 and up), a topper's from 121, as on Spike 1 (Star Wars Home's
+// board is "R2-D2 Topper": its Home Opto is 178, as on the LE - 58 there is the Tilt Pendulum)
 void spike2_devices::load_device_table()
 {
 	m_switches.clear();
@@ -455,7 +456,7 @@ void spike2_devices::load_device_table()
 		const board *b = board_at(sw.node);
 		// the CPU board's: Deadpool's SDK numbers them from 1001 (Service Select 1009), Aerosmith's from 1
 		sw.number = uint16_t((sw.node == 0 ? (w & 0xffff) % 1000 + CPU_SWITCH_BASE :
-			(w & 0xffff) + (b && upper(b->name).compare(0, 6, "TOPPER") == 0 ? TOPPER_SWITCH_BASE : 0)));
+			(w & 0xffff) + (b && upper(b->name).find("TOPPER") != std::string::npos ? TOPPER_SWITCH_BASE : 0)));
 		sw.active_high = (guest_u32(e + m_sw_table[2] - 12) & 4) != 0;
 		if (sw.active_high) m_sw_active_high[sw.node & 127][(sw.position >> 3) & 7] |= uint8_t(1 << (sw.position & 7));
 		switches++;
@@ -463,7 +464,7 @@ void spike2_devices::load_device_table()
 	bool high = false;
 	for (const auto &s : m_switches) {
 		const board *b = board_at(s.node);
-		if (s.node != 0 && s.number > CPU_SWITCH_BASE && !(b && upper(b->name).compare(0, 6, "TOPPER") == 0)) high = true;
+		if (s.node != 0 && s.number > CPU_SWITCH_BASE && !(b && upper(b->name).find("TOPPER") != std::string::npos)) high = true;
 	}
 	if (high)
 		for (auto &s : m_switches)
@@ -1170,6 +1171,13 @@ void spike2_devices::node_bus_frame(const uint8_t *frame, uint32_t len, uint64_t
 				if (u.find("STOPPED") != std::string::npos) s.stopped_input = int8_t(v.position);
 				if (u.find("RESET DETECTED") != std::string::npos) s.reset_input = int8_t(v.position);
 			}
+		}
+		// John Wick's topper hourglass (node 13; 00 c8 c8 00 ...): a home of 200 steps, one turn at most, but it
+		// turns - upright, level and turned over at 0, 50 and 100 steps, and it spins whole turns. Rush's drum
+		// clock homes over 200 steps too and stays the axis its tables know, so this goes by the switch's name
+		if (upper(limit_name) == "HOURGLASS") {
+			s.turning = true;
+			s.length = 0;
 		}
 		// after a set-up the game takes the motor to be at home without moving it: nothing moves here
 		s.set_up = true;
@@ -2198,7 +2206,8 @@ struct toy_rule
 	// counting the soft start (0: travel_ms at any power, no soft start). The board drives the line at
 	// power + 1 of 256 (a pulse-density output, linear; nothing under 7), so a run's speed is taken as
 	// (power + 1) / (ref_power + 1) of the reference's, after the set-up's soft start (toy_run)
-	uint8_t ref_power;
+	uint8_t ref_power;           // BY_LINES: the line's level that travel_ms is at (level + 1 of 256; 0: any level)
+	uint8_t repeat;              // of two switches, the second is made this many times a turn, evenly from place 0
 };
 const toy_rule toy_rules[] = {
 	// node 9 channel 0, A CPU Unload, B Load; the game's position table 0x545a88 puts Flat before Unload
@@ -2304,6 +2313,27 @@ const toy_rule toy_rules[] = {
 	// a move (4.1 s, about 2.1 s at power-on): 1.2 s a move
 	{ "Stranger Things' screen ramp", { "SCREEN MOTOR DOWN", "SCREEN MOTOR UP" }, false, false, 1200, 0.04, 0.0, nullptr, 0,
 		BY_LINES, { nullptr, "MOTOR A CONTROL 1A-SCREEN", "MOTOR A CONTROL 2A-SCREEN" } },
+	// The toppers' (node 12), after the machine's own; their mechs come last (mech_find)
+	// Deadpool (channel 0, set up with no ends): a cam that turns one way, each move one 0x55 to Motor Up, Mid or
+	// Down (220-222), 6 s at most (0x1425bc); no table of the game says which of the three comes next, so the
+	// order round is chosen
+	{ "Deadpool's topper", { "MOTOR UP", "MOTOR MID", "MOTOR DOWN" }, true, false, 3000, 0.04, 0.0, nullptr, 0 },
+	// Star Wars' R2-D2 (channel 0, set up with no ends): his head goes back and forth, forward from Away over Mid
+	// to Home, backward from Home (0xd4aa8), at power 128, 5.95 s a move; at power-on he looks home
+	{ "Star Wars' R2-D2", { "R2-D2 AWAY OPTO", "R2-D2 MID OPTO", "R2-D2 HOME OPTO" }, false, false, 2000, 0.05, 1.0, nullptr, 0 },
+	// X-Men (channel 0, A Opto 1, B Opto 3): 0x55 to an opto, 5 s at most, forward toward Opto 3 (0x3587c); with
+	// none made the game goes to Opto 2, the middle, where it stands at power-on
+	{ "X-Men's topper", { "TOPPER - OPTO 1", "TOPPER - OPTO 2", "TOPPER - OPTO 3" }, false, false, 1500, 0.05, 0.5, nullptr, 0 },
+	// Rush: a drum of four awards that a coil (Motor, 36) turns one way, a 0x41 rule a move with the wanted
+	// place's switch as its stop, 10 s at most (0x218f0). The switches' names say where round it they are (front
+	// left, back left, back right, front right); which way it turns is chosen
+	{ "Rush's topper", { "EXTRA BALL (FRONT LEFT) SWITCH", "ADVANCE TIME MACHINE (BACK LEFT) SWITCH", "MILLIONS (BACK RIGHT) SWITCH",
+		"FRENZY (FRONT RIGHT) SWITCH" }, true, false, 4000, 0.04, 0.0, nullptr, 0, BY_COIL, { "MOTOR" } },
+	// Munsters: a clock whose hands one LED line turns one way, at the line's level: 255 to start (2 s) and to
+	// spin, 96 on to the hour (0xee500). Topper Hour closes at every hour, Topper Home too at twelve: the game
+	// counts from there (0xee534) and has no time limit for it. A turn at 255 takes 12 s (chosen)
+	{ "Munsters' clock", { "TOPPER HOME", "TOPPER HOUR" }, true, false, 12000, 0.012, 0.0, nullptr, 0,
+		BY_LINES, { nullptr, "TOPPER MOTOR", nullptr }, 255, 12 },
 };
 } // namespace
 
@@ -2329,6 +2359,12 @@ void spike2_devices::toys_find()
 			t.places.push_back({ at->position, r.loop ? double(i) / double(count) : count > 1 ? double(i) / double(count - 1) : 0.0 });
 		}
 		if (!all || !count) continue;
+		if (r.repeat && count == 2) { // the second switch at every share of the turn, from the first's place on
+			t.repeat = r.repeat;
+			const uint8_t second = t.places[1].first;
+			t.places.pop_back();
+			for (int k = 0; k < r.repeat; k++) t.places.push_back({ second, double(k) / double(r.repeat) });
+		}
 		bool taken = false;
 		for (const auto &p : t.places) taken = taken || std::find(claimed.begin(), claimed.end(), (uint32_t(t.node) << 8) | p.first) != claimed.end();
 		if (taken) continue;
@@ -2345,7 +2381,7 @@ void spike2_devices::toys_find()
 				t.out[k] = int16_t(o->position);
 				first = false;
 			}
-			if (!have || (r.drive == BY_COIL && t.out[0] < 0) || (r.drive == BY_LINES && (t.out[1] < 0 || t.out[2] < 0))) continue;
+			if (!have || (r.drive == BY_COIL && t.out[0] < 0) || (r.drive == BY_LINES && t.out[1] < 0)) continue;
 		}
 		for (const auto &p : t.places) claimed.push_back((uint32_t(t.node) << 8) | p.first);
 		if (r.lock)
@@ -2354,7 +2390,7 @@ void spike2_devices::toys_find()
 		t.loop = r.loop;
 		t.open_at_place = r.open_at_place;
 		t.travel_ns = uint64_t(r.travel_ms) * 1000000;
-		t.ref_power = r.drive == BY_CHANNEL ? r.ref_power : 0;
+		t.ref_power = r.drive == BY_COIL ? 0 : r.ref_power;
 		t.half = r.half;
 		t.x = r.start;
 		for (const toy &old : m_toys) if (old.name == t.name && old.node == t.node) t.x = old.x;
@@ -2373,13 +2409,13 @@ void spike2_devices::toys_find()
 
 // A toy a coil or LED lines drive: -1 toward A, +1 toward B, 0 stopped. A coil turns it one way while it
 // is on at all (a held coil's lower power too); LED lines as an H-bridge: the enable line (if it has one)
-// on, and one of the two others
+// on, and one of the two others (Munsters' clock has one line only)
 int spike2_devices::toy_drive_at(const toy &t, uint64_t now_ns) const
 {
 	if (t.drive == toy_drive::coil) return t.out[0] >= 0 && coil_level(t.out_node, uint8_t(t.out[0]), now_ns) ? 1 : 0;
 	if (t.drive != toy_drive::lines) return 0;
 	if (t.out[0] >= 0 && !led_level(t.out_node, uint16_t(t.out[0]), now_ns)) return 0;
-	const bool b = led_level(t.out_node, uint16_t(t.out[1]), now_ns) != 0, a = led_level(t.out_node, uint16_t(t.out[2]), now_ns) != 0;
+	const bool b = led_level(t.out_node, uint16_t(t.out[1]), now_ns) != 0, a = t.out[2] >= 0 && led_level(t.out_node, uint16_t(t.out[2]), now_ns) != 0;
 	return a == b ? 0 : b ? 1 : -1;
 }
 
@@ -2400,7 +2436,9 @@ void spike2_devices::toys_tick(uint64_t now_ns)
 				t.at_ns = now_ns;
 			} else {
 				const uint64_t step = std::min<uint64_t>(TICK_NS, now_ns - t.at_ns);
-				t.x += double(d) * double(step) / double(t.travel_ns);
+				double travel = double(t.travel_ns);
+				if (t.ref_power) travel *= double(t.ref_power + 1) / double(led_level(t.out_node, uint16_t(t.out[d > 0 ? 1 : 2]), t.at_ns) + 1);
+				t.x += double(d) * double(step) / travel;
 				t.x = t.loop ? t.x - std::floor(t.x) : std::clamp(t.x, 0.0, 1.0);
 				t.rest_ns = UINT64_MAX;
 				t.at_ns += step;
@@ -2473,10 +2511,18 @@ void spike2_devices::toy_run(uint8_t node, motor &m, toy &t, uint64_t now_ns)
 void spike2_devices::toy_switches(toy &t, uint64_t now_ns)
 {
 	bool at_place = false;
-	for (const auto &p : t.places) {
-		double d = std::fabs(t.x - p.second);
+	// a repeated switch's own places are its own; the first switch, made once a turn with the second, is made
+	// over twice the width, so it is there before the second closes
+	const auto within = [&t](double place, double half) {
+		double d = std::fabs(t.x - place);
 		if (t.loop) d = std::min(d, 1.0 - d);
-		const bool made = d <= t.half + 1e-9;
+		return d <= half + 1e-9;
+	};
+	for (size_t i = 0; i < t.places.size(); i++) {
+		const auto &p = t.places[i];
+		if (t.repeat && i > 1) break; // the second switch's other places: below
+		bool made = within(p.second, t.repeat && !i ? 2.0 * t.half : t.half);
+		if (t.repeat && i) for (size_t k = i + 1; k < t.places.size() && !made; k++) made = within(t.places[k].second, t.half);
 		at_place = at_place || made;
 		const bool closed = made != t.open_at_place;
 		if (switch_closed(t.node, p.first) != closed) set_switch(t.node, p.first, closed, now_ns);
@@ -2893,70 +2939,84 @@ void spike2_devices::set_input_asserted(uint8_t node, uint8_t input, bool assert
 				log("node bus: " + std::to_string(now_ns / 1000000) + " ms: " + sw.name + (asserted ? " asserted" : " clear"));
 }
 
-// Mech i: the boards' motors and steppers in node order, a node's motors before its steppers - so an
-// optional board on a higher node (Dungeons & Dragons' topper, node 12: its chest motor) comes after
-// the dragon's steppers on node 10, which keep mechs 0 and 1 (before 2026-11-15 every motor came
-// before every stepper). Titles with motors and steppers on one node (Jurassic Park's node 9) or
-// only one kind keep their numbers
+// Mech i, in this order: the machine's own boards' motors and steppers by node, a node's motors before its
+// steppers; then each toy a coil or LED lines drive, in the library's order; then each magnet sensor board's
+// magnet; then the same again for the toppers' boards (node 12 and up). So a topper takes no number a table
+// uses: Dungeons & Dragons' dragon keeps mechs 0 and 1 (its steppers, node 10) with the chest's lid as 2, and
+// X-Men's Sentinel, a toy on a coil, stays 0 with the topper as 1. Before 2026-11-15 every motor came before
+// every stepper
+bool spike2_devices::mech_find(size_t i, mech &found) const
+{
+	found = mech();
+	for (const bool topper : { false, true }) {
+		const auto here = [topper](uint32_t node) { return (node >= TOPPER_NODE) == topper; };
+		auto mi = m_motors.begin();
+		auto si = m_steppers.begin();
+		for (;;) {
+			while (mi != m_motors.end() && !here(mi->first >> 8)) ++mi;
+			while (si != m_steppers.end() && !here(si->first >> 8)) ++si;
+			const bool motors = mi != m_motors.end(), steppers = si != m_steppers.end();
+			if (!motors && !steppers) break;
+			const bool motor_next = motors && (!steppers || (mi->first >> 8) <= (si->first >> 8));
+			if (!i--) {
+				found.key = motor_next ? mi->first : si->first;
+				if (motor_next) found.m = &mi->second; else found.s = &si->second;
+				return true;
+			}
+			if (motor_next) ++mi; else ++si;
+		}
+		for (const toy &t : m_toys)
+			if (t.drive != toy_drive::channel && here(t.out_node) && !i--) { found.t = &t; return true; }
+		for (const board &b : m_boards)
+			if (b.name != "INVALID" && b.firmware == "magsensornode" && here(b.node) && !i--) { found.magnet = &b; return true; }
+	}
+	return false;
+}
+
 bool spike2_devices::motor_at(size_t i, int16_t &position, bool &moving, uint64_t now_ns) const
 {
-	auto mi = m_motors.begin();
-	auto si = m_steppers.begin();
-	for (;;) {
-		const bool motors = mi != m_motors.end(), steppers = si != m_steppers.end();
-		if (!motors && !steppers) { // then each toy a coil or LED lines drive, in the library's order: its place
-			for (const toy &t : m_toys) {
-				if (t.drive == toy_drive::channel) continue;
-				if (i--) continue;
-				moving = toy_drive_at(t, now_ns) != 0;
-				position = int16_t(t.loop ? int(std::lround(t.x * 360.0)) % 360 : int(std::lround(t.x * 1000.0)));
-				return true;
-			}
-			for (const board &b : m_boards) { // and each magnet sensor board's magnet: 0 idle, 1 looking for a ball, 2 on
-				if (b.name == "INVALID" || b.firmware != "magsensornode") continue;
-				if (i--) continue;
-				position = int16_t(magnet_level(b.node));
-				moving = position == 2;
-				return true;
-			}
-			return false;
-		}
-		const bool motor_next = motors && (!steppers || (mi->first >> 8) <= (si->first >> 8));
-		if (i) {
-			if (motor_next) ++mi; else ++si;
-			i--;
-			continue;
-		}
-		if (motor_next) {
-			// a channel's figure is its drive: -1 toward A, +1 toward B, 0 stopped (the T-Rex head's tilt);
-			// a turning flag's its angle, 0-359 degrees, 0 at rest in opto 1 (Black Knight's flail, horizontal),
-			// as of the bus's last poll
-			const motor &m = mi->second;
-			if (m.encoder) { // an encoder motor: its mechanism's count from the edge of its home zone
-				const auto k = m_mechanics.find(mi->first);
-				position = k == m_mechanics.end() ? 0 : int16_t(std::clamp(std::floor(k->second.x), -32768.0, 32767.0));
-				moving = m.enc.duty != 0;
-				return true;
-			}
-			if (m.toy >= 0) { // a toy the library moves: its place, 0 at A - 1000 at B, or a loop's 0-359 degrees
-				const toy &t = m_toys[size_t(m.toy)];
-				moving = m.drive && !m.settling && now_ns < m.run_end_ns;
-				position = int16_t(t.loop ? int(std::lround(t.x * 360.0)) % 360 : int(std::lround(t.x * 1000.0)));
-				return true;
-			}
-			moving = motor_drive(m, now_ns) != 0;
-			position = m.optos.empty() ? int16_t(motor_drive(m, now_ns)) : int16_t(int(std::lround(m.angle)) % 360);
+	const auto toy_place = [](const toy &t) { // 0 at A - 1000 at B, or a loop's 0-359 degrees
+		return int16_t(t.loop ? int(std::lround(t.x * 360.0)) % 360 : int(std::lround(t.x * 1000.0)));
+	};
+	mech at;
+	if (!mech_find(i, at)) return false;
+	if (at.t) {
+		moving = toy_drive_at(*at.t, now_ns) != 0;
+		position = toy_place(*at.t);
+		return true;
+	}
+	if (at.magnet) { // 0 idle, 1 looking for a ball, 2 on
+		position = int16_t(magnet_level(at.magnet->node));
+		moving = position == 2;
+		return true;
+	}
+	if (at.m) {
+		// a channel's figure is its drive: -1 toward A, +1 toward B, 0 stopped (the T-Rex head's tilt);
+		// a turning flag's its angle, 0-359 degrees, 0 at rest in opto 1 (Black Knight's flail, horizontal),
+		// as of the bus's last poll
+		const motor &m = *at.m;
+		if (m.encoder) { // an encoder motor: its mechanism's count from the edge of its home zone
+			const auto k = m_mechanics.find(at.key);
+			position = k == m_mechanics.end() ? 0 : int16_t(std::clamp(std::floor(k->second.x), -32768.0, 32767.0));
+			moving = m.enc.duty != 0;
 			return true;
 		}
-		break;
+		if (m.toy >= 0) { // a toy the library moves: its place
+			moving = m.drive && !m.settling && now_ns < m.run_end_ns;
+			position = toy_place(m_toys[size_t(m.toy)]);
+			return true;
+		}
+		moving = motor_drive(m, now_ns) != 0;
+		position = m.optos.empty() ? int16_t(motor_drive(m, now_ns)) : int16_t(int(std::lround(m.angle)) % 360);
+		return true;
 	}
-	auto it = si;
-	const int32_t at = stepper_position(it->second, now_ns);
+	const stepper &s = *at.s;
+	const int32_t steps = stepper_position(s, now_ns);
 	// a pinnode's stepper as its running total, 0 at home (the T-Rex sweep turns a crank: whole turns
 	// come and go); the stepper board's turning reels within the turn
-	position = it->second.pinnode ? int16_t(std::clamp(at, -32768, 32767)) :
-		int16_t(it->second.turning ? ((at % STEPS_PER_TURN) + STEPS_PER_TURN) % STEPS_PER_TURN : at);
-	moving = stepper_moving(it->second, now_ns);
+	position = s.pinnode ? int16_t(std::clamp(steps, -32768, 32767)) :
+		int16_t(s.turning ? ((steps % STEPS_PER_TURN) + STEPS_PER_TURN) % STEPS_PER_TURN : steps);
+	moving = stepper_moving(s, now_ns);
 	return true;
 }
 
@@ -2972,71 +3032,61 @@ std::string spike2_devices::motor_description(size_t i) const
 	// a toy the library moves: its places by their switches, in the figures motor_at() gives
 	const auto toy_places = [this](const toy &t) {
 		std::string at;
+		size_t n = 0;
 		for (const auto &p : t.places) {
+			if (t.repeat && n++ > 1) break;
 			at += at.empty() ? "" : ", ";
 			for (const auto &sw : m_switches)
 				if (sw.node == t.node && sw.position == p.first) { at += (sw.number ? "switch " + std::to_string(sw.number) + " " : std::string()) + sw.name; break; }
-			at += " at " + std::to_string(t.loop ? int(std::lround(p.second * 360.0)) % 360 : int(std::lround(p.second * 1000.0)));
+			at += " at " + (t.repeat && n > 1 ? "every " + std::to_string(360 / t.repeat) :
+				std::to_string(t.loop ? int(std::lround(p.second * 360.0)) % 360 : int(std::lround(p.second * 1000.0))));
 		}
 		return std::string(t.loop ? "; the library turns it: position its place, 0-359 degrees; " : "; the library moves it: position its place, 0-1000; ") + at +
 			(t.open_at_place ? "; each switch is open at its place" : "; each switch is closed at its place");
 	};
-	auto mi = m_motors.begin();
-	auto si = m_steppers.begin();
-	for (;;) {
-		const bool motors = mi != m_motors.end(), steppers = si != m_steppers.end();
-		if (!motors && !steppers) { // the toys a coil or LED lines drive, as motor_at() has them
-			for (const toy &t : m_toys) {
-				if (t.drive == toy_drive::channel) continue;
-				if (i--) continue;
-				std::string by = t.drive == toy_drive::coil ? "a coil" : "LED lines";
-				if (t.drive == toy_drive::coil)
-					for (const auto &c : m_coils) if (c.node == t.out_node && c.position == uint16_t(t.out[0])) { by = "the coil " + c.name; break; }
-				return t.name + "; driven by " + by + toy_places(t);
-			}
-			return std::string();
-		}
-		const bool motor_next = motors && (!steppers || (mi->first >> 8) <= (si->first >> 8));
-		if (i) {
-			if (motor_next) ++mi; else ++si;
-			i--;
-			continue;
-		}
-		if (motor_next) {
-			const uint32_t node = mi->first >> 8;
-			const motor &m = mi->second;
-			const std::string d = "node " + std::to_string(node) + " motor channel " + std::to_string(mi->first & 0xff);
-			if (m.encoder)
-				return d + "; an encoder motor: position in counts from the edge of its home zone; home " + input(node, m.enc.home_in & 0x3f);
-			if (!m.optos.empty()) {
-				std::string optos;
-				for (const auto &o : m.optos) optos += (optos.empty() ? "" : ", ") + input(node, o.input) + " at " + std::to_string(int(o.at));
-				return d + "; a turning flag: position its angle, 0-359 degrees; optos " + optos;
-			}
-			if (m.toy >= 0) return m_toys[size_t(m.toy)].name + "; " + d + toy_places(m_toys[size_t(m.toy)]);
-			return d + "; position its drive: -1 toward A, 0 stopped, +1 toward B; A " + input(node, m.input_a) + ", B " + input(node, m.input_b);
-		}
-		const uint32_t node = si->first >> 8;
-		const stepper &s = si->second;
-		const std::string d = "node " + std::to_string(node) + " stepper " + std::to_string(si->first & 0xff);
-		if (s.pinnode)
-			return d + " (the board steps it); position in steps from home, a running total; home " + input(node, s.limit[0]);
-		std::string limits = input(node, s.limit[0]);
-		if (s.limit[1] >= 0 && s.limit[1] != s.limit[0]) limits += ", " + input(node, s.limit[1]);
-		return d + (s.turning ? "; turns: position in steps within the turn (" + std::to_string(STEPS_PER_TURN) + " a turn)"
-		                      : "; a linear axis, " + std::to_string(s.length) + " steps long: position in steps from its negative end") +
-		       "; limits " + limits;
+	mech at;
+	if (!mech_find(i, at) || at.magnet) return std::string();
+	if (at.t) {
+		const toy &t = *at.t;
+		std::string by = t.drive == toy_drive::coil ? "a coil" : "LED lines";
+		if (t.drive == toy_drive::coil)
+			for (const auto &c : m_coils) if (c.node == t.out_node && c.position == uint16_t(t.out[0])) { by = "the coil " + c.name; break; }
+		return t.name + "; driven by " + by + toy_places(t);
 	}
+	const uint32_t node = at.key >> 8;
+	if (at.m) {
+		const motor &m = *at.m;
+		const std::string d = "node " + std::to_string(node) + " motor channel " + std::to_string(at.key & 0xff);
+		if (m.encoder)
+			return d + "; an encoder motor: position in counts from the edge of its home zone; home " + input(node, m.enc.home_in & 0x3f);
+		if (!m.optos.empty()) {
+			std::string optos;
+			for (const auto &o : m.optos) optos += (optos.empty() ? "" : ", ") + input(node, o.input) + " at " + std::to_string(int(o.at));
+			return d + "; a turning flag: position its angle, 0-359 degrees; optos " + optos;
+		}
+		if (m.toy >= 0) return m_toys[size_t(m.toy)].name + "; " + d + toy_places(m_toys[size_t(m.toy)]);
+		return d + "; position its drive: -1 toward A, 0 stopped, +1 toward B; A " + input(node, m.input_a) + ", B " + input(node, m.input_b);
+	}
+	const stepper &s = *at.s;
+	const std::string d = "node " + std::to_string(node) + " stepper " + std::to_string(at.key & 0xff);
+	if (s.pinnode)
+		return d + " (the board steps it); position in steps from home, a running total; home " + input(node, s.limit[0]);
+	std::string limits = input(node, s.limit[0]);
+	if (s.limit[1] >= 0 && s.limit[1] != s.limit[0]) limits += ", " + input(node, s.limit[1]);
+	return d + (s.turning ? "; turns: position in steps within the turn (" + std::to_string(STEPS_PER_TURN) + " a turn)"
+	                      : "; a linear axis, " + std::to_string(s.length) + " steps long: position in steps from its negative end") +
+	       "; limits " + limits;
 }
 
 int spike2_devices::toy_driven_by(const output_info &o, bool coil) const
 {
-	int at = int(m_motors.size() + m_steppers.size());
 	for (const toy &t : m_toys) {
-		if (t.drive == toy_drive::channel) continue;
-		if ((t.drive == toy_drive::coil) == coil && t.out_node == o.node)
-			for (const int16_t out : t.out) if (out >= 0 && out == int(o.position)) return at;
-		at++;
+		if (t.drive == toy_drive::channel || (t.drive == toy_drive::coil) != coil || t.out_node != o.node) continue;
+		for (const int16_t out : t.out) {
+			if (out < 0 || out != int(o.position)) continue;
+			mech at;
+			for (size_t i = 0; mech_find(i, at); i++) if (at.t == &t) return int(i);
+		}
 	}
 	return -1;
 }

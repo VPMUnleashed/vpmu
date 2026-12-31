@@ -41,8 +41,9 @@ its own that feeds the reader) and the LZMA SDK's 7z reader (`ext/lzma`; LZMA, L
   decoder (Windows, Linux), the download mark (macOS), and the library loading. Fixes: Turn VPMU on (the installers'
   byte-exact ini edit, a copy kept first), Use VPX's PinMAME folder, Make the roms folder, Choose... or Change... the
   roms folder VPMU loads from (also on Games: a folder called `roms`, or the one that holds it, as `[Plugin.VPMU]
-  PinMAMEPath` in each settings file, after a question that says what moves with it: the nvram folder), Remove the mark, Repair
-  VPMU (from the installer's kept copy), else Install VPMU (the latest release, newer or not: as About's Download and
+  PinMAMEPath` in each settings file, after a question that says what moves with it: the nvram folder), Remove the mark, Move
+  it... (Windows: VPMU's plugin from VPX's settings folder, where setups before 1.4.7 put it, to its program folder, with
+  all that is in its folder: the kept setup does it, `installer/README.md`), Repair VPMU (from the installer's kept copy), else Install VPMU (the latest release, newer or not: as About's Download and
   install). **Copy report**: all of it as text, paths as
   `%APPDATA%`, `~` and the like, no user name; it lists the other VPX installs found too (`--report` always, the
   window's when VPX's folder was looked for), and where the search did not look.
@@ -103,7 +104,7 @@ releases page opens instead.
     VPMU <file|folder>...                                 the window, Add a game with them (dropped on the program)
     VPMU --report [--out <file>] [...]                    the Check page's report, with the games' sets
     VPMU --games [...]                                    the games and their sets' status, one a line
-    VPMU --fix <enable|pinmame|roms|unquarantine|repair> [...]
+    VPMU --fix <enable|pinmame|roms|unquarantine|repair|move> [...]
     VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [...]
     VPMU --find-vpx [--state <file>] [--out <file>]       the VPX the Windows setup offers, how it was found, its
                                                           settings files (ini=<file> lines before vpx=<folder>)
