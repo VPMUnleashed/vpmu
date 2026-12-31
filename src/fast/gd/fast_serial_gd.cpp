@@ -64,11 +64,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "gdextension_interface.h"
@@ -747,6 +749,93 @@ bool patch_import(const char *name, void *hook, void **real = nullptr)
 
 bool guard_processes() { return patch_import("CreateProcessW", reinterpret_cast<void *>(&no_process)); }
 
+// ---------------------------------------------------------------------------------------------------- the scripts not there
+// The game's scripts are in its pack, compiled (.gdc). While the engine compiles them it asks again and again whether the
+// source, res://....gd, and its .import are there: not in the pack, so it looks in the folder it is started in, two calls to
+// Windows each time (GetFileAttributesW, then _wfsopen). Labyrinth asks for leds.gd and its .import over a million times before its
+// first picture, most of its start. So a script Windows once said is not in that folder (this library's own: VPMU writes
+// it before the start) is not asked for again. Only .gd and .gd.import, only there; one opened to be written is forgotten.
+
+using get_file_attributes_w_fn = DWORD (WINAPI *)(LPCWSTR);
+using wfsopen_fn = FILE *(__cdecl *)(const wchar_t *, const wchar_t *, int);
+using errno_fn = int *(__cdecl *)();
+get_file_attributes_w_fn g_get_file_attributes = nullptr;
+wfsopen_fn g_wfsopen = nullptr;
+errno_fn g_engine_errno = nullptr;   // the engine's C runtime's, not this library's
+std::wstring g_script_folder;        // with its last backslash
+std::mutex g_missing_mutex;
+std::unordered_set<std::wstring> g_missing;
+std::atomic<uint64_t> g_missing_answers{0};
+
+bool script_path(const wchar_t *path)
+{
+	if (!path) return false;
+	if (std::wcsncmp(path, L"\\\\?\\", 4) == 0) path += 4;
+	const size_t n = std::wcslen(path), folder = g_script_folder.size();
+	if (n <= folder || _wcsnicmp(path, g_script_folder.c_str(), folder) != 0) return false;
+	return (n > 3 && _wcsicmp(path + n - 3, L".gd") == 0) || (n > 10 && _wcsicmp(path + n - 10, L".gd.import") == 0);
+}
+
+bool known_missing(const wchar_t *path)
+{
+	std::lock_guard<std::mutex> lock(g_missing_mutex);
+	return g_missing.count(path) != 0;
+}
+
+DWORD WINAPI script_attributes(LPCWSTR path)
+{
+	if (!script_path(path)) return g_get_file_attributes(path);
+	if (known_missing(path)) {
+		g_missing_answers++;
+		SetLastError(ERROR_FILE_NOT_FOUND);
+		return INVALID_FILE_ATTRIBUTES;
+	}
+	const DWORD attributes = g_get_file_attributes(path);
+	if (attributes == INVALID_FILE_ATTRIBUTES) {
+		const DWORD error = GetLastError();
+		if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+			std::lock_guard<std::mutex> lock(g_missing_mutex);
+			g_missing.insert(path);
+		}
+		SetLastError(error);
+	}
+	return attributes;
+}
+
+FILE *__cdecl script_open(const wchar_t *path, const wchar_t *mode, int share)
+{
+	if (script_path(path)) {
+		if (!mode || mode[0] != L'r') {
+			std::lock_guard<std::mutex> lock(g_missing_mutex);
+			g_missing.erase(path);
+		} else if (known_missing(path)) {
+			g_missing_answers++;
+			*g_engine_errno() = ENOENT;
+			return nullptr;
+		}
+	}
+	return g_wfsopen(path, mode, share);
+}
+
+bool remember_missing_scripts()
+{
+	HMODULE self = nullptr, runtime = nullptr;
+	const DWORD by_address = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+	if (!GetModuleHandleExW(by_address, reinterpret_cast<LPCWSTR>(&script_open), &self)) return false;
+	std::wstring file(32768, L'\0');
+	file.resize(GetModuleFileNameW(self, &file[0], DWORD(file.size())));
+	if (file.compare(0, 4, L"\\\\?\\") == 0) file.erase(0, 4);
+	const size_t slash = file.rfind(L'\\');
+	if (slash == std::wstring::npos) return false;
+	g_script_folder = file.substr(0, slash + 1);
+	// the open first: its runtime's errno must be found before a call is answered here
+	if (!patch_import("_wfsopen", reinterpret_cast<void *>(&script_open), reinterpret_cast<void **>(&g_wfsopen))) return false;
+	if (GetModuleHandleExW(by_address, reinterpret_cast<LPCWSTR>(g_wfsopen), &runtime))
+		g_engine_errno = reinterpret_cast<errno_fn>(GetProcAddress(runtime, "_errno"));
+	if (!g_engine_errno) return false;   // nothing is ever remembered: script_open hands every call on
+	return patch_import("GetFileAttributesW", reinterpret_cast<void *>(&script_attributes), reinterpret_cast<void **>(&g_get_file_attributes));
+}
+
 // ---------------------------------------------------------------------------------------------------- the window, parked
 // In VPMU the game's screens go to PinMAME's displays, so its own window must not be seen or take the focus. With
 // VPMU_FAST_PARK set, the engine's window ("Engine", Godot's class) is made left of every monitor, kept off the
@@ -1281,6 +1370,7 @@ void initialize(void *, GDExtensionInitializationLevel level)
 	WSADATA wsa;
 	WSAStartup(MAKEWORD(2, 2), &wsa);
 	logf("Linux commands %s", guard_processes() ? "answered here (none runs)" : "NOT guarded: the engine imports no CreateProcessW");
+	logf("scripts not in the game's folder %s", remember_missing_scripts() ? "looked for once" : "looked for each time: the engine opens files another way");
 #endif
 
 	g_class_name = sname("SerialPort");
@@ -1329,6 +1419,7 @@ void deinitialize(void *, GDExtensionInitializationLevel level)
 	if (g_pictures) logf("the picture: %llu in all", (unsigned long long)g_pictures);
 	if (g_deliveries) logf("data_received: %llu times, %llu bytes", (unsigned long long)g_deliveries, (unsigned long long)g_delivered_bytes);
 #ifdef _WIN32
+	if (g_missing_answers) logf("scripts not there: %llu looks answered here", (unsigned long long)g_missing_answers.load());
 	logf("done: %llu of the game's commands not run", (unsigned long long)g_commands.load());
 #else
 	logf("done");
