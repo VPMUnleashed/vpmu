@@ -344,6 +344,18 @@ emulated at the system-call level.
       240-253, is not fitted: the game picks by the board that answers); Stranger Things 180-395,
       Topper 1-72; James Bond 007 200-514 and Bond 60th 180-494, Topper 1-105. RGB lights are three
       lamps each, red, green, blue.
+    - Lights only, and the game offers more with the board there (every model and version): Avengers:
+      Infinity Quest (single) 220 and 221 Dr Strange's Hands, 227-234 Back, 242 and 243 GI Strips, 244-249
+      the Infinity Stones (collect topper gems, Gem Mania); Jurassic Park and the Home model (single) 200-202
+      strips, 203-206 torches, 207-214 Back, 215-226 the letters of JURASSIC PARK (topper letters, GOAT
+      Mania; the Home model a collection over its shots, with an award); Metallica Remastered (RGB)
+      600-701 the logo, 702-725 Front (And Justice For All Multiball); Godzilla 200-217 Tanks, 218-223
+      Panel Left, 224-286 Heat Ray, 287-292 Godzilla, 293-298 Panel Right (RGB), 306-308 Flame Panels,
+      309 Godzilla Flasher (a topper rule and a challenge); JAWS (RGB) 300-389 Back, 390-407 and 480-497
+      Front Left and Right, 408-479 the Billboard (Exclusive Topper Mode); Venom (RGB) 271-282 Left
+      Bottom, 283-294 Lasher, Riot, Phage, Agony, 295-300 Left Spotlights, 301-312 Right Bottom, 313-327 Ghost
+      Rider and the bike, 328-333 Right Spotlights, 334-336 Flash, 337-357 Gwen, Peter, Eddie, Hulk,
+      Wolverine, Captain, Ghost Rider's portrait (Ghost Rider as a character).
   - **Spike 2's stepper board**, tmc5041node (D&D's dragon, Bond's score reels): six motors (three
     TMC5041 chips of two), as the spike2docs notes (below) read its firmware. 0x32 sets a motor up
     (19 bytes): [motor][keep position][home distance, u16][limit A][limit B][run, hold current]
