@@ -1,9 +1,10 @@
 ; VPMU's Windows installer (Inno Setup 6). It puts the VPX plugin and the system scripts' stubs (spike2.vbs, cgc.vbs:
 ; the plugin holds the scripts, a stub has it run its copy for a table that loads the file itself) where Visual Pinball X
-; loads them: the plugin in its program folder's plugins, or, when the user picks that, in its settings folder's
-; (%APPDATA%\VPinballX\<version>), the stubs in the settings folder's scripts. It turns the plugin on in VPinballX.ini (or
-; in each settings file VPX is started with: its -ini option's file, as a front-end or a shortcut gives it), and keeps whatever VPMU was there before, so that
-; uninstalling puts it back. A VPMU in the settings folder can be moved to the program folder. VPMU's own files go in a folder the user picks (on the first install; updates keep it): the VPMU
+; loads them: the plugin in its settings folder's plugins (%APPDATA%\VPinballX\<version>), or, when the user picks that, in
+; its program folder's; the stubs in the settings folder's scripts. It turns the plugin on in VPinballX.ini (or in each
+; settings file VPX is started with: its -ini option's file, as a front-end or a shortcut gives it), and keeps whatever
+; VPMU was there before, so that uninstalling puts it back. A VPMU in one of the two folders can be moved to the other.
+; VPMU's own files go in a folder the user picks (on the first install; updates keep it): the VPMU
 ; app (VPMU.exe, which also makes the ROM sets: Add a game), the viewer (vpmu_view.exe), a copy of this setup for
 ; the app's repairs (setup\)
 ; and the list of the files it installed with their hashes (vpmu-files.sha256), which the app checks them by.
@@ -20,10 +21,10 @@
 ;                      app names and of VPinballX.ini; files that are not there are left out. Kept as the app's choice
 ;                      (as a file picked with "Settings file..." is), unless the app gave them (/INIFROMAPP=1)
 ;   /VPXINIPICK=<file> as if <file> was picked with "Settings file..." on the Visual Pinball X page (the tests)
-;   /VPMUIN=vpx|user   where the plugin goes: vpx, Visual Pinball X's program folder, or user, its
-;                      settings folder. A VPMU that is in the other one is moved, with all that is in its folder. Not
-;                      given: a silent setup (the app's repairs and updates are) leaves VPMU where it is and puts a new
-;                      one in the program folder; the wizard asks
+;   /VPMUIN=vpx|user   where the plugin goes: user, Visual Pinball X's settings folder, or vpx, its program
+;                      folder. A VPMU that is in the other one is moved, with all that is in its folder. Not given: a
+;                      silent setup (the app's repairs and updates are) leaves VPMU where it is and puts a new one in the
+;                      settings folder; the wizard asks, and suggests the same
 ;   /ASUSER=<name>     the account Setup must run as: it gives itself this when it starts again as administrator
 ;   /REOPEN=1          open the app when done (its repairs and updates: it quits for the setup, which replaces it)
 ;   /DETECTVPX=<file>  writes the Visual Pinball X folder the setup finds to <file> (vpx=<folder>, after a line
@@ -211,12 +212,14 @@ var
   // the settings file picked on the VPX page ("Settings file..."), or with /VPXINIPICK= (the tests: as if picked)
   PickedIni: String;
   VpxMajor, VpxMinor, VpxRev: Integer;
-  // The plugin's place: 'vpx', VPX's program folder, or 'user', its settings folder. PlaceChoice: the user's (the page,
+  // The plugin's place: 'user', VPX's settings folder, or 'vpx', its program folder. PlaceChoice: the user's (the page,
   // or /VPMUIN=), '' when none is made (WantedPlace). VpmuNow, VpmuNowIn: the VPMU VPX loads now, and which of the two
   // it is in ('' if none). PluginIn: the one PluginTarget is in. MoveFrom: VPMU's folder, when Setup moves it to
-  // PluginTarget ('' if not). MoveLeft: a folder moved from that could not be removed whole. The scripts do not move
+  // PluginTarget ('' if not). MoveLeft: a folder moved from that could not be removed whole. The scripts do not move.
+  // PlaceNotes: what the page says under its two choices for each of them
   PlaceChoice, VpmuNow, VpmuNowIn, PluginIn, MoveFrom, MoveLeft: String;
   PlacesFor, SuggestedAppDir: String;
+  PlaceNotes: array[0..1] of String;
   PlaceWritable, StartedAgain: Boolean;
   ScriptNames, ScriptTargets: array of String;
   // Uninstall: what was put back
@@ -691,7 +694,7 @@ begin
     DeleteFile(T);
 end;
 
-{ ---------- the plugin's place: VPX's program folder, or its settings folder ---------- }
+{ ---------- the plugin's place: VPX's settings folder, or its program folder ---------- }
 
 { /VPMUIN=, 'vpx' or 'user'; '' when it is not given (InitializeSetup refuses anything else) }
 function GivenPlace(): String;
@@ -721,30 +724,23 @@ begin
   S := ReadKey(StateFile, 'plugin');
   if S = '' then
     Exit;
-  if InFolder(S, UserDir) then
-    Result := 'user'
+  if InFolder(S, ReadKey(StateFile, 'vpx')) and not InFolder(S, ReadKey(StateFile, 'user')) then
+    Result := 'vpx'
   else
-    Result := 'vpx';
+    Result := 'user';
 end;
 
-{ The place VPMU goes in: the user's choice; else, in a silent setup, where it is, or was before it went missing; else
-  VPX's program folder. The settings folder only when the user chose it before, or no program folder is known }
+{ The place VPMU goes in: the user's choice; else where it is, or was before it went missing; else, for a new one, VPX's
+  settings folder. The page suggests it, a silent setup goes by it }
 function WantedPlace(): String;
 begin
   Result := PlaceChoice;
-  if Result <> '' then
-    Exit;
-  if WizardSilent or (VpmuNowIn = 'vpx') then
-    Result := VpmuNowIn;
-  if (Result = '') and WizardSilent then
-    Result := PlaceBefore
-  else if (Result = '') and (ReadKey(StateFile, 'place') = 'user') then
-    Result := 'user';
   if Result = '' then
-    if VpxDir <> '' then
-      Result := 'vpx'
-    else
-      Result := 'user';
+    Result := VpmuNowIn;
+  if Result = '' then
+    Result := PlaceBefore;
+  if Result = '' then
+    Result := 'user';
 end;
 
 { What is in Base's folder Sub ('' or 'a\b\'), for its move: the files and folders in it, by their paths below Base, and
@@ -1014,30 +1010,26 @@ begin
       ExpandConstant('{localappdata}\Programs\VPMU') + ' or a folder beside Visual Pinball X.';
 end;
 
-{ The page that asks for the plugin's place is shown: not in a silent setup, nor when VPMU is in VPX's program folder
-  already (it is updated there), unless /VPMUIN= says to take it out of it }
-function AsksPlace(): Boolean;
-begin
-  Result := not WizardSilent and ((VpmuNowIn <> 'vpx') or (GivenPlace = 'user'));
-end;
-
 { What the plan does, for the wizard page (Places False: the next page asks where VPMU goes) and the Ready page }
 function PlanText(NewLine, Space: String; Places: Boolean): String;
 var
   I: Integer;
   S: String;
 begin
+  if (VpxDir = '') and not Places then   // first of all the folder, whatever else there is to say
+  begin
+    Result := 'Setup did not find Visual Pinball X''s folder. Click Browse and pick it (the one that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe).';
+    Exit;
+  end;
   if PlanError <> '' then
   begin
     Result := PlanError;
     Exit;
   end;
-  Result := VpxText(VpxMajor, VpxMinor, VpxRev) + ' (' + ExtractFileName(VpxExe) + ')';
-  if VpxDir = '' then
-  begin
-    Result := 'Setup did not find Visual Pinball X''s folder. Click Browse and pick it (the one that holds VPinballX_BGFX64.exe or VPinballX_GL64.exe).';
-    Exit;
-  end;
+  if VpxDir = '' then   // a silent setup: the settings folder is enough
+    Result := 'Visual Pinball X: its program folder is not known'
+  else
+    Result := VpxText(VpxMajor, VpxMinor, VpxRev) + ' (' + ExtractFileName(VpxExe) + ')';
   if IniFiles.Count = 1 then
     Result := Result + NewLine + Space + 'Settings: ' + IniPath
   else
@@ -1804,99 +1796,139 @@ procedure VpxDirChanged(Sender: TObject);
 begin
   PlaceChoice := GivenPlace;   // another VPX: what was chosen for the one before does not count
   ComputePlan(VpxPage.Values[0], False);
-  PlanLabel.Caption := PlanText(#13#10, '    ', not AsksPlace);
+  PlanLabel.Caption := PlanText(#13#10, '    ', False);
 end;
 
-{ The page with the plugin's two places, for the VPX picked. VPX's program folder is suggested, unless the user chose the
-  other one before. When Setup cannot write there, the page says so; it never picks the settings folder for a new VPMU by
-  itself }
+{ The plugin's place the page's choice I stands for: the settings folder is its first }
+function PlaceOf(I: Integer): String;
+begin
+  Result := 'user';
+  if I = 1 then
+    Result := 'vpx';
+end;
+
+{ Setup has to run as administrator for that place: it cannot write in VPX's program folder, which VPMU goes in or is in }
+function PlaceNeedsAdmin(Place: String): Boolean;
+begin
+  Result := not PlaceWritable and ((Place = 'vpx') or (VpmuNowIn = 'vpx'));
+end;
+
+function PlaceCaption(Place, Suggested: String): String;
+begin
+  Result := 'Visual Pinball X''s folder';
+  if Place = 'user' then
+    Result := 'Visual Pinball X''s settings folder';
+  if VpmuNowIn = '' then
+    Result := 'In ' + Result
+  else if Place = VpmuNowIn then
+    Result := 'Leave it in ' + Result
+  else
+    Result := 'Move it to ' + Result;
+  if Place = Suggested then
+    Result := Result + ' (suggested)';
+  Result := Result + ':' + #13#10;
+  if Place = VpmuNowIn then
+    Result := Result + VpmuNow
+  else
+    Result := Result + NewPluginDir(Place);
+end;
+
+{ The note is the picked place's }
+procedure PlaceClicked(Sender: TObject);
+begin
+  if PlacePage.SelectedValueIndex >= 0 then
+    PlaceNote.Caption := PlaceNotes[PlacePage.SelectedValueIndex];
+end;
+
+{ The page with the plugin's two places, for the VPX picked: where VPMU is, or was, is suggested; for a new one the settings
+  folder. What a place takes (an administrator, a move) is in the note, once it is picked }
 procedure ShowPlaces();
 var
-  Kept, Vpx, User, Note, Problem: String;
+  Kept, Suggested, Pick, Problem, Room, Version, Admin: String;
   Size: Int64;
-  Choice: Integer;
+  I: Integer;
 begin
   Kept := PlaceChoice;
+  PlaceChoice := '';
+  ComputePlan(VpxPage.Values[0], False);
+  Suggested := PluginIn;
   Problem := '';
-  Note := '';
   Size := 0;
-  Choice := 0;
-  PlaceWritable := True;
-  Vpx := 'In Visual Pinball X''s folder';
-  User := 'In Visual Pinball X''s settings folder';
-  if VpmuNowIn = 'user' then
+  if VpmuNow <> '' then
   begin
-    Vpx := 'Move it to Visual Pinball X''s folder';
-    User := 'Leave it in Visual Pinball X''s settings folder';
-  end
-  else if VpmuNowIn = 'vpx' then
-  begin
-    Vpx := 'Leave it in Visual Pinball X''s folder';
-    User := 'Move it to Visual Pinball X''s settings folder';
-  end;
-  PlaceWritable := CanWriteIn(NewPluginDir('vpx'));
-  if VpmuNowIn = 'user' then
-  begin
+    // the other folder: how much would move, or why it cannot
     PlaceChoice := 'vpx';
+    if VpmuNowIn = 'vpx' then
+      PlaceChoice := 'user';
     ComputePlan(VpxPage.Values[0], False);
-    Problem := MoveProblem(Size);
-    PlaceChoice := Kept;
-    ComputePlan(VpxPage.Values[0], False);
-    if Problem <> '' then
-      Choice := 1;
+    Problem := PlanError;
+    if Problem = '' then
+      Problem := MoveProblem(Size);
   end;
-  if (Problem = '') and not PlaceWritable then
-  begin
-    Vpx := Vpx + ' (needs an administrator)';
-    Note := 'Setup cannot write in ' + VpxDir + ': Windows lets only an administrator change that folder. ' +
-      'Choose the settings folder, or choose Visual Pinball X''s folder and Setup starts again as administrator.' + #13#10#13#10 +
-      'What VPMU fetches later for some games goes in the plugin''s folder too: in that one, VPMU would have to be run as administrator for it.';
-    if VpmuNowIn = 'user' then
-      Choice := 1
-    else
-      Choice := -1;   // the user's to say
-  end
-  else if Problem = '' then
-    Vpx := Vpx + ' (suggested)';
-  Vpx := Vpx + ':' + #13#10 + NewPluginDir('vpx');
-  if VpmuNowIn = 'user' then
-    User := User + ':' + #13#10 + VpmuNow
+  PlaceChoice := Kept;
+  ComputePlan(VpxPage.Values[0], False);
+  if VpmuNowIn = 'vpx' then
+    PlaceWritable := CanWriteIn(VpmuNow)
   else
-    User := User + ':' + #13#10 + NewPluginDir('user');
-  if Problem <> '' then
-    Note := Problem
-  else if (Note = '') and (VpmuNowIn = 'user') then
-    Note := 'VPMU ' + OldVersion + ' is in the settings folder now. Setup moves all that is in its folder (' + MegaBytes(Size) + '), checks the copy, then removes the old one. ' +
-      'Its scripts (spike2.vbs, cgc.vbs) stay in ' + ScriptTargets[0] + '.' + #13#10#13#10 +
-      'Every Visual Pinball X ' + ExtractFileName(UserDir) + ' on this PC uses that settings folder. If you play VPMU with another one too, run Setup for that one as well.'
-  else if Note = '' then
-    Note := 'Visual Pinball X loads plugins from these two folders only. What VPMU fetches later for some games (Unity''s player or Python, say) goes in the plugin''s folder too. ' +
-      'Its scripts (spike2.vbs, cgc.vbs) go in ' + ScriptTargets[0] + ' either way.' + #13#10#13#10 +
-      'From its own folder, only this Visual Pinball X loads VPMU. From the settings folder, every Visual Pinball X ' + ExtractFileName(UserDir) + ' on this PC does.';
-  if GivenPlace = 'user' then
-    Choice := 1
-  else if (GivenPlace = 'vpx') and (Problem = '') and PlaceWritable then
-    Choice := 0
-  else if (Choice = 0) and (ReadKey(StateFile, 'place') = 'user') then
-    Choice := 1;
-  PlacePage.CheckListBox.ItemCaption[0] := Vpx;
-  PlacePage.CheckListBox.ItemCaption[1] := User;
-  PlacePage.CheckListBox.ItemEnabled[0] := Problem = '';
-  PlaceNote.Caption := Note;
+    PlaceWritable := CanWriteIn(NewPluginDir('vpx'));
+  Version := ExtractFileName(UserDir);
+  Room := 'What some games need (Unity''s player or Python, say) is fetched into the plugin''s folder too, which can grow past 1 GB';
+  if (VpmuNowIn <> 'vpx') and (Problem = '') and (CompareText(ExtractFileDrive(UserDir), ExtractFileDrive(VpxDir)) <> 0) then
+    Room := Room + ': pick Visual Pinball X''s folder if ' + ExtractFileDrive(UserDir) + ' is short of room';
+  Room := Room + '.';
+  Admin := 'Setup cannot write in ' + VpxDir + ': Windows lets only an administrator change that folder. Click Next, and Setup starts again as administrator.';
+  for I := 0 to 1 do
+  begin
+    if VpmuNow = '' then
+      PlaceNotes[I] := Room + #13#10#13#10 +
+        'From the settings folder, every Visual Pinball X ' + Version + ' on this PC loads VPMU; from its own folder, only this one does. ' +
+        'Visual Pinball X loads plugins from these two folders only. VPMU''s scripts (spike2.vbs, cgc.vbs) go in ' + ScriptTargets[0] + ' either way.'
+    else if PlaceOf(I) = VpmuNowIn then
+    begin
+      PlaceNotes[I] := 'VPMU ' + OldVersion + ' is in this folder now, and Setup updates it there. ' + Room;
+      if Problem <> '' then
+        PlaceNotes[I] := PlaceNotes[I] + #13#10#13#10 + Problem;
+    end
+    else
+    begin
+      PlaceNotes[I] := 'Setup moves VPMU ' + OldVersion + ' with all that is in its folder (' + MegaBytes(Size) + '): it copies it, checks the copy, then removes the old one. ' +
+        'Its scripts (spike2.vbs, cgc.vbs) stay in ' + ScriptTargets[0] + '.' + #13#10#13#10;
+      if PlaceOf(I) = 'vpx' then
+        PlaceNotes[I] := PlaceNotes[I] + 'Only this Visual Pinball X loads it from there. If you play VPMU with another one on this PC too, run Setup for that one as well.'
+      else
+        PlaceNotes[I] := PlaceNotes[I] + 'Every Visual Pinball X ' + Version + ' on this PC loads it from there.';
+    end;
+    if PlaceNeedsAdmin(PlaceOf(I)) then
+    begin
+      PlaceNotes[I] := Admin + #13#10#13#10 + PlaceNotes[I];
+      if (PlaceOf(I) = 'vpx') and (VpmuNow = '') then
+        PlaceNotes[I] := Admin + #13#10#13#10 + Room + ' In this folder, the VPMU app has to run as administrator for that.';
+    end;
+    PlacePage.CheckListBox.ItemCaption[I] := PlaceCaption(PlaceOf(I), Suggested);
+    PlacePage.CheckListBox.ItemEnabled[I] := (Problem = '') or (PlaceOf(I) = VpmuNowIn);
+  end;
   // a choice made on this page before stays, for the same VPX
   if PlacesFor <> VpxDir + '|' + UserDir + '|' + VpmuNow then
-    PlacePage.SelectedValueIndex := Choice;
+  begin
+    Pick := Suggested;
+    if (GivenPlace <> '') and ((Problem = '') or (GivenPlace = VpmuNowIn)) then
+      Pick := GivenPlace;
+    for I := 0 to 1 do
+      if PlaceOf(I) = Pick then
+        PlacePage.SelectedValueIndex := I;
+  end;
   PlacesFor := VpxDir + '|' + UserDir + '|' + VpmuNow;
+  PlaceClicked(nil);
 end;
 
-{ Setup again, as administrator, for the same Visual Pinball X, with the plugin in its program folder; this one closes
+{ Setup again, as administrator, for the same Visual Pinball X, with the plugin in that place; this one closes
   then. The account goes with it: another one's password would make it that account's setup (InitializeSetup refuses) }
-function StartAsAdministrator(): Boolean;
+function StartAsAdministrator(Place: String): Boolean;
 var
   Params, S: String;
   Code: Integer;
 begin
-  Params := '/VPMUIN=vpx /ASUSER="' + GetUserNameString + '" /VPXAPP="' + VpxDir + '" /VPXUSER="' + UserDir + '"';
+  Params := '/VPMUIN=' + Place + ' /ASUSER="' + GetUserNameString + '" /VPXAPP="' + VpxDir + '" /VPXUSER="' + UserDir + '"';
   S := ExpandConstant('{param:VPXINI|}');
   if S <> '' then
   begin
@@ -1924,30 +1956,28 @@ end;
 
 { Next on that page: the choice is made. True if the wizard goes on }
 function PlaceChosen(): Boolean;
+var
+  Place, S: String;
 begin
   Result := False;
-  if PlacePage.SelectedValueIndex < 0 then
-  begin
-    MsgBox('Choose one of the two folders for VPMU''s plugin.', mbError, MB_OK);
-    Exit;
-  end;
-  if (PlacePage.SelectedValueIndex = 0) and not PlaceWritable then
+  Place := PlaceOf(PlacePage.SelectedValueIndex);
+  if PlaceNeedsAdmin(Place) then
   begin
     if MsgBox('Setup has to run as administrator to write in ' + VpxDir + '.' + #13#10#13#10 + 'Start it again as administrator now?', mbConfirmation, MB_YESNO) <> IDYES then
       Exit;
-    if StartAsAdministrator then
+    if StartAsAdministrator(Place) then
     begin
       StartedAgain := True;
       WizardForm.Close;
-    end
-    else
-      MsgBox('Setup did not start as administrator. You can choose the settings folder, which needs none.', mbError, MB_OK);
+      Exit;
+    end;
+    S := 'Setup did not start as administrator.';
+    if VpmuNowIn <> 'vpx' then
+      S := S + ' You can pick the settings folder, which needs none.';
+    MsgBox(S, mbError, MB_OK);
     Exit;
   end;
-  if PlacePage.SelectedValueIndex = 0 then
-    PlaceChoice := 'vpx'
-  else
-    PlaceChoice := 'user';
+  PlaceChoice := Place;
   ComputePlan(VpxPage.Values[0], False);
   Result := PlanError = '';
   if not Result then
@@ -2036,6 +2066,7 @@ begin
   PlacePage.Add('');   // the texts: ShowPlaces
   PlacePage.Add('');
   PlacePage.CheckListBox.Height := ScaleY(96);
+  PlacePage.CheckListBox.OnClickCheck := @PlaceClicked;
   PlaceNote := TNewStaticText.Create(PlacePage);
   PlaceNote.Parent := PlacePage.Surface;
   PlaceNote.AutoSize := False;
@@ -2055,9 +2086,11 @@ begin
     VpxPage.Values[0] := FinishSearch;
 end;
 
+{ A silent setup asks for no place, and goes on without VPX's program folder when that is not known: VPX loads VPMU from
+  its settings folder too (its page takes no empty folder) }
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = PlacePage.ID) and not AsksPlace;
+  Result := WizardSilent and ((PageID = PlacePage.ID) or ((PageID = VpxPage.ID) and (Trim(VpxPage.Values[0]) = '')));
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -2102,7 +2135,7 @@ begin
   end;
   if CurPageID = VpxPage.ID then
     SuggestAppDir;
-  if (CurPageID = PlacePage.ID) and AsksPlace then
+  if CurPageID = PlacePage.ID then
   begin
     Result := PlaceChosen;
     Exit;
@@ -2181,7 +2214,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   State: TStringList;
-  Why, Hashes, Failed, Place: String;
+  Why, Hashes, Failed: String;
   I: Integer;
 begin
   if CurStep <> ssPostInstall then
@@ -2191,15 +2224,6 @@ begin
   StringChangeEx(Hashes, '|', #10, True);
   if not SaveStringToFile(AppFolder + '\vpmu-files.sha256', Hashes, False) then
     Log('Could not write ' + AppFolder + '\vpmu-files.sha256');
-  // the place: the user's choice; else VPX's folder when VPMU is in it; else as it was written before ('' in setups
-  // that did not ask: the settings folder was not the user's choice then)
-  Place := PlaceChoice;
-  if (Place = '') and (PluginIn = 'vpx') then
-    Place := 'vpx'
-  else if Place = '' then
-    Place := ReadKey(StateFile, 'place');
-  if Place = '' then
-    Log('VPMU is in Visual Pinball X''s settings folder: /VPMUIN=vpx moves it to its program folder');
   State := TStringList.Create;
   try
     State.Add('version={#AppVersion}');
@@ -2208,8 +2232,7 @@ begin
     State.Add('ini=' + IniPath);
     State.Add('inis=' + JoinInis);
     State.Add('plugin=' + PluginTarget);
-    if Place <> '' then
-      State.Add('place=' + Place);
+    State.Add('place=' + PluginIn);
     for I := 0 to ScriptCount - 1 do
       State.Add(ScriptNames[I] + '=' + ScriptTargets[I]);
     if not WriteKeys(StateFile, State) then

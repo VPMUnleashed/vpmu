@@ -386,12 +386,13 @@ share a set: it is the makers' software.
 Start Visual Pinball X once and quit it first: VPX makes its settings folder on its first start. Then:
 
 - Windows: run `VPMU-<version>-windows-x64-setup.exe`. It finds VPX, shows where each file goes and turns VPMU on.
-  The plugin goes in VPX's own folder (`plugins\vpmu`), or, if you choose that, in VPX's settings folder
-  (`%APPDATA%\VPinballX\10.9\plugins\vpmu`): VPX loads plugins from those two only. What Add a game fetches for a game to
-  run on goes in the plugin's folder too. If the plugin is in the settings folder already (VPMU 1.4.6 and older put it
-  there), the setup offers to move it, with everything in its folder. The two script stubs go in the settings folder's
-  `scripts`. The setup also asks where the VPMU app and its viewer go (it suggests a folder beside VPX). Updates keep these
-  places. If you replace VPX's folder with a new one, run the setup again, or Repair in the VPMU app. It is not signed,
+  The plugin goes in VPX's settings folder (`%APPDATA%\VPinballX\10.9\plugins\vpmu`), or, if you choose that, in VPX's own
+  folder (`plugins\vpmu`): VPX loads plugins from those two only. What Add a game fetches for a game to run on goes in the
+  plugin's folder too, which can grow past 1 GB: choose VPX's own folder if the drive with your settings folder is short of
+  room. A plugin that is in one of the two already is updated there; the setup can also move it to the other one, with
+  everything in its folder. The two script stubs go in the settings folder's `scripts`. The setup also asks where the VPMU
+  app and its viewer go (it suggests a folder beside VPX). Updates keep these places. If the plugin is in VPX's own folder
+  and you replace that with a new one, run the setup again, or Repair in the VPMU app. It is not signed,
   so Windows may say "Windows protected your PC": click "More info", then "Run anyway". To remove VPMU:
   Settings > Apps > VPMU (a VPMU you had copied in by hand comes back; the `unity`, `python`, `python3.14`, `godot` and
   `mpf` folders that Add a game made in the plugin folder stay, and you can delete them).
@@ -406,19 +407,19 @@ set came along from another PC ("Install", beside a set that says what it needs)
 puts VPMU's files back as the installer left them), and checks for a newer release when asked. It changes nothing
 until you click a fix.
 
-The installers need no administrator rights (Windows: unless VPX is in a folder only an administrator can change, such as
-Program Files, and you want the plugin in it) and change only VPMU's own files and its two settings below
+The installers need no administrator rights (Windows: unless you choose VPX's own folder for the plugin and only an
+administrator can change it, as in Program Files) and change only VPMU's own files and its two settings below
 (`installer/README.md` has the details). To install by hand instead:
 
 VPX loads plugins and scripts from its program folder and from your own VPX folder, which is named after the VPX version
-(`10.9` for VPX 10.9). On Windows the plugin goes in the program folder, the one that holds `VPinballX_BGFX64.exe` (your own
-folder works too, and every VPX 10.9 on the PC then loads it), and the two scripts in your own folder. On Linux and macOS
-both go in your own folder. VPX's own PinMAME stays as VPX ships it.
+(`10.9` for VPX 10.9). VPMU goes in your own folder: that needs no administrator rights, every VPX 10.9 on the PC loads it
+from there, and a VPX update or reinstall leaves it alone. On Windows the plugin works in the program folder too, the one
+that holds `VPinballX_BGFX64.exe`. VPX's own PinMAME stays as VPX ships it.
 
 | | Windows | Linux (VPX standalone, x64 or ARM64) | macOS (arm64 or x64) |
 |---|---|---|---|
 | your VPX folder | `%APPDATA%\VPinballX\10.9` | `~/.local/share/VPinballX/10.9` | `~/Library/Application Support/VPinballX/10.9` |
-| its `plugins\vpmu` folder (Windows: VPX's program folder's) | the package's `plugins\vpmu` folder, all of it | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` (and, for the Spooky, American and Dutch Pinball games, `libspooky_host.so`, `proc_host.py`, `pinproc.so`, `libvpmu_video.so`) | the package's `plugins/vpmu` folder, all of it |
+| its `plugins\vpmu` folder | the package's `plugins\vpmu` folder, all of it | `plugin.cfg`, `plugin-vpmu.so`, `libvpmu.so` (and, for the Spooky, American and Dutch Pinball games, `libspooky_host.so`, `proc_host.py`, `pinproc.so`, `libvpmu_video.so`) | the package's `plugins/vpmu` folder, all of it |
 | its `scripts` folder | `spike2.vbs`, `cgc.vbs` (the stubs) | `spike2.vbs`, `cgc.vbs` (the stubs) | `spike2.vbs`, `cgc.vbs` (the stubs) |
 
 1. Make the `plugins\vpmu` and `scripts` folders if they are not there, and copy the files in.

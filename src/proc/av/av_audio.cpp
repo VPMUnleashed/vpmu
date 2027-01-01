@@ -307,15 +307,11 @@ struct av_audio::impl {
 	}
 
 	// --- values
+	// A sound that a set chose gives its recording only: its volume, channel group, queue and ducking are the set's (of a
+	// set within a set, the outer one's), also when the set says nothing
 	json attr(const av_obj *o, const char *name, const chain_t &chain) const
 	{
-		json v = scene.get(o, name);
-		if (!v.is_null()) return v;
-		for (const av_obj *p : chain) {
-			v = scene.get(p, name);
-			if (!v.is_null()) return v;
-		}
-		return json();
+		return scene.get(chain.empty() ? o : chain.back(), name);
 	}
 
 	// a name: itself; [a, b]: in turn, a play each; [[a, b, c]]: one at random. Definitions name recordings and sounds
@@ -490,15 +486,9 @@ struct av_audio::impl {
 		unduck(rules, taken ? 1 : 2);
 	}
 
-	// from a group's last channel to its first (smaller groups share the first ones); -1: none is free. No group: the
-	// first free channel
+	// from a group's last channel to its first (smaller groups share the first ones); -1: none is free
 	int free_channel(const std::string &group)
 	{
-		if (group.empty()) {
-			for (int i = 0; i < nchan; i++)
-				if (!is_busy(i)) return i;
-			return -1;
-		}
 		const std::vector<std::string> &list = groups[group];
 		for (auto it = list.rbegin(); it != list.rend(); ++it) {
 			const int i = channels[*it];
@@ -798,6 +788,7 @@ struct av_audio::impl {
 			if (on_start) on_start(0.0);
 			return false;
 		};
+		if (group.empty()) return no("no group");   // it has no channel to play on
 		if (is_true(attr(o, "loop", chain))) {   // a loop is not stacked
 			for (const auto &kv : playing)
 				if (kv.second.sound == o->id && is_playing(kv.first)) return no("on already");
@@ -805,7 +796,7 @@ struct av_audio::impl {
 				if (kv.second.sound == o->id) return no("on already");
 		}
 		int idx = free_channel(group);
-		if (idx < 0 && !group.empty() && !groups[group].empty()) {
+		if (idx < 0 && !groups[group].empty()) {
 			if (policy == "force") {
 				idx = channels[groups[group][0]];
 				auto was = playing.find(idx);

@@ -611,7 +611,7 @@ int command_line(const Options& o)
          }
       if (o.fix == "repair" || move)
       {
-         const std::vector<std::string> cmd = move ? move_command(x, false) : repair_command(x, false);
+         const std::vector<std::string> cmd = move ? move_command(x) : repair_command(x, false);
          if (cmd.empty())
          {
             std::fprintf(stderr, "VPMU: the installer's copy is gone: download VPMU again (%s)\n", releases_url);

@@ -543,12 +543,50 @@ def listdir(p):
     if not names and not in_set and not _isdir(a) and not (o is not None and _isdir(o)): return _listdir(a)   # its error
     return names
 
+HELD = 2.0      # s: how long a save waits for another program
+_clock, _sleep = getattr(time, 'perf_counter', None) or time.clock, time.sleep
+_waited = {}    # the files waited for: True when that was in vain, they are not waited for again
+
+def when_free(f, *paths):
+    """f(*paths), a rename or remove of files the game saves (the state folder). While another program has such a file
+    open (a virus scanner, a backup), Windows refuses it: error 32. On the cabinet's Linux that cannot happen, so the
+    game has no answer to it and stops. It is tried again until the file is free, for up to HELD seconds; then the
+    error is the game's. Every other error is, at once"""
+    began = None
+    while True:
+        try:
+            got = f(*paths)
+            break
+        except EnvironmentError as e:
+            if getattr(e, 'winerror', None) != 32 or _waited.get(paths): raise
+            if not all(isinstance(p, _text) and inside(p, STATE) for p in paths): raise
+            now = _clock()
+            if began is None: began = now
+            if now - began > HELD:
+                _waited[paths] = True
+                note('%s: another program still has it open after %.1f s, the game gets the error'
+                     % (_named(paths), now - began))
+                raise
+        _sleep(0.01)
+    if began is not None and paths not in _waited:
+        _waited[paths] = False
+        note('%s: another program had it open, the game waited %.0f ms' % (_named(paths), (_clock() - began) * 1000))
+    return got
+
+def _named(paths):
+    """the files' names for the log, in ASCII, which it takes on any computer"""
+    return ' -> '.join(repr(os.path.basename(p)) for p in paths).encode('ascii', 'backslashreplace').decode('ascii')
+
 def remove(p):
     a, o = where(p)
     if o is None: o = own_copy(a)
-    if o is None: return _remove(a)
-    if _lexists(o): return _remove(o)
+    if o is None: return when_free(_remove, a)
+    if _lexists(o): return when_free(_remove, o)
     note('kept %s: the set is not changed' % a)
+
+def _rename_onto(s, d):
+    if WINDOWS and _lexists(d) and _key(s) != _key(d): _remove(d)   # POSIX rename replaces; Windows' does not
+    _rename(s, d)
 
 def rename(src, dst):
     s = for_read(src)
@@ -556,8 +594,7 @@ def rename(src, dst):
     if (of_set(s) and not of_set(d)) or own_copy(s) is not None:
         shutil.copy2(s, d)    # a file of the set or of this computer: copied, the original kept as it is
         return
-    if WINDOWS and _lexists(d) and _key(s) != _key(d): _remove(d)   # POSIX rename replaces; Windows' does not
-    _rename(s, d)
+    when_free(_rename_onto, s, d)
 
 def touching(f):
     """chmod, utime: on the game's own copy; a file of the set is left as it is"""

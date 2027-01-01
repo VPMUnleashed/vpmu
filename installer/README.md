@@ -25,9 +25,9 @@ README.md's "Installing in Visual Pinball X", checked, and can undo them:
 2. Put `plugins/vpmu` and the system scripts where VPX loads them. VPX loads the first plugin with id `VPMU` it finds,
    in its program folder first, and takes a system script from its program folder (root, `user`, `scripts`,
    `tables`) before the user folder (root, `user`, `scripts`). So a VPMU or a `spike2.vbs`/`cgc.vbs` that is already
-   in one of those places is updated where it is (any letter case); otherwise the scripts go in the user folder's
-   `scripts`, and the plugin in `plugins/vpmu` of the program folder on Windows (the user can choose the user folder: "The
-   plugin's place" below), of the user folder on Linux and macOS. The plugin holds VPMU's system scripts and adds the
+   in one of those places is updated where it is (any letter case); otherwise they go in the user folder's
+   `plugins/vpmu` and `scripts` (on Windows the user can choose the program folder for the plugin: "The plugin's place"
+   below). The plugin holds VPMU's system scripts and adds the
    one a table's game needs when the table names its game (VPX's `RunScript`). The packages' `scripts` are only stubs, `spike2.vbs` and `cgc.vbs`,
    for a table that loads the file itself (the older start of a table's script): a stub has the plugin run its own
    copy (`VPMU.SystemScripts`), and VPX shows a notice that the table's script is out of date.
@@ -47,33 +47,35 @@ README.md's "Installing in Visual Pinball X", checked, and can undo them:
 ### The plugin's place
 
 VPX loads plugins from two folders only: `plugins` in its program folder, then in its user folder (on Windows its
-settings folder, `%APPDATA%\VPinballX\<version>`). What the app fetches for some games (Unity's player, Python, Godot)
-goes in the plugin's folder too, so its place decides which drive that fills.
+settings folder, `%APPDATA%\VPinballX\<version>`). It has no setting for another one. What the app fetches for some games
+(Unity's player, Python, Godot) goes in the plugin's folder too, so its place decides which drive that fills.
 
-Windows (VPMU 1.4.7 on; older setups put a new VPMU in the settings folder without asking):
+Windows (VPMU 1.4.7 on; older setups did not ask):
 
-- A new VPMU goes in VPX's program folder. The setup's page "VPMU's plugin" shows both folders and lets the user choose the
-  settings folder instead; every VPX of that version on the PC loads it from there.
-- A VPMU in the settings folder: the page offers to move it to the program folder, ticked unless the user chose the settings
-  folder before. All that is in its folder moves (players, `memmaps`, the user's own files), to another drive too: every
+- A new VPMU goes in the settings folder: every VPX of that version on the PC loads it from there, and it needs no
+  administrator. The setup's page "VPMU's plugin" shows both folders and lets the user choose
+  the program folder instead. It says that the folder can grow past 1 GB, and, when the two are on different drives, to pick
+  the program folder if the settings folder's drive is short of room.
+- A VPMU in either folder: leaving it there is suggested, and it is updated. The page can move it to the other one, both
+  ways. All that is in its folder moves (players, `memmaps`, the user's own files), to another drive too: every
   file is copied, both copies are read and compared (SHA-256), then the old folder goes. `plugin.cfg`, which VPX knows a
   plugin by, is copied last and removed first, so VPX never finds two, or half of one. When a file cannot be copied, the
   copy goes and the old folder is as it was. Refused: a folder that is a link or holds one, and a drive without the room.
   What is in `plugins/vpmu` of the new place already, without a `plugin.cfg`, is kept as `vpmu.before-vpmu-<date>-<time>`.
   Uninstalling then puts an earlier VPMU back in the new place, with the user's files. The scripts stay in the user folder.
-- A VPMU in the program folder is updated there, and the page is left out.
-- The program folder cannot be written in (`Program Files`): the page says so, chooses nothing for a new VPMU, and either
-  the user chooses the settings folder or the setup starts again as administrator (`/ASUSER=`: for the same account only,
-  as another's settings folder is not this one's). It never goes to the settings folder by itself.
+- A VPMU in both folders: VPX loads the program folder's, which is updated. The other stays, and nothing is moved over it.
+- The program folder cannot be written in (`Program Files`) and the user picks it: the page says so, and the setup starts
+  again as administrator (`/ASUSER=`: for the same account only, as another's settings folder is not this one's).
 - A silent setup (the app's repairs and updates are) leaves VPMU where it is, puts it back where it was when it is gone
-  (VPX's folder replaced by a new one), and a new one in the program folder; one it cannot write in is refused.
-  `/VPMUIN=vpx` or `/VPMUIN=user` names the place, and moves a VPMU that is in the other one.
-- The app's Check page offers the move ("Move it...", `VPMU --fix move`: the kept setup with `/VPMUIN=vpx`) while VPMU is
-  in the settings folder and the user has not chosen that. The choice is `place=` in `vpmu-setup.ini`.
+  (VPX's folder replaced by a new one), and a new one in the settings folder, for which it need not know the program folder.
+  `/VPMUIN=vpx` or `/VPMUIN=user` names the place, and moves a VPMU that is in the other one. What it cannot write in is
+  refused.
+- `VPMU --fix move` moves it from the settings folder to the program folder: the kept setup with `/VPMUIN=vpx`.
+  `vpmu-setup.ini` has the place (`place=`).
 
-Linux and macOS keep the user folder for a new VPMU. It is on the user's own drive there, as the rest of VPX's files are;
-on a Mac the program folder is inside VPX's signed `.app`, whose signature a file added to it breaks, and which an update
-replaces; and on Linux it is often the system's, or a new folder with each VPX.
+Linux and macOS use the user folder for a new VPMU, and do not ask: on a Mac the program folder is inside VPX's signed
+`.app`, whose signature a file added to it breaks, and which an update replaces; on Linux it is often the system's, or a
+new folder with each VPX.
 
 They never:
 
@@ -184,10 +186,11 @@ a 32-bit, ARM64 or older VPX, VPX's settings folder picked, an ini beside VPX (i
 a 64-bit VPX renamed `VPinballX.exe`, VPX's standalone player with and without its `docs\Changelog.txt`. VPMU's
 folder: one in VPX's program folder (with non-ASCII text) installs and uninstalls cleanly; VPX's program folder
 itself, a plugin folder and a folder this user may not write in are refused. The plugin's place (Windows): a new one in the
-program folder, or in the settings folder when that is asked for; an older setup's or a hand-installed VPMU in the settings
+settings folder, also when the program folder is not known or cannot be written in, or in the program folder when that is
+asked for; an older setup's or a hand-installed VPMU in the settings
 folder, with a player and files of the user's, left there by an update and moved by `/VPMUIN=vpx` and by the app, from
-another drive with `-OtherDrive`; uninstalled after it, with an earlier VPMU back; the program folder replaced by a new
-one, then the app's repair; and what stops a move (a file that cannot be read, a link, a folder that cannot be written in)
+another drive with `-OtherDrive`; moved back by `/VPMUIN=user`; uninstalled after it, with an earlier VPMU back; the program
+folder, with VPMU in it, replaced by a new one, then the app's repair; and what stops a move (a file that cannot be read, a link, a folder that cannot be written in)
 leaves everything as it was. The viewer: beside the app, an older
 VPMU's copy taken out of the plugin folder (and put back with that VPMU). The app: installed, its hash list and kept
 copy as the package has them; its `--report` finds the files as installed, a damaged or missing one, and its `--fix repair`
@@ -219,7 +222,7 @@ Windows 102, Linux (WSL) 77. 2026-12-18, the stubs in VPX's scripts folder and V
 with the stubs, the RunScript plugin and library, and the new app; VPX 10.9.0 Rev 7328): Windows 11, 214 checks;
 Linux (WSL), 102 checks each with the same three; the app tests, Windows 102 (VPX 10.9.0 Rev 7328 and 7267, and
 10.8.1 refused), Linux (WSL) 77. 2026-12-31, the plugin's place (a 1.4.7 package with the new app; from a settings folder
-on another drive): Windows 11, 418 checks; the app tests, Windows 191; the setup's pages walked through on a desktop of
+on another drive): Windows 11, 434 checks; the app tests, Windows 191; the setup's pages walked through on a desktop of
 their own and looked at, the restart as administrator without Windows' question (`/RUNAS=open`).
 Not yet run: a real VPX loading the installed plugin, and macOS's own `sh` and `awk` (the Mac app is built only by
 CI).

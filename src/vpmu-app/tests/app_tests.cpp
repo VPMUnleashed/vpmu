@@ -995,7 +995,8 @@ void test_viewer(const fs::path& root)
    CHECK(viewer_path(x, app) == app / "vpmu_view.exe", "beside the app, with no plugin folder found");
 }
 
-// VPMU in VPX's settings folder: the offer to move it to VPX's own, when its setup can (Windows), and that setup's command
+// VPMU in VPX's settings folder is as it should be: the Check page has no word on it. --fix move (Windows): when VPMU's
+// setup can move it to VPX's own folder, and that setup's command
 void test_move(const fs::path& root)
 {
    const fs::path m = root / "move", state = m / "VPMU" / "vpmu-setup.ini", user = m / "user" / "10.9", plugin = user / "plugins" / "vpmu";
@@ -1013,34 +1014,30 @@ void test_move(const fs::path& root)
    x.setup.keys = { { "plugin", u8(plugin) }, { "vpx", u8(x.app) } };
    CHECK(!can_move_plugin(x), "no kept setup: nothing can move it");
    write_file(x.setup.kept, "x");
-   auto row = [&x]() -> const Check* {
-      static std::vector<Check> checks;
-      checks = run_checks(x, {});
-      return find_check(checks, "place");
-   };
+   std::string rows;
+   for (const Check& c : run_checks(x, {}))
+      if (c.id == "place" || c.fix == "move" || contains(c.text, "settings folder"))
+         rows += c.id + ": " + c.text + "; ";
+   CHECK(rows.empty(), "VPMU in the settings folder: no hint to move it: " + rows);
 #ifdef _WIN32
-   const Check* c = row();
-   CHECK(can_move_plugin(x) && c && c->level == Level::Info && c->fix == "move" && contains(c->text, "settings folder"), "VPMU in the settings folder: the move is offered: " + (c ? c->text : ""));
+   CHECK(can_move_plugin(x), "its setup can move it");
    std::string all;
-   for (const std::string& part : move_command(x, true))
+   for (const std::string& part : move_command(x))
       all += part + " ";
-   CHECK(contains(all, "/VPMUIN=vpx") && contains(all, "/VPXAPP=" + u8(x.app)) && contains(all, "/REOPEN=1"), "the setup's command for it: " + all);
+   CHECK(contains(all, "/VPMUIN=vpx") && contains(all, "/VPXAPP=" + u8(x.app)) && contains(all, "/VERYSILENT"), "the setup's command for it: " + all);
    all.clear();
    for (const std::string& part : repair_command(x, true))
       all += part + " ";
    CHECK(!contains(all, "/VPMUIN"), "a repair leaves it where it is: " + all);
    CHECK(move_problem(x).empty() || contains(move_problem(x), "close Visual Pinball X"), "nothing in its way: " + move_problem(x));
    CHECK(list_dir(x.app_plugins, false).empty() && list_dir(x.app, false).empty(), "the look whether it can be written leaves nothing there");
-   x.setup.keys["place"] = "user";
-   CHECK(can_move_plugin(x) && !row(), "not offered to a user who chose the settings folder");
-   x.setup.keys.erase("place");
    x.setup.keys["vpx"] = u8(m / "another");
-   CHECK(!can_move_plugin(x) && !row(), "nor for a VPX the setup did not install for");
+   CHECK(!can_move_plugin(x), "not for a VPX the setup did not install for");
    x.setup.keys["vpx"] = u8(x.app);
    x.plugins = { x.app_plugins / "vpmu", plugin };
-   CHECK(!can_move_plugin(x) && !row() && !move_problem(x).empty(), "nor when VPX loads the one in its own folder");
+   CHECK(!can_move_plugin(x) && !move_problem(x).empty(), "nor when VPX loads the one in its own folder");
 #else
-   CHECK(!can_move_plugin(x) && !row(), "Linux, macOS: not offered");
+   CHECK(!can_move_plugin(x), "Linux, macOS: nothing moves it");
 #endif
 }
 

@@ -270,12 +270,6 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
    else
       add(out, "shadow", Level::Ok, "Other VPMU copies", "none");
 
-   // VPMU in VPX's settings folder, where setups before 1.4.7 put it without asking (not when the user chose it): its
-   // setup can move it to VPX's own
-   if (can_move_plugin(x) && x.setup.get("place") != "user")
-      add(out, "place", Level::Info, "VPMU's folder", "VPMU's plugin is in Visual Pinball X's settings folder, " + P(x.plugin())
-         + ". It can go in Visual Pinball X's own folder, with all that is in its folder", "move", "Move it...");
-
    // [Plugin.VPMU] Enable, in each settings file
    std::vector<std::string> off;
    for (const SettingsFile& sf : x.settings)
@@ -464,9 +458,9 @@ std::string move_problem(const Vpx& x)
    return {};
 }
 
-std::vector<std::string> move_command(const Vpx& x, bool from_window)
+std::vector<std::string> move_command(const Vpx& x)
 {
-   std::vector<std::string> cmd = repair_command(x, from_window);
+   std::vector<std::string> cmd = repair_command(x, false);
    if (!cmd.empty())
       cmd.push_back("/VPMUIN=vpx");
    return cmd;

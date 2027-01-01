@@ -6,9 +6,9 @@
   older VPMU had in the plugin folder), the hash list and the copy of the setup the app repairs from, and the app's own
   checks, repair and "Turn VPMU on" against the setup's (the same ini bytes). The settings files VPX is started with
   (-ini <file>): named with /VPXINI, picked on the page (/VPXINIPICK, as the "Settings file..." button does), named
-  by the app (/DETECTVPX's ini= lines), and kept as the app's choice. The plugin's place: VPX's program folder for a
-  new VPMU, the settings folder when asked for (/VPMUIN=user), a VPMU left where it is or moved with all that is in its
-  folder (/VPMUIN=vpx, and the app's --fix move), and what stops a move: then nothing has changed.
+  by the app (/DETECTVPX's ini= lines), and kept as the app's choice. The plugin's place: VPX's settings folder for a
+  new VPMU, its program folder when asked for (/VPMUIN=vpx), a VPMU left where it is or moved with all that is in its
+  folder (/VPMUIN=, and the app's --fix move), and what stops a move: then nothing has changed.
 
 .DESCRIPTION
   Every case builds its own VPX in -Work: a program folder (a copy of -VpxExe, for its version, and a stand-in
@@ -204,6 +204,7 @@ function Invoke-Uninstall([string]$Case, [string]$Dir = "$Case\programs\VPMU") {
 
 function Get-IniBytes([string]$Path) { [IO.File]::ReadAllBytes($Path) }
 function ReadAll([string]$Path) { if (Test-Path -LiteralPath $Path) { [IO.File]::ReadAllText($Path, $Utf8) } else { '' } }
+function Get-State([string]$Case, [string]$Key) { (@(ReadAll "$Case\programs\VPMU\vpmu-setup.ini") -split "`r?`n" -match "^$([regex]::Escape($Key))=" | Select-Object -First 1) -replace '^[^=]+=', '' }
 function Test-IniIs([string]$Case, [string]$Path, [string]$Expected) {
   $got = [IO.File]::ReadAllBytes($Path)
   $want = $Utf8.GetBytes($Expected)
@@ -247,15 +248,15 @@ $c = New-Case 'fresh-é' (Get-IniText $null $Pm)
 $ini0 = Get-IniText $null $Pm
 $app0 = Get-Tree "$c\app"
 Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
-Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'new plugin'
-Check $c 'plugin folder holds only the package''s files' (@(Get-ChildItem "$c\app\plugins\vpmu" -File -Recurse).Count -eq $NewPlugin.Count)
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+Check $c 'plugin folder holds only the package''s files' (@(Get-ChildItem "$c\user\plugins\vpmu" -File -Recurse).Count -eq $NewPlugin.Count)
 foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
-Test-NoPluginIn $c 'VPX''s settings folder' "$c\user"
+Test-AppUntouched $c $app0
+Check $c 'the state file has the place' ((Get-State $c 'place') -eq 'user')
 Test-IniIs $c "$c\user\VPinballX.ini" ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`r`nPinMAMEPath = $Pm`r`n")
 $copies = @(Get-ChildItem "$c\user" -Filter 'VPinballX.ini.before-vpmu-*')
 Check $c 'a copy of VPinballX.ini kept, as it was' (($copies.Count -eq 1) -and ([IO.File]::ReadAllText($copies[0].FullName, $Utf8) -eq $ini0))
-Test-AppKept $c $app0
-Check $c 'no viewer in the plugin folder (it is beside the app)' (-not (Test-Path "$c\app\plugins\vpmu\vpmu_view.exe"))
+Check $c 'no viewer in the plugin folder (it is beside the app)' (-not (Test-Path "$c\user\plugins\vpmu\vpmu_view.exe"))
 foreach ($f in 'vpmu_view.exe', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'source\vpx-plugin\plugin.cfg', 'vpmu-setup.ini', 'unins000.exe') {
   Check $c "installed $f" (Test-Path -LiteralPath "$c\programs\VPMU\$f")
 }
@@ -404,8 +405,8 @@ Rename-Item -LiteralPath "$c\app\$(Split-Path $VpxExe -Leaf)" 'VPinballX.exe'
 $app0 = Get-Tree "$c\app"
 Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
 Check $c 'its plan names VPinballX.exe' ((Get-Content "$c\logs\setup-1.log" -Raw) -match 'Visual Pinball X [0-9.]+ \(VPinballX\.exe\)')
-Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'new plugin'
-Test-AppKept $c $app0
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+Test-AppUntouched $c $app0
 Check $c 'uninstall finished' (Invoke-Uninstall $c)
 Test-AppUntouched $c $app0
 Test-Clean $c
@@ -424,8 +425,8 @@ foreach ($k in @(@{ Name = 'vpx-standalone'; Changelog = $true; Plan = 'Visual P
   $app0 = Get-Tree "$c\app"
   Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c -App "$c\app") -eq 0)
   Check $c "its plan says: $($k.Plan)" ((Get-Content "$c\logs\setup-1.log" -Raw) -match [regex]::Escape($k.Plan))
-  Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'new plugin'
-  Test-AppKept $c $app0
+  Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+  Test-AppUntouched $c $app0
   Check $c 'uninstall finished' (Invoke-Uninstall $c)
   Test-AppUntouched $c $app0
   Test-Clean $c
@@ -441,7 +442,7 @@ $dir = "$c\app\VPMU é"
 Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c -Dir $dir) -eq 0)
 Test-SetupApp $c $dir
 Check $c 'the viewer there too' (Test-Path -LiteralPath "$dir\vpmu_view.exe")
-Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'new plugin, where VPX loads it'
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin, where VPX loads it'
 foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
 Test-ReportHas $c "$dir\VPMU.exe" '[ok] files:' 'app --report: the files as the setup installed them'
 Check $c 'uninstall finished' (Invoke-Uninstall $c $dir)
@@ -475,7 +476,7 @@ $c = New-Case 'ini-beside-vpx' $null
 Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
 Test-IniIs $c "$c\app\VPinballX.ini" ($ini0.Replace("[Plugin.VPMU]`r`nEnable = `r`n", "[Plugin.VPMU]`r`nEnable = 1`r`n"))
 Test-AppFix $c $ini0 ($ini0.Replace("[Plugin.VPMU]`r`nEnable = `r`n", "[Plugin.VPMU]`r`nEnable = 1`r`n"))
-Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'new plugin'
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
 Check $c 'uninstall finished' (Invoke-Uninstall $c)
 Test-Clean $c
 
@@ -503,12 +504,12 @@ Test-ReportHas $c $exe '[ok] enable:' 'app --report: VPMU turned on'
 Test-ReportHas $c $exe '[ok] pinmame:' 'app --report: VPMU''s and VPX''s PinMAME folder agree'
 Test-ReportHas $c $exe '[ok] roms:' 'app --report: the roms folder'
 Test-ReportHas $c $exe '[ok] library:' 'app --report: VPMU''s library loads'
-Remove-Item "$c\app\plugins\vpmu\libEGL.dll", "$c\programs\VPMU\vpmu_view.exe"
+Remove-Item "$c\user\plugins\vpmu\libEGL.dll", "$c\programs\VPMU\vpmu_view.exe"
 Test-ReportHas $c $exe '[problem] files: VPMU''s files: plugins/vpmu/libEGL.dll is missing' 'app --report: the file gone found'
 $r = Invoke-App $exe @('--report')
 Check $c 'app --report: the viewer gone found too (beside the app)' ($r.Text -match 'vpmu_view\.exe is missing') $r.Text
 Test-AppSetup $c $exe 'repair'
-Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'repaired plugin'
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'repaired plugin'
 Check $c 'the viewer repaired' ((Test-Path "$c\programs\VPMU\vpmu_view.exe") -and (Get-FileHash "$c\programs\VPMU\vpmu_view.exe").Hash -eq (Get-FileHash "$Package\vpmu_view.exe").Hash)
 Check $c 'the kept setup as it was (not copied onto itself)' ((Get-FileHash "$c\programs\VPMU\setup\VPMU-setup.exe").Hash -eq $SetupHash)
 Test-ReportHas $c $exe '[ok] files:' 'app --report after the repair: the files as installed'
@@ -687,8 +688,7 @@ if ($tests -and (Test-Path -LiteralPath $tests)) {
   } finally { Stop-Process -Id $standIn.Id -ErrorAction SilentlyContinue; $standIn.WaitForExit(5000) | Out-Null }
 }
 
-# 14. The plugin's place. A new one goes in VPX's program folder (1); what follows is the rest of it
-function Get-State([string]$Case, [string]$Key) { (@(ReadAll "$Case\programs\VPMU\vpmu-setup.ini") -split "`r?`n" -match "^$([regex]::Escape($Key))=" | Select-Object -First 1) -replace '^[^=]+=', '' }
+# 14. The plugin's place. A new one goes in VPX's settings folder (1); what follows is the rest of it
 function Get-Log([string]$Case, [string]$Name = 'setup') { [IO.File]::ReadAllText((Get-ChildItem "$Case\logs" -Filter "$Name-*.log" | Sort-Object { [int]($_.BaseName -replace '.*-', '') } | Select-Object -Last 1).FullName) }
 # What a VPMU in use has in its folder besides its own files: a game's player, the user's memory maps; a file that is
 # read-only, a hidden one, an empty folder and names that are not ASCII. The files' relative paths -> SHA-256
@@ -712,27 +712,30 @@ function Test-UserFiles([string]$Case, [string]$Dir, [hashtable]$Mine, [string]$
   Check $Case $What (($Mine.Count -eq 5) -and -not $diff.Count) ($diff -join ', ')
 }
 
-# 14a. The settings folder, when asked for: kept by a repair, also when the plugin is gone from it
+# 14a. VPX's program folder, when asked for: kept by a repair, also when the plugin is gone from it
 $ini0 = Get-IniText $null $Pm
-$c = New-Case 'place-user' $ini0
+$c = New-Case 'place-vpx' $ini0
 $app0 = Get-Tree "$c\app"
-Check $c 'setup exit code 0 (/VPMUIN=user)' ((Invoke-Setup $Setup $c -More '/VPMUIN=user') -eq 0)
-Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+Check $c 'setup exit code 0 (/VPMUIN=vpx)' ((Invoke-Setup $Setup $c -More '/VPMUIN=vpx') -eq 0)
+Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'new plugin'
 foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
-Test-AppUntouched $c $app0
-Check $c 'the state file has the choice' ((Get-State $c 'place') -eq 'user')
+Test-NoPluginIn $c 'VPX''s settings folder' "$c\user"
+Test-AppKept $c $app0
+Check $c 'the state file has the choice' ((Get-State $c 'place') -eq 'vpx')
 $r = Invoke-App "$c\programs\VPMU\VPMU.exe" @('--report')
-Check $c 'the app does not offer the other folder' ($r.Text -notmatch '\] place:') $r.Text
-Remove-Item "$c\user\plugins\vpmu" -Recurse
+Check $c 'the app finds it as installed, and has no word on its place' (($r.Text -match '\[ok\] files:') -and ($r.Text -notmatch '\] place:')) $r.Text
+Remove-Item "$c\app\plugins\vpmu" -Recurse
 Check $c 'repair exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
-Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'plugin back'
-Test-AppUntouched $c $app0
+Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'plugin back'
+Test-NoPluginIn $c 'VPX''s settings folder' "$c\user"
+Test-AppKept $c $app0
 Check $c 'uninstall finished' (Invoke-Uninstall $c)
 Test-NothingIn $c 'VPX''s settings folder' "$c\user"
+Test-AppUntouched $c $app0
 Test-Clean $c
 
 # 14b. An older setup's VPMU in the settings folder, with a game's player and the user's files in its folder: an update
-#      leaves it there and the app offers the move; /VPMUIN=vpx moves it, from another drive with -OtherDrive
+#      leaves it there, and the app has no word on it; /VPMUIN=vpx moves it, from another drive with -OtherDrive
 $c = New-Case 'move-setup' $ini0
 $user = "$c\user"
 if ($OtherDrive) {
@@ -747,7 +750,7 @@ Check $c 'update exit code 0' ((Invoke-Setup $Setup $c -User $user) -eq 0)
 Check $c 'the update leaves VPMU where it is' ((Get-State $c 'plugin') -eq "$user\plugins\vpmu")
 Test-AppUntouched $c $app0
 $r = Invoke-App "$c\programs\VPMU\VPMU.exe" @('--report')
-Check $c 'the app offers to move it' ($r.Text -match '\[info\] place: VPMU''s folder: .*settings folder') $r.Text
+Check $c 'the app finds it as installed, and has no word on its place' (($r.Text -match '\[ok\] files:') -and ($r.Text -notmatch '\] place:')) $r.Text
 $iniOn = [IO.File]::ReadAllText("$user\VPinballX.ini", $Utf8)
 Check $c "the move: exit code 0 ($(if ($OtherDrive) { 'from another drive' } else { 'on one drive: no -OtherDrive' }))" ((Invoke-Setup $Setup $c -User $user -More '/VPMUIN=vpx') -eq 0)
 Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'the plugin, moved'
@@ -771,7 +774,7 @@ Test-AppUntouched $c $app0
 Test-Clean $c
 if ($OtherDrive) { Remove-Item $OtherDrive -Recurse -Force }
 
-# 14c. VPMU installed by hand in the settings folder: the first setup moves it, and uninstalling puts that VPMU back in the
+# 14c. VPMU installed by hand in the settings folder: the first setup moves it when asked to, and uninstalling puts that VPMU back in the
 #      folder it moved to, with the user's files; a backup an older setup made goes with a later move too
 foreach ($k in @(@{ Name = 'move-by-hand'; First = $false }, @{ Name = 'move-by-hand-later'; First = $true })) {
   $c = New-Case $k.Name $ini0
@@ -799,7 +802,7 @@ foreach ($k in @(@{ Name = 'move-by-hand'; First = $false }, @{ Name = 'move-by-
   Test-Clean $c
 }
 
-# 14d. The app moves it (--fix move: what its "Move it..." does)
+# 14d. The app moves it, on its command line (--fix move)
 $c = New-Case 'move-by-app' $ini0
 Check $c 'old setup exit code 0' ((Invoke-Setup $OldSetup $c) -eq 0)
 Check $c 'update exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
@@ -810,7 +813,7 @@ Test-Plugin $c "$c\app\plugins\vpmu" $NewPlugin 'the plugin, moved'
 Test-UserFiles $c "$c\app\plugins\vpmu" $mine 'the user''s files moved with it'
 Test-NoPluginIn $c 'VPX''s settings folder' "$c\user"
 $r = Invoke-App $exe @('--report')
-Check $c 'the app offers nothing more, and finds the files as installed' (($r.Text -notmatch '\] place:') -and ($r.Text -match '\[ok\] files:')) $r.Text
+Check $c 'the app finds the files as installed' ($r.Text -match '\[ok\] files:') $r.Text
 $r = Invoke-App $exe @('--fix', 'move')
 Check $c 'a second --fix move is refused' (($r.Code -ne 0) -and ($r.Text -match 'not moved')) $r.Text
 Remove-Item "$c\app\plugins\vpmu\libEGL.dll"
@@ -883,27 +886,28 @@ Check $c 'the leftover kept beside it' (($aside.Count -eq 1) -and ((Get-FileHash
 Check $c 'uninstall finished' (Invoke-Uninstall $c)
 Test-Clean $c
 
-# 14h. VPX's program folder cannot be written in (Program Files): a new VPMU is refused, saying what can be done, and does
-#      not go to the settings folder by itself; it does when that is asked for
+# 14h. VPX's program folder cannot be written in (Program Files): a new VPMU needs nothing there and is installed; one that
+#      is to go in that folder is refused, saying what can be done
 $c = New-Case 'place-no-write' $ini0
 $app0 = Get-Tree "$c\app"
 icacls "$c\app" /deny "*${sid}:$noWrite" | Out-Null
 try {
-  $code = Invoke-Setup $Setup $c; Check $c "setup refuses (exit code $code)" ($code -ne 0)
+  $code = Invoke-Setup $Setup $c -More '/VPMUIN=vpx'; Check $c "/VPMUIN=vpx: setup refuses (exit code $code)" ($code -ne 0)
   $log = Get-Log $c
   Check $c 'the log says why, and names both ways out' (($log -match 'Setup cannot write in') -and ($log -match '/VPMUIN=user') -and ($log -match 'Run as administrator'))
   Test-NothingIn $c 'VPX''s settings folder' "$c\user"
   Check $c 'nothing installed' (-not (Test-Path $UninstKey) -and -not (Test-Path "$c\programs\VPMU\VPMU.exe"))
-  Check $c 'asked for the settings folder: exit code 0' ((Invoke-Setup $Setup $c -More '/VPMUIN=user') -eq 0)
+  Check $c 'no place given: exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
   Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
   Check $c 'uninstall finished' (Invoke-Uninstall $c)
 } finally { icacls "$c\app" /remove:d "*$sid" | Out-Null }
 Test-AppUntouched $c $app0
 Test-Clean $c
 
-# 14i. VPX's program folder replaced by a new one: the app says VPMU is not there, and its repair puts it back there
+# 14i. VPX's program folder, with VPMU in it, replaced by a new one: the app says VPMU is not there, and its repair puts it
+#      back there. In the settings folder nothing happens to it
 $c = New-Case 'vpx-replaced' $ini0
-Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c -More '/VPMUIN=vpx') -eq 0)
 Remove-Item "$c\app" -Recurse
 New-Item -ItemType Directory "$c\app\plugins\pinmame", "$c\app\scripts" | Out-Null
 Copy-Item -LiteralPath $VpxExe "$c\app\"
@@ -924,7 +928,7 @@ Test-Clean $c
 # 14j. From VPX's folder to the settings folder, when asked for; not with a VPMU in both
 $c = New-Case 'move-to-user' $ini0
 $app0 = Get-Tree "$c\app"
-Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c) -eq 0)
+Check $c 'setup exit code 0' ((Invoke-Setup $Setup $c -More '/VPMUIN=vpx') -eq 0)
 $mine = Add-UserFiles "$c\app\plugins\vpmu"
 Copy-Item "$OldPackage\plugins\vpmu" "$c\user\plugins\vpmu" -Recurse
 $code = Invoke-Setup $Setup $c -More '/VPMUIN=user'; Check $c "a VPMU in both: setup refuses (exit code $code)" ($code -ne 0)
@@ -943,7 +947,7 @@ Test-Clean $c
 # 14k. Options that make no sense are refused: a place there is not, no VPX folder, another account
 $c = New-Case 'place-refused' $ini0
 $app0 = Get-Tree "$c\app"
-foreach ($k in @(@{ More = '/VPMUIN=appdata'; Says = 'Not installed: /VPMUIN=appdata' }, @{ More = '/VPMUIN=vpx'; NoApp = $true; Says = 'Failed to proceed to next wizard page' },
+foreach ($k in @(@{ More = '/VPMUIN=appdata'; Says = 'Not installed: /VPMUIN=appdata' }, @{ More = '/VPMUIN=vpx'; NoApp = $true; Says = 'Setup does not know that folder' },
     @{ More = '/ASUSER=somebody else'; Says = 'not as somebody else' })) {
   $code = Invoke-Setup $Setup $c -NoApp:([bool]$k.NoApp) -More "`"$($k.More)`""
   Check $c "$($k.More): setup refuses (exit code $code)" ($code -ne 0)
@@ -952,7 +956,23 @@ foreach ($k in @(@{ More = '/VPMUIN=appdata'; Says = 'Not installed: /VPMUIN=app
 Check $c 'nothing installed' (-not (Test-Path "$c\user\plugins") -and -not (Test-Path $UninstKey))
 Test-AppUntouched $c $app0
 
-# 14l. VPMU's own folder on a first install, when none is given: beside VPX's program folder, not the Windows drive's
+# 14l. VPX's program folder is not known: a silent setup needs it for nothing, VPX loads VPMU from its settings folder; with no
+#      settings folder either, it is refused
+$c = New-Case 'place-vpx-unknown' $ini0
+$app0 = Get-Tree "$c\app"
+Check $c 'setup exit code 0 (no /VPXAPP)' ((Invoke-Setup $Setup $c -NoApp) -eq 0)
+Check $c 'the log says so' ((Get-Log $c) -match 'its program folder is not known')
+Test-Plugin $c "$c\user\plugins\vpmu" $NewPlugin 'new plugin'
+foreach ($s in 'spike2.vbs', 'cgc.vbs') { Test-Script $c "$c\user\scripts\$s" $NewScripts 'new script' }
+Test-IniIs $c "$c\user\VPinballX.ini" ($ini0 + "`r`n[Plugin.VPMU]`r`nEnable = 1`r`nPinMAMEPath = $Pm`r`n")
+Test-AppUntouched $c $app0
+Check $c 'an update exit code 0' ((Invoke-Setup $Setup $c -NoApp) -eq 0)
+Check $c 'uninstall finished' (Invoke-Uninstall $c)
+Test-NothingIn $c 'VPX''s settings folder' "$c\user"
+Test-Clean $c
+$code = Invoke-Setup $Setup $c -NoApp -User "$c\none"; Check $c "no settings folder either: setup refuses (exit code $code)" (($code -ne 0) -and -not (Test-Path "$c\none") -and -not (Test-Path $UninstKey))
+
+# 14m. VPMU's own folder on a first install, when none is given: beside VPX's program folder, not the Windows drive's
 $c = New-Case 'appdir-suggested' $ini0
 Check $c 'setup exit code 0 (no /DIR)' ((Invoke-Setup $Setup $c -NoDir) -eq 0)
 $dir = if (Test-Path $UninstKey) { (Get-ItemProperty $UninstKey).InstallLocation.TrimEnd('\') } else { '' }
