@@ -776,6 +776,8 @@ development packages that file lists (the workflow's "App" step installs them).
 - [dynarmic](https://github.com/azahar-emu/dynarmic) runs the games' CPU ([our fork](https://github.com/VPMUnleashed/dynarmic)).
 - Findings credited in the sources: [Pinball Asset Decryptor](https://github.com/davidvanderburgh/pinball-asset-decryptor)
   (David Vanderburgh) and the Spike-Pi project (no longer developed).
+- Projects we compared VPMU with to find what it still lacked: [UnSpike](https://github.com/mGGk-fr/unspike-emulator),
+  [spike2-vpx](https://github.com/ajbergh/spike2-vpx) and Kiki (by Christian).
 
 ## Licence
 
