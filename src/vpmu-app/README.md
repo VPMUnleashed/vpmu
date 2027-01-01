@@ -38,10 +38,11 @@ its own that feeds the reader) and the LZMA SDK's 7z reader (`ext/lzma`; LZMA, L
   that one; Change...), its settings, the VPMU copy VPX loads first (and others it does not), the files the installer
   put in (by its hash list, when it installed for this VPX), `[Plugin.VPMU] Enable = 1`, VPMU's and VPX's PinMAME
   folders, the tables' own roms folders and the shared one, the scripts VPX finds first, ANGLE (Windows, macOS), OpenGL ES (Linux), the H.264
-  decoder (Windows, Linux), the download mark (macOS), and the library loading. Fixes: Turn VPMU on (the installers'
+  decoder (Windows, Linux), the download mark (macOS), and the library loading. When VPX has a `VPinMAME` folder of its own and
+  VPMU goes by another one (Visual PinMAME registered for an older VPX, say), the PinMAME folder's row says so and offers it. Fixes: Turn VPMU on (the installers'
   byte-exact ini edit, a copy kept first), Use VPX's PinMAME folder, Make the roms folder, Choose... or Change... the
-  roms folder VPMU loads from (also on Games: a folder called `roms`, or the one that holds it, as `[Plugin.VPMU]
-  PinMAMEPath` in each settings file, after a question that says what moves with it: the nvram folder), Remove the mark, Repair
+  roms folder VPMU loads from (also on Games, and on the PinMAME folder's row: a folder called `roms`, or the one that holds it,
+  a PinMAME folder that has no `roms` yet too, as `[Plugin.VPMU] PinMAMEPath` in each settings file, after a question that says what moves with it: the nvram folder), Remove the mark, Repair
   VPMU (from the installer's kept copy), else Install VPMU (the latest release, newer or not: as About's Download and
   install). On the command line only, `--fix move` (Windows): VPMU's plugin from VPX's settings folder to its program
   folder, with all that is in its folder (the kept setup does it, `installer/README.md`). **Copy report**: all of it as text, paths as
@@ -57,10 +58,17 @@ installed for; else the best one found. Found from: a running VPX, VPX's own rec
 (`VPinballX.ini`: `[Frontend] LastTable`, `TableFolders`, `[RecentDir] TableFileName0-9`, `LoadDir`; the VPX met
 going up from each), the shortcuts that start it (Windows: desktop and Start menu; Linux: `.desktop` entries),
 the `.vpx` file association, Visual PinMAME's folder, the usual folder names (`Visual Pinball`, `Virtual Pinball`,
-`VPinball`, ...) on every fixed drive and their subfolders, Program Files; Linux: `PATH`, home, `/opt`; macOS:
+`VPinball`, ..., and any folder at a drive's top with "pin" or "vp" in its name) on every fixed drive and their subfolders, a
+VPX in a folder at a drive's top whatever its name, Program Files; Linux: `PATH`, home, `/opt`; macOS:
 `/Applications`. Ranked: one VPMU runs in, then the newest (major.minor.revision), then the one used last (running,
 then the most recent table), then as found. The setup offers the same one: it runs this search (`VPMU --find-vpx`,
-`installer/windows/VPMU.iss`).
+`installer/windows/VPMU.iss`), which for the setup goes on past a chosen VPX that VPMU does not run in; when more than one is
+found, the setup asks which. Set up for another VPX than the one chosen here, VPMU goes by that one from then on.
+
+**Where VPX loads VPMU from** (`find_vpmu_plugins`): a folder in `plugins` of its program folder or its user folder; on Windows
+the `plugin.cfg` there may name the plugin in any other folder with its full path, as the setup writes it for a folder of the
+user's own (`installer/README.md`, "The plugin's place"). The checks, the library and the players are that folder's, and when it
+is not there (its drive is not connected) the Check page names it.
 
 This computer is searched only when VPX's folder is not known yet, for Change...'s list and for `--report`. Windows may
 take 20 seconds or more to say that a folder on a server that is off is not there, and a failing drive longer, and
@@ -69,8 +77,8 @@ that has not answered after 10 seconds is left out, and named in the report. Fol
 in for VPX at all (a VPX running from one is found); tables on them are. The window opens at once and looks beside
 itself, as it does for every check after.
 
-**Which settings file** (`vpx.cpp`, `settings_files`): VPX reads its settings from `VPinballX.ini` in its user folder
-(or beside it, in its older layout), unless it is started with `-ini <file>` (also `/ini`; a front-end or a shortcut
+**Which settings file** (`vpx.cpp`, `settings_files`, `own_ini`): VPX reads its settings from `VPinballX.ini` in its user folder,
+or on Windows, when that has none, from the one beside its program (a portable VPX: `installer/README.md`), unless it is started with `-ini <file>` (also `/ini`; a front-end or a shortcut
 gives it): then from that file, and it writes that file when it quits. VPMU goes by: the files `--vpx-ini` names;
 else the ones the user chose (the Check page's settings row, Change...: a list of files, kept as `vpx-ini-1=`,
 `vpx-ini-2=`, ... beside `vpx-app=`; "Let VPMU find them" forgets them); else the files VPX is started with that VPMU
@@ -106,8 +114,9 @@ releases page opens instead.
     VPMU --games [...]                                    the games and their sets' status, one a line
     VPMU --fix <enable|pinmame|roms|unquarantine|repair|move> [...]
     VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [...]
-    VPMU --find-vpx [--state <file>] [--out <file>]       the VPX the Windows setup offers, how it was found, its
-                                                          settings files (ini=<file> lines before vpx=<folder>)
+    VPMU --find-vpx [--state <file>] [--out <file>]       the VPX the Windows setup offers, how it was found, each VPX
+                                                          found when it had to look (install=<folder>|<version>|<how>|<why
+                                                          not> lines), its settings files (ini=<file>), then vpx=<folder>
     VPMU --use-vpx <folder|auto>                          Change...: the VPX used from now on (auto: the one found)
     VPMU --use-ini <file|auto> [--use-ini <file>...]      the settings files VPX starts with, from now on (auto: found)
     VPMU --check-update                                   Check for updates

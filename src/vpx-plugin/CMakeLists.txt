@@ -63,6 +63,10 @@ if(MSVC)
    target_compile_options(vpmu_plugin PRIVATE /GR /EHsc /Zc:__cplusplus /w44005
       $<$<CONFIG:Release>:/O2 /Oi /fp:fast /fp:except- /GF /GS- /Gy /GL>)
    target_link_options(vpmu_plugin PRIVATE $<$<CONFIG:Release>:/INCREMENTAL:NO /OPT:REF /OPT:ICF /LTCG>)
+   # vpmu64.dll is loaded from beside the plugin, in whatever folder that is (LibraryBeside.cpp)
+   target_compile_definitions(vpmu_plugin PRIVATE "VPMU_LIBRARY_DELAYED=\"$<TARGET_FILE_NAME:pinmame_shared>\"")
+   target_link_options(vpmu_plugin PRIVATE "/DELAYLOAD:$<TARGET_FILE_NAME:pinmame_shared>" /DELAY:UNLOAD)
+   target_link_libraries(vpmu_plugin PRIVATE delayimp)
 elseif(APPLE)
    # macOS, named as VPX names its own PinMAME plugin there (plugin-pinmame.dylib, a module with that suffix);
    # libvpmu.dylib is found beside the plugin (@loader_path)

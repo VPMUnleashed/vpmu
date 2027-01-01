@@ -94,8 +94,9 @@
 #                     it did before them, and numpy, which VPMU's Python carries for such a game, is hidden from it
 #                     (pygame imports numpy when it is there)
 #   VPMU_PROC_FRAMES  <block>=<width>x<height> ..., the game's windows by their size
-#   VPMU_PROC_DISPLAY the display link's port: the master volume the game sets with amixer goes there; <port>=<other>: the
-#                     link is on another port, where the game's connections to <port> go
+#   VPMU_PROC_DISPLAY the display link's port: the master volume the game sets with amixer goes there (without it, to
+#                     the game's own mixer: own_mixer); <port>=<other>: the link is on another port, where the game's
+#                     connections to <port> go
 #   VPMU_PROC_PLAYER  ffpyplayer: the game's videos as above (set by the game's own VPMU_PROC_START)
 #   VPMU_PROC_MUTE    1: the maker's PinMAME runs silent (a headless run)
 #   VPMU_PROC_PINMAME_AT x,y: where the maker's PinMAME's window goes (to look at it); else behind VPX's window
@@ -943,6 +944,10 @@ def sdl_loaders():
         mix.Mix_LoadMUS = via(mix.Mix_LoadMUS, lambda rw: music_rw(rw, 1), True)
         done += ['Mix_LoadWAV', 'Mix_LoadMUS']
         sound_out(u'SDL2.dll', 0)
+        try:
+            own_mixer(mix)
+        except Exception as e:
+            note("the game's volume buttons do nothing (%s)" % e)
     except Exception as e:
         note('SDL_mixer as it is (%s)' % e)
     try:
@@ -1001,6 +1006,26 @@ def sound_out(module, dsound):
         note("%s plays %s" % (module, "into PinMAME's sound" if ok else "on this computer's sound out"))
     except Exception as e:
         note("%s plays on this computer's sound out (%s)" % (module, e))
+
+_mixer = []      # VPMU's library that has the volume of the game's own mixer (own_mixer)
+
+def own_mixer(mix):
+    """A game that plays its sounds itself, with SDL's mixer: the volume it sets (master_volume) scales what the mixer
+    has mixed, in VPMU's library beside this file (host_volume.cpp), for as long as the mixer is open"""
+    import ctypes
+    lib = ctypes.CDLL(os.path.join(os.path.dirname(_abspath(__file__)), 'ftd2xx.dll' if WINDOWS else 'libvpmu_video.so'))
+    lib.vpmu_mix_volume.argtypes, lib.vpmu_mix_volume.restype = [ctypes.c_double], None
+    gain, opened = ctypes.cast(lib.vpmu_mix_gain, mix.mix_func), mix.Mix_OpenAudio
+    def open_audio(*a):
+        r = opened(*a)
+        if r == 0:
+            rate, kind, channels = ctypes.c_int(), ctypes.c_uint16(), ctypes.c_int()
+            mix.Mix_QuerySpec(ctypes.byref(rate), ctypes.byref(kind), ctypes.byref(channels))
+            if lib.vpmu_mix_format(kind.value, channels.value): mix.Mix_SetPostMix(gain, None)
+            else: note("the game's mixer: no volume for samples of SDL's kind 0x%x" % kind.value)
+        return r
+    mix.Mix_OpenAudio = open_audio
+    _mixer[:] = [lib]
 
 def pygame_sounds():
     sound_out(u'SDL.dll', 1)
@@ -2019,23 +2044,28 @@ class no_popen_class(object):
     def __exit__(self, *a): return False
 
 def master_volume(a):
-    """the game's master volume (its volume buttons, its settings): `amixer sset Master N%` is the cabinet's sound card;
-    here VPMU's display plays the sound, told by a datagram (VPMU_PROC_DISPLAY). True when it was sent"""
+    """the game's master volume (its volume buttons, its settings): `amixer sset Master N%` is the cabinet's sound card.
+    Here it goes to what plays the game's sound: VPMU's display, told by a datagram (VPMU_PROC_DISPLAY), or the game's
+    own mixer (own_mixer). True when it did"""
     port = os.environ.get('VPMU_PROC_DISPLAY', '').split('=')[-1]
     c = a[0] if a else None
-    if not port.isdigit() or not isinstance(c, (list, tuple)) or len(c) < 4 or c[0] != 'amixer' or 'Master' not in c:
-        return False
+    if not port.isdigit() and not _mixer: return False
+    if not isinstance(c, (list, tuple)) or len(c) < 4 or c[0] != 'amixer' or 'Master' not in c: return False
     for x in c[1:]:
         try:
             if str(x).endswith('%'): v = float(str(x)[:-1]) / 100.0
             else: continue
         except ValueError: continue
+        v = min(1.0, max(0.0, v))
         try:
-            import socket
-            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            u.sendto(('{"vpmu": {"masterVolume": %.4f}}' % min(1.0, max(0.0, v))).encode('ascii'), ('127.0.0.1', int(port)))
-            u.close()
-            note('master volume %g%% to the display' % (v * 100))
+            if port.isdigit():
+                import socket
+                u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                u.sendto(('{"vpmu": {"masterVolume": %.4f}}' % v).encode('ascii'), ('127.0.0.1', int(port)))
+                u.close()
+            else:
+                _mixer[0].vpmu_mix_volume(v)
+            note("master volume %g%% to the %s" % (v * 100, 'display' if port.isdigit() else "game's mixer"))
             return True
         except Exception as e:
             note('master volume: %s' % e)

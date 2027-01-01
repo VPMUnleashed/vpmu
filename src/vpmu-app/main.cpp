@@ -24,8 +24,9 @@
 // VPinballX.ini and the files its shortcuts and a running VPX name with -ini.
 //
 // --find-vpx is the setup's search (installer/windows/VPMU.iss runs it, with its state file): lines "<how it was found>",
-// a line "ini=<file>" for each settings file VPX starts with that is there, then the last one, "vpx=<folder>", with
-// no folder when there is none.
+// a line "install=<folder>|<version>|<how>|<why VPMU does not run in it>" for each VPX found when it had to look, a line
+// "ini=<file>" for each settings file VPX starts with that is there, then the last one, "vpx=<folder>", with no folder
+// when there is none.
 //
 // --build makes a game's set from the game's software (Add a game, without the window): one file, a Pedretti
 // kit's files (a --build each), or a folder of them. The sets go in the --out folder, else as the user's setup has them:
@@ -475,10 +476,13 @@ int use_ini_command(const Options& o)
 int find_vpx_command(const Options& o)
 {
    std::vector<std::string> log;
-   const fs::path dir = vpx_for_setup(path_u8(o.state), log);
+   std::vector<VpxInstall> installs;
+   const fs::path dir = vpx_for_setup(path_u8(o.state), log, &installs);
    std::string text;
    for (const std::string& l : log)
       text += l + "\n";
+   for (const VpxInstall& in : installs)   // '|' is in no Windows path
+      text += "install=" + u8(in.dir) + "|" + in.version_text() + "|" + (in.recency < 0 ? std::string("it is running") : in.found_by) + "|" + in.problem + "\n";
    if (!dir.empty())
       for (const fs::path& f : settings_for_setup(dir))
          text += "ini=" + u8(f) + "\n";

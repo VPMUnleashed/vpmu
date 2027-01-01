@@ -198,6 +198,19 @@ void spike2_linux::stop(const std::string &reason)
 	m_stop_reason = reason;
 	m_cpu.end_slice();
 	log("stop: " + reason);
+	last_words();
+}
+
+void spike2_linux::last_words() const
+{
+	if (m_console_tail.empty() || now_ns() - m_console_ns > 1000000000ull) return; // older text is not about this stop
+	for (size_t at = 0; at < m_console_tail.size(); ) {
+		const size_t end = (std::min)(m_console_tail.find('\n', at), m_console_tail.size());
+		std::string line = m_console_tail.substr(at, end - at);
+		at = end + 1;
+		while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+		if (!line.empty()) log("stop: the program's last words: " + line);
+	}
 }
 
 uint64_t spike2_linux::now_ns() const
@@ -574,6 +587,8 @@ bool spike2_linux::start(const config &cfg, std::string &error)
 	}
 	m_cwd = "/";
 	m_cycles = m_idle_cycles = 0;
+	m_console_tail.clear();
+	m_console_ns = 0;
 
 	m_threads.clear();
 	auto main_thread = std::make_unique<thread>();
@@ -1126,6 +1141,7 @@ int32_t spike2_linux::syscall(uint32_t nr, const uint32_t a[7], bool &handled, s
 		m_status = status::exited;
 		m_stop_reason = "exit status " + std::to_string(int32_t(a[0]));
 		m_cpu.end_slice();
+		if (a[0]) last_words();
 		note = "process exited";
 		return 0;
 	case 20:  return 100;   // getpid
@@ -1180,6 +1196,13 @@ int32_t spike2_linux::syscall(uint32_t nr, const uint32_t a[7], bool &handled, s
 		if (nr != 37) {
 			target = find_thread(nr == 268 ? a[1] : a[0]);
 			if (!target) return -E_SRCH;
+		}
+		// abort(): with no handler for it the process ends here. Left to go on, the C library's abort() runs into an
+		// undefined instruction instead, a stop that does not say what it is
+		if (sig == 6 && m_sigactions[sig].handler == 0 && !((target->sigmask >> (sig - 1)) & 1)) {
+			fault("the program aborted itself (SIGABRT)");
+			log("stop: likely callers:" + guess_backtrace());
+			return 0;
 		}
 		// a signal nobody handles or waits for (a sigwait()ed one is blocked) changes nothing here:
 		// its default action would end the process
@@ -1808,6 +1831,10 @@ int32_t spike2_linux::sys_write(int fd, uint32_t buf, uint32_t len, std::string 
 	}
 	case file::kind::console: {
 		std::string text(reinterpret_cast<const char *>(p), len);
+		if (now_ns() - m_console_ns > 1000000000ull) m_console_tail.clear();
+		m_console_ns = now_ns();
+		m_console_tail += text;
+		if (m_console_tail.size() > 1000) m_console_tail.erase(0, m_console_tail.size() - 1000);
 		while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
 		log("[" + f->guest + "] " + text);
 		return int32_t(len);

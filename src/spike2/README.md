@@ -51,7 +51,9 @@ emulated at the system-call level.
   (`rt_sigtimedwait`, siginfo per pending signal), thread names (`/proc/self/task/<tid>/comm`).
   A `sched_yield` with no other thread ready sleeps to the next wake-up instead of spinning.
   `SPIKE2_FILES=1` (with `SPIKE2_LOG=1` under PinMAME) logs each of the machine's files the game
-  opens or maps, with how much it has read of them so far.
+  opens or maps, with how much it has read of them so far. When the game stops, the log has what it
+  wrote on its console in its last second ("the program's last words"), with or without
+  `SPIKE2_LOG`: the dynamic linker (exit status 127) and the C library (an abort) say there why.
 - `spike2_hle.*` - the libraries the host provides in place of the board's hardware libraries:
   libEGL, libGLESv2, gstreamer (+app, +video), ALSA, glib, gobject. For each, the host builds a
   small ARM shared library at start-up exporting exactly what the program imports (with symbol

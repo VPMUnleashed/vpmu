@@ -24,6 +24,7 @@
 #include "spooky_unpack.h"
 #include "../wpc/core_rgb_cxx.h"
 #include "godot_screen_mode.h"
+#include "program_env.h"
 #include "spooky_sandbox.h"
 
 #include <algorithm>
@@ -1212,6 +1213,7 @@ std::vector<std::string> environment(const std::vector<std::pair<std::string, st
 	}
 	for (const auto &kv : set)
 		if (!kv.second.empty()) out.push_back(kv.first + "=" + kv.second);
+	program_env::drop_static_tls(out);
 	return out;
 }
 
@@ -1249,6 +1251,9 @@ struct places {
 // sandboxed, the file the game's error output goes in, bwrap's first; "" when the game runs raw
 std::string g_errors_log;
 
+// where the game draws (godot_screen_mode.h). It is started again when it came to nothing without a window, in one
+godot_screen::choice g_game_screen;
+
 // one program started on its own Linux player with the host's library in it; its process, 0 with why in error
 pid_t launch(const program &p, const places &at, std::string &error)
 {
@@ -1269,7 +1274,8 @@ pid_t launch(const program &p, const places &at, std::string &error)
 		if (bwrap.empty()) { error = "install bubblewrap: the game runs only inside it, and its program (bwrap) is not on the PATH"; return 0; }
 		if (!make_dirs(at.work + "/home")) { error = "the game's home cannot be made: " + at.work + "/home"; return 0; }
 	}
-	const std::vector<std::string> env = environment({
+	const std::string block = make_block(p);
+	std::vector<std::pair<std::string, std::string>> set = {
 		{ "LD_PRELOAD", sandboxed ? std::string() : preload },
 		{ "SPOOKY_HOST_GAME", game },
 		{ "SPOOKY_HOST_CODE", at.apart ? at.set + "/game/code" : std::string() },
@@ -1278,17 +1284,24 @@ pid_t launch(const program &p, const places &at, std::string &error)
 		{ "SPOOKY_HOST_GAME_ROOT", at.root },
 		{ "SPOOKY_HOST_LINKS", p.links },
 		{ "SPOOKY_HOST_LOG", tag + "host.log" },
-		{ "SPOOKY_HOST_FRAMES", make_block(p) },
+		{ "SPOOKY_HOST_FRAMES", block },
 		{ "SPOOKY_HOST_LIFELINE", std::to_string(at.life) },
 		{ "SPOOKY_HOST_LOADED", p.loaded },
 		{ "TMPDIR", tag + "temp" },
-	});
+	};
+	// without a block for its pictures the window is the only place they are seen
+	spooky_sandbox::paths sp;
+	if (!block.empty()) {
+		godot_screen::apply_unity(g_game_screen, p.width, p.height, set, sp);
+		logf("%s draws %s, %dx%d (%s)", p.screen ? "the game's second program" : "the game",
+			g_game_screen.window ? "in a window out of sight" : "without a window", p.width, p.height, g_game_screen.why.c_str());
+	}
+	const std::vector<std::string> env = environment(set);
 	// Unity's own command line, as on Windows
 	std::vector<std::string> args = { exe, "-force-glcore", "-screen-fullscreen", p.fullscreen ? "1" : "0",
 		"-screen-width", std::to_string(p.width), "-screen-height", std::to_string(p.height), "-logFile", tag + "player.log" };
 	for (const std::string &a : split_args(p.args)) args.push_back(a);
 	if (sandboxed) {
-		spooky_sandbox::paths sp;
 		sp.ro = { at.set, at.shim };
 		sp.rw = { at.root };
 		sp.home = at.work + "/home";
@@ -1334,10 +1347,11 @@ pid_t launch(const program &p, const places &at, std::string &error)
 }
 #endif
 
-bool process_start(const start_copy &info, std::string &error)
+bool process_start(const start_copy &info, std::string &error, bool again = false)
 {
 #ifdef __APPLE__
 	(void)info;
+	(void)again;
 	error = "Spooky's games do not run on macOS yet (Unity's Mac player is still to come)";
 	return false;
 #else
@@ -1345,6 +1359,7 @@ bool process_start(const start_copy &info, std::string &error)
 	const std::string set = info.set;
 	const std::string shim = library_folder() + "/libspooky_host.so";
 	if (!is_file(shim)) { error = "libspooky_host.so is not beside the library"; return false; }
+	if (!again && !godot_screen::choose(g_game_screen, error)) return false;
 	// what the game writes - its /game but code/ - goes in the state folder; without one, in the set's game/ (as
 	// the cabinet has it). The host's and Unity's logs and the game's temporary files go in vpmu/ there
 	const bool apart = !info.state.empty();
@@ -1358,7 +1373,7 @@ bool process_start(const start_copy &info, std::string &error)
 		at = end + 1;
 	}
 	if (!seed_state(info, root, error)) return false;
-	kit_start(info);
+	if (!again) kit_start(info);
 
 	// the lifeline: the game holds the read end; when ours closes, the host ends the game's process group
 	int life[2];
@@ -1391,6 +1406,7 @@ bool process_start(const start_copy &info, std::string &error)
 		g_pause.suspended = false;
 		g_pause.watch = true;
 	}
+	if (again) return true;   // its files are being read already
 	std::vector<ahead_piece> pieces;
 	std::error_code ec;
 	for (std::filesystem::recursive_directory_iterator i(set + "/game/" + main_program(info).folder, ec), end; !ec && i != end; i.increment(ec)) {
@@ -1428,8 +1444,6 @@ bool write_text(const std::string &path, const std::string &text)
 	return fclose(f) == 0 && ok;
 }
 
-// where the game draws (godot_screen_mode.h). again: a start after one without a window that came to nothing, in a window
-godot_screen::choice g_godot_screen;
 bool godot_start(const start_copy &info, std::string &error, bool again = false)
 {
 	if (info.state.empty()) { error = "the game has no folder for what it writes (PinMAME's NVRAM folder)"; return false; }
@@ -1446,7 +1460,7 @@ bool godot_start(const start_copy &info, std::string &error, bool again = false)
 	const bool sandboxed = spooky_sandbox::wanted();
 	const std::string bwrap = sandboxed ? spooky_sandbox::find_on_path("bwrap") : std::string();
 	if (sandboxed && bwrap.empty()) { error = "install bubblewrap: the game runs only inside it, and its program (bwrap) is not on the PATH"; return false; }
-	if (!again && !godot_screen::choose(g_godot_screen, error)) return false;
+	if (!again && !godot_screen::choose(g_game_screen, error)) return false;
 	// Godot reads an override.cfg beside the pack it opens and beside itself over the game's own settings
 	for (const std::string &beside : { info.zip, engine }) {
 		const std::string dir = beside.substr(0, beside.find_last_of('/') + 1);
@@ -1489,8 +1503,8 @@ bool godot_start(const start_copy &info, std::string &error, bool again = false)
 	// the LCD's size, whatever the game's project asks (full screen, which would cover the table)
 	spooky_sandbox::paths box;
 	if (!block.empty()) {
-		godot_screen::apply(g_godot_screen, p.width, p.height, for_engine, box);
-		logf("the game draws %s, %dx%d (%s)", g_godot_screen.window ? "in a window out of sight" : "without a window", p.width, p.height, g_godot_screen.why.c_str());
+		godot_screen::apply(g_game_screen, p.width, p.height, for_engine, box);
+		logf("the game draws %s, %dx%d (%s)", g_game_screen.window ? "in a window out of sight" : "without a window", p.width, p.height, g_game_screen.why.c_str());
 	}
 	std::vector<std::pair<std::string, std::string>> set = {
 		{ "LD_PRELOAD", std::string() },
@@ -1505,7 +1519,7 @@ bool godot_start(const start_copy &info, std::string &error, bool again = false)
 		{ "XDG_CACHE_HOME", work + "/temp" },
 		{ "TMPDIR", work + "/temp" },
 	};
-	if (!block.empty()) godot_screen::hide_displays(g_godot_screen, set);
+	if (!block.empty()) godot_screen::hide_displays(g_game_screen, set);
 	std::vector<std::string> args;
 	if (sandboxed) {
 		box.ro = { info.zip, lib };
@@ -1665,13 +1679,13 @@ int process_alive(std::string &reason)
 		const std::string why = godot_screen::why_ended(g_errors_log);
 		if (!why.empty()) reason = why;
 	}
-	// a game on Godot that came to nothing without a window: once more, in one
+	// a game that came to nothing without a window: once more, in one
 	const spooky_frames::Header *h = g_screens[0].block.header();
-	if (!g_start.godot.empty() && h && !h->frames.load()
-		&& godot_screen::in_window_now(g_godot_screen, WIFSIGNALED(g_proc.status) || WEXITSTATUS(g_proc.status) != 0, reason)) {
+	if (h && !h->frames.load()
+		&& godot_screen::in_window_now(g_game_screen, WIFSIGNALED(g_proc.status) || WEXITSTATUS(g_proc.status) != 0, reason)) {
 		logf("%s: it starts once more, in a window", reason.c_str());
 		process_stop();
-		return godot_start(g_start, reason, true) ? 1 : 0;
+		return (g_start.godot.empty() ? process_start(g_start, reason, true) : godot_start(g_start, reason, true)) ? 1 : 0;
 	}
 #endif
 	return 0;

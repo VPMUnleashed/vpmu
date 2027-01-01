@@ -16,6 +16,7 @@
 #include "ControllerSettings.h"
 #include "Controller.h"
 #include "SystemScript.h"
+#include "LibraryBeside.h"
 
 #include <algorithm>
 #include <array>
@@ -341,6 +342,7 @@ static std::array<std::filesystem::path, PINMAME_FILE_TYPE_HIGHSCORE + 1> GetVPi
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Overall game messages
 
+static bool libraryLoaded = false; // VPMU's library, from beside this plugin (LibraryBeside.h)
 static string updateNotice; // the notice for the table being played, shown when its game starts (SystemScripts::Load)
 
 static void OnControllerGameStart(Controller*)
@@ -555,6 +557,14 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
    // Request and setup shared login API
    LPISetup(endpointId, msgApi);
 
+   string why;
+   libraryLoaded = LoadLibraryBeside(why);
+   if (!libraryLoaded)
+   {
+      LOGE(why);
+      return;
+   }
+
    msgApi->RegisterSetting(endpointId, &pinMAMEPathProp);
    msgApi->RegisterSetting(endpointId, &cheatProp);
    msgApi->RegisterSetting(endpointId, &microphoneProp);
@@ -728,6 +738,12 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
 
 MSGPI_EXPORT void MSGPIAPI VPMUPluginUnload()
 {
+   if (!libraryLoaded) // then VPMUPluginLoad went no further
+   {
+      msgApi->ReleaseMsgID(getVpxApiMsgId);
+      msgApi = nullptr;
+      return;
+   }
    ReleaseRunCmdController();
    if (controller)
    {
@@ -767,4 +783,6 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginUnload()
    msgApi->ReleaseMsgID(getScriptApiMsgId);
    PinmameSetMsgAPI(nullptr, 0);
    msgApi = nullptr;
+   UnloadLibraryBeside();
+   libraryLoaded = false;
 }

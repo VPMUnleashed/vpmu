@@ -209,6 +209,7 @@ Linux the action button is the only way.
 | Evil Dead (2026.10.30) | `evildead_261030` |
 | Halloween (v1.19) | `halloween_119` |
 | Looney Tunes (2026.10.16) | `looney_261016` |
+| Looney Tunes (2026.11.24) | `looney_261124` |
 | Rick and Morty (2023.03.22) | `rickmorty_230322` |
 | Scooby-Doo, Where Are You! (2026.09.30) | `scooby_260930` |
 | Texas Chainsaw Massacre (v1.21) | `tcm_121` |
@@ -353,7 +354,7 @@ VPMU has none, uses the one you type for that build only and keeps it nowhere.
 | Legends of Valhalla | `lov-gamecode_25.08.27.pkg` | yes | Python 2.7 and its packages (as Houdini's) |
 | Beetlejuice | `v2026.11.19.11.beetlejuice` | no | Unity 2022.3.36f1's player (Scooby-Doo's: nothing if that set is made already) |
 | Texas Chainsaw Massacre | `tcm-1_21.pkg` | no | Unity 2019.3.0b10's player (Alice Cooper's: nothing if that set is made already) |
-| Looney Tunes | the 2026.10.16 update | no | Godot 4.1.2's release build for Windows (26 MB of Godot's templates, from Godot's GitHub release) or for Linux (27 MB) |
+| Looney Tunes | the 2026.10.16 and 2026.11.24 updates | no | Godot 4.1.2's release build for Windows (26 MB of Godot's templates, from Godot's GitHub release) or for Linux (27 MB) |
 | Galactic Tank Force | `tank-gamecode_26.07.27B.pkg` | yes | Python 3.14 (python.org's embeddable build) with PyYAML and oscpy (about 13 MB, from python.org and PyPI); on Linux VPMU's own build (about 7 MB, from this repository's releases) |
 | The Big Lebowski | `TBL-v1.15.zip` and a zip of the machine's game folder (an update holds only the files that changed) | no | Python 2.7 and its packages, numpy too (43 MB; 12 MB if a set above is made already) |
 | Bride of Pinbot 2.0 | `BOP2-v1.21.zip` | no | Python 2.7 and its packages, as The Big Lebowski's |
@@ -385,12 +386,17 @@ share a set: it is the makers' software.
 
 Start Visual Pinball X once and quit it first: VPX makes its settings folder on its first start. Then:
 
-- Windows: run `VPMU-<version>-windows-x64-setup.exe`. It finds VPX, shows where each file goes and turns VPMU on.
+- Windows: run `VPMU-<version>-windows-x64-setup.exe`. It finds VPX (with more than one on the PC, it asks which), shows where
+  each file goes and turns VPMU on.
   The plugin goes in VPX's settings folder (`%APPDATA%\VPinballX\10.9\plugins\vpmu`), or, if you choose that, in VPX's own
-  folder (`plugins\vpmu`): VPX loads plugins from those two only. What Add a game fetches for a game to run on goes in the
-  plugin's folder too, which can grow past 1 GB: choose VPX's own folder if the drive with your settings folder is short of
-  room. A plugin that is in one of the two already is updated there; the setup can also move it to the other one, with
-  everything in its folder. The two script stubs go in the settings folder's `scripts`. The setup also asks where the VPMU
+  folder (`plugins\vpmu`) or in any folder you pick, on any drive. What Add a game fetches for a game to run on goes in the
+  plugin's folder too, which can grow past 1 GB: choose another folder if the drive with your settings folder is short of
+  room. VPX looks for plugins in the first two only; for a folder of your own the setup puts a small file (`plugin.cfg`) in the
+  settings folder's `plugins\vpmu` that tells VPX where the plugin is. A plugin that is there already is updated where it is;
+  the setup can also move it, with everything in its folder. The two script stubs go in the settings folder's `scripts`. If
+  your VPX keeps its `VPinballX.ini` beside its program and has none in the settings folder (a portable VPX), the plugin and
+  the stubs go in VPX's own folder instead, and nothing goes in the settings folder. With a `VPinballX.ini` in both, VPX goes
+  by the one in the settings folder, and so does the setup. The setup also asks where the VPMU
   app and its viewer go (it suggests a folder beside VPX). Updates keep these places. If the plugin is in VPX's own folder
   and you replace that with a new one, run the setup again, or Repair in the VPMU app. It is not signed,
   so Windows may say "Windows protected your PC": click "More info", then "Run anyway". To remove VPMU:
@@ -414,7 +420,8 @@ administrator can change it, as in Program Files) and change only VPMU's own fil
 VPX loads plugins and scripts from its program folder and from your own VPX folder, which is named after the VPX version
 (`10.9` for VPX 10.9). VPMU goes in your own folder: that needs no administrator rights, every VPX 10.9 on the PC loads it
 from there, and a VPX update or reinstall leaves it alone. On Windows the plugin works in the program folder too, the one
-that holds `VPinballX_BGFX64.exe`. VPX's own PinMAME stays as VPX ships it.
+that holds `VPinballX_BGFX64.exe`; for a portable VPX (its only `VPinballX.ini` is beside the program) that is the folder to use,
+for the scripts as well. VPX's own PinMAME stays as VPX ships it.
 
 | | Windows | Linux (VPX standalone, x64 or ARM64) | macOS (arm64 or x64) |
 |---|---|---|---|
@@ -463,14 +470,15 @@ Good to know:
   Spooky, American Pinball, Dutch Pinball, Barrels of Fun and Haggis Pinball games played on Windows' default device
   themselves.) A volume you set for one of those games in Windows' volume mixer no longer does anything: use VPX's, or the
   game's own menu. A table that turns the ROM's sound off turns theirs off too. On Linux those games still play for themselves.
-- On Linux, Labyrinth, Dune, Winchester and Looney Tunes draw without a window: nothing of theirs is on your desktop,
-  whatever its window rules, and they need no X server or `DISPLAY`. There is nothing more to install, only the graphics
-  card's own driver (Vulkan for Barrels of Fun's, OpenGL through EGL for Looney Tunes, which takes another card before
-  Intel's when there are two). Where that comes to nothing, or the driver draws on the CPU (llvmpipe, lavapipe), the game
-  starts once more in a window parked out of sight, as up to 1.4.6; that window needs X11, or XWayland. Without either, a
-  driver on the CPU draws without a window too, slowly. `VPMU_GODOT_SCREEN` in VPX's environment chooses: `window` is
-  always the parked window, `none` never one. The log says which was taken and why, and the graphics card is named in
-  `engine_host.log` (Looney Tunes: `host.log`) in the `vpmu` folder of the game's NVRAM folder.
+- On Linux, Labyrinth, Dune, Winchester, Spooky's games and Alice Cooper's Nightmare Castle's display draw without a
+  window: nothing of theirs is on your desktop, whatever its window rules, and they need no X server or `DISPLAY`. There
+  is nothing more to install, only the graphics card's own driver (Vulkan for Barrels of Fun's, OpenGL through EGL for the
+  others, which takes another card before Intel's when there are two). Where that comes to nothing, or the driver draws
+  on the CPU (llvmpipe, lavapipe), the game starts once more in a window parked out of sight; that window needs X11, or
+  XWayland. Without either, a driver on the CPU draws without a window too, slowly. `VPMU_GODOT_SCREEN` in VPX's
+  environment chooses, for all of them: `window` is always the parked window, `none` never one. The log says which was
+  taken and why, and the graphics card is named in `engine_host.log` (Spooky's: `host.log`; Alice Cooper's:
+  `display-host.log`) in the `vpmu` folder of the game's NVRAM folder.
 - The games have no network here: their online features are not emulated.
 
 ## Watching a game without VPX

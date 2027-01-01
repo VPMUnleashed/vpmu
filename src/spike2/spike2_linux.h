@@ -193,6 +193,11 @@ private:
 
 	void stop(const std::string &reason);
 	void log(const std::string &line) const;
+	// The end of what the program wrote on its console, and when: the dynamic linker and the C library say there why
+	// they end a program, so a stop logs it (last_words) whether the whole log is on or not
+	std::string m_console_tail;
+	uint64_t m_console_ns = 0;
+	void last_words() const;
 	void on_swi(uint32_t comment);
 	void on_hle(uint32_t comment);
 	// --hook: a function's first instruction becomes a branch to a trampoline (svc, the instruction, back)

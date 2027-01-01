@@ -47,6 +47,8 @@
 #if defined(_WIN32) || defined(__linux__)
 #include "proc_sound_ring.h"
 #endif
+#include "../spooky/godot_screen_mode.h"
+#include "../spooky/program_env.h"
 #include "../spooky/spooky_sandbox.h"
 
 #include <algorithm>
@@ -1000,6 +1002,7 @@ std::vector<std::string> environment(const std::vector<std::pair<std::string, st
 	}
 	for (const auto &kv : set)
 		if (!kv.second.empty()) out.push_back(kv.first + "=" + kv.second);
+	program_env::drop_static_tls(out);
 	return out;
 }
 
@@ -1165,6 +1168,7 @@ struct game::impl {
 	spooky_unpack::set_unpack unpack;
 	uint64_t display_at = 0, last_check = 0;
 	std::string failed;
+	godot_screen::choice screen;   // where the display draws (Spooky's own, on Unity: start_display)
 
 	// a game whose display program VPMU stands in for (Hot Wheels): its link, listening before the game starts
 	std::unique_ptr<av_link> av;
@@ -1421,7 +1425,26 @@ struct game::impl {
 		}
 	}
 
-	bool start_display(std::string &error)
+	// how the display ended, as bwrap or the shim explains it if they do
+	std::string display_end() const
+	{
+		if (WIFEXITED(display.status) && WEXITSTATUS(display.status) != 0) {
+			const std::string why = godot_screen::why_ended(work + "/display-output.log");
+			if (!why.empty()) return why;
+		}
+		return "the display ended before it listened (" + display.how() + ")";
+	}
+	// whether a display that ended before the game started is to start once more, in a window (godot_screen_mode.h): it drew
+	// without one, and no picture came of it
+	bool display_again(godot_screen::choice &c, std::string &why) const
+	{
+		const spooky_frames::Header *h = frames.header();
+		return h && !h->frames.load() && godot_screen::in_window_now(c, WIFSIGNALED(display.status) || WEXITSTATUS(display.status) != 0, why);
+	}
+
+	// Spooky's own Linux player, under the shim: without a window, or in one parked out of sight (godot_screen_mode.h).
+	// again: in the window, after a start without one that came to nothing
+	bool start_display(std::string &error, bool again = false)
 	{
 		const std::string folder = code + "/" + s.display;
 		const std::string exe = folder + "/main.x86_64";
@@ -1430,6 +1453,7 @@ struct game::impl {
 		if (!is_dir(folder + "/main_Data")) { error = "the set has no display in " + folder; return false; }
 		if (!is_file(exe)) { error = "the set has no Linux player for the display (" + exe + ")"; return false; }
 		if (access(exe.c_str(), X_OK) != 0) { error = "the display's player is not executable: " + exe; return false; }
+		if (!again && !godot_screen::choose(screen, error)) return false;
 		// the LCD: a block for its frames, with room for its window or 1080p, whichever is bigger
 		static unsigned made = 0;
 		char name[64];
@@ -1460,7 +1484,7 @@ struct game::impl {
 		}
 		else
 			note("SPOOKY_SANDBOX=0: the display runs raw, outside bubblewrap");
-		const std::vector<std::string> env = environment({
+		std::vector<std::pair<std::string, std::string>> set = {
 			{ "LD_PRELOAD", sandboxed ? std::string() : preload },
 			{ "SPOOKY_HOST_GAME", folder },
 			{ "SPOOKY_HOST_CODE", apart ? code : std::string() },
@@ -1470,12 +1494,18 @@ struct game::impl {
 			{ "SPOOKY_HOST_FRAMES", frames_name },
 			{ "SPOOKY_HOST_LIFELINE", lifeline_fd },
 			{ "TMPDIR", work + "/temp" },
-		});
+		};
+		const int dw = s.width > 0 ? s.width : 1280, dh = s.height > 0 ? s.height : 720;
+		if (!frames_name.empty()) {   // without a block for its pictures the window is the only place they are seen
+			godot_screen::apply_unity(screen, dw, dh, set, box);
+			note("the display draws " + std::string(screen.window ? "in a window out of sight" : "without a window") + ", " + std::to_string(dw) + "x"
+				+ std::to_string(dh) + " (" + screen.why + ")");
+		}
+		const std::vector<std::string> env = environment(set);
 		// as the cabinet starts it ("./main.x86_64 ." in its folder)
 		const std::vector<std::string> args = { exe, "-force-glcore", "-screen-fullscreen", "0",
-			"-screen-width", std::to_string(s.width > 0 ? s.width : 1280), "-screen-height", std::to_string(s.height > 0 ? s.height : 720),
-			"-logFile", work + "/display.log", "." };
-		const int out = open((work + "/display-output.log").c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+			"-screen-width", std::to_string(dw), "-screen-height", std::to_string(dh), "-logFile", work + "/display.log", "." };
+		const int out = open((work + "/display-output.log").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);   // this start's alone: display_end reads it
 		int e = 0;
 		const bool ok = launch(exe, args, env, folder, out, 0, { life[0] }, display, e, sandboxed ? &box : nullptr, bwrap);
 		if (out >= 0) close(out);
@@ -1832,7 +1862,20 @@ void game::pump()
 	if (m->ph != impl::phase::waiting || now - m->last_check < 100) return;
 	m->last_check = now;
 	if (!m->display.alive()) {
-		m->fail("the display ended before it listened (" + m->display.how() + ")");
+		std::string why = m->display_end();
+		if (m->display_again(m->screen, why)) {
+			m->note(why + ": the display starts once more, in a window");
+			{
+				std::lock_guard<std::mutex> lk(m->mu);
+				m->group = 0;
+			}
+			if (m->lifeline >= 0) close(m->lifeline);   // what is left of the first ends with it
+			m->lifeline = -1;
+			m->frames.close();
+			m->frames_name.clear();
+			if (m->start_display(why, true)) return;
+		}
+		m->fail(why);
 		return;
 	}
 	const bool ready = listens(m->display.pid, m->s.display_port);
@@ -1929,8 +1972,12 @@ bool game::running(std::string &reason) const
 	case impl::phase::failed: reason = m->failed; return false;
 	case impl::phase::waiting:
 		if (m->display.alive()) return true;
-		reason = "the display ended (" + m->display.how() + ")";
-		return false;
+		reason = m->display_end();
+		{
+			godot_screen::choice next = m->screen;
+			std::string why = reason;
+			return m->display_again(next, why);   // the next pump starts it
+		}
 	case impl::phase::running:
 		if (m->native && m->s.respawn) return true;   // an ended program starts again (pump)
 		if (m->py.pid && !m->py.alive()) { reason = "the game's process ended (" + m->py.how() + ")"; return false; }

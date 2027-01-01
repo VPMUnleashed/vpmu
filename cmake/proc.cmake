@@ -106,10 +106,12 @@ function(_pinmame_proc_add_libraries reference_target)
 
    # the USB chip's library, as libpinproc on Windows loads it: our own, beside the PinMAME library
    if(WIN32)
-      # with the video decoder a game that shows its videos itself gets their frames from (host_video.cpp)
+      # with the video decoder a game that shows its videos itself gets their frames from (host_video.cpp), and the
+      # volume of one that plays its sounds itself (host_volume.cpp)
       add_library(proc_ftd2xx SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftd2xx/ftd2xx_vpmu.cpp
          ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_video.cpp
          ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_sound.cpp
+         ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_volume.cpp
          ${_PINMAME_PROC_LIST_DIR}/../src/proc/av/av_video.cpp)
       set_target_properties(proc_ftd2xx PROPERTIES
          OUTPUT_NAME ftd2xx
@@ -187,10 +189,12 @@ function(_pinmame_proc_add_libraries reference_target)
       set_property(TARGET proc_native APPEND PROPERTY LINK_DEPENDS ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/proc_native_linux.map)
       target_link_libraries(proc_native PRIVATE ${CMAKE_DL_LIBS} rt pthread)
       # the video decoder (FFmpeg's), and the library that holds it for a game that shows its videos itself
-      # (host_video.cpp; proc_host.py loads it), beside the PinMAME library
+      # (host_video.cpp; proc_host.py loads it), beside the PinMAME library; and the volume of one that plays its
+      # sounds itself (host_volume.cpp)
       find_package(Threads REQUIRED)
       set(_av ${_PINMAME_PROC_LIST_DIR}/../src/proc/av)
-      add_library(proc_video SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_video.cpp ${_av}/av_video.cpp ${_av}/av_video_ffmpeg.cpp)
+      add_library(proc_video SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_video.cpp
+         ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_volume.cpp ${_av}/av_video.cpp ${_av}/av_video_ffmpeg.cpp)
       set_target_properties(proc_video PROPERTIES
          OUTPUT_NAME vpmu_video
          CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON

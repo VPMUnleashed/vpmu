@@ -1,6 +1,6 @@
 // license:BSD-3-Clause
 
-// A Godot game with no window system: part of libspooky_host.so (godot_screen.c says how)
+// A game on Godot or Unity with no window system: part of libspooky_host.so (godot_screen.c says how)
 #pragma once
 
 // SPOOKY_HOST_SCREEN ("3286x768"): on, a screen that big. 0: not asked for, or not a size

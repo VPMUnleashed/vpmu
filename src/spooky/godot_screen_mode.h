@@ -1,7 +1,7 @@
 // license:BSD-3-Clause
 
-// Linux: where a Godot game draws (Barrels of Fun's games and Looney Tunes), for the two that start one (fast_linux.cpp,
-// spooky_pinmame.cpp).
+// Linux: where a game on Godot (Barrels of Fun's, Looney Tunes) or on Unity (Spooky's, and Alice Cooper's display) draws,
+// for those that start one (fast_linux.cpp, spooky_pinmame.cpp, ../proc/proc_game.cpp).
 //
 //   none     no window at all: the shim gives the engine an X11 display of its own and the GPU (host/godot_screen.c).
 //            The game is given no socket of the user's X server or Wayland compositor, and needs neither
@@ -136,6 +136,19 @@ inline void hide_displays(const choice &c, std::vector<std::pair<std::string, st
 {
 	if (!c.window) set.push_back({ "DISPLAY", std::string() });
 	set.push_back({ "WAYLAND_DISPLAY", std::string() });
+}
+
+// all that for a game on Unity, in its environment. The shim takes its pictures at the buffer swap, and parks its window with
+// that. Its window code is SDL's: X11, whatever SDL_VIDEODRIVER says for VPX, as a window on Wayland could be neither left
+// out nor parked
+inline void apply_unity(const choice &c, int width, int height, std::vector<std::pair<std::string, std::string>> &set,
+	spooky_sandbox::paths &box)
+{
+	if (!c.window) apply(c, width, height, set, box);
+	box.x11 = c.window;
+	box.wayland = false;
+	hide_displays(c, set);
+	set.push_back({ "SDL_VIDEODRIVER", "x11" });
 }
 
 // a game that ended before its first picture: whether to start it once more, in the window. Not after an end without an

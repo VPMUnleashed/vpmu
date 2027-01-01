@@ -6,6 +6,7 @@
 
 #ifdef __linux__
 
+#include "../spooky/program_env.h"
 #include "../spooky/spooky_sandbox.h"
 
 #include <dlfcn.h>
@@ -74,6 +75,7 @@ std::vector<std::string> environment(const std::vector<std::pair<std::string, st
 	}
 	for (const auto &kv : set)
 		if (!kv.second.empty()) out.push_back(kv.first + "=" + kv.second);
+	program_env::drop_static_tls(out);
 	return out;
 }
 

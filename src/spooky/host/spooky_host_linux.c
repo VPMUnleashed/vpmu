@@ -35,13 +35,14 @@
 //   SPOOKY_HOST_LOADED  a text of the line the game logs once it has loaded (the library's, from spooky.c); none: off
 //   SPOOKY_HOST_LOAD_FPS  the loading rate: 240 frames a second when not given, -1 as many as it can, 0 off
 //   SPOOKY_HOST_SIZE    "1280x720", with SPOOKY_HOST_PARK: the program's window that big and never full screen (section 6)
-//   SPOOKY_HOST_SCREEN  "3286x768": a Godot game with no window system, on a screen that big (godot_screen.c)
+//   SPOOKY_HOST_SCREEN  "3286x768": the game with no window system, on a screen that big (godot_screen.c)
 //   SPOOKY_HOST_SCREEN_CPU  1, with it: also when only a driver that draws on the CPU is there
 //   SPOOKY_HOST_SCREEN_HZ  the refresh rate of the game's screen: the cabinet's 60 when not given, 0 the user's screen's
 //                       (a game that follows its screen draws at this rate, or at a half or less of it as it asks)
 //
 //   6. The LCD's frames (SPOOKY_HOST_FRAMES), read at the game's buffer swap as the Windows host does, and the game's
-//      window parked off every monitor (SPOOKY_HOST_WINDOW=show keeps it): section 6.
+//      window on no screen at all (SPOOKY_HOST_SCREEN) or parked off every monitor (SPOOKY_HOST_WINDOW=show keeps it):
+//      section 6.
 //
 // The FAST games' Godot starts under it too (src/fast/fast_linux.cpp), for 2 (no port of this machine's), 3 and 4, and
 // with SPOOKY_HOST_PARK=1 for the window alone: VPMU's extension takes that engine's pictures. The dlsym pointed here
@@ -762,7 +763,7 @@ _Static_assert(sizeof(struct sf_slot) == 32 && sizeof(struct sf_header) == 96, "
 
 static struct sf_header *g_block;
 static int g_park;                 // park the game's window
-static int g_screen;               // SPOOKY_HOST_SCREEN: a Godot game with no window system (godot_screen.c)
+static int g_screen;               // SPOOKY_HOST_SCREEN: the game with no window system (godot_screen.c)
 static int g_park_only;            // SPOOKY_HOST_PARK: that alone, no frames; the program finds libX11 itself
 static unsigned long g_parked;     // the parked window (an X11 Window); 0: none yet
 static uint64_t g_swaps;
@@ -1047,13 +1048,16 @@ static unsigned int h_egl_swap(void *dpy, void *surface)
 	return ok;
 }
 
+// another GLX function from where the one just found is: that library, or the stand-in for it (godot_screen.c)
+static void *glx_beside(void *handle, const char *name) { return g_screen ? godot_screen_fn(name, NULL) : dlsym(handle, name); }
+
 // the swap functions Unity asks for, by either way of finding them
 static void *frame_fn(const char *name, void *real, void *handle)
 {
 	if (!real || !name || !g_block) return real;
 	if (strcmp(name, "glXSwapBuffers") == 0) {
 		real_glx_swap = (void (*)(void *, unsigned long))real;
-		if (!real_glx_query_drawable) *(void **)&real_glx_query_drawable = handle ? dlsym(handle, "glXQueryDrawable") : NULL;
+		if (!real_glx_query_drawable) *(void **)&real_glx_query_drawable = handle ? glx_beside(handle, "glXQueryDrawable") : NULL;
 		return (void *)h_glx_swap;
 	}
 	if (strcmp(name, "eglSwapBuffers") == 0) {
@@ -1284,6 +1288,12 @@ static void *unity_dlsym(void *handle, const char *name)
 		g_mono = handle;
 		return (void *)h_add_icall;
 	}
+	if (name && g_screen) {
+		void *const ours = godot_screen_fn(name, f);
+		// Unity's GLX is the stand-in's alone, and goes on to the hooks below: its swap is where the frames are read
+		if (g_block && strncmp(name, "glX", 3) == 0) f = ours;
+		else if (ours) return ours;
+	}
 	if (f && name && g_block) {
 		if (strcmp(name, "glXGetProcAddressARB") == 0 || strcmp(name, "glXGetProcAddress") == 0) {
 			real_glx_gpa = (glx_gpa_fn)f;
@@ -1297,14 +1307,10 @@ static void *unity_dlsym(void *handle, const char *name)
 			if (strcmp(name, "glXQueryDrawable") == 0 && !real_glx_query_drawable) *(void **)&real_glx_query_drawable = f;
 			if (strcmp(name, "eglQuerySurface") == 0 && !real_egl_query_surface) *(void **)&real_egl_query_surface = f;
 			// a swap found here before the loader: the loader too, from the same library
-			if (strcmp(name, "glXSwapBuffers") == 0 && !real_glx_gpa) real_glx_gpa = (glx_gpa_fn)dlsym(handle, "glXGetProcAddressARB");
+			if (strcmp(name, "glXSwapBuffers") == 0 && !real_glx_gpa) real_glx_gpa = (glx_gpa_fn)glx_beside(handle, "glXGetProcAddressARB");
 			if (strcmp(name, "eglSwapBuffers") == 0 && !real_egl_gpa) real_egl_gpa = (egl_gpa_fn)dlsym(handle, "eglGetProcAddress");
 			return frame_fn(name, f, handle);
 		}
-	}
-	if (name && g_screen) {
-		void *const ours = godot_screen_fn(name, f);
-		if (ours) return ours;
 	}
 	if (f && name && g_park && name[0] == 'X') return window_fn(name, f, handle);
 	return f;
@@ -1330,8 +1336,8 @@ static void *mono_dlsym(void *handle, const char *name)
 #define SLOT_RELOC(t) 0
 #endif
 
-// a module whose references to dlsym (its GOT) are pointed at one of ours: Unity's player, UnityPlayer.so, or with
-// SPOOKY_HOST_PARK or SPOOKY_HOST_SCREEN the program itself, which the loader names "" (unity_dlsym); Mono (mono_dlsym)
+// a module whose references to dlsym (its GOT) are pointed at one of ours: Unity's player, UnityPlayer.so, or for a game on
+// Godot the program itself, which the loader names "" (unity_dlsym); Mono (mono_dlsym)
 struct dlsym_user { const char *module; void *to; int places; };
 
 // that done to it; how many places in the struct dlsym_user that data is
@@ -1418,9 +1424,9 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	open_block(getenv("SPOOKY_HOST_FRAMES"));
 	const char *show = getenv("SPOOKY_HOST_WINDOW"), *park = getenv("SPOOKY_HOST_PARK");
 	g_park_only = !g_block && park && strcmp(park, "1") == 0;
-	g_screen = !g_block && !g_park_only && godot_screen_init(getenv("SPOOKY_HOST_SCREEN"), logf_);
+	g_screen = !g_park_only && godot_screen_init(getenv("SPOOKY_HOST_SCREEN"), logf_);
 	unsetenv("SPOOKY_HOST_SCREEN");   // the engine's own, not for the programs the game starts
-	g_park = (g_block || g_park_only) && !(show && strcmp(show, "show") == 0);
+	g_park = !g_screen && (g_block || g_park_only) && !(show && strcmp(show, "show") == 0);
 	const char *size = getenv("SPOOKY_HOST_SIZE");
 	unsigned sw = 0, sh = 0;
 	if (g_park_only && g_park && size && sscanf(size, "%ux%u", &sw, &sh) == 2 && sw >= 64 && sh >= 64 && sw <= 16384 && sh <= 16384) {
@@ -1432,7 +1438,8 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	const char *hz = getenv("SPOOKY_HOST_SCREEN_HZ");
 	if (hz && *hz) g_screen_hz = atoi(hz);
 	const int load_rate = loaded && *loaded && g_load_fps != 0;
-	struct dlsym_user player = { g_park_only || g_screen ? "" : "UnityPlayer.so", (void *)unity_dlsym, 0 };
+	// Unity's frames go into a block of ours; a Godot game, which has none here, is the program itself
+	struct dlsym_user player = { g_park_only || (g_screen && !g_block) ? "" : "UnityPlayer.so", (void *)unity_dlsym, 0 };
 	if (load_rate || g_block || (g_park_only && g_park) || g_screen || g_root[0]) dl_iterate_phdr(point_dlsym, &player);
 	const int places = player.places;
 	if (load_rate) {
@@ -1441,10 +1448,10 @@ __attribute__((constructor)) static void spooky_host_init(void)
 		logf_(places ? "[fps] Unity's player finds Mono through the host (%d place(s)): the loading rate until the game's line"
 			: "[fps] no UnityPlayer.so with a dlsym (%d): the game's own rate", places);
 	}
-	if (g_park_only || g_screen) setvbuf(stdout, NULL, _IOLBF, 0);   // what Godot says, in its log as it says it
+	if (g_park_only || (g_screen && !g_block)) setvbuf(stdout, NULL, _IOLBF, 0);   // what Godot says, in its log as it says it
 	if (g_screen && !places) {
 		logf_("[screen] the program has no dlsym to point here");
-		fprintf(stderr, "vpmu: this Godot does not take a screen without a window\n");
+		fprintf(stderr, "vpmu: this game does not take a screen without a window\n");
 		_exit(1);
 	}
 	if (g_park_only)
@@ -1453,7 +1460,7 @@ __attribute__((constructor)) static void spooky_host_init(void)
 			: "[lcd] the program has no dlsym to point here (%d): its window is NOT parked", places);
 	if (g_block)
 		logf_(places ? "[lcd] frames into the block (%u bytes a slot), the window %s; Unity's dlsym is the host's"
-			: "[lcd] no UnityPlayer.so with a dlsym: no frames (%u bytes a slot, window %s)", g_block->slot_bytes, g_park ? "parked" : "shown");
+			: "[lcd] no UnityPlayer.so with a dlsym: no frames (%u bytes a slot, window %s)", g_block->slot_bytes, g_screen ? "on no screen" : g_park ? "parked" : "shown");
 	logf_("libspooky_host: /game = %s%s%s; %d link(s)", g_root[0] ? g_root : "(not mapped)", g_code[0] ? ", /game/code = " : "", g_code, g_link_count);
 	const char *life = getenv("SPOOKY_HOST_LIFELINE");
 	if (life && *life) {

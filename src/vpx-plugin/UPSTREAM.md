@@ -20,6 +20,10 @@
   `UpdateNotice`).
 - Ours, not in upstream: the Controller's `ReadMemory32`, `ReadMemory8` and `ReadMemory` (`Controller.cpp`,
   `PinMAMEPlugin.cpp`), with which a table's script reads the running game's memory. They only read.
+- Ours, not in upstream: `LibraryBeside.cpp`, `LibraryBeside.h`. The library is loaded from the folder the plugin is in
+  (Windows: linked delayed), so that VPMU can be in a folder outside VPX's plugins: the `plugin.cfg` there then names
+  the plugin with its full path, which VPX takes (`MsgPluginManager::ScanPluginFolder`). For the same, `GetPluginPath`
+  (`common.cpp`) reads the plugin's path as Unicode.
 
 Our changes are the commits after these. VPMU is for VPX 10.9 (10.9.0 Rev 7267) and later.
 Rebuild against the headers of the VPX revision it runs in: the plugin API is a work in progress.

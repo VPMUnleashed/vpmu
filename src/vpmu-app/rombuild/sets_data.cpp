@@ -3795,9 +3795,14 @@ const size_t godot_engine_count = sizeof(godot_engines) / sizeof(godot_engines[0
 static const KnownFile looney_261016_roms[] = {
    { "version.txt", 0x0000000b, 0x54836e4f },
 };
+static const KnownFile looney_261124_roms[] = {
+   { "version.txt", 0x0000000b, 0x59939b24 },
+};
 static const FastGame spooky_godot_game_rows[] = {
    { "Looney Tunes", "looney_261016", "Looney Tunes (2026.10.16)", "2026.10.16", "4.1.2", "2026.10.16",
      { "main.x86_64", 0x6d883020, 0xe8a0a570 }, looney_261016_roms },
+   { "Looney Tunes", "looney_261124", "Looney Tunes (2026.11.24)", "2026.11.24", "4.1.2", "2026.11.24",
+     { "main.x86_64", 0x6d9ff450, 0x850508ff }, looney_261124_roms },
 };
 const std::span<const FastGame> spooky_godot_games { spooky_godot_game_rows };
 

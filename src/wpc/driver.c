@@ -3751,6 +3751,7 @@ DRIVER(scooby,260930)   //Spooky:   2023    Scooby-Doo, Where Are You! (2026.09.
 DRIVER(tcm,121)         //Spooky:   2023    Texas Chainsaw Massacre (v1.21)
 DRIVER(halloween,119)   //Spooky:   2019    Halloween (v1.19)
 DRIVER(looney,261016)   //Spooky:   2025    Looney Tunes (2026.10.16)
+DRIVER(looney,261124)   //Spooky:   2025    Looney Tunes (2026.11.24)
 DRIVER(ultraman,119)    //Spooky:   2021    Ultraman: Kaiju Rumble! (v1.19)
 #endif
 

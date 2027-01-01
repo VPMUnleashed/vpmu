@@ -999,5 +999,10 @@ ROM_START(looney_261016)
     ROM_LOAD("game/version.txt", 0x00000000, 0x0000000b, CRC(54836e4f) SHA1(6a3e37b16f8c210df48cbc58e698a942224d41b6))
 ROM_END
 CORE_GAMEDEF(looney, 261016, "Looney Tunes (2026.10.16)", 2025, "Spooky Pinball", spooky, 0)
+ROM_START(looney_261124)
+  ROM_REGION(0x00001000, REGION_USER1, 0)
+    ROM_LOAD("game/version.txt", 0x00000000, 0x0000000b, CRC(59939b24) SHA1(09e4c8f1ba31e30289ae47ce84303f977da40bc5))
+ROM_END
+CORE_CLONEDEF(looney, 261124, 261016, "Looney Tunes (2026.11.24)", 2025, "Spooky Pinball", spooky, 0)
 
 #endif /* HAS_SPOOKY */

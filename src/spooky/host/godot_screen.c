@@ -1,6 +1,6 @@
 // license:BSD-3-Clause
 
-// A Godot game drawn on the GPU with no window system: no X server, no compositor, no window anywhere.
+// A game on Godot or Unity drawn on the GPU with no window system: no X server, no compositor, no window anywhere.
 //
 // Godot's official build draws only with a window system (its "headless" display draws nothing). Its X11 display finds
 // libX11, GLX and Vulkan with dlsym, which libspooky_host.so already answers (spooky_host_linux.c). With
@@ -8,13 +8,15 @@
 //
 //   X11      a display with one screen of that size, which knows only this program's windows. A game that opens full
 //            screen gets the screen's size, which is its own. No input, no other program, nothing to focus. A function
-//            not named below answers 0: Godot's X11 code takes that as "none" or "not there".
+//            not named below answers 0: Godot's X11 code takes that as "none" or "not there", and so does SDL's, which
+//            is the window code of Unity's player.
 //   OpenGL   GLX over EGL's device platform (as VirtualGL's EGL back end): the GPU itself, the window a pbuffer.
 //   Vulkan   the window's surface and swapchain are ours: images of the GPU's memory, handed out in turn and never shown.
 //            Core Vulkan alone. Not VK_EXT_headless_surface: the loader lists that when any driver installed has it,
 //            which need not be the one that draws.
 //
-// VPMU's extension reads the pictures inside the engine (src/fast/gd), as with a window. What it cannot do ends the game,
+// A Godot game's pictures are read inside the engine by VPMU's extension (src/fast/gd), a Unity game's at its buffer swap
+// (spooky_host_linux.c, 6), both as with a window. What cannot be done here ends the game,
 // with the reason on a line that starts "vpmu: ": VPMU starts it once more in a window, if there can be one, else it shows
 // that line (../godot_screen_mode.h). A driver that draws on the CPU (llvmpipe, lavapipe) is such a reason, as the window
 // may have the card, unless SPOOKY_HOST_SCREEN_CPU is 1: then the game draws with it, slowly.
@@ -26,6 +28,7 @@
 #include "godot_screen.h"
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -37,13 +40,13 @@
 static void (*say)(const char *fmt, ...);
 static int g_w, g_h;   // the screen
 static int g_cpu;      // SPOOKY_HOST_SCREEN_CPU: a driver that draws on the CPU will do
+static int g_err = STDERR_FILENO;   // the error output the game was started with: Unity's player turns its own into its log
 
 // the game cannot draw as it should: the reason where VPMU looks for it, and the end
 _Noreturn static void refuse(const char *what, const char *which)
 {
 	say("[screen] %s%s: the game ends", what, which);
-	fprintf(stderr, "vpmu: %s%s\n", what, which);
-	fflush(stderr);
+	dprintf(g_err, "vpmu: %s%s\n", what, which);
 	_exit(1);
 }
 
@@ -313,6 +316,32 @@ static int x_if_event(void *d, union event *to, predicate wanted, void *arg)
 	return 0;
 }
 
+// SDL's way to the events: how many there are, then one at a time
+static int x_pending(void *d)
+{
+	(void)d;
+	pthread_mutex_lock(&g_x_mu);
+	const int n = (int)g_event_count;
+	pthread_mutex_unlock(&g_x_mu);
+	return n;
+}
+static int x_any(void *d, union event *ev, void *arg) { (void)d; (void)ev; (void)arg; return 1; }
+static int x_next_event(void *d, union event *to)
+{
+	(void)d;
+	if (!take_event(to, x_any, NULL)) memset(to, 0, sizeof *to);   // Xlib waits for one: none will come, so an event of no kind
+	return 0;
+}
+static int x_peek_event(void *d, union event *to)
+{
+	(void)d;
+	memset(to, 0, sizeof *to);
+	pthread_mutex_lock(&g_x_mu);
+	if (g_event_count) *to = g_events[0];
+	pthread_mutex_unlock(&g_x_mu);
+	return 0;
+}
+
 static int x_query_pointer(void *d, xid w, xid *root, xid *child, int *rx, int *ry, int *x, int *y, unsigned *mask)
 {
 	(void)d; (void)w;
@@ -352,6 +381,23 @@ static struct visual_info *the_visual(void)
 	return v;
 }
 static struct visual_info *x_get_visual_info(void *d, long mask, void *like, int *count) { (void)d; (void)mask; (void)like; *count = 1; return the_visual(); }
+static int x_match_visual(void *d, int screen, int depth, int cls, struct visual_info *to)
+{
+	(void)d; (void)screen;
+	if (depth != 24 || cls != TRUE_COLOR) return 0;
+	struct visual_info *v = the_visual();
+	if (!v) return 0;
+	*to = *v;
+	free(v);
+	return 1;
+}
+static xid x_visual_id(const struct visual *v) { return v ? v->id : 0; }
+
+// a keyboard with no key down, and no modifiers (x_some_struct: an XModifierKeymap of none)
+static int x_display_keycodes(void *d, int *least, int *most) { (void)d; *least = 8; *most = 255; return 1; }
+static int x_query_keymap(void *d, char keys[32]) { (void)d; memset(keys, 0, 32); return 1; }
+// a window's title as a property: an empty one
+static int x_text_property(void *d, char **list, int count, int style, void *property) { (void)d; (void)list; (void)count; (void)style; memset(property, 0, 32); return 0; }
 
 // Godot asks for XInput 2 or does not start; there is no device
 static int x_query_extension(void *d, const char *name, int *opcode, int *event, int *error)
@@ -396,6 +442,11 @@ static const struct named k_x11[] = {
 	{ "XRenderQueryVersion", xrender_query_version }, { "XcursorImageCreate", xcursor_image_create },
 	{ "XcursorImageDestroy", x_free }, { "XcursorGetDefaultSize", x_24 }, { "XFree", x_free },
 	{ "XAllocSizeHints", x_some_struct }, { "XAllocClassHint", x_some_struct }, { "XAllocWMHints", x_some_struct },
+	{ "XPending", x_pending }, { "XEventsQueued", x_pending }, { "XNextEvent", x_next_event }, { "XPeekEvent", x_peek_event },
+	{ "XMatchVisualInfo", x_match_visual }, { "XVisualIDFromVisual", x_visual_id }, { "XDisplayKeycodes", x_display_keycodes },
+	{ "XQueryKeymap", x_query_keymap }, { "XGetModifierMapping", x_some_struct }, { "XFreeModifiermap", x_free },
+	{ "Xutf8TextListToTextProperty", x_text_property }, { "XWithdrawWindow", x_unmap_window },
+	{ "XDisplayName", x_empty }, { "XDisplayString", x_empty },
 	{ "XGetAtomName", x_empty_name }, { "XSetLocaleModifiers", x_empty }, { "XDefaultScreenOfDisplay", x_the_screen },
 	// 1: done, or an id
 	{ "XInitThreads", x_one }, { "XkbSetDetectableAutoRepeat", x_one }, { "XRootWindow", x_one }, { "XDefaultRootWindow", x_one },
@@ -422,6 +473,7 @@ static void *named_fn(const struct named *all, size_t count, const char *name)
 #define EGL_BLUE_SIZE 0x3022
 #define EGL_ALPHA_SIZE 0x3021
 #define EGL_DEPTH_SIZE 0x3025
+#define EGL_STENCIL_SIZE 0x3026
 #define EGL_EXTENSIONS 0x3055
 #define EGL_DRM_DEVICE_FILE_EXT 0x3233
 #define EGL_WIDTH 0x3057
@@ -434,6 +486,8 @@ static void *named_fn(const struct named *all, size_t count, const char *name)
 #define GLX_CONTEXT_MAJOR_VERSION_ARB 0x2091
 #define GLX_CONTEXT_MINOR_VERSION_ARB 0x2092
 #define GLX_CONTEXT_PROFILE_MASK_ARB 0x9126
+#define GLX_WIDTH 0x801D
+#define GLX_HEIGHT 0x801E
 #define GL_VENDOR 0x1F00
 #define GL_RENDERER 0x1F01
 
@@ -453,7 +507,8 @@ static struct {
 	int w, h;           // the pbuffer
 	int device_named;
 } g_egl;
-static __thread xid t_drawable;
+static __thread xid t_drawable;     // what this thread draws into, and with
+static __thread void *t_context;
 
 #ifndef DRM_CLASS
 #define DRM_CLASS "/sys/class/drm"
@@ -511,7 +566,7 @@ static void egl_open(void)
 		if (!display || !g_egl.initialize(display, &major, &minor)) continue;
 		g_egl.bind_api(EGL_OPENGL_API);
 		static const int want[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_RED_SIZE, 8,
-			EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 24, EGL_NONE };
+			EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8, EGL_NONE };
 		if (!g_egl.choose_config(display, want, &g_egl.config, 1, &configs) || configs < 1) continue;
 		g_egl.display = display;
 		say("[screen] OpenGL: EGL %d.%d on device %d of %d", major, minor, i, count);
@@ -532,11 +587,12 @@ static const char *glx_extensions(void *d, int screen)
 	(void)d; (void)screen;
 	return "GLX_ARB_create_context GLX_ARB_create_context_profile GLX_ARB_get_proc_address GLX_EXT_swap_control";
 }
+static void need_egl(void) { if (!egl_ready()) refuse("no graphics card to draw OpenGL on without a window", ""); }
 static void **glx_choose_config(void *d, int screen, const int *want, int *count)
 {
 	(void)d; (void)screen; (void)want;
 	*count = 0;
-	if (!egl_ready()) refuse("no graphics card to draw OpenGL on without a window", "");
+	need_egl();
 	void **one = malloc(sizeof *one);
 	if (!one) return NULL;
 	*one = g_egl.config;
@@ -566,7 +622,17 @@ static void *glx_create_context(void *d, void *config, void *share, int direct, 
 	}
 	return context;
 }
+static void *glx_create_plain_context(void *d, void *visual, void *share, int direct) { (void)visual; return glx_create_context(d, NULL, share, direct, NULL); }
 static void glx_destroy_context(void *d, void *context) { (void)d; g_egl.destroy_context(g_egl.display, context); }
+
+static void drawable_size(xid drawable, int *w, int *h)
+{
+	pthread_mutex_lock(&g_x_mu);
+	const struct window *at = window_of(drawable);
+	*w = at && at->w > 0 ? at->w : g_w;
+	*h = at && at->h > 0 ? at->h : g_h;
+	pthread_mutex_unlock(&g_x_mu);
+}
 
 static int glx_make_current(void *d, xid drawable, void *context)
 {
@@ -574,12 +640,11 @@ static int glx_make_current(void *d, xid drawable, void *context)
 	g_egl.bind_api(EGL_OPENGL_API);   // each thread's own
 	if (!context) {
 		t_drawable = 0;
+		t_context = NULL;
 		return (int)g_egl.make_current(g_egl.display, NULL, NULL, NULL);
 	}
-	pthread_mutex_lock(&g_x_mu);
-	const struct window *at = window_of(drawable);
-	const int w = at && at->w > 0 ? at->w : g_w, h = at && at->h > 0 ? at->h : g_h;
-	pthread_mutex_unlock(&g_x_mu);
+	int w, h;
+	drawable_size(drawable, &w, &h);
 	void *old = NULL;
 	if (!g_egl.surface || w != g_egl.w || h != g_egl.h) {
 		const int size[] = { EGL_WIDTH, w, EGL_HEIGHT, h, EGL_NONE };
@@ -596,6 +661,7 @@ static int glx_make_current(void *d, xid drawable, void *context)
 	}
 	if (old) g_egl.destroy_surface(g_egl.display, old);
 	t_drawable = drawable;
+	t_context = context;
 	if (!g_egl.device_named) {
 		g_egl.device_named = 1;
 		const char *(*get_string)(unsigned);
@@ -606,9 +672,26 @@ static int glx_make_current(void *d, xid drawable, void *context)
 	}
 	return 1;
 }
-// nothing is shown: the frame's commands go to the GPU, as a swap would send them
-static void glx_swap_buffers(void *d, xid drawable) { (void)d; (void)drawable; if (g_egl.flush) g_egl.flush(); }
+// nothing is shown: the frame's commands go to the GPU, as a swap would send them. A window that has changed its size has
+// its pbuffer change too, between two frames: a GLX window's buffers do so by themselves
+static void glx_swap_buffers(void *d, xid drawable)
+{
+	if (g_egl.flush) g_egl.flush();
+	int w, h;
+	drawable_size(drawable, &w, &h);
+	if (t_context && drawable == t_drawable && (w != g_egl.w || h != g_egl.h)) glx_make_current(d, drawable, t_context);
+}
 static xid glx_current_drawable(void) { return t_drawable; }
+static void *glx_current_context(void) { return t_context; }
+// the first thing SDL asks: with no for an answer Unity ends by itself, without a reason
+static int glx_query_extension(void *d, int *error, int *event) { (void)d; if (error) *error = 0; if (event) *event = 0; need_egl(); return 1; }
+static struct visual_info *glx_choose_visual(void *d, int screen, int *want) { (void)d; (void)screen; (void)want; need_egl(); return the_visual(); }
+// the size is the pbuffer's: what is drawn into now, whatever size the window has got since
+static void glx_query_drawable(void *d, xid drawable, int what, unsigned *value)
+{
+	(void)d; (void)drawable;
+	*value = what == GLX_WIDTH ? (unsigned)g_egl.w : what == GLX_HEIGHT ? (unsigned)g_egl.h : 0;
+}
 static void *glx_get_proc(const char *name);
 
 static const struct named k_glx[] = {
@@ -616,6 +699,8 @@ static const struct named k_glx[] = {
 	{ "glXGetVisualFromFBConfig", glx_visual }, { "glXCreateContextAttribsARB", glx_create_context },
 	{ "glXDestroyContext", glx_destroy_context }, { "glXMakeCurrent", glx_make_current }, { "glXSwapBuffers", glx_swap_buffers },
 	{ "glXGetCurrentDrawable", glx_current_drawable }, { "glXGetProcAddress", glx_get_proc }, { "glXGetProcAddressARB", glx_get_proc },
+	{ "glXQueryExtension", glx_query_extension }, { "glXChooseVisual", glx_choose_visual }, { "glXCreateContext", glx_create_plain_context },
+	{ "glXGetCurrentContext", glx_current_context }, { "glXQueryDrawable", glx_query_drawable },
 	{ "glXIsDirect", x_one }, { "glXSwapIntervalEXT", x_none },
 };
 static void *glx_get_proc(const char *name)
@@ -940,6 +1025,8 @@ int godot_screen_init(const char *size, void (*log)(const char *fmt, ...))
 	// with OpenGL Godot tries the graphics cards out in processes it forks, on X11, unless this says which: here
 	// device_rank does
 	setenv("DRI_PRIME", "0", 0);
+	const int err = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+	if (err >= 0) g_err = err;
 	return 1;
 }
 

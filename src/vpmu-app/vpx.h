@@ -81,7 +81,8 @@ enum class VpxFrom { None, CommandLine, Chosen, Setup, Found };
 enum class IniFrom { Vpx, CommandLine, Chosen, Found };
 
 // A settings file VPX starts with: its own VPinballX.ini, or the file VPX's -ini option names (a front-end's, a
-// shortcut's). VPMU's plugin reads its settings from the one VPX was started with
+// shortcut's). VPMU's plugin reads its settings from the one VPX was started with. A folder in it may be relative to
+// VPX's program folder
 struct SettingsFile
 {
    fs::path file;
@@ -110,7 +111,7 @@ struct Vpx
 
    fs::path user;                  // VPX's user folder (%APPDATA%\VPinballX\<10.x>, ...)
    fs::path ini;                   // the settings file VPMU goes by (the first of settings that is there); empty if none
-   fs::path vpx_ini;               // VPX's own VPinballX.ini (its user folder's, else beside it); empty if VPX was never started
+   fs::path vpx_ini;               // VPX's own VPinballX.ini (its user folder's, else the one beside it: a portable VPX); empty if VPX was never started
    bool user_given = false;
    // every settings file VPX starts with, the one VPMU goes by first: the files named on the command line, else the
    // ones chosen in the app, else the ones VPX's shortcuts and a running VPX name (-ini), and VPX's own
@@ -118,6 +119,7 @@ struct Vpx
    IniFrom ini_from = IniFrom::Vpx;
 
    std::vector<fs::path> plugins;  // the VPMU plugin folders, in the order VPX meets them (the first one is used)
+   std::vector<fs::path> plugin_entries;   // the folders in VPX's plugins each of those was met by: the same, or one whose plugin.cfg names the library in another folder (the one the user picked in the setup)
    std::vector<fs::path> other_ids;// plugin folders with VPMU's id but no library for this system
    SetupState setup;
 
@@ -134,6 +136,10 @@ struct Vpx
    std::vector<Script> scripts;
 
    fs::path plugin() const { return plugins.empty() ? fs::path() : plugins.front(); }
+   // the folder VPX meets it by
+   fs::path plugin_entry() const { return plugin_entries.empty() ? plugin() : plugin_entries.front(); }
+   // VPX goes by the VPinballX.ini beside its program
+   bool portable() const;
    // The settings files that are there (the ones VPMU reads and its fixes change)
    std::vector<fs::path> setting_files() const;
    // The user keeps the sets with the tables (VPX 10.9's layout): most tables found have a roms folder of their own
@@ -190,8 +196,13 @@ struct VpxClues
 VpxClues vpx_clues();
 VpxSearch find_vpx_installs(const VpxClues& clues);
 // The VPX folder VPMU's Windows setup offers (VPMU --find-vpx, which it runs): the one chosen in the app; else the one
-// the setup installed for before (state: its state file); else the best one found. log: how, a line each
-fs::path vpx_for_setup(const fs::path& state, std::vector<std::string>& log);
+// the setup installed for before (state: its state file); else the best one found, and before the last two when VPMU does
+// not run in them. log: how, a line each. installs: all that were found, when it searched: the setup asks which one when
+// there are more
+fs::path vpx_for_setup(const fs::path& state, std::vector<std::string>& log, std::vector<VpxInstall>* installs = nullptr);
+// VPX's own VPinballX.ini: its user folder's, else (Windows) the one beside its program, when VPX goes by that (a
+// portable VPX); empty if there is neither. version: VPX's (VpxInstall::version)
+fs::path own_ini(const fs::path& app, const fs::path& user, const int version[4]);
 // A folder the user names as VPX's: the VPX in it (macOS: the VPinballX*.app it is or holds), else false and why
 bool vpx_in_folder(const fs::path& dir, VpxInstall& found, std::string& why);
 
@@ -207,7 +218,8 @@ bool choose_sets(const fs::path& dir, std::string& error);   // an empty dir for
 // That folder as VPMU sees it: whether it is there, and who loads sets from it (a table found, the shared roms folder's)
 SetsFolder sets_folder(const Vpx& x, const fs::path& dir);
 // The PinMAME folder VPMU needs to load its sets from a folder the user names: the library looks for them in its "roms"
-// folder, so the folder that holds dir when dir is called that, or dir itself when it holds one. False and why if neither
+// folder, so the folder that holds dir when dir is called that, or dir itself when it holds one, or is a PinMAME folder
+// that has none yet. False and why if neither
 bool pinmame_for_roms(const fs::path& dir, fs::path& pinmame, std::string& why);
 // A file the user names as VPX's settings: false and why if it is not one (a folder, not there, not UTF-8 text)
 bool settings_file_ok(const fs::path& file, std::string& why);
@@ -220,6 +232,10 @@ const char* library_key();         // plugin.cfg's key for this system: windows.
 const char* library_file();        // vpmu64.dll, libvpmu.so, libvpmu.dylib
 fs::path vpx_user_base();          // %APPDATA%\VPinballX, ~/.local/share/VPinballX, ~/Library/Application Support/VPinballX
 bool is_vpmu_plugin(const fs::path& dir);
+// The folder VPMU is in, of a plugin folder VPX takes for it: dir, or the one its plugin.cfg names with a full path
+fs::path vpmu_folder(const fs::path& dir);
+// A PinMAME folder in VPX's program folder (VPinMAME, as all-in-one installs have it) with a roms folder; empty if none
+fs::path pinmame_in(const fs::path& app);
 std::string plugin_version(const fs::path& dir);
 
 // The setup's state file: UTF-8 key=value lines
