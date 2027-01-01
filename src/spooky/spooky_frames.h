@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -219,13 +220,19 @@ inline int read_newest(Header *h, uint32_t &seen, uint32_t *dst, int dst_pitch, 
 	const uint32_t sw = s.width, sh = s.height, stride = s.stride, flags = s.flags;
 	if (!sw || !sh || uint64_t(stride) * sh > h->slot_bytes) return -1;
 	const uint8_t *src = slot_data(h, i);
+	// scaled: each column's source column worked out once a frame, not with a division a pixel
+	thread_local std::vector<uint32_t> cols;
+	if (sw != uint32_t(width)) {
+		cols.resize(size_t(width));
+		for (int x = 0; x < width; x++) cols[size_t(x)] = uint32_t(uint64_t(x) * sw / uint32_t(width));
+	}
 	for (int y = 0; y < height; y++) {
 		uint32_t sy = uint32_t(uint64_t(y) * sh / uint32_t(height));
 		if (flags & kBottomUp) sy = sh - 1 - sy;
 		const uint32_t *row = reinterpret_cast<const uint32_t *>(src + size_t(sy) * stride);
 		uint32_t *out = dst + size_t(y) * size_t(dst_pitch);
 		if (sw == uint32_t(width)) memcpy(out, row, size_t(width) * 4);
-		else for (int x = 0; x < width; x++) out[x] = row[uint64_t(x) * sw / uint32_t(width)];
+		else for (int x = 0; x < width; x++) out[x] = row[cols[size_t(x)]];
 	}
 	std::atomic_thread_fence(std::memory_order_acquire);
 	if (s.seq.load(std::memory_order_acquire) != seq) return -1;   // written over while read: dropped

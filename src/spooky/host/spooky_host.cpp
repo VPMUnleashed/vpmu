@@ -87,6 +87,7 @@
 #include <vector>
 
 #include "../../proc/proc_sound_out.h"
+#include "../../vpmu_common/vpmu_sleep.h"   // the pictures' pacing
 #include "spooky_grab_gl.h"
 #include "spooky_listen.h"
 #include "spooky_zip_fs.h"
@@ -2933,23 +2934,12 @@ void screen_wait() {
     static LONGLONG due = 0;
     const double hz = g_loading ? double(g_load_fps) : every ? double(g_screen_hz) / every : 0;
     if (!every || hz <= 0) { due = 0; return; }
-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-#endif
-    static HANDLE timer = [] {
-        HANDLE h = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-        return h ? h : CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);   // before Windows 10 1803
-    }();
     static const LONGLONG second = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart; }();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     const LONGLONG one = LONGLONG(double(second) / hz);
     if (!due || now.QuadPart > due + one) due = now.QuadPart;   // the first, or later than a whole picture: from here on
-    else if (now.QuadPart < due && timer) {
-        LARGE_INTEGER t;
-        t.QuadPart = -std::max<LONGLONG>(1, (due - now.QuadPart) * 10000000 / second);
-        if (SetWaitableTimer(timer, &t, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 1000);
-    }
+    else if (now.QuadPart < due) vpmu_sleep::sleep_ns(std::min<LONGLONG>((due - now.QuadPart) * 1000000000 / second, 1000000000));
     due += one;
 }
 

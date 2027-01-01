@@ -591,30 +591,41 @@ static core_tLCDLayout spike2_lcd800[] = {
   {0}
 };
 
-/* The board's display 2, below the LCD: PinMAME's display 1. Star Wars' playfield mini LCD,
-   Stranger Things LE's projector; a layout's start and length are the picture's height and width */
-static PINMAME_VIDEO_UPDATE(spike2_mini_video)
+/* The board's display 2, below the LCD: PinMAME's display 1. Star Wars' playfield mini LCD, Stranger
+   Things LE's projector, the screen in The Mandalorian's topper; a layout's start and length are the
+   picture's height and width. mirrored: left and right swapped */
+static void spike2_draw_mini(struct mame_bitmap *bitmap, const core_tLCDLayout *layout, int mirrored)
 {
-  static UINT8 bgra[SPIKE2_PROJECTOR_WIDTH * SPIKE2_PROJECTOR_HEIGHT * 4];
   const int width = layout->length, height = layout->start;
+  const int room = bitmap->width - layout->left, shown = room < width ? room : width;
   int x, y;
-  (void)cliprect;
-  const unsigned frames = spike2_pinmame_mini_lcd(NULL); /* before the copy: a frame landing in between is drawn again next time */
-  if (core_video_key(&locals.miniDrawn, frames) && CORE_VIDEO_KEEP_UNCHANGED) return; /* the same picture: hosts skip it */
-  if (!frames || !spike2_pinmame_mini_lcd(bgra)) memset(bgra, 0, sizeof(bgra));
+  const unsigned frames = spike2_pinmame_mini_lcd(NULL); /* before the view: a frame landing in between is drawn again next time */
+  const UINT8 *bgra = spike2_pinmame_mini_lcd_view(width, height);
+  if (core_video_key(&locals.miniDrawn, bgra ? frames : 0) && CORE_VIDEO_KEEP_UNCHANGED) return; /* the same picture: hosts skip it */
+  if (shown <= 0) return;
   for (y = 0; y < height && layout->top + y < bitmap->height; y++) {
-    const UINT8 *src = bgra + (size_t)y * width * 4;
-    if (bitmap->depth == 32) {
+    const UINT8 *src = bgra ? bgra + (size_t)y * width * 4 : NULL; /* none until the game draws on it: dark */
+    if (bitmap->depth == 32) { /* b,g,r,x: the screen's own words */
       UINT32 *line = (UINT32 *)bitmap->line[layout->top + y] + layout->left;
-      const int available = bitmap->width - layout->left;
-      if (available > 0) memcpy(line, src, (size_t)(available < width ? available : width) * 4); /* b,g,r,x: the screen's own words */
+      if (!src) memset(line, 0, (size_t)shown * 4);
+      else if (!mirrored) memcpy(line, src, (size_t)shown * 4);
+      else {
+        const UINT32 *words = (const UINT32 *)src;
+        for (x = 0; x < shown; x++) line[x] = words[width - 1 - x];
+      }
     } else {
       UINT16 *line = (UINT16 *)bitmap->line[layout->top + y] + layout->left;
-      for (x = 0; x < width && layout->left + x < bitmap->width; x++, src += 4)
-        line[x] = (UINT16)(((src[2] >> 3) << 10) | ((src[1] >> 3) << 5) | (src[0] >> 3));
+      if (!src) memset(line, 0, (size_t)shown * 2);
+      else for (x = 0; x < shown; x++) {
+        const UINT8 *c = src + 4 * (size_t)(mirrored ? width - 1 - x : x);
+        line[x] = (UINT16)(((c[2] >> 3) << 10) | ((c[1] >> 3) << 5) | (c[0] >> 3));
+      }
     }
   }
 }
+
+static PINMAME_VIDEO_UPDATE(spike2_mini_video) { (void)cliprect; spike2_draw_mini(bitmap, layout, 0); }
+static PINMAME_VIDEO_UPDATE(spike2_mirrored_video) { (void)cliprect; spike2_draw_mini(bitmap, layout, 1); }
 
 static core_tLCDLayout spike2_lcd_mini[] = {
   {0, 0, SPIKE2_LCD_HEIGHT, SPIKE2_LCD_WIDTH, CORE_VIDEO, (genf *)spike2_lcd_video, NULL},
@@ -635,6 +646,15 @@ static core_tLCDLayout spike2_lcd_projector[] = {
 static core_tLCDLayout spike2_lcd_hdmi800[] = {
   {0, 0, SPIKE2_LCD_HEIGHT, SPIKE2_LCD_WIDTH, CORE_VIDEO, (genf *)spike2_lcd_video, NULL},
   {SPIKE2_LCD_HEIGHT, 0, SPIKE2_HDMI800_HEIGHT, SPIKE2_HDMI800_WIDTH, CORE_VIDEO, (genf *)spike2_mini_video, NULL},
+  {0}
+};
+
+/* The screen in The Mandalorian's topper is on the same HDMI output, 1280x800: PinMAME's display 1 too.
+   The player sees it in a pane of glass, so the game draws it mirrored: the host gets it as the player
+   sees it */
+static core_tLCDLayout spike2_lcd_topper[] = {
+  {0, 0, SPIKE2_LCD_HEIGHT, SPIKE2_LCD_WIDTH, CORE_VIDEO, (genf *)spike2_lcd_video, NULL},
+  {SPIKE2_LCD_HEIGHT, 0, SPIKE2_TOPPER_HEIGHT, SPIKE2_TOPPER_WIDTH, CORE_VIDEO, (genf *)spike2_mirrored_video, NULL},
   {0}
 };
 
@@ -1401,6 +1421,13 @@ MACHINE_DRIVER_START(spike2_projector)
   MDRV_VISIBLE_AREA(0, SPIKE2_LCD_WIDTH - 1, 0, SPIKE2_LCD_HEIGHT + SPIKE2_PROJECTOR_HEIGHT - 1)
 MACHINE_DRIVER_END
 
+/* the same with the screen in The Mandalorian's topper below the LCD */
+MACHINE_DRIVER_START(spike2_topper)
+  MDRV_IMPORT_FROM(spike2)
+  MDRV_SCREEN_SIZE(SPIKE2_LCD_WIDTH, SPIKE2_LCD_HEIGHT + SPIKE2_TOPPER_HEIGHT)
+  MDRV_VISIBLE_AREA(0, SPIKE2_LCD_WIDTH - 1, 0, SPIKE2_LCD_HEIGHT + SPIKE2_TOPPER_HEIGHT - 1)
+MACHINE_DRIVER_END
+
 /* the same with Batman 66's Villain Vision below the LCD */
 MACHINE_DRIVER_START(spike2_tv)
   MDRV_IMPORT_FROM(spike2)
@@ -1458,6 +1485,12 @@ MACHINE_DRIVER_END
 #define SPIKE2_INIT_HDMI800(name, folder, lamps, flippers, ...) \
   SPIKE2_INPUT_PORTS(name) \
   static spike2_tGameData name##GameData = { SPIKE2_CORE(lamps, flippers, spike2_lcd_hdmi800), folder, __VA_ARGS__, SPIKE2_LCD_WIDTH, SPIKE2_LCD_HEIGHT, SPIKE2_HDMI800_WIDTH, SPIKE2_HDMI800_HEIGHT }; \
+  static void init_##name(void) { core_gameData = &name##GameData.core; }
+
+/* the same for a title whose topper has a 1280x800 screen on the board's HDMI output (The Mandalorian) */
+#define SPIKE2_INIT_TOPPER(name, folder, lamps, flippers, ...) \
+  SPIKE2_INPUT_PORTS(name) \
+  static spike2_tGameData name##GameData = { SPIKE2_CORE(lamps, flippers, spike2_lcd_topper), folder, __VA_ARGS__, SPIKE2_LCD_WIDTH, SPIKE2_LCD_HEIGHT, SPIKE2_TOPPER_WIDTH, SPIKE2_TOPPER_HEIGHT }; \
   static void init_##name(void) { core_gameData = &name##GameData.core; }
 
 /* the same for a title with Villain Vision (an lcdnode's stills) as display 1, and the model its
@@ -5968,15 +6001,15 @@ CORE_GAMEDEFNV(lz_122, "Led Zeppelin (Pro 1.22.0)", 2020, "Stern", spike2, 0)
 / Deadpool: coins 86-89 (fifth 90, sixth 92), start 83, tournament 84, the Lockdown Button 80,
 / ticket notch 93, tilt 91, slam 94; the CPU board's 101-124, the interlock 124. The mini
 / playfield's two flippers on the buttons' second leaves (13, 14; coils 8, 9; no EOS switches).
-/ Six balls. Boards: cabinet (1), lower and upper playfield (8, 9); the QR scanner (4) and the
-/ topper (12, 200 on) are optional and stay dark. The upper playfield's pinnode drives two motors
-/ as LED channels: the mini playfield's (CW, CCW: Mini PF Up 68 / Down 69) and the Razor Crest's
-/ (FORWARD, BACKWARD), both pairs numbered 173 and 174 in the game's own tables: lamp 173's level
-/ is MINI PF CW's, its on/off bit either line's (174 the same), so a table cannot yet tell the two
-/ motors apart. Lamps to 171 otherwise. 4.2 GB in 1224 files,
-/ 44 of them ROMs: mando_145h/ or a zip, with boot/zImage
+/ Six balls. Boards: cabinet (1), lower and upper playfield (8, 9); the QR scanner (4) is optional and
+/ stays dark. The topper (12), optional too, is fitted: lamps 200-295 (green, red, blue) and a 1280x800
+/ screen on the HDMI output, display 1 (scores, the Beskar meter, a hologram). The upper playfield's
+/ pinnode drives two motors as LED channels: the mini playfield's (CW, CCW: Mini PF Up 68 / Down 69)
+/ and the Razor Crest's (FORWARD, BACKWARD), both pairs numbered 173 and 174 in the game's own tables:
+/ lamp 173's level is MINI PF CW's, its on/off bit either line's (174 the same), so a table cannot yet
+/ tell the two motors apart. Lamps to 171 otherwise. 4.2 GB in 1224 files, 44 of them ROMs: mando_145h/ or a zip, with boot/zImage
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(mando, "mando_le", 174, FLIP_L | FLIP_UL | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 0, 0, 86, 87, 88, 89, 91, 94), 0)
+SPIKE2_INIT_TOPPER(mando, "mando_le", 295, FLIP_L | FLIP_UL | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 13, 14, 0, 0, 86, 87, 88, 89, 91, 94), SPIKE2_BOARD(12))
 ROM_START(mando_145h)
   ROM_REGION(0x00efa000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(3c5efd4d) SHA1(c500963554efa8fb0a4a505ca7724ae8cc0d61f4))
@@ -6024,14 +6057,15 @@ ROM_START(mando_145h)
     ROM_LOAD("root/etc/ld.so.cache", 0x00ef5000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
     ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00ef9000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
 ROM_END
-CORE_GAMEDEF(mando, 145h, "The Mandalorian (Limited Edition 1.45.0)", 2021, "Stern", spike2, 0)
+CORE_GAMEDEF(mando, 145h, "The Mandalorian (Limited Edition 1.45.0)", 2021, "Stern", spike2_topper, 0)
 
 /*-------------------------------------------------------------------
 / The Mandalorian (Stern, 2021) - Pro
 / Its own program and conagent (folder mando_pro, boot screen MANDO PRO); the other 42 ROMs, the
 / root files and the kernel are the Premium/LE's. The LE's cabinet numbers (coins 86-89, START 83,
 / the Lockdown Button 80, tilt 91, slam 94, the interlock 124) and boards (1, 8, 9; the QR scanner and
-/ the topper optional). Its mini playfield (diverter 21, enter opto 66) has one flipper, the Upper
+/ the topper optional; the topper and its screen are fitted as the LE's: lamps 200-295). Its mini
+/ playfield (diverter 21, enter opto 66) has one flipper, the Upper
 / Right Flipper (14, coil 9, no EOS switch), and Encounter Targets 1-6 (70-75) and an Encounter Back
 / Entrance (62); no mini playfield left flipper (13, coil 8), motor (Mini PF Up 68 / Down 69, CW and
 / CCW) or Razor Crest motor (the LE's LED lines 173-174), no Right Scoop (coil 13, opto 55), Magnet
@@ -6040,7 +6074,7 @@ CORE_GAMEDEF(mando, 145h, "The Mandalorian (Limited Edition 1.45.0)", 2021, "Ste
 / lamps to 171. The set is named as upstream's are: a Limited Edition with h (mando_145h), the Pro
 / without. 4.2 GB in 1224 files, 44 of them ROMs: mando_145/ or a zip, with boot/zImage
 /-------------------------------------------------------------------*/
-SPIKE2_INIT(mando_145, "mando_pro", 171, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 0, 86, 87, 88, 89, 91, 94), 0)
+SPIKE2_INIT_TOPPER(mando_145, "mando_pro", 295, FLIP_L | FLIP_UR, SPIKE2_SWITCHES(9, 10, 11, 12, 0, 14, 0, 0, 86, 87, 88, 89, 91, 94), SPIKE2_BOARD(12))
 ROM_START(mando_145)
   ROM_REGION(0x00ef8000, REGION_USER1, 0)
     ROM_LOAD("coil4_lednode-LPC1313-1_33_0.hex", 0x00000000, 0x00010ec1, CRC(3c5efd4d) SHA1(c500963554efa8fb0a4a505ca7724ae8cc0d61f4))
@@ -6088,7 +6122,7 @@ ROM_START(mando_145)
     ROM_LOAD("root/etc/ld.so.cache", 0x00ef3000, 0x00003cc9, CRC(f1959a7a) SHA1(cb3dee0ed877a7f07bb23fbc643178f84944a0ac))
     ROM_LOAD("root/usr/local/spike/VERSION.txt", 0x00ef7000, 0x0000000d, CRC(f9241edf) SHA1(1aaf8a4af31dcf9d588ace63b04968f4f3bb0006))
 ROM_END
-CORE_GAMEDEFNV(mando_145, "The Mandalorian (Pro 1.45.0)", 2021, "Stern", spike2, 0)
+CORE_GAMEDEFNV(mando_145, "The Mandalorian (Pro 1.45.0)", 2021, "Stern", spike2_topper, 0)
 
 /*-------------------------------------------------
 / The Uncanny X-Men (Stern, 2024) - Premium / Limited Edition

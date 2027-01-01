@@ -179,6 +179,9 @@ PSC_CLASS_START(VPMU_Controller, Controller)
    PSC_PROP_RW_ARRAY1(int32, Dip, int)
    PSC_PROP_R(VPMU_ByteArray, NVRAM)
    PSC_PROP_R_StructArray3(PinmameNVRAMState, nvramNo, oldStat, currStat, ChangedNVRAM);
+   PSC_FUNCTION2(int32, ReadMemory32, double, int32)
+   PSC_FUNCTION2(int32, ReadMemory8, double, int32)
+   PSC_FUNCTION2(VPMU_ByteArray, ReadMemory, double, int)
    PSC_PROP_R_StructArray2(PinmameLampState, lampNo, state, ChangedLamps);
    PSC_PROP_R_StructArray2(PinmameGIState, giNo, state, ChangedGIStrings);
    PSC_PROP_R_StructArray2(PinmameSolenoidState, solNo, state, ChangedSolenoids);

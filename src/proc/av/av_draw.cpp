@@ -16,21 +16,13 @@
 #include <set>
 #include <unordered_map>
 
-#if defined(_M_X64) || defined(__SSE2__)
-#include <emmintrin.h>
-#endif
+#include "../../vpmu_common/vpmu_image.h"    // the pictures' files
+#include "../../vpmu_common/vpmu_pixels.h"   // blending, sampling, turning
 
-#define STB_IMAGE_STATIC
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_PNG
-#define STBI_ONLY_JPEG
-#define STBI_ONLY_BMP
-#define STBI_ONLY_TGA
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable : 4244 4245 4456 4457 4701 4702 4100 4505 4127 4996)
 #endif
-#include "../../../ext/stb/stb_image.h"   // stb_image 2.30, public domain (or MIT): Sean Barrett's
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "../../../ext/imgui/imstb_truetype.h"
@@ -41,6 +33,8 @@
 namespace vpmu_proc {
 
 namespace {
+
+using namespace vpmu_pixels;
 
 double now_s()
 {
@@ -154,99 +148,12 @@ std::vector<uint32_t> code_points(const std::string &s)
 	return out;
 }
 
-inline uint32_t premul(uint32_t r, uint32_t g, uint32_t b, uint32_t a)
-{
-	return (a << 24) | (((r * a + 127) / 255) << 16) | (((g * a + 127) / 255) << 8) | ((b * a + 127) / 255);
-}
-
-// a premultiplied source over the opaque screen, the source weighed k/255
-inline uint32_t over(uint32_t d, uint32_t s, uint32_t k)
-{
-	if (k != 255) {
-		const uint32_t rb = (((s & 0x00FF00FFu) * k + 0x00800080u) >> 8) & 0x00FF00FFu;
-		const uint32_t ag = (((s >> 8) & 0x00FF00FFu) * k + 0x00800080u) & 0xFF00FF00u;
-		s = rb | ag;
-	}
-	const uint32_t sa = s >> 24;
-	if (sa == 0) return d;
-	if (sa == 255) return s & 0x00FFFFFFu;
-	const uint32_t inv = 255 - sa;
-	const uint32_t rb = ((((d & 0x00FF00FFu) * inv + 0x00800080u) >> 8) & 0x00FF00FFu) + (s & 0x00FF00FFu);
-	const uint32_t g = ((((d & 0x0000FF00u) * inv + 0x00008000u) >> 8) & 0x0000FF00u) + (s & 0x0000FF00u);
-	return (rb & 0x00FF00FFu) | (g & 0x0000FF00u);
-}
-
-// two premultiplied pixels mixed, t/256 of b
-inline uint32_t mix(uint32_t a, uint32_t b, uint32_t t)
-{
-	const uint32_t rb = ((a & 0x00FF00FFu) * (256 - t) + (b & 0x00FF00FFu) * t) >> 8;
-	const uint32_t ag = ((a >> 8) & 0x00FF00FFu) * (256 - t) + ((b >> 8) & 0x00FF00FFu) * t;
-	return (rb & 0x00FF00FFu) | (ag & 0xFF00FF00u);
-}
-
-#if defined(_M_X64) || defined(__SSE2__)
-#define VPMU_AV_SSE2 1
-// over() and mix() four and two pixels at a time, their results exactly
-inline __m128i over4(__m128i d, __m128i s, __m128i k, bool weigh)
-{
-	const __m128i zero = _mm_setzero_si128(), half = _mm_set1_epi16(128), rgb = _mm_set1_epi32(0x00FFFFFF);
-	if (weigh) {
-		const __m128i lo = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(s, zero), k), half), 8);
-		const __m128i hi = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(s, zero), k), half), 8);
-		s = _mm_packus_epi16(lo, hi);
-	}
-	const __m128i sa = _mm_srli_epi32(s, 24);
-	const __m128i none = _mm_cmpeq_epi32(sa, zero);   // clear: the screen stays
-	__m128i inv = _mm_sub_epi32(_mm_set1_epi32(255), sa);
-	inv = _mm_or_si128(inv, _mm_slli_epi32(inv, 16));
-	const __m128i dl = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(d, zero), _mm_unpacklo_epi32(inv, inv)), half), 8);
-	const __m128i dh = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(d, zero), _mm_unpackhi_epi32(inv, inv)), half), 8);
-	const __m128i r = _mm_and_si128(_mm_add_epi8(_mm_packus_epi16(dl, dh), s), rgb);
-	return _mm_or_si128(_mm_and_si128(none, d), _mm_andnot_si128(none, r));
-}
-#endif
-
-// n premultiplied pixels over the screen's, weighed k/255
-void over_row(uint32_t *d, const uint32_t *s, int n, uint32_t k)
-{
-	int x = 0;
-#ifdef VPMU_AV_SSE2
-	const __m128i kk = _mm_set1_epi16(short(k));
-	for (; x + 4 <= n; x += 4) {
-		const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(s + x));
-		__m128i *to = reinterpret_cast<__m128i *>(d + x);
-		_mm_storeu_si128(to, over4(_mm_loadu_si128(to), p, kk, k != 255));
-	}
-#endif
-	for (; x < n; x++) d[x] = over(d[x], s[x], k);
-}
-
-// n pixels between two rows of a picture, each at its column u[x] (and the next), weights wu[x] and wv of 256
-void mix_row(uint32_t *out, const uint32_t *top, const uint32_t *bottom, const int *u, const uint32_t *wu, uint32_t wv, int n)
-{
-	int x = 0;
-#ifdef VPMU_AV_SSE2
-	const __m128i zero = _mm_setzero_si128(), v1 = _mm_set1_epi16(short(wv)), v0 = _mm_set1_epi16(short(256 - wv));
-	for (; x < n; x++) {
-		const __m128i t = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(top + u[x])), b = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(bottom + u[x]));
-		const __m128i w1 = _mm_set1_epi16(short(wu[x])), w0 = _mm_set1_epi16(short(256 - wu[x]));
-		// the two left pixels, the two right: across first, then down, cut off after each as mix() does
-		const __m128i l = _mm_unpacklo_epi8(_mm_unpacklo_epi32(t, b), zero), r = _mm_unpackhi_epi8(_mm_unpacklo_epi32(t, b), zero);
-		const __m128i h = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(l, w0), _mm_mullo_epi16(r, w1)), 8);
-		const __m128i p = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(h, v0), _mm_mullo_epi16(_mm_unpackhi_epi64(h, h), v1)), 8);
-		out[x] = uint32_t(_mm_cvtsi128_si32(_mm_packus_epi16(p, zero)));
-	}
-#endif
-	for (; x < n; x++) {
-		const uint32_t *a = top + u[x], *b = bottom + u[x];
-		out[x] = mix(mix(a[0], a[1], wu[x]), mix(b[0], b[1], wu[x]), wv);
-	}
-}
-
 // a picture scaled for the screen, kept while it is shown there at the same size
 struct scaled_t {
 	std::shared_ptr<const av_bitmap> src;
 	int sx = 0, sy = 0, sw = 0, sh = 0, dw = 0, dh = 0, flip = 0;
+	double angle = 0;           // the angle it is kept turned at (0: only scaled), and the point it turns about
+	int turn_x = 0, turn_y = 0;
 	std::vector<uint32_t> px;   // empty: this size was drawn once, and is kept when it comes again
 };
 
@@ -398,22 +305,14 @@ struct av_draw::impl {
 	std::shared_ptr<av_bitmap> decode(const std::string &rel)
 	{
 		const av_blob b = files.get("screen/" + rel);
-		if (!b || b.size > 0x7fffffff) return nullptr;
-		int w = 0, h = 0, n = 0;
-		unsigned char *p = stbi_load_from_memory(b.data, int(b.size), &w, &h, &n, 4);
-		if (!p) return nullptr;
+		vpmu_image::picture pic;
+		std::string why;
+		if (!b || !vpmu_image::decode(b.data, b.size, pic, why)) return nullptr;
 		auto bm = std::make_shared<av_bitmap>();
-		bm->w = w;
-		bm->h = h;
-		bm->px.resize(size_t(w) * size_t(h));
-		bool opaque = true;
-		for (size_t i = 0; i < bm->px.size(); i++) {
-			const unsigned char *q = p + i * 4;
-			bm->px[i] = premul(q[0], q[1], q[2], q[3]);
-			opaque = opaque && q[3] == 255;
-		}
-		bm->opaque = opaque;
-		stbi_image_free(p);
+		bm->w = pic.w;
+		bm->h = pic.h;
+		bm->px = std::move(pic.px);
+		bm->opaque = premultiply(bm->px.data(), bm->px.size());
 		return bm;
 	}
 
@@ -443,6 +342,9 @@ struct av_draw::impl {
 		return bm;
 	}
 
+	// TODO decode a sequence's next frames ahead, on a thread of their own. Each is decoded here, on the display's
+	// thread, the first time it shows: a full-screen PNG takes 5-19 ms, which with the rest of the drawing is more
+	// than a 60 Hz frame, so a sequence stutters on its first pass
 	// "dir/frame_%03d.png": the frames from 0 while they are there
 	const std::vector<std::string> &expand(const std::string &pattern)
 	{
@@ -564,8 +466,7 @@ struct av_draw::impl {
 				if (have->second.bm) z = { have->second.bm->w, have->second.bm->h };
 			} else {
 				const av_blob b = files.get("screen/" + rel);
-				int n = 0;
-				if (!b || b.size > 0x7fffffff || !stbi_info_from_memory(b.data, int(b.size), &z.first, &z.second, &n)) {
+				if (!b || !vpmu_image::size(b.data, b.size, z.first, z.second)) {
 					const std::shared_ptr<av_bitmap> bm = image(rel);
 					z = bm ? std::make_pair(bm->w, bm->h) : std::make_pair(0, 0);
 				}
@@ -1495,7 +1396,8 @@ struct av_draw::impl {
 			const int y0 = std::max(dy, 0), y1 = std::min(dy + dh, H);
 			if (x0 >= x1 || y0 >= y1) return;
 			scaled_t &kept = *op.kept;
-			const bool again = kept.sx == sx && kept.sy == sy && kept.sw == sw && kept.sh == sh && kept.dw == dw && kept.dh == dh && kept.flip == flip;
+			const bool again = kept.sx == sx && kept.sy == sy && kept.sw == sw && kept.sh == sh && kept.dw == dw && kept.dh == dh && kept.flip == flip
+				&& kept.angle == 0;
 			const bool whole = x1 - x0 == dw && y1 - y0 == dh;   // the part on the screen is all of it
 			const bool keep = again && whole;
 			if (keep && kept.src == op.bm && !kept.px.empty()) {
@@ -1510,6 +1412,7 @@ struct av_draw::impl {
 			kept.dw = dw;
 			kept.dh = dh;
 			kept.flip = flip;
+			kept.angle = 0;
 			if (keep) kept.px.resize(size_t(dw) * size_t(dh));
 			else std::vector<uint32_t>().swap(kept.px);
 			const int n = x1 - x0;
@@ -1548,27 +1451,63 @@ struct av_draw::impl {
 			}
 			return;
 		}
-		// turned: the screen's pixels the turned rectangle can reach, each mapped back into the picture
-		const double rad = op.angle * 3.14159265358979323846 / 180.0, cs = std::cos(rad), sn = std::sin(rad);
-		const double mx = dw / 2.0 - op.px, my = dh / 2.0 - op.py;   // its middle, from what it turns about
-		const double cx = dx + op.px + mx * cs - my * sn, cy = dy + op.py + mx * sn + my * cs;
-		const double ex = std::fabs(dw / 2.0 * cs) + std::fabs(dh / 2.0 * sn), ey = std::fabs(dw / 2.0 * sn) + std::fabs(dh / 2.0 * cs);
-		const int x0 = std::max(0, int(std::floor(cx - ex))), x1 = std::min(W, int(std::ceil(cx + ex)));
-		const int y0 = std::max(0, int(std::floor(cy - ey))), y1 = std::min(H, int(std::ceil(cy + ey)));
+		// turned about (op.px, op.py) in its rectangle: each pixel the turned rectangle can reach, mapped back into the
+		// picture, stepped along a row in 32.32 fixed point. What it draws is the same wherever it is placed (at whole
+		// pixels), so a picture that keeps its angle, the point it turns about and its size is kept turned, as a scaled
+		// one is
+		const turn t(dw, dh, op.angle, op.px, op.py);
+		const double cs = t.cs, sn = t.sn;
+		const int rx0 = t.x0, rx1 = t.x1, ry0 = t.y0, ry1 = t.y1;
+		const int x0 = std::max(0, dx + rx0), x1 = std::min(W, dx + rx1), y0 = std::max(0, dy + ry0), y1 = std::min(H, dy + ry1);
+		if (x0 >= x1 || y0 >= y1) return;
+		const int n = x1 - x0;
+		scaled_t &kept = *op.kept;
+		const bool again = kept.sx == sx && kept.sy == sy && kept.sw == sw && kept.sh == sh && kept.dw == dw && kept.dh == dh && kept.flip == flip
+			&& kept.angle == op.angle && kept.turn_x == op.px && kept.turn_y == op.py;
+		const bool keep = again && x0 == dx + rx0 && x1 == dx + rx1 && y0 == dy + ry0 && y1 == dy + ry1;   // all of it on the screen
+		if (keep && kept.src == op.bm && !kept.px.empty()) {
+			for (int y = y0; y < y1; y++) over_row(dst + size_t(y) * size_t(W) + size_t(x0), &kept.px[size_t(y - y0) * size_t(n)], n, kk);
+			return;
+		}
+		kept.src = keep ? op.bm : nullptr;
+		kept.sx = sx;
+		kept.sy = sy;
+		kept.sw = sw;
+		kept.sh = sh;
+		kept.dw = dw;
+		kept.dh = dh;
+		kept.flip = flip;
+		kept.angle = op.angle;
+		kept.turn_x = op.px;
+		kept.turn_y = op.py;
+		if (keep) kept.px.resize(size_t(n) * size_t(y1 - y0));
+		else std::vector<uint32_t>().swap(kept.px);
+		std::vector<uint32_t> line(keep ? size_t(0) : size_t(n));
+		const double su = (flip & 1) ? -kx : kx, sv = (flip & 2) ? -ky : ky;   // a step of u, v in the picture
+		const int64_t du = fixed32(cs), dv = fixed32(-sn), dfu = fixed32(cs * su), dfv = fixed32(-sn * sv);
+		const int64_t uw = int64_t(dw) << 32, vh = int64_t(dh) << 32;
 		for (int y = y0; y < y1; y++) {
-			uint32_t *row = dst + size_t(y) * size_t(W);
-			for (int x = x0; x < x1; x++) {
-				const double lx = x + 0.5 - cx, ly = y + 0.5 - cy;
-				double u = lx * cs + ly * sn + dw / 2.0, v = -lx * sn + ly * cs + dh / 2.0;
-				if (u < 0 || v < 0 || u >= dw || v >= dh) continue;
-				if (flip & 1) u = dw - u;
-				if (flip & 2) v = dh - v;
-				const double fu = u * kx - 0.5, fv = v * ky - 0.5;
-				const int iu = int(std::floor(fu)), iv = int(std::floor(fv));
-				const uint32_t wu = uint32_t((fu - iu) * 256), wv = uint32_t((fv - iv) * 256);
-				const uint32_t p = mix(mix(at(iu, iv), at(iu + 1, iv), wu), mix(at(iu, iv + 1), at(iu + 1, iv + 1), wu), wv);
-				row[x] = over(row[x], p, kk);
+			uint32_t *out = keep ? &kept.px[size_t(y - y0) * size_t(n)] : line.data();
+			int a, b;   // the part of the row the rectangle covers, and its place there
+			double ua, va;
+			t.row(y - dy, x0 - dx, n, a, b, ua, va);
+			std::fill(out, out + a, 0u);
+			std::fill(out + b, out + n, 0u);
+			int64_t u = fixed32(ua), v = fixed32(va);
+			int64_t fu = fixed32(((flip & 1) ? dw - ua : ua) * kx - 0.5), fv = fixed32(((flip & 2) ? dh - va : va) * ky - 0.5);
+			for (int i = a; i < b; i++, u += du, v += dv, fu += dfu, fv += dfv) {
+				if (u < 0 || v < 0 || u >= uw || v >= vh) {
+					out[i] = 0;
+					continue;
+				}
+				const int iu = int(fu >> 32), iv = int(fv >> 32);
+				const uint32_t wu = uint32_t(fu >> 24) & 255u, wv = uint32_t(fv >> 24) & 255u;
+				if (iu >= 0 && iv >= 0 && iu + 1 < sw && iv + 1 < sh) {   // all four in the picture
+					const uint32_t *p = &bm.px[size_t(sy + iv) * size_t(bm.w) + size_t(sx + iu)];
+					out[i] = bilerp(p, p + bm.w, wu, wv);
+				} else out[i] = mix(mix(at(iu, iv), at(iu + 1, iv), wu), mix(at(iu, iv + 1), at(iu + 1, iv + 1), wu), wv);
 			}
+			over_row(dst + size_t(y) * size_t(W) + size_t(x0), out, n, kk);
 		}
 	}
 

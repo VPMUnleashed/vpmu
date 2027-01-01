@@ -27,11 +27,9 @@
 #include "spike2_hle.h"
 #include "spike2_s3tc.h"
 #include "../wpc/core_rgb_cxx.h"
+#include "../vpmu_common/vpmu_pixels.h"
 
 #include <algorithm>
-#if defined(_M_X64) || defined(__SSE2__)
-#include <emmintrin.h>
-#endif
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -457,50 +455,12 @@ uint32_t direct_bytes(GLenum format, uint32_t w, uint32_t h)
 	}
 }
 
-inline uint8_t clamp8(int v) { return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v); }
-
-// BT.601, studio range
+// BT.601, studio range: the cabinet's video textures (vpmu_pixels.h's k_spike2, which yuv_row uses too)
 inline void yuv_to_rgba(int y, int u, int v, uint8_t *o)
 {
-	const int c = 298 * (y - 16), d = u - 128, e = v - 128;
-	o[0] = clamp8((c + 409 * e + 128) >> 8);
-	o[1] = clamp8((c - 100 * d - 208 * e + 128) >> 8);
-	o[2] = clamp8((c + 516 * d + 128) >> 8);
+	vpmu_pixels::yuv_pixel(vpmu_pixels::k_spike2, y, u, v, o[0], o[1], o[2]);
 	o[3] = 255;
 }
-
-#if defined(_M_X64) || defined(__SSE2__)
-// Same BT.601 integer arithmetic as yuv_to_rgba, eight luma samples
-// and four pairs of chroma samples. Keep intermediate sums in 32 bits.
-inline void planar8(const uint8_t *y, const uint8_t *u, const uint8_t *v, uint8_t *dst)
-{
-	const __m128i zero = _mm_setzero_si128();
-	const __m128i luma = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)y), zero), _mm_set1_epi16(16));
-	const auto chroma = [&](const uint8_t *src) {
-		int word;
-		std::memcpy(&word, src, 4);
-		const __m128i c = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(word), zero), _mm_set1_epi16(128));
-		return _mm_unpacklo_epi16(c, c);
-	};
-	const __m128i d = chroma(u), e = chroma(v);
-	const auto pairs = [] (int a, int b) { return _mm_setr_epi16(a,b,a,b,a,b,a,b); };
-	const auto four = [&](const __m128i yc, const __m128i uv, uint8_t *out) {
-		// yc = (Y, 1) pairs, uv = (U, V) pairs.
-		const __m128i base = _mm_madd_epi16(yc, pairs(298, 128));
-		const auto channel = [&](int du, int dv) {
-			return _mm_srai_epi32(_mm_add_epi32(base, _mm_madd_epi16(uv, pairs(du, dv))), 8);
-		};
-		const __m128i rg = _mm_packs_epi32(channel(0, 409), channel(-100, -208));
-		const __m128i ba = _mm_packs_epi32(channel(516, 0), _mm_set1_epi32(255));
-		const __m128i rgba = _mm_packus_epi16(rg, ba);
-		const __m128i rbga = _mm_unpacklo_epi8(rgba, _mm_srli_si128(rgba, 8));
-		_mm_storeu_si128((__m128i *)out, _mm_unpacklo_epi8(rbga, _mm_srli_si128(rbga, 8)));
-	};
-	const __m128i one = _mm_set1_epi16(1);
-	four(_mm_unpacklo_epi16(luma, one), _mm_unpacklo_epi16(d, e), dst);
-	four(_mm_unpackhi_epi16(luma, one), _mm_unpackhi_epi16(d, e), dst + 16);
-}
-#endif
 
 // The texture's pixels from guest memory as RGBA; false for a format not known here
 bool convert(const uint8_t *src, const direct_texture &t, std::vector<uint8_t> &out)
@@ -514,11 +474,8 @@ bool convert(const uint8_t *src, const direct_texture &t, std::vector<uint8_t> &
 		if (t.format == GL_VIV_YV12) std::swap(U, V);
 		for (uint32_t y = 0; y < h; y++) {
 			const uint8_t *yr = Y + size_t(y) * w, *ur = U + size_t(y / 2) * cw, *vr = V + size_t(y / 2) * cw;
-			uint32_t x = 0;
-#if defined(_M_X64) || defined(__SSE2__)
-			for (; w - x >= 8; x += 8, o += 32) planar8(yr + x, ur + x / 2, vr + x / 2, o);
-#endif
-			for (; x < w; x++, o += 4) yuv_to_rgba(yr[x], ur[x / 2], vr[x / 2], o);
+			vpmu_pixels::yuv_row<false>(yr, ur, vr, int(w), vpmu_pixels::k_spike2, o);
+			o += size_t(w) * 4;
 		}
 		return true;
 	}

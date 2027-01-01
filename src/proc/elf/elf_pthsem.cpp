@@ -24,6 +24,8 @@
 #include <cstring>
 #include <vector>
 
+#include "../../vpmu_common/vpmu_sleep.h"   // sleeps to half a millisecond
+
 extern "C" void elf_fpu_init();
 extern "C" void elf_pth_time();
 
@@ -72,14 +74,9 @@ bool on_pth_thread()
 	return false;
 }
 
-void sleep_ns(uint64_t ns)
-{
-	thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-	LARGE_INTEGER due;
-	due.QuadPart = -int64_t(std::max<uint64_t>(ns / 100, 1));
-	SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0);
-	WaitForSingleObject(timer, INFINITE);
-}
+// to about half a millisecond (vpmu_sleep.h); before Windows 10 1803 to the program's timer resolution (this returned
+// at once there, with no timer)
+void sleep_ns(uint64_t ns) { vpmu_sleep::sleep_ns(int64_t(std::max<uint64_t>(ns, 100))); }
 
 // the next ready Pth thread runs; returns when this one is chosen again
 void schedule()

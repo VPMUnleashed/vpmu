@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+#include "../../vpmu_common/vpmu_sleep.h"   // sleeps to half a millisecond
+
 #pragma comment(lib, "synchronization.lib")
 
 extern "C" void elf_fpu_init();
@@ -358,13 +360,15 @@ int s_destroy(lsem *) { return 0; }
 int s_wait_ms(lsem *s, DWORD ms)
 {
 	AcquireSRWLockExclusive(&s->srw);
-	const ULONGLONG until = GetTickCount64() + ms;
+	// the deadline by the performance counter: GetTickCount64 moves in steps of 15.6 ms (timeBeginPeriod or not), which
+	// would end a wait up to that much early or late
+	const uint64_t until = now_ns_monotonic() + uint64_t(ms) * 1000000;
 	while (!s->count) {
 		DWORD left = INFINITE;
 		if (ms != INFINITE) {
-			const ULONGLONG now = GetTickCount64();
+			const uint64_t now = now_ns_monotonic();
 			if (now >= until) { ReleaseSRWLockExclusive(&s->srw); return fail(L_ETIMEDOUT); }
-			left = DWORD(until - now);
+			left = DWORD((until - now + 999999) / 1000000);
 		}
 		SleepConditionVariableSRW(&s->cv, &s->srw, left, 0);
 	}
@@ -408,14 +412,9 @@ int setpriority_(int, int, int) { return 0; }
 void sleep_ns(int64_t ns)
 {
 	if (ns <= 0) { SwitchToThread(); return; }
-	thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-	if (!timer) { Sleep(DWORD((ns + 999999) / 1000000)); return; }
 	const int64_t look = k_cancel_look_ms * 1000000, end = int64_t(now_ns_monotonic()) + ns;
 	do {
-		LARGE_INTEGER due;
-		due.QuadPart = -std::max<int64_t>(std::min(ns, look) / 100, 1);
-		SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0);
-		WaitForSingleObject(timer, INFINITE);
+		vpmu_sleep::sleep_ns(std::max<int64_t>(std::min(ns, look), 100));   // a cancellation looked for in between
 		cancel_point();
 		if (ns <= look) break;
 		ns = end - int64_t(now_ns_monotonic());

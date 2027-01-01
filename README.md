@@ -540,6 +540,8 @@ coils, lamps and mechs, and
 - The node boards fire the flippers, slingshots and pop bumpers themselves. A table closes the switches and moves
   its flippers from the flipper coils (the lower ones: `sLLFlipper` 48, `sLRFlipper` 46). GameOn is coil 33: a table
   that kicks its own slings and pops switches them with `SolCallback(GameOnSolenoid) = "vpmNudge.SolGameOn"`.
+- Some titles have a second display, `id=1`: the screen in The Mandalorian's topper (1280x800), Venom's (800x480), Stranger
+  Things LE's projector (848x480), Star Wars LE's playfield LCD (480x272) and Batman 66's Villain Vision.
 - The flippers' end-of-stroke switches follow the flippers' angles. Motors and steppers are mechs
   (`Controller.GetMech`), title by title in [src/spike2/README.md](src/spike2/README.md).
 - Set the switches the balls rest on (the trough) again once the machine runs.
@@ -619,6 +621,48 @@ ExecuteGlobal "Sub LoadVPinMAME(VPMver, VBSfile, VBSver)" & vbNewLine & _
 
 LoadVPMALT "", "WPC.VBS", 3.60      ' Whirlwind: Total Chaos: "S11.VBS"
 ```
+
+### Reading a game's memory
+
+A script can read the memory of the game that runs, for something no lamp, coil or display tells. It can only read.
+It works with the SPIKE 2 games, Chicago Gaming's games and Pedretti Gaming's Tales of the Arabian Nights.
+
+```vbscript
+v = Controller.ReadMemory32(address, otherwise)   ' a number of four bytes
+v = Controller.ReadMemory8(address, otherwise)    ' one byte, 0 to 255
+b = Controller.ReadMemory(address, size)          ' an array of 1 to 65536 bytes: b(0) is the first
+```
+
+The addresses belong to **one version of one game**: they change with every update, and an LE's are not a Pro's. Check
+the game first, and do nothing for one you have no addresses for:
+
+```vbscript
+Dim AdrCredits : AdrCredits = 0
+Select Case LCase(Controller.ROMName)
+    Case "iron_118h" : AdrCredits = &H61CE1C&    ' Iron Maiden LE 1.18: the credits, one byte
+End Select
+
+Sub CreditsTimer_Timer
+    If AdrCredits = 0 Then Exit Sub
+    Dim v : v = Controller.ReadMemory8(AdrCredits, -1)
+    If v = -1 Then Exit Sub                      ' not to be read now
+    CreditsText.Text = v
+End Sub
+```
+
+- **When a place can't be read** you get `otherwise` back (choose a number the game never has there), and `ReadMemory` gives
+  an empty array (`UBound(b) = -1`). There is no script error. It happens when no game runs, while it is still starting, when
+  the game has no such address, and always with the games not named above.
+- **Write addresses with an `&` at the end**: `&H8000&`. Without it VBScript takes `&H8000` to `&HFFFF` for negative numbers.
+- **A number of four bytes above `&H7FFFFFFF` comes out negative**, as VBScript has no larger whole number. For its plain
+  value: `If v < 0 Then v = v + 4294967296`. Do this after any `And`, `Or` or `Hex`, which fail on so large a number.
+- **Byte order**: `ReadMemory32` puts the bytes in the game's own order. `ReadMemory` gives them as they lie in memory.
+- **Cost**: a read takes about one millionth of a second, up to twice as long as a simple command (measured on a fast
+  PC). 200 reads in a 10 ms timer are no trouble. A block of 256 bytes costs as much as two or three reads, one of 4096 bytes
+  0.02 ms, one of 65536 bytes 0.7 ms: don't read the largest in a fast timer.
+- **The game goes on while you read.** Two reads in one timer can be from different moments. Values that belong together are
+  better read as one block with `ReadMemory`, though even then the game may be half way through writing them.
+- To find or watch an address, run the game in VPMU's own window: `vpmu_view <set> --read-memory <address>:<bytes>`.
 
 ## Building
 

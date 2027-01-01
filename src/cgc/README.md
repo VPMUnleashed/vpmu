@@ -238,6 +238,13 @@ the same way. The FRAM's layout and the settings table are the same in both. The
 each game, not at a fixed address, so the driver answers those at 0x1000-0x101f
 (`src/cgc/cgc_pinmame.cpp` has the layout). Everything else is at the program's own addresses.
 
+A table's script reads the same memory with `Controller.ReadMemory32`, `ReadMemory8` and `ReadMemory`
+(what they give: the Memory maps part of `src/spike2/README.md`). Numbers are in the game's own byte
+order. For the WPC remakes 0x0000-0xffff is the 6809's memory, high byte first, and from 0x10000 up
+the ARM program's, low byte first (`core_readMemoryBigEndianEnd`, set in `cgcwpc.c`); the other games
+are low byte first throughout. FunHouse 2.0 and Whirlwind have no `core_readMemoryHook`: nothing of
+theirs can be read.
+
 To check a map, the test tool is the plugin host:
 
     cgc_lptest <pinmame64.dll> <vpm path> pulpf_102 --seconds 270 --coins 0 ...

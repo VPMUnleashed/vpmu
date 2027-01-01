@@ -2322,14 +2322,9 @@ static int ReadThroughRamBase(const uint32_t address, uint8_t* const p_buffer, c
  * PinmameReadMainCPUMemory
  ******************************************************/
 
-PINMAMEAPI int PinmameReadMainCPUMemory(const uint32_t address, uint8_t* const p_buffer, const int size)
+/* the caller holds _stateMutex, and the emulation is running */
+static int ReadMainCPUMemory(const uint32_t address, uint8_t* const p_buffer, const int size)
 {
-	const std::shared_lock lock(_stateMutex);
-	if (!IsEmulationRunning() || p_buffer == nullptr || size <= 0)
-	{
-		return 0;
-	}
-
 	if (core_readMemoryHook != nullptr)
 	{
 		return core_readMemoryHook(address, p_buffer, size);
@@ -2347,6 +2342,61 @@ PINMAMEAPI int PinmameReadMainCPUMemory(const uint32_t address, uint8_t* const p
 	}
 
 	return size;
+}
+
+PINMAMEAPI int PinmameReadMainCPUMemory(const uint32_t address, uint8_t* const p_buffer, const int size)
+{
+	const std::shared_lock lock(_stateMutex);
+	if (!IsEmulationRunning() || p_buffer == nullptr || size <= 0)
+	{
+		return 0;
+	}
+
+	return ReadMainCPUMemory(address, p_buffer, size);
+}
+
+/******************************************************
+ * PinmameReadMainCPUValue
+ ******************************************************/
+
+PINMAMEAPI int PinmameReadMainCPUValue(const uint32_t address, const int size, uint32_t* const p_value)
+{
+	const std::shared_lock lock(_stateMutex);
+	if (!IsEmulationRunning() || p_value == nullptr || (size != 1 && size != 2 && size != 4))
+	{
+		return 0;
+	}
+
+	bool highByteFirst;
+	if (core_readMemoryHook != nullptr)
+	{
+		highByteFirst = address < core_readMemoryBigEndianEnd;
+	}
+	else
+	{
+		highByteFirst = cpunum_endianess(0) == CPU_IS_BE;
+
+		/* memory_get_read_ptr() gives such a CPU's bytes swapped within each bus word */
+		if (highByteFirst && cpunum_databus_width(0) > 8)
+		{
+			return 0;
+		}
+	}
+
+	uint8_t bytes[4];
+	if (ReadMainCPUMemory(address, bytes, size) != size)
+	{
+		return 0;
+	}
+
+	uint32_t value = 0;
+	for (int i = 0; i < size; i++)
+	{
+		value = (value << 8) | bytes[highByteFirst ? i : size - 1 - i];
+	}
+	*p_value = value;
+
+	return 1;
 }
 
 /******************************************************

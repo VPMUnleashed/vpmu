@@ -15,6 +15,8 @@
 #include <thread>
 #include <vector>
 
+#include "../../vpmu_common/vpmu_sleep.h"   // the frames' pacing
+
 namespace vpmu_proc {
 
 namespace {
@@ -202,7 +204,7 @@ struct av_display::impl {
 				}
 			}
 			const double e = now_s(), until = std::min(next, l0 + dt / 2);
-			if (e < until) std::this_thread::sleep_for(std::chrono::duration<double>(until - e));
+			if (e < until) vpmu_sleep::sleep_s(until - e);   // to half a millisecond, as Windows' Sleep is not
 		}
 	}
 };

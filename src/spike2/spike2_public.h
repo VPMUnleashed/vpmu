@@ -21,11 +21,13 @@ extern "C" {
 #define SPIKE2_LCD_WIDTH  1360
 #define SPIKE2_LCD_HEIGHT 768
 /* The board's other display, where a title has one: Star Wars' playfield mini LCD by default,
-   Stranger Things LE's projector the largest */
+   Stranger Things LE's projector, the screen in The Mandalorian's topper the largest */
 #define SPIKE2_MINI_WIDTH  480
 #define SPIKE2_MINI_HEIGHT 272
 #define SPIKE2_PROJECTOR_WIDTH  848
 #define SPIKE2_PROJECTOR_HEIGHT 480
+#define SPIKE2_TOPPER_WIDTH  1280
+#define SPIKE2_TOPPER_HEIGHT 800
 
 /* One of the machine's files: its name in the ROM set, where the machine has it - a path on the
    root partition (Stern's dynamic linker and libraries are the board's own), or NULL for the
@@ -70,7 +72,8 @@ void spike2_pinmame_set_log(void (*sink)(const char *line));
 /* The LCD's size, before spike2_pinmame_start(): 1360x768 (SPIKE2_LCD_WIDTH x SPIKE2_LCD_HEIGHT,
    also the largest) unless the title's is smaller - James Bond 60th's playfield LCD is 800x480 */
 void spike2_pinmame_set_lcd(unsigned width, unsigned height);
-/* The other display's size, before spike2_pinmame_start(): 0, 0 for the default, 480x272 */
+/* The other display's size, before spike2_pinmame_start(): 0, 0 for the default, 480x272; at most
+   SPIKE2_TOPPER_WIDTH x SPIKE2_TOPPER_HEIGHT */
 void spike2_pinmame_set_mini(unsigned width, unsigned height);
 /* Before spike2_pinmame_start(): how many of a clip's pictures a thread of its own decodes before the
    game wants them (2 unless set), 0 for none - VPMU_VIDEO_AHEAD=<0-8> in the environment goes before it */
@@ -148,10 +151,11 @@ unsigned spike2_pinmame_lcd(unsigned char *bgra);
    NULL before the first picture or if this is not the configured LCD size. */
 const unsigned char *spike2_pinmame_lcd_view(unsigned width, unsigned height);
 
-/* The board's other display, a title's playfield mini LCD (Star Wars) or projector (Stranger
-   Things LE), its size as spike2_pinmame_set_mini() set it: as spike2_pinmame_lcd(); 0 while the
-   game has shown it nothing */
+/* The board's other display, a title's playfield mini LCD (Star Wars), projector (Stranger
+   Things LE) or topper's screen (The Mandalorian), its size as spike2_pinmame_set_mini() set it: as
+   spike2_pinmame_lcd() and spike2_pinmame_lcd_view(); 0 while the game has shown it nothing */
 unsigned spike2_pinmame_mini_lcd(unsigned char *bgra);
+const unsigned char *spike2_pinmame_mini_lcd_view(unsigned width, unsigned height);
 
 /* Batman 66's Villain Vision, a small screen on its own node board (an lcdnode) that shows stills it
    holds, by number: the still the game has it show now and its brightness (0-255); 0 while it shows

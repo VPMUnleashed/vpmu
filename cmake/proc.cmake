@@ -68,6 +68,7 @@ set(_PINMAME_PROC_FFMPEG
 )
 
 set(_PINMAME_PROC_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
+include(${_PINMAME_PROC_LIST_DIR}/vpmu_common.cmake)   # vpmu_common_attach()
 # the ELF host's calls between the Linux program and Windows (src/proc/elf/elf_abi.asm); a language is enabled at
 # file scope
 if(PINMAME_PROC AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -594,6 +595,7 @@ function(pinmame_enable_proc target)
       $<TARGET_OBJECTS:proc>
    )
    _pinmame_proc_ffmpeg_objects(${target})
+   vpmu_common_attach(${target})   # the display's pictures (src/proc/av/av_draw.cpp)
    # the game's Python host, beside the library that starts it: when the library is built, and again whenever
    # the host changes (an edit to it alone relinks nothing)
    add_custom_command(TARGET ${target} POST_BUILD

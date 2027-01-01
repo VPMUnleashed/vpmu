@@ -148,7 +148,7 @@ void spike2_pinmame_set_lcd(unsigned width, unsigned height)
 
 void spike2_pinmame_set_mini(unsigned width, unsigned height)
 {
-	const bool fits = width && height && width <= SPIKE2_PROJECTOR_WIDTH && height <= SPIKE2_PROJECTOR_HEIGHT;
+	const bool fits = width && height && width <= SPIKE2_TOPPER_WIDTH && height <= SPIKE2_TOPPER_HEIGHT;
 	g_mini_width = fits ? width : SPIKE2_MINI_WIDTH;
 	g_mini_height = fits ? height : SPIKE2_MINI_HEIGHT;
 }
@@ -809,6 +809,12 @@ unsigned spike2_pinmame_mini_lcd(unsigned char *bgra)
 	if (!g_machine) return 0;
 	if (bgra && g_machine->mini_frames) std::memcpy(bgra, g_machine->mini.data(), g_machine->mini.size());
 	return g_machine->mini_frames;
+}
+
+const unsigned char *spike2_pinmame_mini_lcd_view(unsigned width, unsigned height)
+{
+	if (!g_machine || !g_machine->mini_frames || width != g_mini_width || height != g_mini_height) return nullptr;
+	return g_machine->mini.data();
 }
 
 int spike2_pinmame_tv(unsigned *still, unsigned *level)

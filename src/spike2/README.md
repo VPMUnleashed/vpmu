@@ -97,6 +97,10 @@ emulated at the system-call level.
   own, one per colour (green in attract, orange in a game), with a symbiote drawn over them. Which
   part of the machine shows it is not in the program or Stern's readmes. The same 28 LCD pictures a
   second.
+  **The screen in The Mandalorian's topper** (the Premium/LE's and the Pro's) is on that output as
+  well, 1280x800, the largest (`SPIKE2_INIT_TOPPER`, machine driver `spike2_topper`). The player sees
+  it in a pane of glass, so the game draws it mirrored; display 1 is turned back, as the player sees
+  it. The LCD gets 30 pictures a second with the topper and without it.
   `SPIKE2_GLCHECK=1` logs the first GL error of each kind after uploads and draws. Without ANGLE,
   `spike2_hle_libs.cpp` is a null renderer.
 - `spike2_hle_gst.cpp`, `spike2_video.*` - gstreamer 0.10 as the game uses it (filesrc ! qtdemux
@@ -321,9 +325,9 @@ emulated at the system-call level.
     King Kong turns its own off as a ball starts, and in play lights them for shots and modes. The
     other titles' board tables name a node 2 as well, but no LED is on it.
   - **Toppers: the numbers a table uses.** Each title's program looks for its topper's board, which its
-    table marks optional, and uses it when it answers: there is nothing to switch on. Fitted here
-    (lamps and switches by the game's own numbers, a solenoid's level 0-1; the rest of the titles'
-    toppers do not answer yet):
+    table marks optional, and uses it when it answers: there is nothing to switch on. Fitted for
+    every title (lamps and switches by the game's own numbers, a solenoid's level 0-1; Stern's universal
+    topper, node 14, which most of the programs list too, does not answer):
     - Dungeons & Dragons LE, the treasure chest: lamps 300-312 the chest, 314-326 gold, warrior, eyes
       and torches, 328-333 its sides, 335-343 its lid (RGB); the lid is mech 2 (0 open on the teeth, 500
       shut, 1000 open on the gold), which the library moves, closing 232 Teeth, 233 Closed (1.10 on)
@@ -377,6 +381,12 @@ emulated at the system-call level.
       393-401 and 402-410 Left and Right Eye, 411-428 Lower Right, 429-479, 480-530 and 531-581 Left, Center
       and Right Panel 1-17, 582-584 Right Screen; 54 the head up/down (75-95), 55 left/right (80-106).
       The game's other topper, R2-D2, runs beside him: with the motors, below.
+    - With a screen: The Mandalorian, both models: 200-295 Topper 1-32 (three lamps each, green, red,
+      blue: not red first), and the picture is display 1, 1280x800, dark around what it shows, to be
+      read from left to right (a hologram in glass on the machine): logos, scores and high scores
+      in attract; in a game the Beskar meter, a hologram (the Mythosaur, the Child ...) and six
+      weapons. With it the game has modes of its own (Mandalorian Madness, Beskar Bonanza, a Topper
+      Challenge: read in the program, not played in the harness). Nothing moves, no switches.
     - Dungeons & Dragons Pro: the LE's treasure chest and its numbers, but the lid is mech 0 (the Pro
       has no dragon steppers).
     - With a motor the library moves (every model and version; it closes the topper's switches itself, so a
@@ -797,8 +807,8 @@ libpinmame build expects.)
   driver `spike2_800`, `spike2_pinmame_set_lcd()`) in 32-bit colour: read back from the GPU as b,g,r,x bytes (with
   `GL_EXT_read_format_bgra`, else red and blue swapped while the rows are flipped), the screen's own words, which
   libpinmame hands to a VPX that says it shows 32-bit frames as they are, and to any other as r,g,b bytes. Star Wars' 480x272 playfield LCD is display 1, below the LCD (`spike2_lcd_mini`, machine driver
-  `spike2_mini`, `spike2_pinmame_mini_lcd()`), as is Stranger Things LE's 848x480 projector
-  (`spike2_lcd_projector`). ANGLE (`libEGL.dll`, `libGLESv2.dll`) is loaded
+  `spike2_mini`, `spike2_pinmame_mini_lcd()`), as are Stranger Things LE's 848x480 projector
+  (`spike2_lcd_projector`) and the 1280x800 screen in The Mandalorian's topper (`spike2_lcd_topper`). ANGLE (`libEGL.dll`, `libGLESv2.dll`) is loaded
   from beside the PinMAME library, or from the directory `SPIKE2_ANGLE` names; on Linux
   `libEGL.so` and `libGLESv2.so` from beside it, else the system's (Mesa's). With the system's, the
   default display can be Mesa's software renderer (llvmpipe) on a PC with a GPU; so the EGL devices
@@ -1179,7 +1189,7 @@ libpinmame build expects.)
   `mando_145`, below), numbered as
   Deadpool: coins 86-89, START 83, tournament 84, the Lockdown Button 80 (it fires the Auto Plunger,
   2), tilt 91, slam 94, the CPU board's 101-124. Six balls; boards 1, 8 and 9 (node firmware 1.33),
-  the QR scanner (4) and the topper (12) optional. The LE's mini playfield has two flippers on the
+  the QR scanner (4) and the topper (12, fitted) optional. The LE's mini playfield has two flippers on the
   buttons' second leaves (13 and 14, coils 8 and 9, no EOS switches; `FLIP_UL | FLIP_UR`), six
   targets (70-75), an enter opto (66), a diverter (21) and a motor that moves it between Mini PF Up
   (68) and Down (69): MINI PF CW and CCW, LED lines numbered 173 and 174 as are the Razor Crest's
@@ -1192,16 +1202,15 @@ libpinmame build expects.)
   12 s in (door open, Minus, Select: `--press 15:-124:12000 --press 18:111:200 --press 21:109:200`);
   coins on 86 work the coin meter (coil 33, solenoid 51), START turns GAME ON (33) and the trough on,
   BALL 1 and the weapon pick on the LCD, 58 fps. The game also sets `/dev/fb2` to 1280x800 for the
-  optional HDMI topper (node 12, a mirrored hologram): it draws there only when that board answers
-  (spike2boot `--board 12`: the Stern and Lucasfilm logos, mirrored), so the driver has no second
-  display. The Pro is `mando_145` (1.45.0, 2026-11-26; Stern's `mando_pro` card: its own program and
+  topper's screen and draws there only when that board answers: display 1 (see the toppers, above;
+  lamps to 295). The Pro is `mando_145` (1.45.0, 2026-11-26; Stern's `mando_pro` card: its own program and
   conagent, the other 42 ROMs, root files and kernel the LE's). The LE's cabinet numbers and boards; its
   mini playfield (diverter 21, enter opto 66) has one flipper, the Upper Right Flipper (14, coil 9;
   `FLIP_L | FLIP_UR`), Encounter Targets 1-6 (70-75) and an Encounter Back Entrance (62); no mini
   playfield left flipper (13, coil 8), no motors (no Mini PF Up/Down 68-69, no LED lines 173-174, so
   no shared lamp numbers), no Right Scoop (coil 13, opto 55), Magnet (16) or Right Up Post (19). The
   LE's left scoop is its Left Eject (37, coil 14) and the LE's right scoop lights the U-turn's (93-98,
-  flash 170). 17 coils, 99 switches, 226 LED channels, lamps to 171. spike2.vbs' `mando` case gives
+  flash 170). 17 coils, 99 switches, 226 LED channels, lamps to 171, the same topper's to 295. spike2.vbs' `mando` case gives
   the Pro no upper left key (`swULFlip = 0` when the set has no h, as for Foo Fighters' Pro).
   lptest: boots MANDO PRO V1.45.0; Guided Setup with the LE's recipe; four coins on 86 work the coin
   meter (51), START 83 turns GAME ON (33) and the trough (1) on; flippers 9 -> 3, 10 -> 4, 14 -> 9 (13
@@ -1665,8 +1674,8 @@ libpinmame build expects.)
   memory through `PinmameReadMainCPUMemory` as it changes.
 - **`vpmu_view`** (lptest `--window`; `src/spike2/spike2_lpview.cpp`) watches a game without VPX: the
   displays live in a window (display 0, a SPIKE 2 LCD or a DMD drawn large, and beside it display 1
-  where the title has one: Venom's 800x480 topper, Stranger Things' projector, Star Wars LE's mini LCD,
-  Batman 66's Villain Vision), the sound through the speakers (waveOut), and keys for the cabinet's
+  where the title has one: Venom's 800x480 topper, The Mandalorian's 1280x800 one, Stranger Things'
+  projector, Star Wars LE's mini LCD, Batman 66's Villain Vision), the sound through the speakers (waveOut), and keys for the cabinet's
   switches. Built from lptest's sources, so every lptest option still works in the window (`--set` for
   a switch closed at rest, `--press`, `--axis`, `--frames`, `--wav`): `g++ -std=c++20 -O2 -static
   [-DSPIKE2_LPTEST_VIEW -o vpmu_view.exe] spike2_lptest.cpp spike2_lpview.cpp -lgdi32 -lwinmm` (the
@@ -1760,6 +1769,12 @@ libpinmame build expects.)
   Player Count 1, the score up on each hit. TMNT: the harness only (its driver is on its own branch).
   Not measured: Aerosmith (older tables), Bond and The Beatles (the harness's balls get no further
   than ball 1 - Bond fires its trough again with a ball in the shooter lane).
+- **A table's script reads the same memory** with `Controller.ReadMemory32(address, otherwise)`,
+  `ReadMemory8(address, otherwise)` and `ReadMemory(address, size)` (an array of bytes): the plugin's own
+  commands, through libpinmame's `PinmameReadMainCPUValue` / `PinmameReadMainCPUMemory` and the hook
+  above. They only read. An address the game does not have, no game, a game still starting: `otherwise`,
+  or an empty array, and no script error. Numbers are low byte first, as the program's. The addresses are
+  one program's: they change with every version, so a script checks the set's name first.
 
 ## What Aerosmith LE 1.15.0 needs (from the image)
 

@@ -15,6 +15,7 @@
 #include "spike2_memory.h"
 #include "spike2_video.h"
 #include "spike2_set.h"
+#include "../vpmu_common/vpmu_pixels.h"
 
 #include <algorithm>
 #include <array>
@@ -390,13 +391,9 @@ int main(int argc, char **argv)
 					const uint8_t *Y = pic.data(), *U = Y + size_t(w) * h, *V = U + size_t(w / 2) * (h / 2);
 					std::vector<uint8_t> row(size_t(w) * 3);
 					for (uint32_t y = 0; y < h; y++) {
-						for (uint32_t x = 0; x < w; x++) {
-							const int c = Y[size_t(y) * w + x] - 16, d = U[size_t(y / 2) * (w / 2) + x / 2] - 128, e = V[size_t(y / 2) * (w / 2) + x / 2] - 128;
-							auto clamp = [](int v) { return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v); };
-							row[3 * x] = clamp((298 * c + 409 * e + 128) >> 8);
-							row[3 * x + 1] = clamp((298 * c - 100 * d - 208 * e + 128) >> 8);
-							row[3 * x + 2] = clamp((298 * c + 516 * d + 128) >> 8);
-						}
+						for (uint32_t x = 0; x < w; x++)
+							vpmu_pixels::yuv_pixel(vpmu_pixels::k_spike2, Y[size_t(y) * w + x], U[size_t(y / 2) * (w / 2) + x / 2], V[size_t(y / 2) * (w / 2) + x / 2],
+								row[3 * x], row[3 * x + 1], row[3 * x + 2]);
 						std::fwrite(row.data(), 1, row.size(), out);
 					}
 					std::fclose(out);

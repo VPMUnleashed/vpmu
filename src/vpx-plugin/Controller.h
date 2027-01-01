@@ -62,6 +62,12 @@ public:
    const vector<PinmameNVRAMState>& GetChangedNVRAM();
    const vector<PinmameSoundCommand>& GetNewSoundCommands();
 
+   // The game's memory, read only. What can't be read (no game running, no such address, a game whose memory the library
+   // does not reach) is 'otherwise', or an empty array: never a script error
+   int32_t ReadMemory32(double address, int32_t otherwise) const;
+   int32_t ReadMemory8(double address, int32_t otherwise) const;
+   vector<uint8_t> ReadMemory(double address, int size) const;
+
    // Inputs
    bool GetSwitch(int nSwitchNo) const;
    void SetSwitch(int nSwitchNo, bool state);

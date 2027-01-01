@@ -18,6 +18,8 @@
   its `Load`, which runs the plugin's copy by RunScript, lists the table in VPX's settings folder
   (`vpmu-tables-to-update.txt`) and has VPX show a notice each time (`PushNotification`, setting
   `UpdateNotice`).
+- Ours, not in upstream: the Controller's `ReadMemory32`, `ReadMemory8` and `ReadMemory` (`Controller.cpp`,
+  `PinMAMEPlugin.cpp`), with which a table's script reads the running game's memory. They only read.
 
 Our changes are the commits after these. VPMU is for VPX 10.9 (10.9.0 Rev 7267) and later.
 Rebuild against the headers of the VPX revision it runs in: the plugin API is a work in progress.

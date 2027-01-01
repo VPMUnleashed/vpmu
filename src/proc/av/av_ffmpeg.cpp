@@ -11,6 +11,7 @@
 
 #include "av_video_ffmpeg.h"
 #include "av_draw.h"
+#include "../../vpmu_common/vpmu_pixels.h"   // a video's transparency, premultiplied in
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -323,18 +324,7 @@ public:
 
 private:
 	// colours times their transparency, as the display draws them; false: every pixel is opaque
-	static bool premultiply(std::vector<uint32_t> &px)
-	{
-		bool seethrough = false;
-		for (uint32_t &p : px) {
-			const uint32_t a = p >> 24;
-			if (a == 255) continue;
-			seethrough = true;
-			const auto by_a = [a](uint32_t c) { return ((c & 255) * a + 127) / 255; };
-			p = a << 24 | by_a(p >> 16) << 16 | by_a(p >> 8) << 8 | by_a(p);
-		}
-		return seethrough;
-	}
+	static bool premultiply(std::vector<uint32_t> &px) { return !vpmu_pixels::premultiply(px.data(), px.size()); }
 
 	// libvpx's decoder for a video whose transparency is asked for; else, or with none in this FFmpeg, the one FFmpeg chose
 	const AVCodec *decoder_for(const ff_api &api, const AVStream *st, const AVCodec *chosen)

@@ -22,6 +22,7 @@
 option(PINMAME_CGC "Build the Chicago Gaming subsystem (src/cgc)" OFF)
 
 set(_PINMAME_CGC_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
+include(${_PINMAME_CGC_LIST_DIR}/vpmu_common.cmake)   # vpmu_common_attach()
 set(CGC_DYNARMIC_DIR "${_PINMAME_CGC_LIST_DIR}/../ext/dynarmic" CACHE PATH "dynarmic checkout, with its externals")
 
 set(_PINMAME_CGC_SOURCES
@@ -86,7 +87,7 @@ function(_pinmame_cgc_add_libraries reference_target)
       list(APPEND _srcs ${_PINMAME_CGC_LIST_DIR}/../${_s})
    endforeach()
    add_library(cgc OBJECT ${_srcs})
-   # zlib: FunHouse 2.0's PNGs (cgc_fh2_video.cpp); its sources are the consumer's own (ext/zlib)
+   # zlib (cgc_pinmame.cpp, cgc_pf_program.h): its sources are the consumer's own (ext/zlib)
    # and stb_vorbis (ext/miniaudio/extras), its sound packs' Ogg (cgc_fh2_ogg.c)
    target_include_directories(cgc BEFORE PRIVATE ${_PINMAME_CGC_LIST_DIR}/../src/cgc ${_PINMAME_CGC_LIST_DIR}/../ext/zlib ${_PINMAME_CGC_LIST_DIR}/../ext)
    target_link_libraries(cgc PRIVATE dynarmic)
@@ -125,6 +126,7 @@ function(pinmame_enable_cgc target)
       ${_PINMAME_CGC_LIST_DIR}/../src/wpc/cgctotan.c
       $<TARGET_OBJECTS:cgc>
    )
+   vpmu_common_attach(${target})   # FunHouse 2.0's pictures (src/cgc/cgc_fh2_video.cpp)
    # as a property: the consumer may link with target_link_libraries' plain signature (PinMAME.exe's
    # CMakeLists does) or the keyword one (libpinmame's), and the two cannot be mixed on one target
    set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES dynarmic)

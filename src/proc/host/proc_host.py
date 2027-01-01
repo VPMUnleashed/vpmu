@@ -127,6 +127,9 @@ ROOT = os.path.join(STATE, 'vpmu', 'root')
 MEMINFO = os.path.join(ROOT, 'proc', 'meminfo')     # the cabinet's /proc/meminfo
 WINDOWS = os.name == 'nt'
 PY2 = sys.version_info[0] == 2
+# what time spans are measured by: a monotonic clock (setting the date does not move it), to the microsecond. Python 2 has
+# none: time.clock on Windows (the performance counter; time.time moves in 15.6 ms steps there), time.time elsewhere
+monotonic = time.clock if WINDOWS and PY2 else time.time if PY2 else time.perf_counter
 TRACE = os.environ.get('VPMU_PROC_TRACE') == '1'
 STANDINS = set()   # VPMU_PROC_STANDINS, filled by main() once the start's words have set the environment
 SHARED = []        # VPMU_PROC_IMPORT's folders of the set's game folder, filled by main() as STANDINS is
@@ -544,22 +547,24 @@ def listdir(p):
     return names
 
 HELD = 2.0      # s: how long a save waits for another program
+BUSY = 5, 32, 183   # Windows' errors for that: 32 it is in use; 5 it is mapped into memory; 5 or 183 it is deleted, but its
+                    # name stays taken until the other program closes it (on network drives, and Windows' older way)
 _clock, _sleep = getattr(time, 'perf_counter', None) or time.clock, time.sleep
-_waited = {}    # the files waited for: True when that was in vain, they are not waited for again
+_waited = {}    # the files waited for: True when that was in vain, they are not waited for again until they are free
 
 def when_free(f, *paths):
     """f(*paths), a rename or remove of files the game saves (the state folder). While another program has such a file
-    open (a virus scanner, a backup), Windows refuses it: error 32. On the cabinet's Linux that cannot happen, so the
-    game has no answer to it and stops. It is tried again until the file is free, for up to HELD seconds; then the
-    error is the game's. Every other error is, at once"""
+    open (a virus scanner, a backup), Windows refuses it (BUSY). On the cabinet's Linux that cannot happen, so the game
+    has no answer to it and stops. It is tried again until the file is free, for up to HELD seconds; then the error is
+    the game's. Every other error is, at once, and so is one about a folder"""
     began = None
     while True:
         try:
             got = f(*paths)
             break
         except EnvironmentError as e:
-            if getattr(e, 'winerror', None) != 32 or _waited.get(paths): raise
-            if not all(isinstance(p, _text) and inside(p, STATE) for p in paths): raise
+            if getattr(e, 'winerror', None) not in BUSY or _waited.get(paths): raise
+            if not all(isinstance(p, _text) and inside(p, STATE) and not _isdir(p) for p in paths): raise
             now = _clock()
             if began is None: began = now
             if now - began > HELD:
@@ -568,7 +573,8 @@ def when_free(f, *paths):
                      % (_named(paths), now - began))
                 raise
         _sleep(0.01)
-    if began is not None and paths not in _waited:
+    if _waited.get(paths): _waited[paths] = False
+    elif began is not None and paths not in _waited:
         _waited[paths] = False
         note('%s: another program had it open, the game waited %.0f ms' % (_named(paths), (_clock() - began) * 1000))
     return got
@@ -1731,7 +1737,7 @@ def original_game(args):
     in_set = '/'.join(['game'] + CODE_PARTS + in_code.split(os.sep)) if in_code else '-'
     hold = hold_time(for_read(os.path.normpath(os.path.join(here, settings.replace('\\', '/'))))) if settings else 0
     note("the original game: VPMU is asked to play %s (%s), Start held for %d ms ends it" % (rom, in_set, hold))
-    started, answer, rest = time.time(), None, b''
+    started, answer, rest = monotonic(), None, b''
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         s.connect((link.group(1), int(link.group(2))))
@@ -1751,7 +1757,7 @@ def original_game(args):
         _ORIGINAL['segments'] = None
         s.close()
     code = 1 if answer is None else answer
-    note('the original game ended (%d) after %.0f s: the menu is back' % (code, time.time() - started))
+    note('the original game ended (%d) after %.0f s: the menu is back' % (code, monotonic() - started))
     return code
 
 def _ftd2xx_as_ours(folder):
@@ -1832,7 +1838,7 @@ def maker_pinmame(cmd):
     log = _open(log_path, 'a')
     note("the game runs its PinMAME (the original game): %s %s, in %s (%d of the set's files put there)"
          % (exe, ' '.join(args), cwd, copied))
-    started = time.time()
+    started = monotonic()
     front = _window_api()[0].GetForegroundWindow()
     shown = subprocess.STARTUPINFO()
     shown.dwFlags |= 1          # STARTF_USESHOWWINDOW: its window's first show,
@@ -1851,7 +1857,7 @@ def maker_pinmame(cmd):
     code = proc.wait()
     _PINMAME['pid'] = None
     log.close()
-    note("the game's PinMAME ended (exit code %s) after %.0f s" % (code, time.time() - started))
+    note("the game's PinMAME ended (exit code %s) after %.0f s" % (code, monotonic() - started))
     return code
 
 # --- a game that runs parts of itself in processes of their own (Bride of Pinbot 2.0's dot display and its online
@@ -1877,9 +1883,9 @@ def multiprocessing_standins():
         def put(self, data):
             with self.changed:
                 if len(self.items) >= Box.LIMIT:
-                    until = time.time() + Box.WAIT
+                    until = monotonic() + Box.WAIT
                     while len(self.items) >= Box.LIMIT:
-                        left = until - time.time()
+                        left = until - monotonic()
                         if left <= 0: break
                         self.changed.wait(min(left, 0.05))
                 self.items.append(data)
@@ -2066,9 +2072,9 @@ def forced(f):
     def g(file, *a, **k):
         name = getattr(file, 'name', None)
         if isinstance(name, _text):
-            now, last = time.time(), _forced.get(name, 0)
+            now, last = monotonic(), _forced.get(name)
             _forced[name] = now
-            if 0 <= now - last < 5: return None
+            if last is not None and 0 <= now - last < 5: return None
         return f(file, *a, **k)
     return _func(g)
 
@@ -2351,7 +2357,6 @@ def video_player(kind):
     lib.vpmu_video_info.restype = None
     lib.vpmu_video_error.argtypes = [P]
     lib.vpmu_video_close.argtypes, lib.vpmu_video_close.restype = [P], None
-    clock = time.clock if WINDOWS and PY2 else time.time     # Windows' time.time() moves in steps of a tick
     WAIT_MS = 5         # the longest a call waits: the thread looks for the game's next command between calls
     LATE = 0.5          # seconds behind its time a video still catches up
 
@@ -2427,7 +2432,7 @@ def video_player(kind):
                 return None, 'paused'
             if not self.v or (self.ended and self.ahead is None): return None, 'eof'
             if not self._next(WAIT_MS): return None, ('eof' if self.ended else 0.01)
-            now = clock()
+            now = monotonic()
             if self.start is None: self.start = now - self.ahead[0]
             fps = self._info()[2]
             if fps > 24.5:
@@ -2483,9 +2488,9 @@ def video_player(kind):
         def put(self, item, block=True, timeout=None):
             import Queue as errors
             with self.changed:
-                until = None if timeout is None else clock() + timeout
+                until = None if timeout is None else monotonic() + timeout
                 while self.full() and not self.ended:
-                    left = 0.05 if until is None else until - clock()
+                    left = 0.05 if until is None else until - monotonic()
                     if not block or left <= 0: raise errors.Full
                     self.changed.wait(min(left, 0.05))
                 self.items.append(item)
@@ -2493,9 +2498,9 @@ def video_player(kind):
         def get(self, block=True, timeout=None):
             import Queue as errors
             with self.changed:
-                until = None if timeout is None else clock() + timeout
+                until = None if timeout is None else monotonic() + timeout
                 while not self.items:
-                    left = 0.05 if until is None else until - clock()
+                    left = 0.05 if until is None else until - monotonic()
                     if not block or left <= 0: raise errors.Empty
                     self.changed.wait(min(left, 0.05))
                 item = self.items.popleft()
@@ -2666,6 +2671,14 @@ def topper_line():
 # --- the game
 def main():
     if not WINDOWS and os.environ.get('VPMU_PROC_LIFELINE'): lifeline(os.environ['VPMU_PROC_LIFELINE'])
+    if WINDOWS:
+        # Windows gives each program its own timer resolution: without this the game's sleeps and timed waits (time.sleep,
+        # a Condition's or a Queue's timeout) last at least a tick of 15.6 ms, which paces its videos too
+        try:
+            import ctypes
+            ctypes.windll.winmm.timeBeginPeriod(1)
+        except Exception as e:
+            note('timer resolution: %s' % e)
     words = START.split()
     for w in words[:-1]:     # the start-up's environment first, as it sets it before the game is imported
         k, _, v = w.partition('=')

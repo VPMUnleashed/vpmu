@@ -13,9 +13,8 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mftransform.h>
-#if defined(_M_X64)
-#include <emmintrin.h>
-#endif
+
+#include "../../vpmu_common/vpmu_pixels.h"   // a WebM's transparency premultiplied in, NV12 frames to pixels
 
 #include <algorithm>
 #include <atomic>
@@ -510,34 +509,7 @@ public:
 			scale_plane(m_plane.data(), m_pw, 1, m_pw, m_ph, m_scaled.data(), bm.w, bm.h);
 			a = m_scaled.data();
 		}
-		bool opaque = true;
-		size_t p = 0;
-#if defined(_M_X64)
-		// four at a time, the plain code's results exactly: n / 255 is (n + 1 + (n >> 8)) >> 8 for any n here
-		const __m128i zero = _mm_setzero_si128(), n127 = _mm_set1_epi16(127), one = _mm_set1_epi16(1), rgb = _mm_set1_epi32(0x00FFFFFF);
-		for (; p + 4 <= bm.px.size(); p += 4) {
-			int four;
-			memcpy(&four, a + p, 4);
-			if (four == -1) continue;
-			opaque = false;
-			const __m128i a16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(four), zero), aa = _mm_unpacklo_epi16(a16, a16);
-			const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&bm.px[p]));
-			__m128i lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(c, zero), _mm_unpacklo_epi32(aa, aa)), n127);
-			__m128i hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(c, zero), _mm_unpackhi_epi32(aa, aa)), n127);
-			lo = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(lo, one), _mm_srli_epi16(lo, 8)), 8);
-			hi = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(hi, one), _mm_srli_epi16(hi, 8)), 8);
-			const __m128i out = _mm_or_si128(_mm_and_si128(_mm_packus_epi16(lo, hi), rgb), _mm_slli_epi32(_mm_unpacklo_epi16(a16, zero), 24));
-			_mm_storeu_si128(reinterpret_cast<__m128i *>(&bm.px[p]), out);
-		}
-#endif
-		for (; p < bm.px.size(); p++) {
-			const uint32_t al = a[p];
-			if (al == 255) continue;
-			opaque = false;
-			const uint32_t c = bm.px[p], r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
-			bm.px[p] = (al << 24) | (((r * al + 127) / 255) << 16) | (((g * al + 127) / 255) << 8) | ((b * al + 127) / 255);
-		}
-		bm.opaque = opaque;
+		bm.opaque = vpmu_pixels::premultiply_by(bm.px.data(), a, bm.px.size());
 		return std::string();
 	}
 
@@ -907,39 +879,12 @@ private:
 	bool bt709() const { return m_see && m_ah > av_video::k_sd; }
 
 	// a row of a frame's planes (Y, then U and V a byte each in turn at half the size) as pixels, by BT.601's matrix
-	// or BT.709's
+	// or BT.709's (vpmu_pixels.h)
 	static void nv12_row(const uint8_t *y, const uint8_t *uv, uint32_t *out, int w, bool full, bool hd)
 	{
-		// times 8192: Y; red's V, green's U and V, blue's U
-		static const int k[4][5] = { { 9539, 13075, 3209, 6660, 16525 }, { 8192, 11485, 2819, 5850, 14516 },
-			{ 9539, 14686, 1747, 4366, 17305 }, { 8192, 12901, 1535, 3835, 15201 } };
-		const int *of = k[(hd ? 2 : 0) + (full ? 1 : 0)];
-		const int from = full ? 0 : 16, ky = of[0], rv = of[1], gu = of[2], gv = of[3], bu = of[4];
-		int x = 0;
-#if defined(_M_X64)
-		const __m128i zero = _mm_setzero_si128(), low = _mm_set1_epi16(255), half = _mm_set1_epi16(8), mid = _mm_set1_epi16(128), black = _mm_set1_epi16(short(from));
-		const __m128i Ky = _mm_set1_epi16(short(ky)), Rv = _mm_set1_epi16(short(rv)), Gu = _mm_set1_epi16(short(gu)), Gv = _mm_set1_epi16(short(gv)), Bu = _mm_set1_epi16(short(bu));
-		for (; x + 8 <= w; x += 8) {
-			const __m128i c = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(uv + x));
-			__m128i u = _mm_and_si128(c, low), v = _mm_srli_epi16(c, 8);
-			u = _mm_slli_epi16(_mm_sub_epi16(_mm_unpacklo_epi16(u, u), mid), 7);
-			v = _mm_slli_epi16(_mm_sub_epi16(_mm_unpacklo_epi16(v, v), mid), 7);
-			__m128i l = _mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(y + x)), zero);
-			l = _mm_add_epi16(_mm_mulhi_epi16(_mm_slli_epi16(_mm_sub_epi16(l, black), 7), Ky), half);
-			const __m128i r = _mm_srai_epi16(_mm_add_epi16(l, _mm_mulhi_epi16(v, Rv)), 4);
-			const __m128i g = _mm_srai_epi16(_mm_sub_epi16(_mm_sub_epi16(l, _mm_mulhi_epi16(u, Gu)), _mm_mulhi_epi16(v, Gv)), 4);
-			const __m128i b = _mm_srai_epi16(_mm_add_epi16(l, _mm_mulhi_epi16(u, Bu)), 4);
-			const __m128i bg = _mm_unpacklo_epi8(_mm_packus_epi16(b, b), _mm_packus_epi16(g, g));
-			const __m128i ra = _mm_unpacklo_epi8(_mm_packus_epi16(r, r), _mm_set1_epi8(-1));
-			_mm_storeu_si128(reinterpret_cast<__m128i *>(out + x), _mm_unpacklo_epi16(bg, ra));
-			_mm_storeu_si128(reinterpret_cast<__m128i *>(out + x + 4), _mm_unpackhi_epi16(bg, ra));
-		}
-#endif
-		const auto byte = [](int v) { return uint32_t(std::max(0, std::min(255, (v + 4096) >> 13))); };
-		for (; x < w; x++) {
-			const int l = (y[x] - from) * ky, u = uv[x & ~1] - 128, v = uv[(x & ~1) + 1] - 128;
-			out[x] = 0xFF000000u | byte(l + v * rv) << 16 | byte(l - u * gu - v * gv) << 8 | byte(l + u * bu);
-		}
+		namespace px = vpmu_pixels;
+		const px::yuv_matrix &m = hd ? (full ? px::k_bt709_full : px::k_bt709) : (full ? px::k_bt601_full : px::k_bt601);
+		px::nv12_row<true>(y, uv, w, m, reinterpret_cast<uint8_t *>(out));
 	}
 
 	std::shared_ptr<av_bitmap> frame_of(IMFSample *s)

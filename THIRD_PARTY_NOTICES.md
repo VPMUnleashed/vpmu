@@ -55,7 +55,7 @@ such a binary on must pass on these notices with it.
   same two sources built with Python 3.14's headers (python.org's Python 3.14.11, checked by its SHA-256) and
   a small layer of this repository's (`src/proc/pinproc3`), for a Python 3 game (Galactic Tank Force), with the same
   notices in the `.LICENSE.txt` of its name. The build downloads their sources. The library itself compiles in, to draw and play an
-  American Pinball game's display, stb_image (`ext/stb`) and stb_truetype (`ext/imgui`), stb_vorbis and miniaudio
+  American Pinball game's display, stb_image (`ext/stb`; FunHouse 2.0's pictures too) and stb_truetype (`ext/imgui`), stb_vorbis and miniaudio
   (`ext/miniaudio`), each public domain or MIT, and JSON for Modern C++ (`ext/nlohmann`; MIT). Their licences are below.
 - **What the ROM builder downloads**: when a game needs them, the VPMU app fetches Unity's player from Unity, Python
   2.7.18 and the packages a game imports from python.org, PyPI and libsdl-org (for Galactic Tank Force on Windows,
@@ -83,6 +83,8 @@ such a binary on must pass on these notices with it.
   Godot extension the Windows build makes beside the library (`src/fast/gd`, `cmake/godot_extension.cmake`) and the
   VPMU workflow's Windows package ships: a Barrels of Fun game or Spooky's Godot game loads it to reach the emulated
   board. Its licence is below.
+- **sse2neon** (`ext/sse2neon.h`; MIT, the SSE2NEON contributors, https://github.com/DLTcollab/sse2neon), from PinMAME's own
+  sources: compiled into the ARM64 builds only (Linux ARM64, macOS). Its licence is below.
 
 ## Data in this repository
 
@@ -346,6 +348,32 @@ the Software without restriction, including without limitation the rights to
 use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
 of the Software, and to permit persons to whom the Software is furnished to do
 so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## sse2neon (MIT), in VPMU's library (ARM64)
+
+```
+sse2neon is freely redistributable under the MIT License.
+
+Copyright (c) 2015-2025 SSE2NEON Contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

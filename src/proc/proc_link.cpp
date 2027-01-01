@@ -23,6 +23,8 @@
 #include <unistd.h>
 #endif
 
+#include "../vpmu_common/vpmu_sleep.h"   // the answer's delay
+
 namespace vpmu_proc {
 
 namespace {
@@ -161,16 +163,7 @@ link::caller link::check_token(socket_t s, std::string &what)
 
 void link::wait_answer_delay()
 {
-#ifdef _WIN32
-	// 0x00000002: CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803); a plain sleep may take 15 ms
-	static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS);
-	if (timer) {
-		LARGE_INTEGER due;
-		due.QuadPart = -int64_t(m_delay_us) * 10;
-		if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) { WaitForSingleObject(timer, INFINITE); return; }
-	}
-#endif
-	std::this_thread::sleep_for(std::chrono::microseconds(m_delay_us));
+	vpmu_sleep::sleep_us(m_delay_us);   // a plain sleep may take 15 ms on Windows
 }
 
 void link::run()

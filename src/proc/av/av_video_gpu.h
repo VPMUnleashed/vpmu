@@ -16,6 +16,8 @@
 
 #include <map>
 
+#include "../../vpmu_common/vpmu_sleep.h"
+
 namespace vpmu_proc {
 
 namespace {
@@ -195,15 +197,11 @@ private:
 // with the table takes a frame or two of the table's to answer, and a video must not wait that long for each picture
 class gpu_reader {
 public:
-	explicit gpu_reader(std::shared_ptr<gpu_device> dev) : m_dev(std::move(dev))
-	{
-		m_timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS);   // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803)
-	}
+	explicit gpu_reader(std::shared_ptr<gpu_device> dev) : m_dev(std::move(dev)) {}
 	~gpu_reader()
 	{
 		drop();
 		for (slot &b : m_slots) release(b.back);
-		if (m_timer) CloseHandle(m_timer);
 	}
 	gpu_reader(const gpu_reader &) = delete;
 	gpu_reader &operator=(const gpu_reader &) = delete;
@@ -269,14 +267,8 @@ private:
 		int w = 0, h = 0;
 	};
 
-	// half a millisecond; without such a timer Sleep's, up to 16
-	void pause()
-	{
-		LARGE_INTEGER due;
-		due.QuadPart = -5000;
-		if (m_timer && SetWaitableTimer(m_timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(m_timer, 20);
-		else Sleep(1);
-	}
+	// half a millisecond (a plain Sleep's: up to 16)
+	void pause() { vpmu_sleep::sleep_us(500); }
 
 	void drop()
 	{
@@ -376,7 +368,6 @@ private:
 	}
 
 	std::shared_ptr<gpu_device> m_dev;
-	HANDLE m_timer = nullptr;
 	ID3D11VideoProcessorEnumerator *m_en = nullptr;
 	ID3D11VideoProcessor *m_vp = nullptr;
 	ID3D11Texture2D *m_out = nullptr;

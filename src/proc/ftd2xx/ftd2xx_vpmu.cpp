@@ -38,6 +38,8 @@
 #include <string>
 #include <vector>
 
+#include "../../vpmu_common/vpmu_sleep.h"   // the writes' pacing
+
 #pragma comment(lib, "ws2_32.lib")
 
 namespace {
@@ -95,10 +97,9 @@ struct device {
 	std::mutex mu;
 	std::vector<uint8_t> rx;   // received, not yet read
 	uint64_t in = 0, out = 0;
-	// pacing: performance-counter ticks between writes, when the last one started, and a high-resolution timer
-	// to wait on (Windows 10 1803 and later; without one the wait yields until it is time)
+	// pacing: performance-counter ticks between writes, and when the last one started. The wait sleeps where the sleep
+	// is precise (vpmu_sleep.h: Windows 10 1803 and later), and yields until it is time
 	LONGLONG pace = 0, last_write = 0;
-	HANDLE timer = nullptr;
 	uint64_t paced = 0, burst = 0;
 	// a read (FT_GetQueueStatus, FT_Read) since the last write: the next write starts a pass, and is paced
 	std::atomic<bool> read_since_write { true };
@@ -127,9 +128,7 @@ void pace_setup(device *d)
 	if (const char *v = getenv("VPMU_PROC_LINK_PACE_US")) us = strtol(v, nullptr, 10);
 	if (us <= 0) return;
 	d->pace = counter_hz() * us / 1000000;
-	constexpr DWORD k_high_resolution = 0x00000002;   // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-	d->timer = CreateWaitableTimerExW(nullptr, nullptr, k_high_resolution, TIMER_ALL_ACCESS);
-	logf("pacing: a write at most every %ld us (%s)", us, d->timer ? "high-resolution timer" : "yielding");
+	logf("pacing: a write at most every %ld us (%s)", us, vpmu_sleep::precise() ? "high-resolution timer" : "yielding");
 }
 
 void pace_wait(device *d)
@@ -143,12 +142,7 @@ void pace_wait(device *d)
 	LONGLONG now = counter();
 	if (d->last_write && now < due) {
 		d->paced++;
-		if (d->timer) {
-			LARGE_INTEGER rel;
-			rel.QuadPart = -((due - now) * 10000000 / counter_hz());   // 100 ns units, relative
-			if (rel.QuadPart < 0 && SetWaitableTimer(d->timer, &rel, 0, nullptr, nullptr, FALSE))
-				WaitForSingleObject(d->timer, 50);
-		}
+		if (vpmu_sleep::precise()) vpmu_sleep::sleep_ns((due - now) * 1000000000 / counter_hz());
 		while ((now = counter()) < due) SwitchToThread();
 	}
 	d->last_write = now;
@@ -405,7 +399,6 @@ FT_STATUS FTD2XX_API_CALL FT_Close(FT_HANDLE ftHandle)
 		(unsigned long long)d->in, (unsigned long long)d->out, (unsigned long long)d->paced, (unsigned long long)d->burst,
 		(unsigned long long)d->asked, (unsigned long long)d->answered, (unsigned long long)d->waits);
 	closesocket(d->s);
-	if (d->timer) CloseHandle(d->timer);
 	delete d;
 	return FT_OK;
 }
