@@ -618,4 +618,5 @@ const struct GameDriver driver_##NAME =         \
 ***************************************************************************/
 
 extern struct GameDriver *drivers[];
+#define CUSTOM_DRIVERS 256 /* free places after the last one, for custom sets (libpinmame/customs.h) */
 extern const struct GameDriver *test_drivers[];

@@ -23,6 +23,7 @@
 #include <unistd.h>
 #endif
 
+#include "../vpmu_common/vpmu_container.h"
 #include "../vpmu_common/vpmu_sleep.h"   // the answer's delay
 
 namespace vpmu_proc {
@@ -83,6 +84,9 @@ bool link::open(std::string &error)
 #ifdef _WIN32
 	WSADATA wsa;
 	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { error = "Winsock does not start"; return false; }
+#endif
+#ifdef _WIN32
+	const vpmu_container::as_game as;   // a game that runs apart reaches only ports made as its own
 #endif
 	const native_t l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	m_listener = wrap(l);

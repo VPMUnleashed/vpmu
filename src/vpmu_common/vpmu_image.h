@@ -27,6 +27,8 @@ bool decode(const void *data, size_t size, picture &out, std::string &why);
 
 // its width and height from the file's first bytes, without decoding it; false: not a picture this reads
 bool size(const void *data, size_t size, int &w, int &h);
+// the same, and whether it has transparency (picture::alpha)
+bool size(const void *data, size_t size, int &w, int &h, bool &alpha);
 
 } // namespace vpmu_image
 

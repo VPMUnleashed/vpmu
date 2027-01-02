@@ -118,6 +118,7 @@ DWORD WINAPI thread_main(void *p)
 	lthread *t = static_cast<lthread *>(p);
 	t_self = t;
 	elf_fpu_init();
+	thread_starts();
 	zero_stack_below();
 	t->result = call(t->fn, { uint64_t(t->arg) });
 	run_key_destructors();
@@ -440,6 +441,7 @@ int clock_nanosleep_(int clk, int flags, const lts *req, lts *rem)
 }
 int usleep_(uint32_t us) { sleep_ns(int64_t(us) * 1000); return 0; }
 unsigned sleep_(unsigned s) { sleep_ns(int64_t(s) * 1000000000); return 0; }
+int pause_() { for (;;) sleep_ns(1000000000); }   // until a signal: none comes here
 
 // ---- syscall: the few the libraries make directly
 
@@ -620,6 +622,7 @@ void register_thread()
 		S("clock_nanosleep", clock_nanosleep_, "i:iipp"),
 		S("usleep", usleep_, "i:i"),
 		S("sleep", sleep_, "i:i"),
+		S("pause", pause_, "i:"),
 		S("syscall", syscall_, "i:i."),
 		S("signal", signal_, "p:ip"),
 		S("sigaction", sigaction_, "i:ipp"),

@@ -1119,7 +1119,7 @@ static fast_tGameData predatorGameData = {
   { NULL, 0, 0 },
   { 128, 128, 128, 0 },
   { { 'D', 2 * 8 + 1 }, { 'R', 2 * 8 + 1 }, { 'D', 3 * 8 + 0 } },
-  "SDL_AUDIODRIVER=dsp /opt/game/pinprog ; VPMU_ELF_SCREENS=1920x1080 GST_REGISTRY_FORK=no GST_PLUGIN_PATH=/lib/gstreamer-1.0 "
+  "SDL_AUDIODRIVER=dsp VPMU_ELF_READ_AHEAD=/opt/game/audio /opt/game/pinprog ; VPMU_ELF_SCREENS=1920x1080 GST_REGISTRY_FORK=no GST_PLUGIN_PATH=/lib/gstreamer-1.0 "
     "/opt/game/vidprog",
   "1920x1080"
 };

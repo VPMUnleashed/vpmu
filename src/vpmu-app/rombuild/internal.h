@@ -63,6 +63,7 @@ struct FoundFile
    int input = 0;
    int64_t part_start = 0;
    int block_size = 0;
+   int64_t changed = 0;   // when it was last written, in seconds since 1970, where the file system says it
    std::shared_ptr<Nest> nest;
 };
 // The bytes before a file's data in a set's zip (write_zip): its local header, with its name, and for a file of 4 GB

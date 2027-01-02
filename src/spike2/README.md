@@ -683,6 +683,11 @@ libpinmame build expects.)
   Deadpool 77 s, King Kong 82 s, Aerosmith 108 s, D&D 130 s. A new set goes into the script's
   `KnownSet` table too (the ROM block's names, sizes and CRCs; the kernel's); a code version it
   does not know still gives a zip, named after its folder.
+- **Custom versions**: a changed game the library has no set of (other videos, sounds or rules on the same machine) is
+  `<game>_<name>.zip` with a `vpmu/custom.txt` in it, which the VPMU app writes (`src/vpmu-app/README.md`). The library
+  (`src/libpinmame/customs.cpp`) gives it a driver after its own: its base's machine, the custom's name and its own ROM
+  list, so its NVRAM is its own. One of an older SDK, whose program has no coil numbers, brings its base's in that file,
+  by the program's names for the coils. `PinmameGetCustoms` lists those found, with the reason for any that can not run.
 - **Start-up**: PinMAME loads the ROMs in under half a second. From a set already in the host's
   file cache the game is in attract mode in about 10 s; cold, from a USB hard disk, the reads at
   start-up (some 240 MB for Deadpool, page by page) hold it back to about 30 s. Loading every file

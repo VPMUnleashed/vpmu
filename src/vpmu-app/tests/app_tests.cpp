@@ -1,6 +1,7 @@
 // license:BSD-3-Clause
 
-// VPMU app: tests of finding Visual Pinball X, choosing it, its tables, where Add a game puts a set, VPMU's roms folder, the viewer
+// VPMU app: tests of finding Visual Pinball X, choosing it, its tables, where Add a game puts a set, custom sets (which version a
+// table plays, where one goes, removing one), VPMU's roms folder, the viewer
 // Watch starts, and the update's download and checks, on scratch folders.
 // Built with -DVPMU_APP_TESTS=ON (a test build: it reads a release from a folder). It changes nothing outside
 // VPMU_TEST_DIR, which it needs:
@@ -12,6 +13,7 @@
 //                        is installed)
 #include "checks.h"
 #include "common.h"
+#include "customs.h"
 #include "library.h"
 #include "looks.h"
 #include "platform.h"
@@ -856,6 +858,108 @@ void test_tables(const fs::path& root)
    CHECK(machine_title("Cactus Canyon (Chicago Gaming remake, 1.15 Saloon)") == "Cactus Canyon (Chicago Gaming remake)", "a title without its version");
 }
 
+// Custom sets: alias.txt, which has a table play one (the user's own lines in it stay), where a custom goes, its removal
+void test_customs(const fs::path& root)
+{
+   const fs::path dir = root / "customs", shared = dir / "vpm", table = dir / "Tables" / "Jurassic Park" / "pinmame", other = dir / "Tables" / "Jurassic Park 2" / "pinmame";
+   for (const fs::path& p : { shared, table, other })
+      mkdir(p / "roms");
+   const std::vector<std::string> machine = sets_of_machine("jpark_116h");
+   CHECK(std::find(machine.begin(), machine.end(), "jpark_115hc") != machine.end() && std::find(machine.begin(), machine.end(), "jpark_116") == machine.end(),
+      "the sets a table for that machine may ask for: the LE's, not the Pro's");
+   std::string error, text;
+   CHECK(version_played(table, "jpark_116h").empty() && play_version(table, "jpark_116h", "", error) && list_dir(table, false).empty(), "no alias.txt: the table's own, and none is made");
+   // the user's own file: a comment, another machine's line, and one for this machine; one line's end is Linux's, the last has none
+   const std::string mine = "# mine\r\nafm_113,afm_113b\nJPARK_116H, jpark_115h ; note\r\njpark_115hc,jpark_116h";
+   write_file(table / "alias.txt", mine);
+   CHECK(read_aliases(table)["jpark_116h"] == "jpark_115h" && version_played(table, "jpark_116h").empty(), "a line the user wrote is no custom");
+   CHECK(play_version(table, "jpark_116h", "", error) && read_file(table / "alias.txt", text) && text == mine, "no custom to take out: the file stays as it is");
+   CHECK(play_version(table, "jpark_116h", "jpark_dino", error), "a custom chosen: " + error);
+   auto aliases = read_aliases(table);
+   CHECK(version_played(table, "jpark_116h") == "jpark_dino" && aliases["jpark_115hc"] == "jpark_dino" && !aliases.count("jpark_116") && aliases["afm_113"] == "afm_113b",
+      "every version of the machine plays it, before the user's own lines, and nothing else does");
+   CHECK(read_file(table / "alias.txt", text) && text.size() > mine.size() && text.compare(text.size() - mine.size(), mine.size(), mine) == 0
+         && text.compare(0, 6, "jpark_") == 0,
+      "the custom's lines are the first, the user's all follow as they were");
+   CHECK(play_version(table, "jpark_116h", "jpark_night", error) && version_played(table, "jpark_116h") == "jpark_night" && read_file(table / "alias.txt", text)
+         && !contains(text, "jpark_dino") && contains(text, mine),
+      "another custom takes its place");
+   CHECK(play_version(table, "jpark_116h", "", error) && read_file(table / "alias.txt", text) && text == mine && read_aliases(table)["jpark_116h"] == "jpark_115h",
+      "back to the table's own: the user's file as it was, and their line counts again");
+   // one that is there and can not be read (here: a folder of that name) is not taken for an empty one
+   mkdir(other / "alias.txt" / "kept");
+   error.clear();
+   CHECK(!play_version(other, "jpark_116h", "jpark_dino", error) && contains(error, "can not be read") && is_dir(other / "alias.txt" / "kept"),
+      "an alias.txt that can not be read stays: " + error);
+   GameRow unread;
+   unread.name = "jpark_dino";
+   unread.custom.base = "jpark_116h";
+   SetPlace there;
+   there.pinmame = other;
+   there.roms = other / "roms";
+   unread.places = { there };
+   write_file(other / "roms" / "jpark_dino.zip", "set");
+   error.clear();
+   CHECK(!remove_custom(unread, error) && contains(error, "can not be read") && is_file(other / "roms" / "jpark_dino.zip"), "nor is its custom removed: " + error);
+   std::error_code gone;
+   fs::remove_all(other / "alias.txt", gone);
+   fs::remove(other / "roms" / "jpark_dino.zip", gone);
+#ifdef _WIN32
+   // and one another program holds
+   write_file(other / "alias.txt", mine);
+   {
+      const HANDLE held = CreateFileW((other / "alias.txt").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+      error.clear();
+      CHECK(held != INVALID_HANDLE_VALUE && !play_version(other, "jpark_116h", "jpark_dino", error) && contains(error, "can not be read"), "one that is held: " + error);
+      CloseHandle(held);
+   }
+   CHECK(read_file(other / "alias.txt", text) && text == mine, "it is as it was");
+   fs::remove(other / "alias.txt", gone);
+#endif
+   CHECK(play_version(shared, "jpark_116h", "jpark_dino", error) && play_version(shared, "jpark_116h", "", error) && list_dir(shared, false).empty(),
+      "a file with nothing left in it goes");
+
+   // where a custom goes: with its base's table, else where it is now
+   auto found = [&](const fs::path& pinmame, std::vector<std::string> sets) {
+      TableFolder t;
+      t.dir = pinmame.parent_path();
+      t.roms = pinmame / "roms";
+      t.sets = std::move(sets);
+      return t;
+   };
+   Vpx x;
+   x.pinmame.vpm = shared;
+   x.tables = { found(other, { "jpark_116" }), found(table, { "jpark_116h" }) };
+   GameRow le, pro;
+   le.name = "jpark_116h";
+   le.title = "Jurassic Park (Limited Edition 1.16.0)";
+   pro.name = "jpark_116";
+   pro.clone_of = "jpark_116h";
+   pro.title = "Jurassic Park (Pro 1.16.0)";
+   std::string why;
+   fs::path p = place_set(x, { le, pro }, "jpark_dino", why, "jpark_116h");
+   CHECK(p == table / "roms", "a new custom goes with its base's table: " + why);
+   x.tables[0].sets.push_back("jpark_dino");
+   p = place_set(x, { le, pro }, "jpark_dino", why, "jpark_116h");
+   CHECK(p == other / "roms" && contains(why, "where it is now"), "an update goes where the custom is: " + why);
+   x.tables[0].sets.pop_back();
+   write_file(shared / "roms" / "jpark_dino.zip", "set");
+   p = place_set(x, { le, pro }, "jpark_dino", why, "jpark_116h");
+   CHECK(p == shared / "roms" && contains(why, "where it is now"), "also in the shared roms folder: " + why);
+
+   // removed: its zip and its aliases
+   GameRow g;
+   g.name = "jpark_dino";
+   g.custom.base = "jpark_116h";
+   SetPlace at;
+   at.pinmame = shared;
+   at.roms = shared / "roms";
+   g.places = { at };
+   CHECK(play_version(shared, "jpark_116h", "jpark_dino", error) && remove_custom(g, error) && list_dir(shared / "roms", false).empty()
+         && version_played(shared, "jpark_116h").empty(),
+      "a custom removed: " + error);
+}
+
 // The tables of a collection VPX has not opened (copied from another computer): a .vpx lying in the Tables folder itself
 // does not hide the table folders beside it, and the tables beside a recent table's folder are found, a level down
 void test_tables_not_opened(const fs::path& root)
@@ -1189,6 +1293,7 @@ int main(int argc, char** argv)
    test_settings(root);
    test_for_setup(root);
    test_tables(root);
+   test_customs(root);
    test_tables_not_opened(root);
    test_folders(root);
    test_portable(root);

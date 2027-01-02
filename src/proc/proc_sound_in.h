@@ -9,6 +9,7 @@
 #ifdef _WIN32
 
 #include "proc_sound_ring.h"
+#include "../vpmu_common/vpmu_container.h"
 
 #include <cstdio>
 #include <mutex>
@@ -25,7 +26,7 @@ public:
 		const std::string name = std::string(what) + "_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(++made);
 		std::lock_guard<std::mutex> l(m_mu);
 		m_played = m_silent = 0;
-		return m_ring.create(name) ? name : std::string();
+		return m_ring.create(name, vpmu_container::game().objects()) ? name : std::string();
 	}
 
 	// this many frames, into left and right or added to what is there; false without a ring

@@ -135,6 +135,8 @@ private:
    // Games list's Install, for a set that is there without what its game runs on)
    void start_build(bool go_on, std::vector<fs::path> software = {}, fs::path out = {}, bool players_only = false);
    void install_for(const GameRow& g);
+   void draw_custom_question();   // the build's, for a custom's name
+   void draw_custom_popup();      // a custom's own window in the Games list
    void start_needs();
    void stop_build();
    void watch(const GameRow& g);
@@ -173,6 +175,11 @@ private:
    std::shared_ptr<BuildRun> m_run;
    bool m_stopping = false, m_ask_earlier = false, m_ask_close = false, m_close_when_stopped = false;
    std::string m_earlier;
+   bool m_as_custom = false;      // the software is to be a custom, also when VPMU has a set for it
+   std::string m_update_custom;   // the Games list's Update: the custom the software is a newer version of
+   // a custom's window: which one, and whether it asks before it removes it
+   std::string m_custom;
+   bool m_show_custom = false, m_custom_remove = false;
    // where the sets go: 0 as the user's setup has it (with their tables, or the roms folder), 1 the shared roms folder,
    // 2 + i the table m_vpx.tables[i]'s own roms folder, place_chosen the folder the user chose (m_vpx.sets)
    static constexpr int place_chosen = -1;

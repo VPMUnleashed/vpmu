@@ -50,7 +50,14 @@ struct game_setup {
 	                        // The game ends itself so (leaving its service menu): it is not the end
 	std::string python;     // the game's Python beside the library: "3.14" (python3.14\python.exe); empty: 2.7 (python\python.exe)
 	std::string display_version;   // the maker's display program the game is made for, as VPMU's display draws: "1.7.1"; empty: 1.1.3
+	std::string display_program;   // Windows: that program in the set ("/apiav"), run in place of VPMU's display; empty: VPMU's
 };
+
+// Windows: the game's programs run apart from this computer's files and network (vpmu_common/vpmu_container.h). Before the
+// board's link is made; the line for the log. Nothing on other systems (empty), where the sandbox is made with each program
+std::string enter_container(const game_setup &setup);
+// the container's end, after the link's. True when there was one
+bool leave_container();
 
 class game {
 public:

@@ -44,6 +44,7 @@ typedef struct {
 	const char *state;    /* the folder for what the game writes (PinMAME's nvram\<set>); NULL: the set's game\ */
 	const char *older;    /* the state folder of the version this one updates; NULL: none. The first time the game
 	                         starts, with no state of its own, it goes on from that one's scores and settings */
+	const char *older2;   /* and of the version before that, taken when the first has none; NULL: none */
 	const char *start;    /* the programs with their environment and arguments, as the cabinet starts them, " ; "
 	                         between: "SDL_AUDIODRIVER=dsp /game/alien/pinprog ; ... /game/alien/vidprog -2" (each
 	                         runs in its own folder, under a host of its own) */
@@ -51,6 +52,7 @@ typedef struct {
 	const pb_rule *rules; /* the switches the boards fire coils from; a sw of -1 ends */
 	const pb_stepper *steppers; /* the boards' steppers and their mechanisms; NULL: none */
 	int boards;           /* PB_BOARDS_ */
+	int firmware;         /* the firmware version PB's boards report, major << 8 | minor; 0: the model's own, 0.72 */
 	int log_coils;        /* how many coil changes to log from the start (0: none) */
 } pb_start_info;
 

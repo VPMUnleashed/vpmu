@@ -4,6 +4,7 @@
 
 #include "app.h"
 
+#include "customs.h"
 #include "platform.h"
 #include "rombuild/builder.h"
 #include "rombuild/choices.h"
@@ -189,6 +190,14 @@ struct App::BuildRun
    rombuild::KeyRequest ask;
    std::string key;
    char typed[256] = {};
+   // or for a custom's name: what was typed stays for the next time it is asked
+   bool asking_custom = false;
+   rombuild::CustomRequest custom;
+   rombuild::CustomAnswer custom_answer;
+   std::string custom_base;   // the build's thread: what the last question said (for where the set goes)
+   int custom_choice = -1;    // an update of m_rows[...] by its name below, or a new one
+   std::string custom_of;
+   char custom_name[64] = {}, custom_title[128] = {}, custom_version[64] = {};
 };
 
 // What a dialog chose, until the window picks it up
@@ -325,7 +334,7 @@ void App::rebuild_groups()
       }
       GameGroup& grp = m_groups[it->second];
       grp.sets.push_back(i);
-      if (g.name == parent || grp.title.empty())
+      if (g.name == parent || (grp.title.empty() && !g.is_custom()))
          grp.title = g.title;
       if (g.status == SetStatus::Ready || g.status == SetStatus::Wrong)
          grp.have++;
@@ -335,6 +344,8 @@ void App::rebuild_groups()
    for (GameGroup& grp : m_groups)
    {
       std::sort(grp.sets.begin(), grp.sets.end(), [this](size_t a, size_t b) {
+         if (m_rows[a].is_custom() != m_rows[b].is_custom())
+            return m_rows[a].is_custom();   // the user's own first
          if (m_rows[a].title != m_rows[b].title)
             return natural_less(m_rows[b].title, m_rows[a].title);
          return natural_less(m_rows[b].name, m_rows[a].name);
@@ -344,6 +355,8 @@ void App::rebuild_groups()
       std::string heading;
       for (const size_t i : grp.sets)
       {
+         if (m_rows[i].is_custom())
+            continue;
          const std::string t = machine_title(m_rows[i].title);
          if (heading.empty())
             heading = t;
@@ -976,8 +989,15 @@ void App::draw_games()
                ImGui::TableNextColumn();
                ImGui::Indent();
                ImGui::TextUnformatted(g.title.c_str());
-               if (!g.maker.empty() || !g.year.empty())
+               if (g.is_custom())
+                  ImGui::SetItemTooltip("%s", g.custom_text().c_str());
+               else if (!g.maker.empty() || !g.year.empty())
                   ImGui::SetItemTooltip("%s %s", g.maker.c_str(), g.year.c_str());
+               if (g.is_custom())
+               {
+                  ImGui::SameLine();
+                  ImGui::TextDisabled("custom");
+               }
                ImGui::Unindent();
                ImGui::TableNextColumn();
                ImGui::TextUnformatted(g.name.c_str());
@@ -1032,6 +1052,17 @@ void App::draw_games()
                      ImGui::PopID();
                   }
                }
+               else if (g.is_custom())
+               {
+                  ImGui::PushID(static_cast<int>(i));
+                  if (ImGui::SmallButton("Open"))
+                  {
+                     m_custom = g.name;
+                     m_show_custom = true;
+                  }
+                  ImGui::SetItemTooltip("Which tables play it, update it, remove it");
+                  ImGui::PopID();
+               }
                else if (plat::os == plat::Os::Windows && g.status == SetStatus::Ready)
                {
                   ImGui::PushID(static_cast<int>(i));
@@ -1077,8 +1108,8 @@ void draw_choices()
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
       ImGui::TextUnformatted(c.maker.c_str());
-      if (c.windows_only)
-         ImGui::TextDisabled("Windows only, for now");
+      if (!c.only.empty())
+         ImGui::TextDisabled("%s", c.only.c_str());
       ImGui::TableNextColumn();
       ImGui::TextWrapped("%s", c.choose.c_str());
       if (!c.games.empty())
@@ -1129,6 +1160,8 @@ void App::dropped(const std::string& path)
       return;
    m_drops.push_back(path);
    set_box(m_software, sizeof(m_software), m_drops);
+   if (!m_adding)
+      m_update_custom.clear();
    m_adding = true;
    m_install_page = false;
 }
@@ -1159,7 +1192,14 @@ void App::draw_add_game()
       m_picked->has = false;
    }
    if (ImGui::Button("< Games"))
+   {
       m_adding = false;   // a build goes on beside the list
+      if (!running)
+      {
+         m_update_custom.clear();
+         m_as_custom = false;
+      }
+   }
    ImGui::SameLine();
    const bool install = m_install_page && m_run && m_run->players_only;
    if (install)
@@ -1169,8 +1209,12 @@ void App::draw_add_game()
    }
    else
    {
-      ImGui::TextUnformatted("Add a game");
-      ImGui::TextWrapped("Make a game's ROM set from the game's software for your machine, which you obtain yourself.");
+      ImGui::TextUnformatted(m_update_custom.empty() ? "Add a game" : "Update a custom version");
+      if (m_update_custom.empty())
+         ImGui::TextWrapped("Make a game's ROM set from the game's software for your machine, which you obtain yourself.");
+      else
+         ImGui::TextWrapped("Choose the newer file of %s. It takes the place of the one you have; its settings and scores stay, and so do your tables.",
+            m_update_custom.c_str());
    }
    ImGui::Spacing();
 
@@ -1271,6 +1315,13 @@ void App::draw_add_game()
          if (ImGui::Button("Build"))
             build_clicked();
          ImGui::EndDisabled();
+         if (m_update_custom.empty())
+         {
+            ImGui::SameLine();
+            ImGui::Checkbox("It is a custom version", &m_as_custom);
+            ImGui::SetItemTooltip("For a changed version of a Stern SPIKE 2 game: other videos, sounds or rules. It gets a name of its own beside the\n"
+                                  "original, with its own settings and scores. VPMU also asks by itself when it does not know a version.");
+         }
       }
    }
    else
@@ -1438,6 +1489,23 @@ void App::start_build(bool go_on, std::vector<fs::path> software, fs::path out, 
       r->log += ask.field + (key.empty() ? ": none.\n" : ": typed.\n");
       return key;
    };
+   run->builder.as_custom = (m_as_custom || !m_update_custom.empty()) && !run->folder && !players_only;
+   if (!run->folder && !players_only)
+      run->builder.ask_custom = [r](const rombuild::CustomRequest& ask) {
+         std::unique_lock<std::mutex> lock(r->m);
+         r->custom = ask;
+         r->custom_base = ask.base;
+         r->answer = -1;
+         r->shown = false;
+         r->asking_custom = true;
+         r->asking = true;
+         r->answered.wait(lock, [r] { return r->answer >= 0 || r->builder.cancelled(); });
+         r->asking = false;
+         r->asking_custom = false;
+         return r->answer == 1 && !r->builder.cancelled() ? r->custom_answer : rombuild::CustomAnswer();
+      };
+   if (!m_update_custom.empty())
+      run->custom_of = m_update_custom;
    run->builder.log = [r](const std::string& line) {
       std::lock_guard<std::mutex> lock(r->m);
       r->log += line;
@@ -1462,7 +1530,7 @@ void App::start_build(bool go_on, std::vector<fs::path> software, fs::path out, 
    if (target.by_game)
       run->builder.place = [r, x = m_vpx, rows = m_rows](const std::string& set) {
          std::string why;
-         fs::path p = place_set(x, rows, set, why);
+         fs::path p = place_set(x, rows, set, why, r->custom_base);
          if (p.empty())
             throw rombuild::BuildError(set + ": " + why);
          std::lock_guard<std::mutex> lock(r->m);
@@ -1619,11 +1687,13 @@ void App::draw_build_popups()
       {
          m_run->shown = true;
          m_run->show_key = false;
-         ImGui::OpenPopup(m_run->asking_key ? "###key" : "Download from the maker?");
+         ImGui::OpenPopup(m_run->asking_custom ? "A custom version" : m_run->asking_key ? "###key" : "Download from the maker?");
       }
       question = m_run->question;
       ask = m_run->ask;
    }
+   draw_custom_question();
+   draw_custom_popup();
    // the build asks for a key: typed or pasted here, shown only when the user wants to see it, and not kept. One that
    // is not taken is asked for again, with what was wrong with it
    if (ImGui::BeginPopupModal((ask.title + "###key").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize))
@@ -1751,6 +1821,239 @@ void App::draw_build_popups()
          ImGui::CloseCurrentPopup();
       ImGui::EndPopup();
    }
+}
+
+// The build found a custom version: an update of one that is there, or a new one with its name. The machine's facts are the
+// build's (Builder::plan_custom); what it does not take is asked again, with what was typed
+void App::draw_custom_question()
+{
+   ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 36, 0));
+   if (!ImGui::BeginPopupModal("A custom version", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+      return;
+   if (!m_run || !m_builder.busy())
+   {
+      ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+      return;
+   }
+   BuildRun& r = *m_run;
+   rombuild::CustomRequest ask;
+   std::string answered;   // the name that was not taken
+   {
+      std::lock_guard<std::mutex> lock(r.m);
+      ask = r.custom;
+      answered = r.custom_answer.name;
+   }
+   // the customs of this machine that are there
+   const std::vector<std::string> machine = sets_of_machine(ask.base);
+   std::vector<const GameRow*> there;
+   for (const GameRow& g : m_rows)
+      if (g.is_custom() && std::find(machine.begin(), machine.end(), g.custom.base) != machine.end())
+         there.push_back(&g);
+   if (r.custom_choice < 0)
+   {
+      r.custom_choice = 0;   // a new one
+      for (const GameRow* g : there)
+         if (g->name == r.custom_of)
+            r.custom_choice = 1;
+      if (!r.custom_choice)
+         r.custom_of.clear();
+   }
+   ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
+   // of a version VPMU has a set of it is changed for sure; of another it may be Stern's own
+   const std::string date = ask.date.empty() ? "" : " Its newest file is from " + ask.date + ".";
+   if (ask.title == ask.base_title)
+      ImGui::TextWrapped("This is not %s as Stern made it.%s VPMU can run it as a custom version: on the same machine and the same tables, with a name, "
+                         "settings and scores of its own. The original stays as it is.", ask.title.c_str(), date.c_str());
+   else
+      ImGui::TextWrapped("This is %s, as Stern made it or changed.%s VPMU can run it as a custom version: on the machine and the tables of %s, "
+                         "with a name, settings and scores of its own.", ask.title.c_str(), date.c_str(), ask.base_title.c_str());
+   if (!ask.differ.empty())
+   {
+      std::string files;
+      for (const std::string& f : ask.differ)
+         files += (files.empty() ? "" : ", ") + f;
+      ImGui::Spacing();
+      ImGui::TextColored(amber, "Only this is not Stern's: %s. If the file came from Stern itself, it is damaged: stop, and download it again.", files.c_str());
+   }
+   ImGui::Spacing();
+   for (const GameRow* g : there)
+   {
+      const std::string label = "An update of " + g->name + " (" + g->title + (g->custom.version.empty() ? "" : ", " + g->custom.version)
+         + (g->custom.date.empty() ? "" : ", from " + g->custom.date) + ")";
+      if (ImGui::RadioButton(label.c_str(), r.custom_choice == 1 && r.custom_of == g->name))
+      {
+         r.custom_choice = 1;
+         r.custom_of = g->name;
+      }
+   }
+   if (!there.empty() && ImGui::RadioButton("A new one", r.custom_choice == 0))
+   {
+      r.custom_choice = 0;
+      r.custom_of.clear();
+   }
+   const bool update = r.custom_choice == 1;
+   ImGui::PopTextWrapPos();
+   const float label_width = ImGui::GetStyle().WindowPadding.x + ImGui::CalcTextSize("Version").x + 2 * ImGui::GetStyle().ItemSpacing.x;
+   auto field = [label_width](const char* label, const char* id, char* text, size_t size, const char* hint) {
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(label);
+      ImGui::SameLine(label_width);
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24);
+      return ImGui::InputTextWithHint(id, hint, text, size, ImGuiInputTextFlags_EnterReturnsTrue);
+   };
+   bool enter = false;
+   if (!update)
+   {
+      enter = field("Name", "##name", r.custom_name, sizeof(r.custom_name), "a short one: dino") || enter;
+      std::string wrong;
+      const std::string name = rombuild::custom_set_name(ask.game, r.custom_name, wrong);
+      if (wrong.empty() && std::any_of(there.begin(), there.end(), [&name](const GameRow* g) { return g->name == name; }))
+         ImGui::TextColored(amber, "You have %s already: this takes its place, as an update of it.", name.c_str());
+      else
+         help_text(*r.custom_name == 0 ? ("Its set is called " + ask.game + "_ and this name.").c_str() : wrong.empty() ? ("Its set: " + name).c_str() : wrong.c_str());
+      enter = field("Title", "##title", r.custom_title, sizeof(r.custom_title), "as the list of games shows it (may stay empty)") || enter;
+   }
+   enter = field("Version", "##version", r.custom_version, sizeof(r.custom_version), "its maker's version (may stay empty)") || enter;
+   if (!ask.wrong.empty())
+   {
+      ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
+      ImGui::TextColored(red, "%s", ask.wrong.c_str());
+      ImGui::PopTextWrapPos();
+   }
+   ImGui::Spacing();
+   auto answer = [&](int a, bool older) {
+      ImGui::CloseCurrentPopup();
+      std::lock_guard<std::mutex> lock(r.m);
+      r.custom_answer = { update ? r.custom_of : std::string(r.custom_name), update ? std::string() : std::string(r.custom_title), r.custom_version, older };
+      r.answer = a;
+      r.answered.notify_all();
+   };
+   ImGui::BeginDisabled(!update && *r.custom_name == 0);
+   const bool older = ask.older && answered == (update ? r.custom_of : std::string(r.custom_name));   // not for another name
+   if (older ? ImGui::Button("Use the older one") : ImGui::Button(update ? "Update it" : "Add it") || (enter && (update || *r.custom_name)))
+      answer(1, older);
+   ImGui::EndDisabled();
+   ImGui::SameLine();
+   if (ImGui::Button("Stop"))
+      answer(0, false);
+   ImGui::EndPopup();
+}
+
+// A custom's window: the tables that play it (customs.h), and its update, removal and Watch
+void App::draw_custom_popup()
+{
+   if (m_show_custom)
+   {
+      m_show_custom = false;
+      m_custom_remove = false;
+      ImGui::OpenPopup("###custom");
+   }
+   const auto at = std::find_if(m_rows.begin(), m_rows.end(), [this](const GameRow& g) { return g.name == m_custom; });
+   const std::string title = at == m_rows.end() ? m_custom : at->title;
+   ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 36, 0));
+   if (!ImGui::BeginPopupModal((title + "###custom").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+      return;
+   if (at == m_rows.end())
+   {
+      ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+      return;
+   }
+   const GameRow g = *at;
+   ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
+   ImGui::Text("%s%s%s%s%s", g.name.c_str(), g.custom.version.empty() ? "" : ", version ", g.custom.version.c_str(), g.custom.date.empty() ? "" : ", from ",
+      g.custom.date.c_str());
+   help_text(("It runs on the machine of " + g.custom.base + ", with its own settings and scores.").c_str());
+   if (g.status == SetStatus::Wrong)
+      for (const std::string& w : g.wrong)
+         ImGui::TextColored(red, "%s", w.c_str());
+   ImGui::PopTextWrapPos();
+   ImGui::SeparatorText("What your tables play");
+   for (size_t i = 0; i < g.places.size(); i++)
+   {
+      const SetPlace& p = g.places[i];
+      const std::string now = version_played(p.pinmame, g.custom.base);
+      std::string where = p.table.empty() ? "The tables that use the shared roms folder" : p.table;
+      std::string chosen;
+      bool pick = false;
+      ImGui::PushID(static_cast<int>(i));
+      ImGui::TextUnformatted(where.c_str());
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 30);
+      if (ImGui::BeginCombo("##played", now.empty() ? "the version the table asks for" : now.c_str()))
+      {
+         if (ImGui::Selectable("the version the table asks for", now.empty()))
+            pick = true;
+         const std::vector<std::string> machine = sets_of_machine(g.custom.base);
+         for (const GameRow& o : m_rows)
+         {
+            const bool here = o.is_custom() && std::find(machine.begin(), machine.end(), o.custom.base) != machine.end()
+               && std::any_of(o.places.begin(), o.places.end(), [&p](const SetPlace& q) { return q.roms == p.roms && q.status == SetStatus::Ready; });
+            if (here && ImGui::Selectable((o.name + " (" + o.title + ")").c_str(), now == o.name))
+            {
+               pick = true;
+               chosen = o.name;
+            }
+         }
+         ImGui::EndCombo();
+      }
+      ImGui::PopID();
+      std::string error;
+      if (pick && !play_version(p.pinmame, g.custom.base, chosen, error))
+         message("Not changed: " + error + ".", true);
+      else if (pick)
+         message(where + (chosen.empty() ? ": the version the table asks for is played." : ": " + chosen + " is played."));
+   }
+   help_text("The table itself is not changed: alias.txt beside its roms folder holds the choice.");
+   ImGui::Spacing();
+   if (m_custom_remove)
+   {
+      ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
+      ImGui::TextWrapped("Delete %s.zip? Your tables play the original again. Its settings and scores are kept, for when you add it again.", g.name.c_str());
+      ImGui::PopTextWrapPos();
+      if (ImGui::Button("Delete it"))
+      {
+         std::string error;
+         const bool ok = remove_custom(g, error);
+         message(ok ? "Removed " + g.name + ". The list of games is checked again." : "Not removed: " + error + ".", !ok);
+         ImGui::CloseCurrentPopup();
+         refresh();
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Keep it"))
+         m_custom_remove = false;
+      ImGui::EndPopup();
+      return;
+   }
+   if (plat::os == plat::Os::Windows && g.status == SetStatus::Ready)
+   {
+      if (ImGui::Button("Watch"))
+      {
+         watch(g);
+         ImGui::CloseCurrentPopup();
+      }
+      ImGui::SetItemTooltip("Runs the game in a window of its own, without VPX: its displays, its sound, and the keys of a cabinet");
+      ImGui::SameLine();
+   }
+   ImGui::BeginDisabled(m_builder.busy());
+   if (ImGui::Button("Update..."))
+   {
+      m_update_custom = g.name;
+      m_as_custom = false;
+      *m_software = 0;
+      m_adding = true;
+      m_install_page = false;
+      ImGui::CloseCurrentPopup();
+   }
+   ImGui::SetItemTooltip("Takes a newer file of it. Its name, its scores and your tables stay");
+   ImGui::SameLine();
+   if (ImGui::Button("Remove..."))
+      m_custom_remove = true;
+   ImGui::EndDisabled();
+   ImGui::SameLine();
+   if (ImGui::Button("Close"))
+      ImGui::CloseCurrentPopup();
+   ImGui::EndPopup();
 }
 
 void App::watch(const GameRow& g)

@@ -65,6 +65,9 @@ typedef struct {
 	const char *display_version; /* the version of the maker's display program the game is made for: VPMU's display greets
 	                         the game with it and draws as it does ("1.7.1": a text's lines aligned as the text is);
 	                         NULL: 1.1.3, Hot Wheels' (every line from the text's left) */
+	const char *display_program; /* the maker's display program in the set ("/apiav": game/apiav): on Windows it draws and
+	                         plays, under elf_host.exe, as long as it runs; VPMU's display does when it does not. NULL:
+	                         VPMU's display */
 } proc_start_info;
 
 void proc_pinmame_set_log(proc_log_fn log);

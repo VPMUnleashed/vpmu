@@ -91,6 +91,7 @@ bool open_boards(const pb_start_info *info, std::string &why)
 			m->in_zone, m->out_zone, m->start });
 	g_board.reset(new vpmu_pb::board(rules, steppers));
 	g_io = g_board.get();
+	if (info && info->firmware) { g_board->firmware_major = uint8_t(info->firmware >> 8); g_board->firmware_minor = uint8_t(info->firmware); }
 	g_steppers = steppers;
 	g_board->on_coil = coil_changed;
 	g_board->on_unknown = [](const uint8_t *f, size_t n) { logf("an opcode the boards do not know: 0x%02x (%zu bytes), acknowledged", f[1], n); };
@@ -146,19 +147,20 @@ extern "C" {
 
 void pb_pinmame_set_log(pb_log_fn log) { g_log = log; }
 
-int pb_pinmame_start(const pb_start_info *info, char *error, int error_size)
+static void stop_game(void);
+static int start_game(const pb_start_info *info, char *error, int error_size)
 {
-	pb_pinmame_stop();
 	g_log_coils = info ? info->log_coils : 0;
 	g_logged_coils = 0;
 	std::string why;
 	if (!(info && info->boards == PB_BOARDS_HEIGHWAY ? open_heighway(why) : open_boards(info, why))) {
 		copy("the boards' links do not open: " + why, error, error_size);
-		pb_pinmame_stop();
+		stop_game();
 		return 0;
 	}
 	if (info && info->set && *info->set) {
 		if (info->state && info->older) carry_over(info->state, info->older);
+		if (info->state && info->older2) carry_over(info->state, info->older2);   // nothing, once it has files
 		vpmu_proc::game_setup s;
 		s.set = info->set;
 		s.zip = info->zip ? info->zip : "";
@@ -171,14 +173,40 @@ int pb_pinmame_start(const pb_start_info *info, char *error, int error_size)
 		g_game.reset(new vpmu_proc::game([](const std::string &line) { logf("%s", line.c_str()); }));
 		if (!g_game->start(s, why)) {
 			copy(why, error, error_size);
-			pb_pinmame_stop();
+			stop_game();
 			return 0;
 		}
 	}
 	return 1;
 }
 
+int pb_pinmame_start(const pb_start_info *info, char *error, int error_size)
+{
+	pb_pinmame_stop();
+	if (info && info->set && *info->set) {
+		// apart from this computer; when that cannot be, or the game does not start so, as it did before
+		vpmu_proc::game_setup s;
+		s.set = info->set;
+		s.zip = info->zip ? info->zip : "";
+		s.state = info->state ? info->state : "";
+		s.start = info->start ? info->start : "";
+		const std::string how = vpmu_proc::enter_container(s);
+		if (!how.empty()) logf("%s", how.c_str());
+		if (start_game(info, error, error_size)) return 1;
+		stop_game();
+		if (!vpmu_proc::leave_container()) return 0;
+		logf("the game does not start apart from this computer (%s): once more, as it did before", error);
+	}
+	return start_game(info, error, error_size);
+}
+
 void pb_pinmame_stop(void)
+{
+	stop_game();
+	vpmu_proc::leave_container();
+}
+
+static void stop_game(void)
 {
 	g_game.reset();   // the game first: its lines then close on boards that are still there
 	g_acm.close();
@@ -320,7 +348,7 @@ void pb_pinmame_counters(char *buffer, int size)
 		(unsigned long long)(c.data_answers + g_board->requests_answered()), (unsigned long long)g_board->requests_answered(), (unsigned long long)c.notices, (unsigned long long)c.host_fires,
 		(unsigned long long)c.rule_fires, (unsigned long long)c.bytes_dropped, (unsigned long long)c.unknown);
 	// the commands the boards acknowledge but do not act on, as the game sent them
-	static const uint8_t kept[] = { 0x13, 0x16, 0x36, 0x37, 0x38, 0x45, 0x46, 0x47, 0x57, 0x58 };
+	static const uint8_t kept[] = { 0x13, 0x16, 0x37, 0x45, 0x47, 0x58 };
 	bool first = true;
 	for (uint8_t op : kept)
 		if (c.by_opcode[op] && at > 0 && at < int(sizeof line)) {

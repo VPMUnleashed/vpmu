@@ -127,9 +127,9 @@ extern "C" {
 
 void proc_pinmame_set_log(proc_log_fn log) { g_log = log; }
 
-int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
+static void stop_game(void);
+static int start_game(const proc_start_info *info, char *error, int error_size)
 {
-	proc_pinmame_stop();
 	const bool p_roc = info && info->p_roc;
 	const int fpga = info && info->fpga ? info->fpga : 0x20006;
 	g_board.reset(new vpmu_proc::board(p_roc ? vpmu_proc::k_p_roc_chip_id : vpmu_proc::k_p3_roc_chip_id, uint16_t(fpga >> 16),
@@ -183,11 +183,12 @@ int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
 		s.unity = info->unity ? info->unity : "";
 		s.python = info->python ? info->python : "";
 		s.display_version = info->display_version ? info->display_version : "";
+		s.display_program = info->display_program ? info->display_program : "";
 		s.link = g_link.address();
 		g_game.reset(new vpmu_proc::game([](const std::string &line) { logf("%s", line.c_str()); }));
 		if (!g_game->start(s, why)) {
 			copy(why, error, error_size);
-			proc_pinmame_stop();
+			stop_game();
 			return 0;
 		}
 	}
@@ -195,7 +196,35 @@ int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
 	return 1;
 }
 
+int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
+{
+	proc_pinmame_stop();
+	if (info && info->set && *info->set) {
+		// apart from this computer; when that cannot be, or the game does not start so, as it did before
+		vpmu_proc::game_setup s;
+		s.set = info->set;
+		s.zip = info->zip ? info->zip : "";
+		s.state = info->state ? info->state : "";
+		s.start = info->start ? info->start : "";
+		s.display = info->display ? info->display : "";
+		s.python = info->python ? info->python : "";
+		const std::string how = vpmu_proc::enter_container(s);
+		if (!how.empty()) logf("%s", how.c_str());
+		if (start_game(info, error, error_size)) return 1;
+		stop_game();
+		if (!vpmu_proc::leave_container()) return 0;
+		logf("the game does not start apart from this computer (%s): once more, as it did before", error);
+	}
+	return start_game(info, error, error_size);
+}
+
 void proc_pinmame_stop(void)
+{
+	stop_game();
+	vpmu_proc::leave_container();
+}
+
+static void stop_game(void)
 {
 	g_game.reset();   // the game first: its link then closes on a board that is still there
 	g_link.close();

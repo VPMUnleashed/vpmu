@@ -12,6 +12,7 @@
 #include "spike2_linux.h"
 #include "spike2_memory.h"
 #include "spike2_paths.h"
+#include "spike2_saves.h"
 #include "spike2_set.h"
 #include "spike2_tv_stills.h"
 
@@ -72,6 +73,9 @@ struct machine
 	uint64_t back_since_ns = 0;
 	const spike2_devices::switch_info *back = nullptr; // the coin door's BACK, once found
 	uint64_t last_input_ns = 0; // while the program that chooses the code runs: when a switch last changed
+	// Each code's own settings and scores, in a set with such a program (null in the others), and the code that runs
+	std::shared_ptr<spike2_saves> saves;
+	unsigned code = 0;
 };
 
 std::unique_ptr<machine> g_machine;
@@ -241,6 +245,15 @@ static bool start_machine(std::unique_ptr<machine> m, spike2_linux::config &cfg,
 	return true;
 }
 
+// The list of codes (images.conf)
+static std::string conf_text(const spike2_linux::config &cfg)
+{
+	for (const auto &f : cfg.files)
+		if (f.path == MENU_CONF)
+			if (const uint8_t *data = f.resolve ? f.resolve(f.data) : f.data) return std::string(reinterpret_cast<const char *>(data), f.size);
+	return std::string();
+}
+
 // A setting of the list of codes (images.conf: <key>=<value>), false when it has none
 static bool conf_value(const spike2_linux::config &cfg, const std::string &key, std::string &value)
 {
@@ -386,6 +399,10 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 		program = program || f.path == MENU_PROGRAM;
 		conf = conf || f.path == MENU_CONF;
 	}
+	if (program && conf) { // each code has its own save (spike2_saves.h)
+		m->saves = std::make_shared<spike2_saves>(spike2_saves::titles_of(conf_text(cfg)), cfg.nvram.data(), cfg.nvram.size());
+		cfg.nvram = m->saves->of(0);
+	}
 	const char *menu_env = std::getenv("SPIKE2_MENU");
 	if (program && conf && !(menu_env && *menu_env == '0')) {
 		m->menu = true;
@@ -393,15 +410,18 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 		cfg.executable = MENU_PROGRAM;
 		cfg.tables_program = dir + "/game";
 		cfg.hooks.clear(); // they are the game's addresses
+		cfg.nvram = m->saves->of_menu();
 		m->back_hold_ms = back_hold_ms(cfg);
 		m->menu_start = cfg;
 		machine_log("codes: the set's program that chooses the code runs first (" + std::to_string(m->codes.size() + 1) + " codes)");
 		const std::shared_ptr<spike2_set> kept = m->set;
+		const std::shared_ptr<spike2_saves> saves = m->saves;
 		spike2_linux::config game_cfg = m->game;
 		if (start_machine(std::move(m), cfg, error, error_size)) return 1;
 		machine_log(std::string("codes: the program that chooses the code does not start (") + error + "): the first code");
 		auto first = std::make_unique<machine>();
 		first->set = kept;
+		first->saves = saves;
 		if (error && error_size) *error = 0;
 		return start_machine(std::move(first), game_cfg, error, error_size) ? 1 : 0;
 	}
@@ -409,8 +429,8 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 }
 
 // The program that chooses the code has ended: the game starts with the code it chose - its index, the first line of
-// the choice file. No choice, or one the set does not hold: the first code. The program's NVRAM (its last choice,
-// under /data) and the switches the table holds go on to the game
+// the choice file. No choice, or one the set does not hold: the first code. The game starts with that code's own save, with
+// the program's last choice (under /data) in it, and the switches the table holds go on to it
 static void start_after_menu(int forced = -1, const std::string &why = std::string())
 {
 	machine &old = *g_machine;
@@ -445,8 +465,11 @@ static void start_after_menu(int forced = -1, const std::string &why = std::stri
 	m->codes = old.codes;
 	m->menu_start = old.menu_start;
 	m->back_hold_ms = old.back_hold_ms;
+	m->saves = old.saves;
+	m->code = code;
 	spike2_linux::config cfg = old.game;
-	cfg.nvram = old.os.nvram();
+	m->saves->keep_menu(old.os.nvram());
+	cfg.nvram = m->saves->of(code);
 	if (code) {
 		std::map<std::string, size_t> at;
 		for (size_t i = 0; i < cfg.files.size(); i++) at[cfg.files[i].path] = i;
@@ -489,8 +512,10 @@ static void back_to_menu()
 	m->codes = old.codes;
 	m->menu_start = old.menu_start;
 	m->back_hold_ms = old.back_hold_ms;
+	m->saves = old.saves;
 	spike2_linux::config cfg = old.menu_start;
-	cfg.nvram = old.os.nvram();
+	m->saves->keep(old.code, old.os.nvram());
+	cfg.nvram = m->saves->of_menu();
 	held_switches held;
 	switches_held(old, held);
 	m->lcd = std::move(old.lcd);
@@ -591,7 +616,12 @@ unsigned spike2_pinmame_read_memory(unsigned address, unsigned char *buffer, uns
 unsigned spike2_pinmame_nvram(unsigned char *dst, unsigned capacity)
 {
 	if (!g_machine) return 0;
-	const std::vector<uint8_t> block = g_machine->os.nvram();
+	std::vector<uint8_t> block = g_machine->os.nvram();
+	if (g_machine->saves) {
+		if (g_machine->menu) g_machine->saves->keep_menu(block);
+		else g_machine->saves->keep(g_machine->code, block);
+		block = g_machine->saves->file();
+	}
 	if (dst && block.size() <= capacity) std::memcpy(dst, block.data(), block.size());
 	return unsigned(block.size());
 }

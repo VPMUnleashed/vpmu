@@ -55,6 +55,9 @@
 #include "usrintrf.h"
 #include "spike2.h"
 #include "../spike2/spike2_public.h"
+#ifdef LIBPINMAME
+#include "../libpinmame/customs.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1221,12 +1224,27 @@ static const struct { const char *parent; const spike2_coil_number *coils; unsig
   { "jpark_116h", spike2_coils_jpark_116h, sizeof(spike2_coils_jpark_116h) / sizeof(spike2_coils_jpark_116h[0]) },
 };
 
-/* a clone's parent's coil numbers by name, for a program with none (above) */
+/* a clone's parent's coil numbers by name, for a program with none (above). A custom set can bring its own */
 static void spike2_parent_coil_numbers(void)
 {
   const struct GameDriver *parent = Machine->gamedrv->clone_of;
   unsigned i;
   spike2_pinmame_set_coil_numbers(NULL, 0);
+#ifdef LIBPINMAME
+  {
+    const customs_coil *own;
+    const int n = customs_coils(Machine->gamedrv->name, &own);
+    spike2_coil_number numbers[128];
+    for (i = 0; (int)i < n && i < sizeof(numbers) / sizeof(numbers[0]); i++) {
+      numbers[i].name = own[i].name;
+      numbers[i].number = own[i].number;
+    }
+    if (n > 0) {
+      spike2_pinmame_set_coil_numbers(numbers, i);
+      return;
+    }
+  }
+#endif
   if (!parent || (parent->flags & NOT_A_DRIVER)) return;
   for (i = 0; i < sizeof(spike2_coilNumbers) / sizeof(spike2_coilNumbers[0]); i++)
     if (!strcmp(spike2_coilNumbers[i].parent, parent->name))

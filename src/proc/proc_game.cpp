@@ -43,6 +43,7 @@
 #include "../spooky/spooky_unpack.h"
 #ifdef _WIN32
 #include "proc_sound_in.h"
+#include "../vpmu_common/vpmu_container.h"
 #endif
 #if defined(_WIN32) || defined(__linux__)
 #include "proc_sound_ring.h"
@@ -101,6 +102,8 @@ namespace {
 constexpr ULONGLONG k_pause_after_ms = 250;
 // how long the display has to start listening before the game starts regardless (the game then logs why)
 constexpr ULONGLONG k_display_wait_ms = 60000;
+// the same for the set's own display program, before VPMU's display takes its place
+constexpr ULONGLONG k_makers_wait_ms = 30000;
 
 std::wstring widen(const std::string &s)
 {
@@ -212,6 +215,39 @@ bool listens(DWORD pid, int port)
 	return false;
 }
 
+// a port of this computer's for the program that wants this one: itself, or when another program has it a free one
+int free_port(int port)
+{
+	WSADATA d;
+	if (WSAStartup(0x0202, &d)) return port;
+	int got = port;
+	for (const int want : { port, 0 }) {
+		const SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		BOOL alone = TRUE;
+		setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&alone), sizeof alone);
+		sockaddr_in a = {};
+		a.sin_family = AF_INET;
+		a.sin_port = htons(u_short(want));
+		a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		int n = sizeof a;
+		const bool ok = s != INVALID_SOCKET && !bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a) && !getsockname(s, reinterpret_cast<sockaddr *>(&a), &n);
+		if (s != INVALID_SOCKET) closesocket(s);
+		if (ok) { got = ntohs(a.sin_port); break; }
+	}
+	WSACleanup();
+	return got;
+}
+
+// a setting from the environment; empty: not set
+std::string setting(const char *name)
+{
+	char *t = nullptr;
+	size_t n = 0;
+	const std::string v = _dupenv_s(&t, &n, name) == 0 && t ? t : "";
+	free(t);
+	return v;
+}
+
 struct child {
 	HANDLE process = nullptr;
 	DWORD pid = 0;
@@ -224,35 +260,22 @@ struct child {
 bool launch(HANDLE job, const std::wstring &exe, std::wstring cmd, std::vector<wchar_t> &env, const std::wstring &cwd,
 	HANDLE out, child &c, DWORD &error, HANDLE also = nullptr)
 {
-	STARTUPINFOEXW si {};
-	si.StartupInfo.cb = sizeof si;
-	std::vector<uint8_t> attrs;
+	STARTUPINFOW si {};
+	si.cb = sizeof si;
 	DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
-	BOOL inherit = FALSE;
-	HANDLE gets[2] = { out, also };
+	std::vector<HANDLE> gets;   // the logs' handles are the only ones it inherits
 	if (out) {
-		// the logs' handles are the only ones it inherits
-		SIZE_T n = 0;
-		InitializeProcThreadAttributeList(nullptr, 1, 0, &n);
-		attrs.resize(n);
-		si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrs.data());
-		if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &n) ||
-				!UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, gets, (also ? 2 : 1) * sizeof out, nullptr, nullptr)) {
-			error = GetLastError();
-			return false;
-		}
-		si.StartupInfo.cb = sizeof si;
-		si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-		si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = out;
-		flags |= EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
-		inherit = TRUE;
+		gets.push_back(out);
+		if (also) gets.push_back(also);
+		si.dwFlags = STARTF_USESTDHANDLES;
+		si.hStdOutput = si.hStdError = out;
+		flags |= CREATE_NO_WINDOW;
 	}
 	PROCESS_INFORMATION pi {};
-	const BOOL ok = CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, inherit, flags, env.data(), cwd.c_str(),
-		&si.StartupInfo, &pi);
-	if (!ok) error = GetLastError();
-	if (si.lpAttributeList) DeleteProcThreadAttributeList(si.lpAttributeList);
-	if (!ok) return false;
+	if (!vpmu_container::game().start(exe.c_str(), &cmd[0], flags, env.data(), cwd.c_str(), si, gets, &pi)) {
+		error = GetLastError();
+		return false;
+	}
 	if (job) AssignProcessToJobObject(job, pi.hProcess);
 	ResumeThread(pi.hThread);
 	CloseHandle(pi.hThread);
@@ -304,6 +327,11 @@ struct game::impl {
 	// a Linux program's sound for PinMAME's (game_setup::sound): its ring, and how much of it played
 	vpmu_proc_sound::ring sound_ring;
 	std::string sound_name, sound2_name;
+	std::string makers;   // the display program the game came with, run in place of VPMU's display: its start; empty: none
+	int makers_port = 0;  // where it listens: display_port, or another when that one is taken
+	int makers_volume = -1;      // the percent it played at, when it ended
+	ULONGLONG makers_gone = 0;   // when it ended, VPMU's display not in its place yet
+	std::mutex av_mu;     // avd, which the sound's thread reads, as it comes and goes
 	std::atomic<uint64_t> sound_read { 0 }, sound_short { 0 };
 	vpmu_proc_sound::input sound2;       // the maker's 32-bit program's that the game runs beside it (Bride of Pinbot 2.0's PinMAME)
 
@@ -358,7 +386,7 @@ struct game::impl {
 		const uint32_t h = uint32_t(std::max(s.height > 0 ? s.height : 720, 1080));
 		frames_seen = 0;
 		frames_shown = 0;
-		if (frames.create(name, w * h * 4)) frames_name = name;
+		if (frames.create(name, w * h * 4, vpmu_container::game().objects())) frames_name = name;
 		else note("no block for the display's frames: PinMAME's screen stays black");
 		std::vector<wchar_t> env = environment({
 			{ L"SPOOKY_HOST_GAME", folder },
@@ -379,6 +407,7 @@ struct game::impl {
 		swprintf(args, 1024, L"\"%ls\" -force-glcore -screen-fullscreen 0 -screen-width %d -screen-height %d -logFile \"%ls\\display.log\" .",
 			host.c_str(), s.width > 0 ? s.width : 1280, s.height > 0 ? s.height : 720, work.c_str());
 		DWORD e = 0;
+		vpmu_container::game().keep_local(env, work + L"\\local");
 		if (!launch(job, host, args, env, one_file ? work : folder, nullptr, display, e)) {
 			char msg[96];
 			snprintf(msg, sizeof msg, "the display does not start (error %lu)", e);
@@ -415,7 +444,7 @@ struct game::impl {
 				more_seen.push_back(0);
 				block = more_frames.back().get();
 			}
-			if (!block->create(name, w * h * 4)) {
+			if (!block->create(name, w * h * 4, vpmu_container::game().objects())) {
 				note("no block for the game's " + size + " window's frames: it stays black");
 				continue;
 			}
@@ -436,6 +465,87 @@ struct game::impl {
 		}
 	}
 
+	// VPMU stands in for the game's display program: it listens before the game tries it, as the cabinet's does, and
+	// draws its screens from the game's assets (in the set's zip, or the set's folder), each into its block
+	bool start_ours(int port, std::string &error)
+	{
+		av.reset(new av_link([this](const std::string &line) { note(line); }));
+		std::unique_ptr<av_display> d(new av_display([this](const std::string &line) { note(line); }));
+		const std::string folder = s.code.empty() ? std::string("code") : s.code;
+		const std::string version = s.display_version.empty() ? std::string(k_display_version) : s.display_version;
+		std::string why;
+		d->maker_version(version);
+		if (!d->start(one_file ? s.zip : std::string(), "game/" + folder + "/assets/",
+				narrow(code + L"\\assets"), narrow(work + L"\\sound.log"),
+				[this](const std::string &json) { return av && av->send(json); },
+				[this](int screen, const uint32_t *px, int w, int h) { put_frame(screen, px, w, h); }, why)) {
+			note("the game's screen is not drawn: " + why);
+			d.reset();
+		}
+		av_link::message_fn to_display;
+		if (d) to_display = [this](const std::string &line) { avd->message(line); };
+		{
+			std::lock_guard<std::mutex> lk(av_mu);
+			avd = std::move(d);
+		}
+		const bool tracing = setting("VPMU_PROC_AV_TRACE") == "1";
+		return av->start(port, version, tracing ? narrow(work + L"\\av.log") : std::string(), to_display, error);
+	}
+
+	// The set's own display program, when its game names one (game_setup::display_program) and the set has it: its start,
+	// into makers. VPMU_PROC_DISPLAY_PROGRAM=0: VPMU's display regardless; /<program>: that one, whatever the game names
+	void choose_display(const std::wstring &set)
+	{
+		makers.clear();
+		makers_port = 0;
+		makers_gone = 0;
+		if (!s.display.empty() || s.display_port <= 0) return;
+		const std::string asked = setting("VPMU_PROC_DISPLAY_PROGRAM");
+		const std::string program = asked.empty() ? s.display_program : asked[0] == '/' ? asked : std::string();
+		if (program.empty()) return;
+		std::string why, stored;
+		if (!is_file(libdir + L"\\elf_host.exe")) why = "elf_host.exe is not beside the library";
+		else if (one_file ? !spooky_unpack::zip_has(s.zip, "game" + program) : !is_file(set + L"\\game" + slashes(widen(program))))
+			why = "the set does not have it";
+		else if (one_file && !spooky_unpack::one_file(s.set, s.zip, stored)) why = "the set's files are not stored as they are";
+		if (!why.empty()) {
+			note("the game's own display program " + program + " does not run (" + why + "): VPMU's display in its place");
+			return;
+		}
+		makers_port = free_port(s.display_port);
+		const std::string at = std::to_string(makers_port);
+		if (makers_port != s.display_port) note("another program has port " + std::to_string(s.display_port) + ": the game's display is at " + at + " instead");
+		makers = "VPMU_ELF_PORT=" + std::to_string(s.display_port) + "=" + at + " VPMU_ELF_VOLUME_PORT=" + at + " HOME=/root " +
+			program + " -d /" + (s.code.empty() ? std::string("code") : s.code) + "/assets";
+	}
+
+	// the set's own display program is not to be used any more: ended if it still runs, its sound with it. The volume it
+	// last played at, in percent; -1: it never heard of one
+	int drop_makers(const std::string &why)
+	{
+		note("the game's own display program " + why + ": VPMU's display in its place");
+		{
+			std::lock_guard<std::mutex> lk(mu);
+			if (display.process) {
+				if (display.alive()) TerminateProcess(display.process, 1);
+				WaitForSingleObject(display.process, 2000);
+				CloseHandle(display.process);
+				display = child();
+			}
+		}
+		display_out.close();
+		const int volume = sound_ring.volume();
+		{
+			std::lock_guard<std::mutex> lk(av_mu);
+			sound_ring.close();
+			sound_name.clear();
+		}
+		spooky_frames::writer_gone(frames.header());
+		for (auto &f : more_frames) spooky_frames::writer_gone(f->header());
+		makers.clear();
+		return volume;
+	}
+
 	// a Linux program's sound for PinMAME's (game_setup::sound): a ring the host's /dev/dsp writes into
 	void make_sound()
 	{
@@ -444,7 +554,7 @@ struct game::impl {
 		snprintf(name, sizeof name, "proc_sound_%lu_%u", GetCurrentProcessId(), ++made);
 		sound_read = 0;
 		sound_short = 0;
-		if (sound_ring.create(name)) {
+		if (sound_ring.create(name, vpmu_container::game().objects())) {
 			sound_name = name;
 			note(std::string("the game's sound into PinMAME's: ") + name);
 		} else {
@@ -460,13 +570,18 @@ struct game::impl {
 	// in game.log
 	bool start_program(const std::string &part, child &c, const std::wstring &log_name, std::string &error)
 	{
+		return start_program(part, code, c, log_name, error);
+	}
+	// from another root filesystem than the game's code folder: of a Python game, its display program
+	bool start_program(const std::string &part, const std::wstring &base, child &c, const std::wstring &log_name, std::string &error)
+	{
 		const std::string program = linux_program(part);
 		const std::wstring host = libdir + L"\\elf_host.exe";
 		if (!is_file(host)) { error = "elf_host.exe is not beside the library (the game runs under it)"; return false; }
 		if (!make_dirs(root + L"\\files")) { error = "the game's state folder cannot be made: " + narrow(root); return false; }
 		const size_t slash = program.find_last_of('/');
 		const std::string cwd = slash ? program.substr(0, slash) : std::string("/");
-		std::wstring cmd = L"\"" + host + L"\" --root \"" + code + L"\" --upper \"" + root + L"\\files\" --map \"/tmp=" + work +
+		std::wstring cmd = L"\"" + host + L"\" --root \"" + base + L"\" --upper \"" + root + L"\\files\" --map \"/tmp=" + work +
 			L"\\temp\" --cwd \"" + widen(cwd) + L"\"";
 		std::vector<std::pair<std::wstring, std::wstring>> vars = {
 			{ L"VPMU_PROC_LINK", widen(s.link) },
@@ -500,6 +615,7 @@ struct game::impl {
 		const std::wstring log_path = work + L"\\" + log_name;
 		const HANDLE out = (&c == &py ? game_out : display_out).begin(log_path);
 		DWORD e = 0;
+		vpmu_container::game().keep_local(env, work + L"\\local");
 		const bool ok = launch(job, host, cmd, env, work, out, c, e);
 		if (out) CloseHandle(out);
 		if (!ok) {
@@ -545,12 +661,14 @@ struct game::impl {
 			{ L"VPMU_PROC_LOG_PIPE", notes ? std::to_wstring(uintptr_t(notes)) : std::wstring() },
 			{ L"VPMU_PROC_LINK", widen(s.link) },
 			{ L"VPMU_PROC_FRAMES", widen(screens_spec) },
-			{ L"VPMU_PROC_SOUND", widen(sound_name) },
+			{ L"VPMU_PROC_SOUND", makers.empty() ? widen(sound_name) : std::wstring() },   // else its display program's
 			{ L"VPMU_PROC_SOUND2", widen(sound2_name) },
 			{ L"VPMU_PROC_CONFIG", widen(s.config) },
 			// the port the game asks for, and =<port> when VPMU's display listens on another
 			{ L"VPMU_PROC_DISPLAY", s.display_port <= 0 ? std::wstring() : std::to_wstring(s.display_port)
-				+ (av && av->port() && av->port() != s.display_port ? L"=" + std::to_wstring(av->port()) : std::wstring()) },
+				+ (av && av->port() && av->port() != s.display_port ? L"=" + std::to_wstring(av->port())
+					: !makers.empty() && makers_port != s.display_port ? L"=" + std::to_wstring(makers_port) : std::wstring()) },
+			{ L"VPMU_PROC_DISPLAY_OWN", makers.empty() ? L"" : L"1" },   // it may end, and VPMU's take its place
 			{ L"PYSDL2_DLL_PATH", is_dir(sdl) ? sdl : std::wstring() },
 			{ L"TEMP", work + L"\\temp" },
 			{ L"TMP", work + L"\\temp" },
@@ -562,6 +680,7 @@ struct game::impl {
 		DWORD e = 0;
 		// its working folder: the code folder, or with the set as one file the state folder (the host keeps the
 		// game's own in the zip)
+		vpmu_container::game().keep_local(env, work + L"\\local");
 		const bool ok = launch(job, python, cmd, env, one_file ? root : code, out, py, e, notes);
 		if (out) CloseHandle(out);
 		if (notes) CloseHandle(notes);
@@ -607,13 +726,50 @@ struct game::impl {
 		}
 	}
 
+	// The set's own display program, as the game runs: when it ends VPMU's display goes where the game looks for it. The
+	// game connects again by itself (it tries each second), and what it shows from then on is there
+	void watch_makers(ULONGLONG now)
+	{
+		if (!makers.empty()) {
+			if (display.alive() || !py.alive()) return;
+			makers_volume = drop_makers("ended (exit code " + std::to_string(display.exit_code()) + ")");
+			makers_gone = now;
+		}
+		std::string why = "another program has its port";
+		if (free_port(makers_port) != makers_port) {
+			if (now - makers_gone >= 10000) fail("the display ended, and VPMU's has no place: " + why);
+			return;
+		}
+		makers_gone = 0;
+		if (!start_ours(makers_port, why)) { fail(why); return; }
+		if (avd && makers_volume >= 0) avd->message("{\"vpmu\": {\"masterVolume\": " + std::to_string(makers_volume / 100.0) + "}}");
+	}
+
 	void fail(const std::string &why)
 	{
 		ph = phase::failed;
+		makers_gone = 0;
 		failed = why;
 		note(why);
 	}
 };
+
+std::string enter_container(const game_setup &s)
+{
+	std::vector<std::wstring> shared;
+	if (!linux_program(s.start).empty()) shared = { L"elf_host.exe" };
+	else shared = { L"python" + widen(s.python), L"proc_host.py", L"pinproc.pyd", L"pinproc.cp314-win_amd64.pyd", L"ftd2xx.dll", L"ftd2xx32.dll",
+		L"elf_host.exe" };   // the last for the set's own display program (choose_display)
+	if (!s.display.empty()) { shared.push_back(L"spooky_host.exe"); shared.push_back(L"unity"); }
+	return vpmu_container::enter(widen(s.set), widen(s.zip), widen(s.state), library_folder(), shared);
+}
+
+bool leave_container()
+{
+	const bool was = vpmu_container::game().is_open();
+	vpmu_container::game().close();
+	return was;
+}
 
 game::game(log_fn log) : m(new impl)
 {
@@ -708,47 +864,32 @@ bool game::start_processes(std::string &error)
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li {};
 		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 		SetInformationJobObject(m->job, JobObjectExtendedLimitInformation, &li, sizeof li);
+		vpmu_container::game().limit(m->job);
 	}
-	// what the game's Python plays comes through a ring (host_sound.cpp), but for a game whose sound VPMU's display plays
-	const bool ours = setup.display.empty() && setup.display_port > 0;
-	if (linux_program(setup.start).empty() ? !ours : setup.sound) m->make_sound();
-	m->sound2_name = linux_program(setup.start).empty() && !ours ? m->sound2.make("proc_sound2") : std::string();
+	// what the game's Python plays comes through a ring (host_sound.cpp), but for a game whose display plays its sound:
+	// its own display program, into the ring, or VPMU's display
+	m->choose_display(set);
+	const bool shows = setup.display.empty() && setup.display_port > 0;
+	if (linux_program(setup.start).empty() ? !shows || !m->makers.empty() : setup.sound) m->make_sound();
+	m->sound2_name = linux_program(setup.start).empty() && !shows ? m->sound2.make("proc_sound2") : std::string();
 	if (!setup.display.empty()) {
 		if (!m->start_display(error)) { stop(); return false; }
 		m->ph = setup.display_port > 0 ? impl::phase::waiting : impl::phase::running;
 		if (m->ph == impl::phase::running && !m->start_game(error)) { stop(); return false; }
 	} else {
 		if (!setup.screens.empty()) m->make_screens();
-		if (setup.display_port > 0) {
-			// VPMU stands in for the game's display program: it listens before the game tries it, as the cabinet's does,
-			// and draws its screens from the game's assets (in the set's zip, or the set's folder), each into its block
-			m->av.reset(new av_link([this](const std::string &line) { m->note(line); }));
-			m->avd.reset(new av_display([this](const std::string &line) { m->note(line); }));
-			const std::string code = setup.code.empty() ? std::string("code") : setup.code;
-			const std::string version = setup.display_version.empty() ? std::string(k_display_version) : setup.display_version;
+		if (!m->makers.empty()) {
 			std::string why;
-			m->avd->maker_version(version);
-			const bool drawn = m->avd->start(m->one_file ? setup.zip : std::string(), "game/" + code + "/assets/",
-				narrow(m->code + L"\\assets"), narrow(m->work + L"\\sound.log"),
-				[this](const std::string &json) { return m->av && m->av->send(json); },
-				[this](int screen, const uint32_t *px, int w, int h) { m->put_frame(screen, px, w, h); }, why);
-			if (!drawn) {
-				m->note("the game's screen is not drawn: " + why);
-				m->avd.reset();
-			}
-			char *t = nullptr;
-			size_t tn = 0;
-			const bool tracing = _dupenv_s(&t, &tn, "VPMU_PROC_AV_TRACE") == 0 && t && std::string(t) == "1";
-			free(t);
-			av_link::message_fn to_display;
-			if (m->avd) to_display = [this](const std::string &line) { m->avd->message(line); };
-			if (!m->av->start(setup.display_port, version, tracing ? narrow(m->work + L"\\av.log") : std::string(), to_display, error)) {
-				stop();
-				return false;
-			}
+			if (m->start_program(m->makers, set + L"\\game", m->display, L"display.log", why)) {
+				m->display_at = GetTickCount64();
+				m->ph = impl::phase::waiting;   // the game starts once it listens
+			} else m->drop_makers("does not start (" + why + ")");
 		}
-		if (!m->start_game(error)) { stop(); return false; }
-		m->ph = impl::phase::running;
+		if (m->makers.empty()) {
+			if (setup.display_port > 0 && !m->start_ours(setup.display_port, error)) { stop(); return false; }
+			if (!m->start_game(error)) { stop(); return false; }
+			m->ph = impl::phase::running;
+		}
 	}
 	m->quit = false;
 	m->last_pump = 0;
@@ -790,17 +931,35 @@ void game::pump()
 		if (now - m->last_check >= 100) { m->last_check = now; m->respawn(now); }
 		return;
 	}
-	if (m->ph != impl::phase::waiting || now - m->last_check < 100) return;
+	if (now - m->last_check < 100) return;
+	if (m->ph == impl::phase::running && (!m->makers.empty() || m->makers_gone)) {
+		m->last_check = now;
+		m->watch_makers(now);
+		return;
+	}
+	if (m->ph != impl::phase::waiting) return;
 	m->last_check = now;
+	std::string why;
+	const int port = m->makers.empty() ? m->s.display_port : m->makers_port;
+	const bool ready = m->display.alive() && listens(m->display.pid, port);
+	if (!m->makers.empty() && !ready) {
+		// the set's own display program: VPMU's display in its place, before the game looks for one
+		std::string gone;
+		if (!m->display.alive()) gone = "ended before it listened (exit code " + std::to_string(m->display.exit_code()) + ")";
+		else if (now - m->display_at >= k_makers_wait_ms) gone = "does not listen after " + std::to_string((now - m->display_at) / 1000) + " s";
+		else return;
+		m->drop_makers(gone);
+		if (m->start_ours(m->s.display_port, why) && m->start_game(why)) m->ph = impl::phase::running;
+		else m->fail(why);
+		return;
+	}
 	if (!m->display.alive()) {
 		m->fail("the display ended before it listened (exit code " + std::to_string(m->display.exit_code()) + ")");
 		return;
 	}
-	const bool ready = listens(m->display.pid, m->s.display_port);
 	if (!ready && now - m->display_at < k_display_wait_ms) return;
-	if (ready) m->note("the display listens on " + std::to_string(m->s.display_port) + " after " + std::to_string(now - m->display_at) + " ms: the game starts");
-	else m->note("the display does not listen on " + std::to_string(m->s.display_port) + " yet: the game starts regardless");
-	std::string why;
+	if (ready) m->note("the display listens on " + std::to_string(port) + " after " + std::to_string(now - m->display_at) + " ms: the game starts");
+	else m->note("the display does not listen on " + std::to_string(port) + " yet: the game starts regardless");
 	if (m->start_game(why)) m->ph = impl::phase::running;
 	else m->fail(why);
 }
@@ -837,7 +996,12 @@ void game::stop()
 		m->note(m->av->describe());
 		m->av.reset();
 	}
-	m->avd.reset();
+	{
+		std::lock_guard<std::mutex> lk(m->av_mu);
+		m->avd.reset();
+	}
+	m->makers.clear();
+	m->makers_gone = 0;
 	m->frames.close();
 	m->frames_name.clear();
 	m->more_frames.clear();
@@ -864,12 +1028,13 @@ bool game::running(std::string &reason) const
 	case impl::phase::unpacking: return true;
 	case impl::phase::failed: reason = m->failed; return false;
 	case impl::phase::waiting:
-		if (m->display.alive()) return true;
+		if (m->display.alive() || !m->makers.empty()) return true;   // VPMU's display takes its own program's place (pump)
 		reason = "the display ended (exit code " + std::to_string(m->display.exit_code()) + ")";
 		return false;
 	case impl::phase::running:
 		if (m->s.respawn && !linux_program(m->s.start).empty()) return true;   // an ended program starts again (pump)
 		if (m->py.process && !m->py.alive()) { reason = "the game's process ended (exit code " + std::to_string(m->py.exit_code()) + ")"; return false; }
+		if (!m->makers.empty() || m->makers_gone) return true;   // VPMU's display takes the place of an ended one (pump)
 		if (m->display.process && !m->display.alive()) { reason = "the display ended (exit code " + std::to_string(m->display.exit_code()) + ")"; return false; }
 		return true;
 	}
@@ -890,6 +1055,7 @@ int game::frame(uint32_t *dst, int dst_pitch, int width, int height, int screen)
 
 bool game::sound(int16_t *left, int16_t *right, int frames)
 {
+	std::lock_guard<std::mutex> lk(m->av_mu);
 	if (m->avd) return m->avd->sound(left, right, frames);
 	if (!m->sound_ring.is_open() || frames <= 0) return false;
 	const size_t got = m->sound_ring.read(left, right, size_t(frames));
@@ -2047,6 +2213,12 @@ std::string game::describe() const { return "no game"; }
 int game::preparing() const { return -1; }
 bool game::start_processes(std::string &error) { error = "not supported here yet"; return false; }
 
+#endif
+
+
+#ifndef _WIN32
+std::string enter_container(const game_setup &) { return std::string(); }
+bool leave_container() { return false; }
 #endif
 
 } // namespace vpmu_proc

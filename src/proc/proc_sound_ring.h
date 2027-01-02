@@ -20,6 +20,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "../vpmu_common/vpmu_block.h"
 #elif defined(__linux__)
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -47,7 +48,7 @@ struct header {
 	std::atomic<uint64_t> written;   // frames written, ever (the writer's)
 	std::atomic<uint64_t> read;      // frames read, ever (VPMU's)
 	std::atomic<uint32_t> writer;    // the writing process's id (Linux: the number VPMU gave its start); 0: none
-	uint32_t pad;
+	std::atomic<uint32_t> volume;    // the volume the writer plays at, in percent, + 1; 0: it has not said
 	// then frames * 2 int16_t: left, right
 };
 static_assert(sizeof(header) == 32, "proc_sound header");
@@ -59,15 +60,17 @@ public:
 	ring &operator=(const ring &) = delete;
 	~ring() { close(); }
 
-	bool create(const std::string &name)
+	// access: on Windows a game's place for it when the game runs in a container (vpmu_block.h), else null
+	bool create(const std::string &name, void *access = nullptr)
 	{
 		close();
 		const size_t size = sizeof(header) + size_t(k_frames) * 4;
 #ifdef _WIN32
-		m_map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, DWORD(size), name.c_str());
+		m_map = vpmu_container::make_block(access, name, size);
 		if (!m_map) return false;
 		if (!view(size)) return false;
 #else
+		(void)access;
 		const std::string path = "/" + name;
 		const int fd = shm_open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
 		if (fd < 0) return false;
@@ -148,6 +151,10 @@ public:
 		if (m_h && who) m_h->writer.compare_exchange_strong(who, 0);
 	}
 #endif
+
+	// the volume the writer plays at, in percent; -1: it has not said
+	int volume() const { return m_h ? int(m_h->volume.load(std::memory_order_acquire)) - 1 : -1; }
+	void set_volume(int percent) { if (m_h) m_h->volume.store(uint32_t(percent + 1), std::memory_order_release); }
 
 	// frames VPMU has read, ever
 	uint64_t read_count() const { return m_h ? m_h->read.load(std::memory_order_acquire) : 0; }

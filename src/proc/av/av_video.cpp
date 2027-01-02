@@ -741,14 +741,22 @@ public:
 		return std::shared_ptr<av_bitmap>(bm.release(), [pool](av_bitmap *b) {
 			{
 				std::lock_guard<std::mutex> lk(pool->m_mu);
-				if (pool->m_free.size() < 3) pool->m_free.push_back(std::move(b->px));
+				if (!pool->m_closed && pool->m_free.size() < 3) pool->m_free.push_back(std::move(b->px));
 			}
 			delete b;
 		});
 	}
+	// no more frames are made: a frame still shown keeps the pool, but not the memory that waits in it
+	void close()
+	{
+		std::lock_guard<std::mutex> lk(m_mu);
+		m_closed = true;
+		m_free.clear();
+	}
 
 private:
 	std::mutex m_mu;
+	bool m_closed = false;
 	std::vector<std::vector<uint32_t>> m_free;
 };
 
@@ -756,6 +764,7 @@ class mf_decoder {
 public:
 	mf_decoder(const av_blob &file, const std::string &ext, bool loop, int yuv_w, int yuv_h, bool see_through)
 		: m_file(file), m_ext(ext), m_loop(loop), m_yw(yuv_w), m_yh(yuv_h), m_see(see_through && !yuv_w) {}
+	~mf_decoder() { m_pool->close(); }
 	static void start(const std::shared_ptr<mf_decoder> &self)
 	{
 		{

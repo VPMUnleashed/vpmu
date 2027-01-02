@@ -11,9 +11,9 @@
 //   2. The board's serial device. A device named in SPOOKY_HOST_LINKS is a pseudo-terminal (so Mono's serial
 //      port gets a real tty: termios, poll) whose other end a thread of ours carries over TCP to the library,
 //      first sending the link's token. Its modem lines (TIOCMGET/SET/BIS/BIC) and what it still has to send
-//      (TIOCOUTQ) are answered here, as a tty pair has neither. The host's own serial ports (/dev/ttyS*, ttyUSB*,
-//      ttyACM*, ttyAMA*, /dev/serial/) and any other /dev/spooky* are not there for the game: a device the cabinet has
-//      and this machine does not.
+//      (TIOCOUTQ) are answered here, as a tty pair has neither, and it takes the game's bytes at the line's pace.
+//      The host's own serial ports (/dev/ttyS*, ttyUSB*, ttyACM*, ttyAMA*, /dev/serial/) and any other /dev/spooky*
+//      are not there for the game: a device the cabinet has and this machine does not.
 //   3. Programs. Nothing the game starts runs: the cabinet's shell commands (bash -c "touch ...", a reboot) are
 //      logged and end at once with exit code 0, as on the Windows host (its inert /bin/bash); one that holds a text
 //      SPOOKY_HOST_SHELL lists prints the answer beside it. An exec in the game's own process fails instead (ENOENT),
@@ -162,6 +162,7 @@ static const char *map_path(const char *p, char *buf, size_t n)
 struct link { char dev[64], host[64]; int port; int bps; char token[96]; };
 static struct link g_links[MAX_LINKS];
 static int g_link_count;
+// busy_until: when the game's bytes so far have left a paced line's wire
 struct port { int slave; int master; int modem; int used; const struct link *link; double busy_until; };
 static struct port g_ports[MAX_PORTS];
 static pthread_mutex_t g_ports_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -223,15 +224,6 @@ static double now_s(void)
 	return t.tv_sec + t.tv_nsec / 1e9;
 }
 
-// a paced line's bytes leave the wire at that time (TIOCOUTQ below)
-static void line_busy(int master, double until)
-{
-	pthread_mutex_lock(&g_ports_mu);
-	for (int i = 0; i < MAX_PORTS; i++)
-		if (g_ports[i].used && g_ports[i].master == master) g_ports[i].busy_until = until;
-	pthread_mutex_unlock(&g_ports_mu);
-}
-
 struct bridge { int master; const struct link *link; };
 
 // the pseudo-terminal's master <-> the library's TCP port, until either end closes
@@ -258,29 +250,14 @@ static void *bridge_thread(void *arg)
 		if (send(s, line, (size_t)n, MSG_NOSIGNAL) != n) { close(s); close(b.master); return NULL; }
 	}
 	logf_("[serial] %s: linked to %s:%d", b.link->dev, b.link->host, b.link->port);
-	unsigned char buf[4096], out[4096];
-	double busy_until = 0;   // the UART's pace: when the bytes sent so far would have left the wire
-	double due = 0;
-	size_t held = 0;         // the game's bytes that wait in out for the ones before them; the board's go on to the game meanwhile
+	unsigned char buf[4096];
 	for (;;) {
-		const double left = held ? due - now_s() : 0.2;
-		const struct timespec wait = { 0, left > 0 ? (long)(left < 0.9 ? left * 1e9 : 9e8) : 0 };
-		struct pollfd p[2] = { { held ? -1 : b.master, POLLIN, 0 }, { s, POLLIN, 0 } };
-		if (ppoll(p, 2, &wait, NULL) < 0) { if (errno == EINTR) continue; break; }
+		struct pollfd p[2] = { { b.master, POLLIN, 0 }, { s, POLLIN, 0 } };
+		if (poll(p, 2, 200) < 0) { if (errno == EINTR) continue; break; }
 		if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-			const ssize_t n = read(b.master, out, sizeof out);
+			const ssize_t n = read(b.master, buf, sizeof buf);
 			if (n <= 0) break;   // EIO: the game closed its end
-			held = (size_t)n;
-			due = now_s();
-			if (b.link->bps > 0) {
-				if (busy_until > due) due = busy_until;
-				busy_until = due + (double)n / b.link->bps;
-				line_busy(b.master, busy_until);
-			}
-		}
-		if (held && now_s() >= due) {
-			if (send(s, out, held, MSG_NOSIGNAL) != (ssize_t)held) break;
-			held = 0;
+			if (send(s, buf, (size_t)n, MSG_NOSIGNAL) != n) break;   // at once: write() below keeps the line's pace
 		}
 		if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
 			const ssize_t n = recv(s, buf, sizeof buf, 0);
@@ -421,6 +398,47 @@ EXPORT int close(int fd)
 	return REAL(close)(fd);
 }
 
+// A paced line is a UART with a 4 KB driver buffer, as on the Windows host: a write returns once its bytes fit in the
+// buffer. A pseudo-terminal alone takes some 20 KB before a write waits: the lights at the start of a ball were two seconds
+// ahead of the board, and a coil's on and off, queued behind them, reached it in one piece. Scooby-Doo served no ball
+#define LINE_BUFFER 4096
+static ssize_t (*real_write)(int, const void *, size_t);   // found at the start: a signal's handler may write
+
+// n more bytes (fewer than 0: bytes that were not taken) for a paced line; the seconds until they fit in its buffer
+static double line_takes(int fd, double n)
+{
+	double wait = 0;
+	pthread_mutex_lock(&g_ports_mu);
+	struct port *pt = port_of(fd);
+	if (pt && pt->link->bps > 0) {
+		const double now = now_s();
+		if (pt->busy_until < now) pt->busy_until = now;
+		pt->busy_until += n / pt->link->bps;
+		wait = pt->busy_until - now - (double)LINE_BUFFER / pt->link->bps;
+	}
+	pthread_mutex_unlock(&g_ports_mu);
+	return wait;
+}
+
+EXPORT ssize_t write(int fd, const void *buf, size_t n)
+{
+	// without the lock: every other file's writes come by here too, also in a child just forked
+	int ours = 0;
+	for (int i = 0; i < MAX_PORTS && fd >= 0 && !ours; i++)
+		ours = __atomic_load_n(&g_ports[i].used, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_ports[i].slave, __ATOMIC_RELAXED) == fd;
+	if (!ours || !n) return REAL(write)(fd, buf, n);
+	const double wait = line_takes(fd, (double)n);
+	if (wait > 0) {
+		struct timespec t = { (time_t)wait, (long)((wait - (double)(time_t)wait) * 1e9) };
+		while (nanosleep(&t, &t) != 0 && errno == EINTR) { }
+	}
+	const ssize_t w = REAL(write)(fd, buf, n);
+	const int e = errno;
+	if (w < (ssize_t)n) line_takes(fd, (double)(w > 0 ? w : 0) - (double)n);
+	errno = e;
+	return w;
+}
+
 EXPORT int ioctl(int fd, unsigned long req, ...)
 {
 	static int (*real_ioctl)(int, unsigned long, ...);
@@ -451,8 +469,7 @@ EXPORT int ioctl(int fd, unsigned long req, ...)
 		const int ours = pt && arg && pt->link->bps > 0;
 		if (ours) {
 			const double left = pt->busy_until - now_s();
-			if (REAL(ioctl)(pt->master, FIONREAD, &n) != 0) n = 0;
-			if (left > 0) n += (int)(left * pt->link->bps);
+			if (left > 0) n = (int)(left * pt->link->bps);
 			*(int *)arg = n;
 		}
 		pthread_mutex_unlock(&g_ports_mu);
@@ -1407,6 +1424,7 @@ __attribute__((constructor)) static void spooky_host_init(void)
 {
 	clock_gettime(CLOCK_MONOTONIC, &g_t0);
 	g_game_pid = getpid();
+	(void)REAL(write);
 	pthread_atfork(NULL, NULL, after_fork_child);
 	const char *root = getenv("SPOOKY_HOST_GAME_ROOT"), *code = getenv("SPOOKY_HOST_CODE");
 	if (root) snprintf(g_root, sizeof g_root, "%s", root);

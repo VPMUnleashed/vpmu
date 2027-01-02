@@ -50,6 +50,7 @@
 #include <windows.h>
 #include <share.h>
 #include "../proc/proc_sound_in.h"
+#include "../vpmu_common/vpmu_container.h"
 #pragma comment(lib, "ws2_32.lib")
 #include "zlib.h"
 #else
@@ -165,6 +166,8 @@ enum { k_board, k_line_game, k_line_second, k_kit, k_speech_game, k_speech_ear, 
 constexpr size_t k_line_keep = 65536;   // bytes kept for an end that is not there: then dropped, as a full UART would
 struct link_state {
 	SOCKET listener = INVALID_SOCKET;
+	SOCKET ear_listener = INVALID_SOCKET;   // for VPMU's own microphone program when the game runs apart: it does not
+	int ear_port = 0;
 	SOCKET client[k_ends] = { INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET };   // each once it gave its token
 	int port = 0;
 	std::string token;                // the board's; the others have it with their number after it
@@ -328,6 +331,10 @@ void link_thread()
 		FD_SET(g_link.listener, &rd);
 		SOCKET clients[k_ends];
 		SOCKET top = g_link.listener;
+		if (g_link.ear_listener != INVALID_SOCKET) {
+			FD_SET(g_link.ear_listener, &rd);
+			if (g_link.ear_listener > top) top = g_link.ear_listener;
+		}
 		{
 			std::lock_guard<std::mutex> lk(g_link.mu);
 			for (int end = 0; end < k_ends; end++) clients[end] = g_link.client[end];
@@ -347,8 +354,9 @@ void link_thread()
 		g_kit.take_sent(g_link.line[k_kit]);
 		line_send(k_kit);
 		if (ready <= 0) continue;
-		if (FD_ISSET(g_link.listener, &rd)) {
-			SOCKET s = accept(g_link.listener, nullptr, nullptr);
+		for (const SOCKET door : { g_link.listener, g_link.ear_listener }) {
+			if (door == INVALID_SOCKET || !FD_ISSET(door, &rd)) continue;
+			SOCKET s = accept(door, nullptr, nullptr);
 			if (s != INVALID_SOCKET) {
 				const int end = check_token(s);
 				if (end >= 0) {
@@ -437,6 +445,9 @@ bool link_open(std::string &error)
 		g_proc.wsa = true;
 	}
 #endif
+#ifdef _WIN32
+	const vpmu_container::as_game as;   // a game that runs apart reaches only ports made as its own
+#endif
 	g_link.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	if (g_link.listener == INVALID_SOCKET) { error = "no socket for the board's link"; return false; }
 	sockaddr_in a {};
@@ -453,6 +464,19 @@ bool link_open(std::string &error)
 		return false;
 	}
 	g_link.port = ntohs(a.sin_port);
+#ifdef _WIN32
+	g_link.ear_port = g_link.port;
+	if (vpmu_container::game().is_open() && !g_start.speech.empty()) {
+		SetThreadToken(nullptr, nullptr);   // as this user: VPMU's own program comes to it
+		const SOCKET l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		a.sin_port = 0;
+		if (l != INVALID_SOCKET && bind(l, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0 && listen(l, 1) == 0
+		 && getsockname(l, reinterpret_cast<sockaddr *>(&a), &len) == 0) {
+			g_link.ear_listener = l;
+			g_link.ear_port = ntohs(a.sin_port);
+		} else if (l != INVALID_SOCKET) closesocket(l);
+	}
+#endif
 	std::random_device rd;
 	char token[40];
 	snprintf(token, sizeof token, "%08x%08x%08x%08x", rd(), rd(), rd(), rd());
@@ -476,6 +500,8 @@ void link_close()
 	}
 	if (g_link.listener != INVALID_SOCKET) closesocket(g_link.listener);
 	g_link.listener = INVALID_SOCKET;
+	if (g_link.ear_listener != INVALID_SOCKET) closesocket(g_link.ear_listener);
+	g_link.ear_listener = INVALID_SOCKET;
 	g_link.incoming.clear();
 	g_link.notes.clear();
 	g_link.said.clear();
@@ -605,7 +631,12 @@ std::string make_block(const program &p)
 	screen_state &s = g_screens[p.screen];
 	s.seen = 0;
 	s.taken = 0;
-	if (s.block.create(name, uint32_t(std::max(p.width, 1920)) * uint32_t(std::max(p.height, 1080)) * 4)) return name;
+#ifdef _WIN32
+	void *const access = vpmu_container::game().objects();
+#else
+	void *const access = nullptr;
+#endif
+	if (s.block.create(name, uint32_t(std::max(p.width, 1920)) * uint32_t(std::max(p.height, 1080)) * 4, access)) return name;
 	logf("no block for the frames of %s: its screen stays black", p.name.c_str());
 	return std::string();
 }
@@ -833,8 +864,9 @@ bool launch(const program &p, const places &at, PROCESS_INFORMATION &pi, std::st
 	std::wstring cmd(args);
 	STARTUPINFOW si {};
 	si.cb = sizeof si;
-	if (!CreateProcessW(at.host.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
-			env.data(), at.one_file ? at.work.c_str() : game.c_str(), &si, &pi)) {
+	vpmu_container::game().keep_local(env, at.work + L"\\local");
+	if (!vpmu_container::game().start(at.host.c_str(), &cmd[0], CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+			env.data(), at.one_file ? at.work.c_str() : game.c_str(), si, {}, &pi)) {
 		char e[64];
 		snprintf(e, sizeof e, "the game does not start (error %lu)", GetLastError());
 		error = e;
@@ -894,6 +926,7 @@ bool process_start(const start_copy &info, std::string &error)
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li {};
 		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 		SetInformationJobObject(g_proc.job, JobObjectExtendedLimitInformation, &li, sizeof li);
+		vpmu_container::game().limit(g_proc.job);
 	}
 	g_places = { set, root, work, host, player, one_file, apart, apart ? code_writes(info.folders, info.kit) : std::string() };
 	PROCESS_INFORMATION pi {};
@@ -1016,6 +1049,7 @@ bool godot_start(const start_copy &info, std::string &error)
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li {};
 		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 		SetInformationJobObject(g_proc.job, JobObjectExtendedLimitInformation, &li, sizeof li);
+		vpmu_container::game().limit(g_proc.job);
 	}
 	std::wstring cmd = L"\"" + engine + L"\" --path \"" + game + L"\" --main-pack \"" + zip + L"\"";
 	STARTUPINFOW si {};
@@ -1026,8 +1060,8 @@ bool godot_start(const start_copy &info, std::string &error)
 		si.hStdOutput = si.hStdError = out;
 	}
 	PROCESS_INFORMATION pi {};
-	const BOOL started = CreateProcessW(engine.c_str(), &cmd[0], nullptr, nullptr, out != INVALID_HANDLE_VALUE,
-		CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW, env.data(), game.c_str(), &si, &pi);
+	const BOOL started = vpmu_container::game().start(engine.c_str(), &cmd[0], CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
+		env.data(), game.c_str(), si, out != INVALID_HANDLE_VALUE ? std::vector<HANDLE> { out } : std::vector<HANDLE>(), &pi, true);
 	if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
 	if (!started) {
 		char e[64];
@@ -1078,7 +1112,7 @@ bool ear_start(const start_copy &info, std::string &error)
 	std::wstring phrases = g_places.root + L"\\" + widen(info.speech.substr(file, more - file));
 	for (wchar_t &c : phrases) if (c == L'/') c = L'\\';
 	std::vector<wchar_t> env = environment({
-		{ L"SPOOKY_HOST_LISTEN", widen(std::to_string(g_link.port) + "#" + end_token(k_speech_ear)) },
+		{ L"SPOOKY_HOST_LISTEN", widen(std::to_string(g_link.ear_port) + "#" + end_token(k_speech_ear)) },
 		{ L"SPOOKY_HOST_PHRASES", phrases },
 		{ L"SPOOKY_HOST_PHRASES_MORE", widen(more < info.speech.size() ? info.speech.substr(more + 1) : std::string()) },
 		{ L"SPOOKY_HOST_LOG", g_places.work + L"\\listen.log" },
@@ -1699,7 +1733,7 @@ extern "C" {
 
 void spooky_pinmame_set_log(spooky_log_fn log) { g_log = log; }
 
-int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_size)
+static int start_game(const spooky_start_info *info, char *error, int error_size)
 {
 	std::string why;
 	const bool pinheck = info->board && std::strcmp(info->board, "pinheck") == 0;
@@ -1786,12 +1820,29 @@ int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_s
 	return 0;
 }
 
+int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_size)
+{
+#ifdef _WIN32
+	// apart from this computer (vpmu_container.h); when that cannot be, or the game does not start so, as it did before
+	const auto w = [](const char *s) { return widen(s ? s : ""); };
+	logf("%s", vpmu_container::enter(w(info->set), w(info->zip), w(info->state), library_folder(), { L"spooky_host.exe", L"unity", L"godot" }).c_str());
+	if (start_game(info, error, error_size)) return 1;
+	if (!vpmu_container::game().is_open()) return 0;
+	logf("the game does not start apart from this computer (%s): once more, as it did before", error);
+	spooky_pinmame_stop();
+#endif
+	return start_game(info, error, error_size);
+}
+
 void spooky_pinmame_stop(void)
 {
 	g_unpack.stop();
 	read_ahead_stop();
 	process_stop();
 	link_close();
+#ifdef _WIN32
+	vpmu_container::game().close();
+#endif
 	g_board->reset();
 	g_start = start_copy();
 }

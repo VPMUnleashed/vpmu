@@ -154,7 +154,10 @@ function(_pinmame_proc_add_libraries reference_target)
             ${_elf}/elf_stdio.cpp ${_elf}/elf_ftdi.cpp ${_elf}/elf_sdl.cpp ${_elf}/elf_dsp.cpp
             ${_elf}/elf_libc_more.cpp ${_elf}/elf_libc_newer.cpp ${_elf}/elf_pthsem.cpp ${_elf}/elf_pth_time.asm ${_elf}/elf_profile.cpp
             ${_elf}/elf_sdl_blit.cpp
-            ${_elf}/elf_sdl_pictures.cpp)
+            ${_elf}/elf_sdl_pictures.cpp
+            # for a program whose set has no SDL2, GStreamer or libgcc_s: American Pinball's display program
+            ${_elf}/elf_av_sdl.cpp ${_elf}/elf_av_video.cpp ${_elf}/elf_epoll.cpp ${_elf}/elf_unwind.cpp
+            ${_PINMAME_PROC_LIST_DIR}/../src/proc/av/av_video.cpp ${_PINMAME_PROC_LIST_DIR}/../src/vpmu_common/vpmu_image.cpp)
          set_target_properties(proc_elf_host PROPERTIES
             OUTPUT_NAME elf_host
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
@@ -166,7 +169,7 @@ function(_pinmame_proc_add_libraries reference_target)
          target_compile_definitions(proc_elf_host PRIVATE _CRT_SECURE_NO_WARNINGS)
          # its own thread is small: the program runs on one with a Linux-sized stack
          target_link_options(proc_elf_host PRIVATE /STACK:1048576,1048576)
-         target_link_libraries(proc_elf_host PRIVATE ws2_32 bcrypt synchronization winmm)
+         target_link_libraries(proc_elf_host PRIVATE ws2_32 bcrypt synchronization winmm ole32)
       endif()
    elseif(UNIX AND NOT APPLE)
       # the USB chip's library, as libpinproc on Linux calls it (libftdi1): our own, built into pinproc.so

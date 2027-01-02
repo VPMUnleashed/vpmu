@@ -3454,10 +3454,31 @@ static const char* const alien_files[] = {
 };
 
 // 4.14 (pbap414.upd, over 4.0): the two programs, the service menu's pictures and sounds
+static const KnownFile alien_411_roms[] = {
+   { "game/root/game/alien/pinprog", 0x0055b5b0, 0x49e7a838 },
+   { "game/root/game/alien/vidprog", 0x0085fb48, 0x395bb924 },
+};
 static const KnownFile alien_414_roms[] = {
    { "game/root/game/alien/pinprog", 0x00562b30, 0xa5601608 },
    { "game/root/game/alien/vidprog", 0x0085f818, 0x8bfdfd22 },
 };
+
+// Queen 2.0 (clonezilla-live-queen20d.iso), on the same system as Alien 4.0 with the same libraries; 2.04
+// (pbq0204A.upd) over it, and 2.10 (pbq0210G.upd) over 2.04, some of whose sounds it plays
+static const KnownFile queen_20_roms[] = {
+   { "game/root/game/queen/pinprog", 0x004b1bd8, 0xe416ab63 },
+   { "game/root/game/queen/vidprog", 0x00072f50, 0x0b04c98f },
+};
+static const KnownFile queen_204_roms[] = {
+   { "game/root/game/queen/pinprog", 0x00889540, 0xfec67aa1 },
+   { "game/root/game/queen/vidprog", 0x00836088, 0x0df9cde4 },
+};
+static const KnownFile queen_210_roms[] = {
+   { "game/root/game/queen/pinprog", 0x008a75d0, 0x41642da0 },
+   { "game/root/game/queen/vidprog", 0x0084bb08, 0x213724f4 },
+};
+static const char* const queen_trees[] = { "/game/queen", "/usr/lib/gstreamer-1.0" };
+static const char* const queen_spelled[] = { "game/root/game/queen/audio/Audio_Master_Files/VO/VO_SuperJackpotV2b.ogg" };
 
 // Heighway Pinball's Alien (2017), the same game's first maker's: 1.4, the image of its whole disk (its second
 // partition the root), and 1.8, an update over it. The GStreamer plugins one by one: its folder also has those for X11
@@ -3744,12 +3765,23 @@ static const KitPart predator_packages[] = {
 const PbGame pb_games[] = {
    { "Alien", "alien_40", "Alien (4.0)", "4.0", "clonezilla-live-alien40.iso", "/home/partimag/alien40/sda2.dd-ptcl-img.gz.aa", alien_trees,
       alien_files, alien_40_roms },
+   // 4.11 (the maker's 4.1.1) is the game but for 134 files only 4.0's image has, and holds all that 4.1 changed; 4.14
+   // (4.1.4) is the programs and the service menu's files: over 4.0 alone it leaves 45 of 4.0's videos and sounds
+   { "Alien", "alien_411", "Alien (4.11)", "4.11", "clonezilla-live-alien40.iso", "/home/partimag/alien40/sda2.dd-ptcl-img.gz.aa", alien_trees,
+      alien_files, alien_411_roms, "pbap411.upd", "alien_40" },
    { "Alien", "alien_414", "Alien (4.14)", "4.14", "clonezilla-live-alien40.iso", "/home/partimag/alien40/sda2.dd-ptcl-img.gz.aa", alien_trees,
-      alien_files, alien_414_roms, "pbap414.upd", "alien_40" },
+      alien_files, alien_414_roms, "pbap414.upd", "alien_411", "Pinball Brothers", 0, 0, 0, {}, {},
+      { "game/root/game/alien/media/Animations/BugHunt/BH_Intro.mp4", 7432603, 0x59703aa7 } },
    { "Alien", "alienh_14", "Alien (Heighway 1.4)", "1.4", "hpa14.img.gz", nullptr, alienh_trees, alienh_files,
       alienh_14_roms, nullptr, nullptr, "Heighway Pinball", 0x85722bf7, 2 },
    { "Alien", "alienh_18", "Alien (Heighway 1.8)", "1.8", "hpa14.img.gz", nullptr, alienh_trees, alienh_files,
       alienh_18_roms, "hpa18.upd", "alienh_14", "Heighway Pinball", 0x85722bf7, 2 },
+   { "Queen", "queen_20", "Queen (2.0)", "2.0", "clonezilla-live-queen20d.iso", "/home/partimag/queen20d/sda2.dd-ptcl-img.gz.aa", queen_trees,
+      alien_files, queen_20_roms, nullptr, nullptr, "Pinball Brothers", 0, 0, 0, {}, queen_spelled },
+   { "Queen", "queen_204", "Queen (2.04)", "2.04", "clonezilla-live-queen20d.iso", "/home/partimag/queen20d/sda2.dd-ptcl-img.gz.aa", queen_trees,
+      alien_files, queen_204_roms, "pbq0204A.upd", "queen_20", "Pinball Brothers", 0, 0, 0, {}, queen_spelled },
+   { "Queen", "queen_210", "Queen (2.10)", "2.10", "clonezilla-live-queen20d.iso", "/home/partimag/queen20d/sda2.dd-ptcl-img.gz.aa", queen_trees,
+      alien_files, queen_210_roms, "pbq0210G.upd", "queen_204", "Pinball Brothers", 0, 0, 0, {}, queen_spelled },
 #if VPMU_FAST
    { "Predator", "predator_102", "Predator (1.0.2)", "1.0.2", "pbpp_predator_game_1_0.upd", nullptr, {}, {}, predator_102_roms,
       "pbpp_predator_game_1_0_2.upd", nullptr, "Pinball Brothers", 0, 0, 3905336, predator_packages },

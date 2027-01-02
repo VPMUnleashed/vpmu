@@ -14,6 +14,9 @@ const struct GameDriver driver_0 = {
 #  define DRIVERNV(name) &driver_##name,
 struct GameDriver *drivers[] = {
 #  include "driver.c"
+#define NO_DRIVERS16 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+#define NO_DRIVERS64 NO_DRIVERS16 NO_DRIVERS16 NO_DRIVERS16 NO_DRIVERS16
+NO_DRIVERS64 NO_DRIVERS64 NO_DRIVERS64 NO_DRIVERS64 /* CUSTOM_DRIVERS: room for the sets libpinmame finds itself */
 0 /* end of array */
 };
 const struct GameDriver *test_drivers[] = { 0 };
@@ -3770,7 +3773,11 @@ DRIVER(bop2,121)        //P-ROC:    2014    Bride of Pinbot 2.0 (1.21)
 
 #if HAS_PB
 DRIVER(alien,40)        //Pinball Brothers: 2023 Alien (4.0)
+DRIVER(alien,411)       //Pinball Brothers: 2024 Alien (4.11)
 DRIVER(alien,414)       //Pinball Brothers: 2026 Alien (4.14)
+DRIVER(queen,20)        //Pinball Brothers: 2023 Queen (2.0)
+DRIVER(queen,204)       //Pinball Brothers: 2023 Queen (2.04)
+DRIVER(queen,210)       //Pinball Brothers: 2024 Queen (2.10)
 DRIVER(alienh,14)       //Heighway Pinball: 2017 Alien (1.4)
 DRIVER(alienh,18)       //Heighway Pinball: 2026 Alien (1.8)
 #endif

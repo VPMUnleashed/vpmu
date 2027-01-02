@@ -151,6 +151,8 @@ typedef struct {
   const char *python;    /* the game's Python, VPMU's own beside the library (proc_public.h): "3.14"; NULL: 2.7 */
   const char *display_version; /* the version of the maker's display program the game is made for, which VPMU's
                             display draws as (proc_public.h): "1.7.1"; NULL: 1.1.3, Hot Wheels' */
+  const char *display_program; /* the maker's display program in the set's game folder, which draws and plays on Windows
+                            in place of VPMU's display (proc_public.h): "/apiav"; NULL: VPMU's */
 } proc_tGameData;
 
 static const proc_tGameData *proc_game(void) { return (const proc_tGameData *)core_gameData; }
@@ -895,6 +897,7 @@ static MACHINE_INIT(proc)
   info.fpga = g->fpga;
   info.python = g->python;
   info.display_version = g->display_version;
+  info.display_program = g->display_program;
   if (!proc_pinmame_start(&info, error, sizeof(error))) {
     usrintf_showmessage_secs(30, "P-ROC: %s", error);
     proc_log(error);
@@ -1388,9 +1391,10 @@ CORE_GAMEDEF(tank, 260727b, "Galactic Tank Force (26.07.27B)", 2023, "American P
 / builder, or the maker's .zip of it) as game, the cabinet's /game: the game is in bbq and imports procgame, ApiLib
 / and its own package bbq from /game (VPMU_PROC_IMPORT). It is made for Python 3.12 and comes with its sources, which
 / VPMU's Python 3.14 runs. It starts in /game/bbq, with its display program reached at 127.0.0.1:16726
-/ (USING_AVCONTROLLER): run_proc_game(BbqGame, .005). VPMU's display program stands in for the maker's (its 1.6B) and
-/ draws both screens from the game's assets (src/proc/av): the main one, 1920x1080, and the small one in the playfield
-/ (hud), 800x480, PinMAME's second display. The game reads the cabinet's own settings, ../local_config/config.yaml,
+/ (USING_AVCONTROLLER): run_proc_game(BbqGame, .005). That is the maker's own, apiav 1.6B, under VPMU's ELF host on
+/ Windows; elsewhere, or when it does not run, VPMU's display stands in for it and draws both screens from the game's
+/ assets (src/proc/av): the main one, 1920x1080, and the small one in the playfield (hud), 800x480, PinMAME's second
+/ display. The game reads the cabinet's own settings, ../local_config/config.yaml,
 / made at the first boot: no desktop, none of procgame's own display or service modes, no OSC listener
 /-------------------------------------------------------------------*/
 static const int bbq_cust[] = { 1, 2, 3, 4, 9, 12, 13, 14, 15, -1 };
@@ -1405,7 +1409,7 @@ PROC_INIT_LEDS_LCD(bbq, proc_lcd1080_2, 43, FLIP_SW(FLIP_L) | FLIP_SOL(FLIP_L),
   "bbq", "1920x1080 800x480",
   "local_config/config.yaml=;use_desktop=false;default_modes.dmd=false;default_modes.osc_input=false;"
   "default_modes.service_mode=false",
-  bbq_cust, bbq_leds, NULL, NULL, NULL, 0, 0, 0, "3.14", "1.6B")
+  bbq_cust, bbq_leds, NULL, NULL, NULL, 0, 0, 0, "3.14", "1.6B", "/apiav")
 ROM_START(bbq_240704)
   ROM_REGION(0x00029000, REGION_USER1, 0)
     ROM_LOAD("game/bbq/config/bbq.yaml", 0x00000000, 0x0000ca30, CRC(ac04cb8b) SHA1(0aa254031559c0c2bf8bae257c5354398374a82b))

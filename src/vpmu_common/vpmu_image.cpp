@@ -61,10 +61,18 @@ bool decode(const void *data, size_t size, picture &out, std::string &why)
 	return true;
 }
 
-bool size(const void *data, size_t size, int &w, int &h)
+bool size(const void *data, size_t size, int &w, int &h, bool &alpha)
 {
 	int n = 0;
-	return data && size > 0 && size <= 0x7fffffff && stbi_info_from_memory(static_cast<const unsigned char *>(data), int(size), &w, &h, &n);
+	if (!data || size == 0 || size > 0x7fffffff || !stbi_info_from_memory(static_cast<const unsigned char *>(data), int(size), &w, &h, &n)) return false;
+	alpha = n == 2 || n == 4;
+	return true;
+}
+
+bool size(const void *data, size_t size, int &w, int &h)
+{
+	bool alpha = false;
+	return vpmu_image::size(data, size, w, h, alpha);
 }
 
 } // namespace vpmu_image

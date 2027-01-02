@@ -36,6 +36,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "../vpmu_common/vpmu_block.h"
 #else
 #include "shm_leftovers.h"
 #include <fcntl.h>
@@ -89,15 +90,16 @@ public:
 
 	Header *header() const { return m_header; }
 
-	bool create(const std::string &name, uint32_t slot_bytes) {
+	// access: on Windows a game's place for it when the game runs in a container (vpmu_block.h), else null
+	bool create(const std::string &name, uint32_t slot_bytes, void *access = nullptr) {
 		close();
 		const size_t size = block_size(slot_bytes);
 #ifdef _WIN32
-		m_handle = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, DWORD(uint64_t(size) >> 32), DWORD(size),
-			os_name(name).c_str());
+		m_handle = vpmu_container::make_block(access, name, size);
 		if (!m_handle) return false;
 		void *p = MapViewOfFile(m_handle, FILE_MAP_ALL_ACCESS, 0, 0, size);
 #else
+		(void)access;
 		shm_leftovers::clear();
 		m_name = os_name(name);
 		m_owner = true;
@@ -202,6 +204,12 @@ private:
 	Header *m_h;
 	int m_slot = 0;
 };
+
+// A writer that ended, perhaps in the middle of a frame, before another one starts: no slot is left half written
+inline void writer_gone(Header *h) {
+	if (!h) return;
+	for (Slot &s : h->slot) if (s.seq.load(std::memory_order_acquire) & 1) s.seq.fetch_add(1, std::memory_order_acq_rel);
+}
 
 // The reader's side: the newest frame, scaled (nearest pixel) to dst's width x height, top row first, as
 // 32-bit pixels; dst_pitch in pixels. 1: a new frame is in dst; 0: none new since `seen` (dst untouched);

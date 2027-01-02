@@ -11,6 +11,9 @@
 //    already in the output folder left as it was; a Spike 2 card that keeps another game's worth in its extended
 //    partition, the set and a line that says which game it is; a Spike 2 card with a program that chooses the code,
 //    the set with it and each code's own files (the same file told across files whose blocks lie apart)
+//  - a custom version of a Spike 2 game, in no set of VPMU's: its devices read out of a program the tests make, compared with
+//    the set's (Builder::spike2_devices), its name asked for, its set with the file that says what it is; an update, one from
+//    an older day, a damaged file's sizes, and the refusals: another machine, a name that is taken
 //  - a folder's build and what it finds, in folders of UTF-8 names
 //  - the keys a user types: an encrypted update's (.pkg) and a Spike 1 game's videos', as they are pasted; the update
 //    opened with its key, asked for again when it is wrong, in a folder's build too
@@ -42,6 +45,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <set>
@@ -1553,8 +1557,8 @@ void test_ready_set(const fs::path& dir)
 #else
    {
       Log log;
-      check(build({ given }, out, log).find("Windows only for now") != std::string::npos && !fs::exists(target, ec),
-         "The Big Lebowski's set made already: Windows only for now, nothing written");
+      check(build({ given }, out, log).find("Windows and Linux PCs only for now") != std::string::npos && !fs::exists(target, ec),
+         "The Big Lebowski's set made already: Windows and Linux PCs only for now, nothing written");
    }
 #endif
 }
@@ -1726,8 +1730,8 @@ void test_ready_set_bop2(const fs::path& dir)
 #else
    {
       Log log;
-      check(build({ given }, out, vpmu / "pinmame", log).find("Windows only for now") != std::string::npos && !fs::exists(target, ec),
-         "Bride of Pinbot 2.0's set made already: Windows only for now, nothing written");
+      check(build({ given }, out, vpmu / "pinmame", log).find("Windows and Linux PCs only for now") != std::string::npos && !fs::exists(target, ec),
+         "Bride of Pinbot 2.0's set made already: Windows and Linux PCs only for now, nothing written");
    }
 #endif
 }
@@ -1890,7 +1894,7 @@ void test_ready_set_gtf(const fs::path& dir)
       r = x.what();
    }
    std::error_code ec;
-   const char* const why = VPMU_SPOOKY_PROC ? "holds no Python for this system" : "Windows only for now";
+   const char* const why = VPMU_SPOOKY_PROC ? "holds no Python for this system" : "Windows and Linux PCs only for now";
    check(r.find(why) != std::string::npos && !fs::exists(out / "tank_260727b.zip", ec)
          && !fs::exists(out / "tank_260727b.zip.partial", ec),
       "Galactic Tank Force's set made already off Windows: refused, nothing written: " + r);
@@ -3025,8 +3029,8 @@ void test_spooky_godot(const fs::path& dir)
       }
       return std::string();
    };
-#ifndef __APPLE__
-   // Windows and Linux: Godot 4.1.2 has a release build for each (godot_engines)
+#if VPMU_SPOOKY_PROC && !defined(__APPLE__)
+   // a PC with Windows or Linux: Godot 4.1.2 has a release build for each (godot_engines)
    {
       Log log;
       rombuild::Builder b;
@@ -3096,7 +3100,12 @@ void test_spooky_godot(const fs::path& dir)
    {
       Log log;
       rombuild::Builder b;
+#ifdef __APPLE__
       check(build(update, out, log, b, game).find("macOS") != std::string::npos, "a Spooky game on Godot on a Mac: refused");
+#else
+      check(build(update, out, log, b, game).find("run on Windows and Linux PCs only") != std::string::npos && !fs::exists(out / "vpmu_lttest.zip"),
+         "a Spooky game on Godot where VPMU does not run it (an ARM64 board): refused");
+#endif
    }
 #endif
 }
@@ -3220,8 +3229,9 @@ void put_at32(Bytes& b, size_t o, uint32_t v) { for (int i = 0; i < 4; i++) b[o 
 // An ext2 file system as the builder reads one: 1 KB blocks, one group, 64 inodes of 128 bytes, file types in its
 // directories (a block each), files in direct blocks and one indirect block. `folders` end in '/', parents first.
 // `used`: the blocks it uses, all at its start. `gap_after`: a file of more blocks lies in two runs, a block apart
+// `changed`: when its files were last written, in seconds since 1970
 Bytes ext2_image(const std::vector<std::string>& folders, const std::vector<std::pair<std::string, Bytes>>& files, int blocks_total, int& used,
-   size_t gap_after = 0)
+   size_t gap_after = 0, uint32_t changed = 0)
 {
    const size_t bs = 1024;
    Bytes img(static_cast<size_t>(blocks_total) * bs, 0);
@@ -3272,6 +3282,7 @@ Bytes ext2_image(const std::vector<std::string>& folders, const std::vector<std:
       }
       put_at16(img, ino + 0, 0x81A4);
       put_at32(img, ino + 4, static_cast<uint32_t>(content.size()));
+      put_at32(img, ino + 16, changed);
       put_at16(img, ino + 26, 1);
       for (size_t k = 0; k < count && k < 12; k++)
          put_at32(img, ino + 40 + 4 * k, blocks[k]);
@@ -3620,6 +3631,351 @@ void test_spike_cards(const fs::path& dir)
    build_card(dir, s2, { "a Spike 2 card, no set from its folder", "s2-folder", "vpmu_s2", s1_none, s2_none, s2_root, "", {},
       { "VPMU has no set yet for the game in /vpmu_s2, version 1.02.0 (the card's install index).",
         "No set of VPMU's comes from that folder.", "Nothing was written." } });
+}
+
+// ---------- a custom version of a Spike 2 game
+
+// A Spike 2 game's program as far as the builder reads one: an ARM ELF with one segment, and in it the devices' table, the
+// boards' and those with the manual's numbers, as the games have them. `size`: the file's, the rest of it `seed`'s noise
+Bytes spike2_program(const std::vector<rombuild::Spike2Device>& devices, size_t size, unsigned seed)
+{
+   constexpr uint32_t base = 0x10000, head = 84;
+   Bytes data(size - head, 0);
+   uint32_t at = 64;   // the tables' descriptors are at its start
+   const auto word = [&data](uint32_t o, uint32_t v) { put_at32(data, o, v); };
+   const auto address = [](uint32_t o) { return base + head + o; };
+   const auto name_list = [&](const std::string& s) {
+      std::memcpy(&data[at], s.c_str(), s.size() + 1);
+      const uint32_t text = at;
+      at = (at + static_cast<uint32_t>(s.size()) + 4) & ~3u;
+      word(at, address(text));
+      at += 4;
+      return address(at - 4);
+   };
+   int tables = 0;
+   const auto table = [&](uint32_t count, uint32_t entry) {
+      const uint32_t where = at;
+      at += count * entry;
+      word(static_cast<uint32_t>(tables) * 12, address(where));
+      word(static_cast<uint32_t>(tables) * 12 + 4, count);
+      word(static_cast<uint32_t>(tables) * 12 + 8, entry);
+      tables++;
+      return where;
+   };
+   std::vector<int> nodes { 0, 0 };   // INVALID, the CPU board
+   for (const auto& d : devices)
+      if (std::find(nodes.begin(), nodes.end(), d.board) == nodes.end())
+         nodes.push_back(d.board);
+   std::vector<uint32_t> names;
+   for (const auto& d : devices)
+      names.push_back(name_list(d.name.empty() ? "Lamp" : d.name));
+   const uint32_t none = name_list("NONE");
+   const uint32_t n = static_cast<uint32_t>(devices.size()) + 1;
+   const uint32_t dev = table(n, 24);
+   word(dev + 12, none);
+   for (uint32_t i = 1; i < n; i++)
+   {
+      const auto& d = devices[i - 1];
+      const uint32_t board = d.board ? static_cast<uint32_t>(std::find(nodes.begin() + 2, nodes.end(), d.board) - nodes.begin()) : 1;
+      word(dev + i * 24 + 12, names[i - 1]);
+      word(dev + i * 24 + 16, board | static_cast<uint32_t>(d.position) << 16);
+      word(dev + i * 24 + 20, d.kind == 'c' ? 2 : d.kind == 'l' ? 4 : 7);
+   }
+   std::vector<uint32_t> board_names { name_list("INVALID"), name_list("CPU") };
+   for (size_t i = 2; i < nodes.size(); i++)
+      board_names.push_back(name_list("Board " + std::to_string(nodes[i])));
+   const uint32_t brd = table(static_cast<uint32_t>(nodes.size()), 16);
+   for (uint32_t i = 0; i < nodes.size(); i++)
+   {
+      word(brd + i * 16 + 8, board_names[i]);
+      word(brd + i * 16 + 12, static_cast<uint32_t>(nodes[i]) << 16 | 1);
+   }
+   const auto numbers = [&](char kind, uint32_t entry, auto put_entry) {
+      std::vector<uint32_t> of;
+      for (uint32_t i = 1; i < n; i++)
+         if (devices[i - 1].kind == kind)
+            of.push_back(i);
+      const uint32_t t = table(static_cast<uint32_t>(of.size()) + 1, entry);
+      for (uint32_t i = 0; i < of.size(); i++)
+         put_entry(t + (i + 1) * entry, of[i], static_cast<uint32_t>(devices[of[i] - 1].number));
+   };
+   numbers('s', 40, [&](uint32_t e, uint32_t i, uint32_t v) { word(e + 20, i << 16 | v); });
+   numbers('c', 52, [&](uint32_t e, uint32_t i, uint32_t v) { word(e + 32, i); word(e + 48, v << 16); });
+   numbers('l', 24, [&](uint32_t e, uint32_t i, uint32_t v) { word(e + 12, i << 16 | v); });
+   const Bytes rest = noise(data.size() - at, seed);
+   for (size_t i = 0; i < rest.size(); i++)
+      data[at + i] = static_cast<uint8_t>(rest[i] | 0x80);   // no text, no address of the segment's
+   Bytes elf(head, 0);
+   std::memcpy(&elf[0], "\x7f" "ELF\1\1\1", 7);
+   put_at16(elf, 16, 2);
+   put_at16(elf, 18, 40);
+   put_at32(elf, 28, 52);
+   put_at16(elf, 42, 32);
+   put_at16(elf, 44, 1);
+   put_at32(elf, 52, 1);
+   put_at32(elf, 56, head);
+   put_at32(elf, 60, base + head);
+   put_at32(elf, 68, static_cast<uint32_t>(data.size()));
+   put_at32(elf, 72, static_cast<uint32_t>(data.size()));
+   put_at32(elf, 76, 6);
+   elf.insert(elf.end(), data.begin(), data.end());
+   return elf;
+}
+
+void test_custom_cards(const fs::path& dir)
+{
+   std::vector<rombuild::Spike2Device> machine;
+   for (int i = 0; i < 12; i++)
+      machine.push_back({ 's', 8, i, 20 + i, "Target " + std::to_string(i) });
+   for (int i = 0; i < 6; i++)
+      machine.push_back({ 'c', 9, i, 1 + i, "Coil " + std::to_string(i) });
+   for (int i = 0; i < 8; i++)
+      machine.push_back({ 'l', 8, 20 + i, 30 + i, "Lamp " + std::to_string(i) });
+   const auto sorted = [](std::vector<rombuild::Spike2Device> v) {
+      std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return std::tie(a.kind, a.board, a.position) < std::tie(b.kind, b.board, b.position); });
+      return rombuild::spike2_devices_text(v);
+   };
+   const Bytes stock = spike2_program(machine, 30000, 201);
+   const std::string read = rombuild::spike2_devices_text(rombuild::spike2_devices_of(stock));
+   check(read == sorted(machine), "a Spike 2 program's devices read");
+   if (read != sorted(machine))
+      std::printf("%s---\n%s", read.c_str(), sorted(machine).c_str());
+   std::vector<rombuild::Spike2Device> other = machine, no_numbers = machine;
+   other[3].position = 40;     // a target somewhere else
+   other[13].number = 9;       // a coil with another number
+   for (auto& d : no_numbers)
+      d.number = d.kind == 'c' ? 0 : d.number;
+   check(rombuild::spike2_devices_of(noise(30000, 5)).empty(), "no devices in a file that is no program");
+   check(rombuild::spike2_devices_differ(machine, no_numbers).empty(), "a program without the coils' numbers is the same machine");
+   check(rombuild::spike2_devices_differ(machine, other)
+         == std::vector<std::string>({ "coil 2 (Coil 1, board 9, place 1) is coil 9 in the custom", "switch 23 (Target 3, board 8, place 3) is missing",
+                                       "switch 23 (Target 3, board 8, place 40) is new" }),
+      "what differs, in words");
+   check(rombuild::read_spike2_devices(std::string("set a b\n") + read + "set c\ns 1 2 3 X\n").size() == 3, "the sets' devices read from their text");
+
+   std::string wrong;
+   check(rombuild::custom_set_name("jpark", " Dino Park ", wrong) == "jpark_dino_park" && wrong.empty(), "a custom's name from what is typed");
+   check(rombuild::custom_set_name("jpark", "jpark_dino", wrong) == "jpark_dino" && wrong.empty(), "a custom's whole name typed");
+   for (const char* bad : { "", "x", "116h", "dino!", "a_name_that_is_longer_than_a_set_s_name_can_ever_be" })
+   {
+      rombuild::custom_set_name("jpark", bad, wrong);
+      check(!wrong.empty(), std::string("not a custom's name: \"") + bad + "\" (" + wrong + ")");
+   }
+
+   // the cards: the set's own, a changed game from two days, one of another machine, one with the set's sizes
+   int used = 0;
+   const Bytes conagent = noise(4000, 51), image = noise(20000, 53), conf = noise(3000, 55), clip = noise(5000, 54), image2 = noise(21000, 58);
+   const Bytes root_part = ext2_image({ "etc/", "lib/", "usr/" }, { { "etc/vpmu.conf", conf } }, 1024, used);
+   const auto card = [&](const std::string& name, const Bytes& game, const Bytes& pictures, uint32_t changed,
+      const std::string& version = "1_02_0") {
+      const fs::path p = dir / name;
+      const Bytes part = ext2_image({ "spk/", "spk/index/", "vpmu_s2/", "vpmu_s2/sub/" },
+         { { "spk/index/vpmu_s2-" + version + ".sidx", noise(100, 56) }, { "vpmu_s2/conagent", conagent }, { "vpmu_s2/game", game },
+           { "vpmu_s2/image.bin", pictures }, { "vpmu_s2/sub/clip.bin", clip } },
+         1024, used, 0, changed);
+      check(save(p, mbr_card({ root_part, part })), name + " written");
+      return p;
+   };
+   const Bytes changed = spike2_program(no_numbers, 34000, 202), newer = spike2_program(machine, 34500, 203), moved = spike2_program(other, 34000, 204),
+               same_size = spike2_program(machine, 30000, 205);
+   constexpr uint32_t day = 86400, dec30 = 1798588800;   // 2026-12-30
+   const fs::path c_stock = card("custom-stock.img", stock, image, dec30 - 300 * day), c_first = card("custom-first.img", changed, image2, dec30),
+                  c_newer = card("custom-newer.img", newer, image2, dec30 + day), c_moved = card("custom-moved.img", moved, image2, dec30),
+                  c_same = card("custom-same-size.img", same_size, image, dec30), c_later = card("custom-later.img", newer, image2, dec30, "1_03_0");
+   const std::vector<rombuild::KnownFile> own = { { "conagent", 4000, crc_of(conagent) }, { "game", 30000, crc_of(stock) } };
+   const std::vector<rombuild::KnownFile> root = { { "root/etc/vpmu.conf", 3000, crc_of(conf) } };
+   const std::vector<rombuild::KnownFile> pro_own = { { "conagent", 4000, crc_of(conagent) }, { "game", 40000, 1 } };
+   const std::vector<rombuild::Spike2Set> rows = { { "vpmux_101", "vpmu_s2", "VPMU Spike 2 test 1.01", { "boot/zImage", 0, 0 }, pro_own },
+                                                   { "vpmux_102", "vpmu_s2", "VPMU Spike 2 test 1.02.0", { "boot/zImage", 0, 0 }, own },
+                                                   { "vpmux_102x", "vpmu_s2", "VPMU Spike 2 test 1.02.0, a MOD", { "boot/zImage", 0, 0 }, pro_own },
+                                                   { "vpmux_100p", "vpmu_s2_pro", "VPMU Spike 2 Pro test 1.00", { "boot/zImage", 0, 0 }, pro_own } };
+   const std::string devices = "set vpmux_100p vpmux_101 vpmux_102\n" + read;
+   const fs::path out = dir / "custom-out";
+   fs::create_directories(out);
+
+   struct Made
+   {
+      std::string target, error;
+      std::vector<rombuild::CustomRequest> asked;
+      Log log;
+      bool skipped = false;
+   };
+   // a build, each question answered with the next of `answers` (none left: no name)
+   const auto build = [&](const fs::path& file, std::vector<rombuild::CustomAnswer> answers, bool as_custom = false, bool can_ask = true, bool known_only = false) {
+      Made m;
+      rombuild::Builder b;
+      b.log = [&m](const std::string& s) { m.log.lines.push_back(s); };
+      b.spike2_rows = rows;
+      b.spike2_root_rows = root;
+      b.spike2_devices = devices;
+      b.as_custom = as_custom;
+      b.known_sets_only = known_only;
+      if (can_ask)
+         b.ask_custom = [&](const rombuild::CustomRequest& r) {
+            m.asked.push_back(r);
+            return m.asked.size() <= answers.size() ? answers[m.asked.size() - 1] : rombuild::CustomAnswer();
+         };
+      try
+      {
+         m.target = b.build({ file }, out);
+      }
+      catch (const rombuild::SetSkipped& x)
+      {
+         m.error = x.what();
+         m.skipped = true;
+      }
+      catch (const std::exception& x)
+      {
+         m.error = x.what();
+      }
+      return m;
+   };
+   const auto names = [&out] {
+      std::string all;
+      std::vector<std::string> n;
+      for (const auto& e : fs::directory_iterator(out))
+         n.push_back(u8(e.path().filename()));
+      std::sort(n.begin(), n.end());
+      for (const auto& s : n)
+         all += s + " ";
+      return all;
+   };
+   const auto has = [](const std::string& s, const std::string& what) { return s.find(what) != std::string::npos; };
+   const auto info = [&](const Bytes& game, const std::string& title, const std::string& version, const std::string& date) {
+      char t[300];
+      std::snprintf(t, sizeof(t), "rom=4000 %08x conagent\nrom=%d %08x game\nrom=3000 %08x root/etc/vpmu.conf\n", crc_of(conagent),
+         static_cast<int>(game.size()), crc_of(game), crc_of(conf));
+      std::string coils;   // the program without numbers for its coils: the set's, by name
+      for (const auto& d : machine)
+         if (&game == &changed && d.kind == 'c')
+            coils += "coil=" + std::to_string(d.number) + " " + d.name + "\n";
+      return "VPMU custom 1\nbase=vpmux_102\ntitle=" + title + "\n" + (version.empty() ? "" : "version=" + version + "\n") + "date=" + date + "\n" + t + coils;
+   };
+   const auto right = [&](const Made& m, const std::string& set, const Bytes& game, const Bytes& pictures, const std::string& text, const std::string& what) {
+      const fs::path zip = out / (set + ".zip");
+      const auto files = m.error.empty() ? zip_files(zip) : std::map<std::string, Bytes>();
+      const std::map<std::string, Bytes> want { { "conagent", conagent }, { "game", game }, { "image.bin", pictures }, { "sub/clip.bin", clip },
+         { "root/etc/vpmu.conf", conf }, { "vpmu/custom.txt", Bytes(text.begin(), text.end()) } };
+      check(files == want, what + ": its files, and the one that says what it is" + (m.error.empty() ? "" : " (" + m.error + ")"));
+      if (files != want)
+      {
+         m.log.show();
+         if (files.count("vpmu/custom.txt"))
+            std::printf("%s---\n%s", std::string(files.at("vpmu/custom.txt").begin(), files.at("vpmu/custom.txt").end()).c_str(), text.c_str());
+      }
+   };
+
+   Made m = build(c_stock, {});
+   check(m.error.empty() && m.asked.empty() && names() == "vpmux_102.zip ", "VPMU's own version is its own set, nothing asked");
+   const Bytes stock_zip = load(out / "vpmux_102.zip");
+   m = build(c_first, {}, false, false);
+   check(has(m.error, "VPMU has no set yet for the game in /vpmu_s2, version 1.02.0") && has(m.error, "If it is a custom"), "nobody to ask: not built, and how");
+   m = build(c_first, {}, false, true, true);
+   check(m.skipped && m.asked.empty() && has(m.error, "add this file by itself"), "a custom in a folder's build: passed over, and how to add it");
+   m = build(c_first, {});
+   check(m.asked.size() == 1 && has(m.error, "it was given no name") && names() == "vpmux_102.zip ", "no name given: nothing written");
+   m = build(c_first, { { "9dino", "", "" }, { "Dino", "My dino", "3" } });
+   check(m.asked.size() == 2 && m.asked[0].game == "vpmux" && m.asked[0].base == "vpmux_102" && m.asked[0].base_title == "VPMU Spike 2 test 1.02.0" && m.asked[0].title == m.asked[0].base_title
+         && m.asked[0].version == "1.02.0" && m.asked[0].date == "2026-12-30" && m.asked[0].differ.empty() && m.asked[0].wrong.empty()
+         && has(m.asked[1].wrong, "must start with a letter"),
+      "a custom asked for its name, and again when it can not be one");
+   right(m, "vpmux_dino", changed, image2, info(changed, "My dino", "3", "2026-12-30"), "a custom");
+   check(m.log.has("Custom set: vpmux_dino - My dino, version 3, from 2026-12-30. It runs on the machine of vpmux_102"), "a custom: what the build says");
+   m = build(c_newer, { { "dino", "", "4" } });
+   right(m, "vpmux_dino", newer, image2, info(newer, "My dino", "4", "2026-12-31"), "its update");
+   check(m.log.has("It takes the place of the vpmux_dino there, from 2026-12-30"), "its update: what the build says");
+   m = build(c_first, { { "dino", "", "" } });
+   check(m.asked.size() == 2 && m.asked[1].older && has(m.asked[1].wrong, "from 2026-12-31, this one from 2026-12-30"), "an older one: asked first");
+   right({}, "vpmux_dino", newer, image2, info(newer, "My dino", "4", "2026-12-31"), "the newer one stays");
+   m = build(c_first, { { "dino", "", "" }, { "dino", "", "", true } });
+   right(m, "vpmux_dino", changed, image2, info(changed, "My dino", "", "2026-12-30"), "an older one all the same");
+   m = build(c_moved, { { "moved", "", "" } });
+   check(m.asked.empty() && has(m.error, "for another machine than VPMU's vpmux_102 (VPMU Spike 2 test 1.02.0)") && has(m.error, "its program (/vpmu_s2/game)")
+         && has(m.error, "switch 23 (Target 3, board 8, place 3) is missing") && names() == "vpmux_102.zip vpmux_dino.zip ",
+      "another machine: refused, and which devices (" + m.error + ")");
+   m = build(c_same, {});
+   check(m.asked.size() == 1 && m.asked[0].differ == std::vector<std::string> { "game" } && has(m.error, "it was given no name")
+         && names() == "vpmux_102.zip vpmux_dino.zip ",
+      "the set's sizes and another program: asked, and nothing written without a name");
+   m = build(c_same, { { "twin", "", "" } });
+   right(m, "vpmux_twin", same_size, image, info(same_size, "VPMU Spike 2 test 1.02.0, twin", "", "2026-12-30"), "the set's sizes and another program");
+   m = build(c_same, {}, false, false);
+   check(has(m.error, "The files do not match the set. Is the file complete?"), "the set's sizes and another program, nobody to ask: as before");
+   m = build(c_stock, { { "own", "", "" } }, true);
+   right(m, "vpmux_own", stock, image, info(stock, "VPMU Spike 2 test 1.02.0, own", "", "2026-03-05"), "VPMU's own version as a custom");
+   m = build(c_later, { { "later", "", "" } });
+   right(m, "vpmux_later", newer, image2, info(newer, "VPMU Spike 2 test 1.03.0, later", "", "2026-12-30"), "a custom of a version VPMU has no set of");
+   check(m.asked.size() == 1 && m.asked[0].base == "vpmux_102" && m.asked[0].base_title == "VPMU Spike 2 test 1.02.0" && m.asked[0].title == "VPMU Spike 2 test 1.03.0",
+      "asked with its own version, and the nearest set's machine");
+   fs::remove(out / "vpmux_later.zip");
+   check(save(out / "vpmux_taken.zip", stored_zip("a", noise(10, 1))), "another zip written");
+   m = build(c_first, { { "taken", "", "" } });
+   check(m.asked.size() == 2 && has(m.asked[1].wrong, "it is no custom made here"), "a name another zip has");
+   check(load(out / "vpmux_102.zip") == stock_zip, "VPMU's own set left as it was");
+
+   // each set in its table's folder: a custom of the set's sizes, begun under the set's name, goes where the custom is; the
+   // one there stays when the new one can not take its place
+   const fs::path its = out / "its table", sets = out / "the sets' table";
+   fs::create_directories(its);
+   fs::rename(out / "vpmux_twin.zip", its / "vpmux_twin.zip");
+   const Bytes twin = load(its / "vpmux_twin.zip");
+   const auto placed = [&](const fs::path& file, const std::string& version) {
+      Made m;
+      rombuild::Builder b;
+      b.spike2_rows = rows;
+      b.spike2_root_rows = root;
+      b.spike2_devices = devices;
+      b.ask_custom = [&](const rombuild::CustomRequest&) { return rombuild::CustomAnswer { "twin", "", version }; };
+      b.place = [&](const std::string& set) { return set == "vpmux_twin" ? its : sets; };
+      try
+      {
+         m.target = b.build({ file }, out);
+      }
+      catch (const std::exception& x)
+      {
+         m.error = x.what();
+      }
+      return m;
+   };
+   m = placed(c_same, "2");
+   check(m.error.empty() && m.target == u8(its / "vpmux_twin.zip") && load(its / "vpmux_twin.zip") != twin && fs::is_empty(sets),
+      "an update in another folder than it was begun in (" + m.error + ")");
+#ifdef _WIN32
+   const Bytes second = load(its / "vpmux_twin.zip");
+   {
+      std::ifstream game(its / "vpmux_twin.zip", std::ios::binary);   // a game that runs holds its set open
+      m = placed(c_same, "3");
+   }
+   check(has(m.error, "is in use: close the game") && load(its / "vpmux_twin.zip") == second && !fs::exists(its / "vpmux_twin.zip.partial") && fs::is_empty(sets),
+      "the custom there is in use: it stays, and nothing else is left (" + m.error + ")");
+#endif
+
+   // another maker's or system's game is no custom, also when VPMU has a set for it
+   const fs::path s1 = dir / "custom-spike1.img";
+   check(save(s1, mbr_card({ ext2_image({ "vpmu_s1/" }, { { "vpmu_s1/game", stock }, { "vpmu_s1/image.bin", image } }, 1024, used) })), "a Spike 1 card written");
+   const std::vector<rombuild::KnownFile> s1_files = { { "game", 30000, crc_of(stock) }, { "image.bin", 20000, crc_of(image) } };
+   const rombuild::KnownSet s1_known { "vpmus1_100", "vpmu_s1", "VPMU Spike 1 test 1.00", false, s1_files };
+   for (const bool as_custom : { true, false })
+   {
+      rombuild::Builder b;
+      b.as_custom = as_custom;
+      b.spike1_rows = { &s1_known, 1 };
+      const fs::path s1_out = dir / (as_custom ? "custom-s1" : "custom-s1-own");
+      fs::create_directories(s1_out);
+      std::string why;
+      try
+      {
+         b.build({ s1 }, s1_out);
+      }
+      catch (const std::exception& x)
+      {
+         why = x.what();
+      }
+      if (as_custom)
+         check(has(why, "Only a Stern Spike 2 game can be added as a custom version") && fs::is_empty(s1_out), "a Spike 1 game as a custom: refused (" + why + ")");
+      else
+         check(why.empty() && fs::exists(s1_out / "vpmus1_100.zip"), "the same card, not as a custom: its set " + why);
+   }
 }
 
 // A gzip of the data, in stored Deflate blocks
@@ -4319,8 +4675,14 @@ void test_choices()
       whole = whole && row.choose.find("in VPMU for Windows") == std::string::npos;
 #endif
       whole = whole && !row.maker.empty() && !row.choose.empty() && row.choose.find("()") == std::string::npos;
+      // "Windows only" stands at MPF's games alone; a PC's games are made here, or say where they are
+      const bool mpf = row.maker == "Haggis Pinball" || row.maker == "HEXA Pinball";
+      const bool pc = row.maker == "Spooky Pinball" || row.maker == "American Pinball" || row.maker == "Dutch Pinball"
+         || row.maker == "Pinball Brothers" || row.maker == "Heighway Pinball" || row.maker == "Barrels of Fun";
+      check(row.only == (mpf ? "Windows only, for now" : pc && !VPMU_SPOOKY_PROC ? "Windows and Linux PCs only" : ""),
+         row.maker + "'s games (" + row.games + "): where they run: " + (row.only.empty() ? "here" : row.only));
       if (u8(env_path("VPMU_TEST_CHOICES")) == "1")
-         std::printf("   %s%s | %s | %s\n", row.maker.c_str(), row.windows_only ? " (Windows only, for now)" : "", row.choose.c_str(), row.games.c_str());
+         std::printf("   %s%s | %s | %s\n", row.maker.c_str(), row.only.empty() ? "" : (" (" + row.only + ")").c_str(), row.choose.c_str(), row.games.c_str());
    }
    check(whole, "Add a game's page: every row says what to choose here");
    if (u8(env_path("VPMU_TEST_CHOICES")) == "1")
@@ -4341,12 +4703,12 @@ void test_pb_update(const fs::path& dir)
       const PbGame& g = rombuild::pb_games[i];
       if (std::string(g.set) == "alien_40")
          older = &g;
-      if (std::string(g.set) == "alien_414")
+      if (std::string(g.set) == "alien_411")
          newer = &g;
       if (!g.over)
          continue;
       const bool there = std::any_of(rombuild::pb_games, rombuild::pb_games + rombuild::pb_game_count,
-         [&g](const PbGame& o) { return std::string(o.set) == g.over && !o.over; });
+         [&g](const PbGame& o) { return std::string(o.set) == g.over; });
       check(there && g.update, std::string(g.set) + ": the version it goes over has a row, and the update a name");
    }
    check(older && newer, "Alien's sets are known");
@@ -4383,7 +4745,7 @@ void test_pb_update(const fs::path& dir)
 
    const fs::path in = dir / "pb-update", out = dir / "pb-update-out";
    fs::create_directories(in);
-   const fs::path set_file = in / "my alien.zip", update_file = in / "pbap414.upd";
+   const fs::path set_file = in / "my alien.zip", update_file = in / "pbap411.upd";
    save(set_file, set);
    save(update_file, update);
    check(rombuild::pb_game_of_set(set_file) == older && rombuild::pb_is_update(update_file) && !rombuild::pb_is_update(set_file),
@@ -4420,7 +4782,7 @@ void test_pb_update(const fs::path& dir)
    {
       Log log;
       const std::string r = build({ set_file, update_file }, out, log);
-      check(r.rfind("built ", 0) == 0 && right(out / "alien_414.zip"), "the update over the set: the newer version's set, each file as it should be: " + r);
+      check(r.rfind("built ", 0) == 0 && right(out / "alien_411.zip"), "the update over the set: the newer version's set, each file as it should be: " + r);
       check(load(set_file) == set && !fs::exists(out / "alien_40.zip"), "the older set stays as it is");
       if (failures)
          log.show();
@@ -4434,20 +4796,20 @@ void test_pb_update(const fs::path& dir)
       const fs::path beside = dir / "pb-update-beside";
       fs::create_directories(beside);
       save(beside / "alien_40.zip", set);
-      save(beside / "pbap414.upd", update);
+      save(beside / "pbap411.upd", update);
       Log log;
-      const std::string r = build({ beside / "pbap414.upd" }, dir / "pb-update-beside-out", log);
-      check(r.rfind("built ", 0) == 0 && right(dir / "pb-update-beside-out" / "alien_414.zip"), "the set beside the update is taken: " + r);
+      const std::string r = build({ beside / "pbap411.upd" }, dir / "pb-update-beside-out", log);
+      check(r.rfind("built ", 0) == 0 && right(dir / "pb-update-beside-out" / "alien_411.zip"), "the set beside the update is taken: " + r);
       // the set where a build put it
       const fs::path placed = dir / "pb-update-placed";
       fs::create_directories(placed);
       save(placed / "alien_40.zip", set);
       Log second;
       const std::string r2 = build({ update_file }, placed, second);
-      check(r2.rfind("built ", 0) == 0 && right(placed / "alien_414.zip") && load(placed / "alien_40.zip") == set,
+      check(r2.rfind("built ", 0) == 0 && right(placed / "alien_411.zip") && load(placed / "alien_40.zip") == set,
          "the set in the output folder is taken, and stays: " + r2);
       Log third;
-      const std::string r3 = build({ placed / "alien_414.zip", update_file }, out, third);
+      const std::string r3 = build({ placed / "alien_411.zip", update_file }, out, third);
       check(holds(r3, "goes over Alien 4.0"), "an update over the version it makes: refused: " + r3);
    }
    {
@@ -4473,7 +4835,7 @@ void test_pb_update(const fs::path& dir)
          "a set with the library says nothing of it: " + r3 + " / " + r4);
 #else
       check(holds(r, "plays on Windows only") && holds(r, older->image) && holds(r2, "plays on Windows only") && holds(r2, newer->update)
-            && !fs::exists(to / "alien_40.zip") && !fs::exists(to / "alien_414.zip"), "an older set, alone and with the update: refused on Linux: " + r + " / " + r2);
+            && !fs::exists(to / "alien_40.zip") && !fs::exists(to / "alien_411.zip"), "an older set, alone and with the update: refused on Linux: " + r + " / " + r2);
 #endif
    }
    {
@@ -4496,7 +4858,7 @@ void test_pb_update(const fs::path& dir)
       Log log2, log3;
       const std::string r3 = build({ bad }, dir / "pb-ready-bad", log2), r4 = build({ bad, update_file }, dir / "pb-ready-bad", log3);
       check(r3.rfind("built ", 0) != 0 && r4.rfind("built ", 0) != 0 && !fs::exists(dir / "pb-ready-bad" / "alien_40.zip")
-            && !fs::exists(dir / "pb-ready-bad" / "alien_414.zip"), "a damaged set: neither copied nor updated: " + r3);
+            && !fs::exists(dir / "pb-ready-bad" / "alien_411.zip"), "a damaged set: neither copied nor updated: " + r3);
    }
    {
       auto other = packed;
@@ -4517,20 +4879,332 @@ void test_pb_update(const fs::path& dir)
       Log log4;
       const fs::path bad = dir / "pb-update-bad";
       const std::string r = build({ set_file, newest }, bad, log4);
-      check(holds(r, "do not match the set") && !fs::exists(bad / "alien_414.zip"), "a damaged update makes no set: " + r);
+      check(holds(r, "do not match the set") && !fs::exists(bad / "alien_411.zip"), "a damaged update makes no set: " + r);
    }
 #else
    Log log;
-   check(holds(build({ set_file, update_file }, out, log), "Windows only"), "Windows only, for now, and it says so");
-   const std::string no = "Alien runs on Windows only for now.";
+   check(holds(build({ set_file, update_file }, out, log), "Windows and Linux PCs only"), "Windows and Linux PCs only, for now, and it says so");
+   const std::string no = "Alien runs on Windows and Linux PCs only for now.";
    check(build({ set_file }, out, log) == no && build({ update_file }, out, log) == no, "its set alone and its update alone too");
    save(in / "renamed.upd", update);
-   check(holds(build({ in / "renamed.upd" }, out, log), "Windows only"), "an update of another name too");
-   save(in / "zipped.zip", stored_zip("files/pbap414.upd", update));
+   check(holds(build({ in / "renamed.upd" }, out, log), "Windows and Linux PCs only"), "an update of another name too");
+   save(in / "zipped.zip", stored_zip("files/pbap411.upd", update));
    check(build({ in / "zipped.zip" }, out, log) == no, "and one in a zip");
    save(in / older->image, kept);
    check(build({ in / older->image }, out, log) == no, "and the maker's restore image, by its name");
    check(!fs::exists(out), "nothing is made");
+#endif
+}
+
+// Alien 4.14 goes over 4.11, whose update holds files 4.14's does not: 4.0 and 4.14 alone ask for it, and a set made
+// without it (as the builder made them before) is told and, in a folder's build, made again
+void test_pb_between(const fs::path& dir)
+{
+   using rombuild::PbGame;
+   const auto row = [](const char* set) -> const PbGame* {
+      for (size_t i = 0; i < rombuild::pb_game_count; i++)
+         if (std::string(rombuild::pb_games[i].set) == set)
+            return &rombuild::pb_games[i];
+      return nullptr;
+   };
+   const PbGame *const v40 = row("alien_40"), *const v411 = row("alien_411"), *const v414 = row("alien_414");
+   check(v40 && v411 && v414 && std::string(v411->over) == "alien_40" && std::string(v414->over) == "alien_411" && v414->between.name
+         && !v411->between.name, "Alien 4.14 goes over 4.11, which goes over 4.0");
+   if (!v40 || !v411 || !v414)
+      return;
+#if VPMU_SPOOKY_PROC && !defined(__APPLE__)
+   using Files = std::map<std::string, Bytes>;
+   uint32_t seed = 970;
+   const std::string base = "game/root/", intro = v414->between.name;
+   const auto programs = [&seed](const PbGame& g) {
+      Files files;
+      for (const auto& rom : g.roms)
+         files[rom.name] = with_crc(static_cast<size_t>(rom.size), rom.crc, seed++);
+      return files;
+   };
+   const auto packed = [&base](const Files& files) {
+      std::vector<std::pair<std::string, Bytes>> list;
+      for (const auto& [name, data] : files)
+         list.emplace_back("./" + name.substr(base.size()), data);
+      return tar_gz_files(list);
+   };
+   const auto zipped = [](const Files& files) { return stored_zip_of(std::vector<std::pair<std::string, Bytes>>(files.begin(), files.end())); };
+   const auto lay = [](Files under, const Files& over) {
+      for (const auto& [name, data] : over)
+         under[name] = data;
+      return under;
+   };
+   Files first = programs(*v40), middle = programs(*v411), last = programs(*v414);
+   first[intro] = noise(900, 401);
+   first[base + "game/alien/only40.png"] = noise(901, 402);
+   first[base + "lib/libpthsem.so.20"] = noise(600, 403);
+   middle[intro] = with_crc(static_cast<size_t>(v414->between.size), v414->between.crc, 404);
+   last[base + "game/alien/media/pics/service/bg.png"] = noise(902, 405);
+   const Files want = lay(lay(first, middle), last);
+   Files leftovers = middle;   // the maker's: not in a set
+   leftovers[base + "tmp/mnt/usb/pbap40.upd.install.sh"] = noise(133, 406);
+   leftovers[base + "etc/init.d/S02pinprog"] = noise(50, 407);
+
+   const fs::path in = dir / "pb-between", out = dir / "pb-between-out";
+   fs::create_directories(in / "game");
+   const fs::path set40 = in / "forty.zip", up411 = in / "middle.upd", up414 = in / "last.upd", old = in / "old.zip";
+   save(set40, zipped(first));
+   save(up411, packed(leftovers));
+   save(up414, packed(last));
+   save(old, zipped(lay(first, last)));
+   const auto build = [](const std::vector<fs::path>& what, const fs::path& to, Log& log, bool keep = false) {
+      rombuild::Builder b;
+      b.keep_existing = keep;
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      try
+      {
+         return std::string("built ") + b.build(what, to);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+   };
+   const auto holds = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
+   const auto right = [&want](const fs::path& target) {
+      const Bytes made = load(target);
+      std::vector<Entry> got;
+      bool z64 = false;
+      bool same = list_zip(made, got, z64) && got.size() == want.size();
+      for (size_t i = 0; same && i < got.size(); i++)
+      {
+         const auto it = want.find(got[i].name);
+         same = it != want.end() && entry_data(made, got[i]) == it->second;
+      }
+      return same;
+   };
+   Log log, log2, log3, log4, log5, log6;
+   std::string r = build({ set40, up414 }, out, log);
+   check(holds(r, "goes over Alien 4.11") && holds(r, "pbap411.upd") && holds(r, "does not hold") && !fs::exists(out / "alien_414.zip"),
+      "4.0 and 4.14's update alone: asks for 4.11's, and why: " + r);
+   r = build({ up414, set40, up411 }, out, log2);
+   check(r.rfind("built ", 0) == 0 && right(out / "alien_414.zip") && !rombuild::pb_set_lacks_update(*v414, out / "alien_414.zip"),
+      "4.0 with both updates: 4.14's set, 4.11's files in it, and nothing of the maker's /tmp or /etc: " + r);
+   check(rombuild::pb_game_of_set(old) == v414 && rombuild::pb_set_lacks_update(*v414, old) && !rombuild::pb_set_lacks_update(*v40, set40),
+      "a 4.14 set made without 4.11 is told");
+   r = build({ old }, dir / "pb-between-old", log3);
+   check(r.rfind("built ", 0) == 0 && log3.has("was made without pbap411.upd"), "added as it is, it says so: " + r);
+   // a folder's build keeps a set that is right, and makes one without 4.11's files again
+   r = build({ up414, set40, up411 }, dir / "pb-between-old", log4, true);
+   check(r.rfind("built ", 0) == 0 && log4.has("was made without pbap411.upd") && right(dir / "pb-between-old" / "alien_414.zip"),
+      "where such a set is, a folder's build makes it again: " + r);
+   r = build({ up414, set40, up411 }, dir / "pb-between-old", log5, true);
+   check(holds(r, "already") && !log5.has("was made without"), "and keeps the right one: " + r);
+   r = build({ out / "alien_414.zip" }, dir / "pb-between-copy", log6);
+   check(r.rfind("built ", 0) == 0 && !log6.has("was made without"), "a right set says nothing of it: " + r);
+#endif
+}
+
+
+// Queen: its restore image's backup lies in pieces; and its newest update goes over another update, not over the image
+void test_pb_queen(const fs::path& dir)
+{
+   using rombuild::PbGame;
+   const auto row = [](const char* set) -> const PbGame* {
+      for (size_t i = 0; i < rombuild::pb_game_count; i++)
+         if (std::string(rombuild::pb_games[i].set) == set)
+            return &rombuild::pb_games[i];
+      return nullptr;
+   };
+   const PbGame *const q20 = row("queen_20"), *const q204 = row("queen_204"), *const q210 = row("queen_210");
+   check(q20 && q204 && q210 && q20->backup && !q20->over && std::string(q204->over) == "queen_20" && std::string(q210->over) == "queen_204",
+      "Queen's sets are known: 2.10 goes over 2.04, 2.04 over 2.0");
+   if (!q20 || !q204 || !q210)
+      return;
+   const fs::path in = dir / "pb-queen";
+   fs::create_directories(in);
+
+   // the restore image, its backup in `pieces`
+   const auto restore_image = [&](const std::string& name, const std::vector<Bytes>& pieces) {
+      constexpr size_t sector = 2048;
+      Bytes iso(25 * sector, 0);
+      const auto put = [&iso](size_t at, const Bytes& b) { std::memcpy(iso.data() + at, b.data(), b.size()); };
+      for (const auto& [s, type] : { std::pair<size_t, uint8_t> { 16, uint8_t(1) }, { 17, uint8_t(2) }, { 18, uint8_t(255) } })
+      {
+         iso[s * sector] = type;
+         std::memcpy(&iso[s * sector + 1], "CD001", 5);
+      }
+      std::memcpy(&iso[17 * sector + 88], "%/E", 3);
+      put(17 * sector + 156, iso_record(20, sector, 2, std::string(1, '\0')));
+      const std::string path = q20->backup;   // /home/partimag/<image>/<file>.aa
+      std::vector<std::string> parts;
+      for (size_t from = 1; from < path.size();)
+      {
+         const size_t end = std::min(path.find('/', from), path.size());
+         parts.push_back(path.substr(from, end - from));
+         from = end + 1;
+      }
+      uint32_t at = 25;
+      std::vector<Bytes> files;
+      for (size_t i = 0; i < pieces.size(); i++)
+      {
+         std::string file = parts[3];
+         file.back() = static_cast<char>('a' + i);
+         files.push_back(iso_record(at, static_cast<uint32_t>(pieces[i].size()), 0, file + ";1"));
+         Bytes padded = pieces[i];
+         padded.resize((padded.size() + sector - 1) / sector * sector + sector, 0xEE);   // a sector of something else after each
+         iso.insert(iso.end(), padded.begin(), padded.end());
+         at += static_cast<uint32_t>(padded.size() / sector);
+      }
+      for (uint32_t d = 0; d < 4; d++)
+      {
+         std::vector<Bytes> records { iso_record(20 + d, sector, 2, std::string(1, '\0')), iso_record(d ? 19 + d : 20, sector, 2, std::string(1, '\1')) };
+         if (d < 3)
+            records.push_back(iso_record(21 + d, sector, 2, parts[d]));
+         else
+            records.insert(records.end(), files.begin(), files.end());
+         size_t o = (20 + d) * sector;
+         for (const Bytes& r : records)
+         {
+            put(o, r);
+            o += r.size();
+         }
+      }
+      save(in / name, iso);
+      return in / name;
+   };
+   int used = 0;
+   const Bytes packed = gzip_stored(ext2_image({ "home/" }, { { "home/a.txt", noise(3000, 300) } }, 400, used));
+   const auto cut = [&packed](size_t from, size_t to) {
+      return Bytes(packed.begin() + static_cast<std::ptrdiff_t>(from), packed.begin() + static_cast<std::ptrdiff_t>(std::min(to, packed.size())));
+   };
+   // the first piece ends before the file system's first 2 KB do, the second in the middle of its inodes
+   const fs::path three = restore_image("three.iso", { cut(0, 700), cut(700, 6000), cut(6000, packed.size()) });
+   const fs::path one = restore_image("one.iso", { packed });
+   const fs::path short_one = restore_image("short.iso", { cut(0, 700) });
+   for (const fs::path& p : { three, one, short_one })
+      check(rombuild::pb_game_of_image(p) == q20, p.filename().string() + ": Queen's restore image, by its backup's first piece");
+
+   const auto build = [](const std::vector<fs::path>& what, const fs::path& to, Log& log) {
+      rombuild::Builder b;
+      b.log = [&log](const std::string& s) { log.lines.push_back(s); };
+      try
+      {
+         return std::string("built ") + b.build(what, to);
+      }
+      catch (const std::exception& x)
+      {
+         return std::string(x.what());
+      }
+   };
+   const auto holds = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
+   uint32_t seed = 950;
+   const std::string base = "game/root/", vo = "game/queen/audio/Audio_Master_Files/VO/";
+   using Files = std::vector<std::pair<std::string, Bytes>>;
+   const auto programs = [&seed](const PbGame& g) {
+      Files files;
+      for (const auto& rom : g.roms)
+         files.emplace_back(std::string(rom.name).substr(10), with_crc(static_cast<size_t>(rom.size), rom.crc, seed++));
+      return files;
+   };
+   const auto set_of = [&base](const std::map<std::string, Bytes>& files) {
+      Files named;
+      for (const auto& [name, data] : files)
+         named.emplace_back(base + name, data);
+      return stored_zip_of(named);
+   };
+   const auto lay = [](std::map<std::string, Bytes>& under, const Files& over) {
+      for (const auto& [name, data] : over)
+         if (name.rfind("etc/", 0) != 0)
+            under[name] = data;
+   };
+   Files first = programs(*q20), middle = programs(*q204), last = programs(*q210);
+   first.emplace_back("game/queen/pics/a.png", noise(900, 301));
+   first.emplace_back("game/queen/pics/b.png", noise(901, 302));
+   first.emplace_back(vo + "VO_SuperJackpotV2b.ogg", noise(902, 303));
+   first.emplace_back("lib/libpthsem.so.20", noise(600, 304));
+   middle.emplace_back("etc/init.d/S02pinprog", noise(50, 305));
+   middle.emplace_back("etc/pinball.conf", noise(20, 306));
+   middle.emplace_back("game/queen/pics/a.png", noise(903, 307));
+   middle.emplace_back("game/queen/sfx/only204.ogg", noise(904, 308));
+   middle.emplace_back(vo + "VO_SuperJackpotV2B.ogg", noise(905, 309));
+   last.emplace_back("game/queen/pics/b.png", noise(906, 310));
+   std::map<std::string, Bytes> want;
+   lay(want, first);
+   const Bytes set20 = set_of(want);
+   lay(want, middle);
+   want[vo + "VO_SuperJackpotV2b.ogg"] = want[vo + "VO_SuperJackpotV2B.ogg"];   // the newer one, under the name the game opens
+   want.erase(vo + "VO_SuperJackpotV2B.ogg");
+   const auto want204 = want;
+   lay(want, last);
+   const Bytes up204 = tar_gz_files(middle), up210 = tar_gz_files(last);
+   const fs::path set_file = in / "queen set.zip", a = in / "a.upd", b = in / "b.upd";
+   save(set_file, set20);
+   save(a, up204);
+   save(b, up210);
+#if VPMU_SPOOKY_PROC && !defined(__APPLE__)
+   {
+      Log log, log2, log3;
+      std::string r = build({ three }, dir / "pb-queen-iso", log), r1 = build({ one }, dir / "pb-queen-iso", log2);
+      check(holds(r, "has no /game/queen") && holds(r1, "has no /game/queen") && log.has("and the 2 after it") && !log2.has("after it"),
+         "a backup in three pieces reads as one in one piece does: " + r + " / " + r1);
+      r = build({ short_one }, dir / "pb-queen-iso", log3);
+      check(r.rfind("built ", 0) != 0 && !holds(r, "has no /game/queen") && !fs::exists(dir / "pb-queen-iso" / "queen_20.zip"), "one that ends after its first: " + r);
+   }
+   const auto right = [&base](const fs::path& target, const std::map<std::string, Bytes>& files) {
+      const Bytes made = load(target);
+      std::vector<Entry> got;
+      bool z64 = false;
+      bool same = list_zip(made, got, z64) && got.size() == files.size();
+      for (size_t i = 0; same && i < got.size(); i++)
+      {
+         const auto it = files.find(got[i].name.substr(std::min(base.size(), got[i].name.size())));
+         same = it != files.end() && got[i].name.rfind(base, 0) == 0 && entry_data(made, got[i]) == it->second;
+      }
+      return same;
+   };
+   const fs::path out = dir / "pb-queen-out";
+   {
+      Log log;
+      const std::string r = build({ set_file, a }, out / "204", log);
+      check(r.rfind("built ", 0) == 0 && right(out / "204" / "queen_204.zip", want204),
+         "2.04 over 2.0's set: no start scripts, and a sound with a twin under the name the game opens: " + r);
+      if (failures)
+         log.show();
+   }
+   {
+      Log log;
+      const std::string r = build({ b, set_file, a }, out / "both", log);
+      check(r.rfind("built ", 0) == 0 && right(out / "both" / "queen_210.zip", want) && !fs::exists(out / "both" / "queen_204.zip"),
+         "both updates over 2.0's set, in any order: 2.10's set: " + r);
+      if (failures)
+         log.show();
+   }
+   {
+      Log log;
+      const std::string r = build({ b, out / "204" / "queen_204.zip" }, out / "over204", log);
+      check(r.rfind("built ", 0) == 0 && right(out / "over204" / "queen_210.zip", want), "2.10 over 2.04's set: the same: " + r);
+   }
+   {
+      Log log;
+      const std::string r = build({ b, set_file }, out / "gap", log);
+      check(holds(r, "goes over Queen 2.04") && holds(r, q204->update) && !fs::exists(out / "gap"), "2.10 and 2.0 alone: asks for the update between: " + r);
+      Log log2;
+      const std::string r2 = build({ a, b }, out / "gap", log2);
+      check(holds(r2, "holds only what changed") && holds(r2, q20->image), "both updates and no game: asks for it: " + r2);
+      Log log3;
+      const std::string r3 = build({ a, out / "both" / "queen_210.zip" }, out / "gap", log3);
+      check(holds(r3, "goes over Queen 2.0"), "an update over a newer version: refused: " + r3);
+   }
+   {
+      const fs::path beside = dir / "pb-queen-beside";
+      fs::create_directories(beside);
+      save(beside / "queen_20.zip", set20);
+      save(beside / q204->update, up204);
+      save(beside / q210->update, up210);
+      Log log;
+      const std::string r = build({ beside / q210->update }, out / "beside", log);
+      check(r.rfind("built ", 0) == 0 && right(out / "beside" / "queen_210.zip", want), "2.04's update and 2.0's set beside 2.10's update are taken: " + r);
+      save(beside / q204->update, up210);
+      Log log2;
+      const std::string r2 = build({ beside / q210->update }, out / "wrong", log2);
+      check(holds(r2, "is not Queen 2.04's update") && !fs::exists(out / "wrong"), "another file under that name: refused: " + r2);
+   }
 #endif
 }
 
@@ -4609,6 +5283,7 @@ void test_pb_whole(const fs::path& dir)
       std::string asked;
       r = said(what, &asked);
       check(holds(asked, "snapshot.debian.org") && holds(r, "does not ship") && holds(r, row->packages[0].url), "both: Debian's packages are asked for, and a no names them");
+      check(holds(asked, "nothing is installed on this PC"), "the question says that nothing is installed");
    }
    rombuild::Builder finder;
    const std::vector<fs::path> found = finder.find_software(in);
@@ -4632,9 +5307,9 @@ void test_pb_whole(const fs::path& dir)
          return (asked ? "asked, then: " : "") + std::string(x.what());
       }
    };
-   const std::string no = "Predator runs on Windows only for now.";
+   const std::string no = "Predator runs on Windows and Linux PCs only for now.";
    check(said({ in / row->image, in / row->update }) == no && said({ in / row->image }) == no && said({ in / row->update }) == no && !fs::exists(out),
-      "Predator: Windows only, for now, and nothing is asked for");
+      "Predator: Windows and Linux PCs only, for now, and nothing is asked for");
 #endif
 #endif
 }
@@ -4693,7 +5368,8 @@ void test_pb_disk(const fs::path& dir)
       {
          r = x.what();
       }
-      check(r == "Alien runs on Windows only for now." && !fs::exists(dir / "pb-disk-out"), std::string(file) + ": Windows only, for now: " + r);
+      check(r == "Alien runs on Windows and Linux PCs only for now." && !fs::exists(dir / "pb-disk-out"),
+         std::string(file) + ": Windows and Linux PCs only, for now: " + r);
    }
 #endif
    put(440, row->disk ^ 1);
@@ -4701,8 +5377,56 @@ void test_pb_disk(const fs::path& dir)
    check(!rombuild::pb_game_of_image(in / "other.img.gz"), "another disk's image is not");
 }
 
-int main()
+// --spike2-devices <folder of VPMU's sets> <file>: writes rombuild/spike2_devices.txt, the devices of every Spike 2 set VPMU
+// has (spike2_tables.h), out of the sets' own programs. To run again when a set is added
+int write_spike2_devices(const fs::path& sets, const fs::path& file)
 {
+   std::vector<std::pair<std::string, std::string>> out;   // a list of devices, and the sets it is of
+   int bad = 0;
+   for (size_t i = 0; i < rombuild::spike2_set_count; i++)
+   {
+      const rombuild::Spike2Set& s = rombuild::spike2_sets[i];
+      if (std::strstr(s.title, " MOD"))
+         continue;   // a custom of another one of them
+      const fs::path zip = sets / path_u8(std::string(s.set) + ".zip");
+      std::string text;
+      try
+      {
+         const auto open = [&zip] { return rombuild::open_file_stream(zip); };
+         const auto stream = open();
+         for (const rombuild::ZipMember& m : rombuild::list_zip(*stream, static_cast<int64_t>(fs::file_size(zip)), s.set))
+            if (m.name == "game")
+               text = rombuild::spike2_devices_text(rombuild::spike2_devices_of(rombuild::read_zip_member(open, m, m.name)));
+      }
+      catch (const std::exception& x)
+      {
+         std::printf("%s: %s\n", s.set, x.what());
+      }
+      if (text.empty())
+      {
+         std::printf("%s: no devices read\n", s.set);
+         bad++;
+         continue;
+      }
+      const auto same = std::find_if(out.begin(), out.end(), [&text](const auto& o) { return o.first == text; });
+      if (same != out.end())
+         same->second += std::string(" ") + s.set;
+      else
+         out.push_back({ text, s.set });
+   }
+   std::string all;
+   for (const auto& o : out)
+      all += "set " + o.second + "\n" + o.first;
+   if (bad || !write_file(file, all))
+      return 1;
+   std::printf("%zu lists, %zu bytes\n", out.size(), all.size());
+   return 0;
+}
+
+int main(int argc, char** argv)
+{
+   if (argc == 4 && std::string(argv[1]) == "--spike2-devices")
+      return write_spike2_devices(path_u8(argv[2]), path_u8(argv[3]));
    const fs::path dir = env_path("VPMU_TEST_DIR");
    std::error_code ec;
    if (dir.empty() || !fs::is_directory(dir, ec) || !fs::is_empty(dir, ec))
@@ -4717,6 +5441,7 @@ int main()
       std::printf("(VPMU_TEST_BIG=0: past 4 GB left out)\n");
    test_spk(dir);
    test_spike_cards(dir);
+   test_custom_cards(dir);
    test_update_packages(dir);
    test_folder(dir);
    test_choices();
@@ -4731,6 +5456,8 @@ int main()
    test_backup(dir);
    test_iso(dir);
    test_pb_update(dir);
+   test_pb_between(dir);
+   test_pb_queen(dir);
    test_pb_disk(dir);
    test_pb_whole(dir);
    test_signed(dir);

@@ -755,6 +755,8 @@ set(PINMAME_SOURCES
    src/libpinmame/fileio.c
    src/libpinmame/misc.c
    src/libpinmame/misc.h
+   src/libpinmame/customs.cpp
+   src/libpinmame/customs.h
    src/libpinmame/libpinmame.cpp
    src/libpinmame/libpinmame.h
 
@@ -981,6 +983,16 @@ if(BUILD_SHARED)
          src/libpinmame/test_paths.cpp
       )
       target_link_libraries(pinmame_test_paths PUBLIC pinmame_shared)
+
+      if(PINMAME_SPIKE2)   # its sets are versions of Spike 2's
+         add_executable(pinmame_test_customs
+            src/libpinmame/test_customs.cpp
+         )
+         target_link_libraries(pinmame_test_customs PUBLIC pinmame_shared)
+         add_executable(pinmame_test_saves
+            src/spike2/spike2_saves_test.cpp
+         )
+      endif()
    endif()
 endif()
 

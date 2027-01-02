@@ -43,6 +43,7 @@ extern "C" {
 #include "mech.h"
 #include "snd_cmd.h"
 #include "memory.h"
+#include "customs.h"
 
 extern int throttle;
 extern int autoframeskip;
@@ -415,19 +416,13 @@ static const char* CheckGameAlias(const char* const romName)
 
 static int GetGameNumFromString(const char* const name)
 {
-	int gameNum = 0;
-	const char* gameName = CheckGameAlias(name);
+	const char* const gameName = CheckGameAlias(name);
 
-	while (drivers[gameNum]) {
+	for (int gameNum = 0; gameNum < customs_first(); gameNum++)
 		if (!strcasecmp(drivers[gameNum]->name, gameName))
-			break;
-		gameNum++;
-	}
+			return gameNum;
 
-	if (!drivers[gameNum])
-		return -1;
-
-	return gameNum;
+	return customs_find(gameName); // a custom set on the ROM path, or -1
 }
 
 /* Expand a 5 or 6 bit colour channel to 8 bits, replicating the high bits into the low ones so that the channel maximum maps to 255 */
@@ -1284,7 +1279,7 @@ PINMAMEAPI PINMAME_STATUS PinmameGetGame(const char* const p_name, PinmameGameCa
 	game.year = drivers[gameNum]->year;
 	game.manufacturer = drivers[gameNum]->manufacturer;
 	game.flags = drivers[gameNum]->flags;
-	game.found = RomsetMissing(gameNum) == 0;
+	game.found = gameNum >= customs_first() || RomsetMissing(gameNum) == 0; // a custom is there only with its zip
 
 	if (callback)
 		(*callback)(&game, p_userData);
@@ -1323,6 +1318,9 @@ PINMAMEAPI PINMAME_STATUS PinmameGetGames(PinmameGameCallback callback, void* co
 	if (!_p_Config)
 		return PINMAME_STATUS_CONFIG_NOT_SET;
 
+	if (!_isRunning)
+		customs_scan();
+
 	int gameNum = 0;
 
 	while (drivers[gameNum]) {
@@ -1336,12 +1334,44 @@ PINMAMEAPI PINMAME_STATUS PinmameGetGames(PinmameGameCallback callback, void* co
 		game.year = drivers[gameNum]->year;
 		game.manufacturer = drivers[gameNum]->manufacturer;
 		game.flags = drivers[gameNum]->flags;
-		game.found = RomsetMissing(gameNum) == 0;
+		game.found = gameNum >= customs_first() || RomsetMissing(gameNum) == 0;
 
 		if (callback)
 			(*callback)(&game, p_userData);
 
 		gameNum++;
+	}
+
+	return PINMAME_STATUS_OK;
+}
+
+/******************************************************
+ * PinmameGetCustoms
+ ******************************************************/
+
+PINMAMEAPI PINMAME_STATUS PinmameGetCustoms(PinmameCustomCallback callback, void* const p_userData)
+{
+	if (!_p_Config)
+		return PINMAME_STATUS_CONFIG_NOT_SET;
+
+	if (_isRunning)
+		return PINMAME_STATUS_GAME_ALREADY_RUNNING;
+
+	customs_scan();
+
+	for (int i = 0; i < customs_count(); i++) {
+		const customs_entry* const entry = customs_get(i);
+		PinmameCustom custom;
+		memset(&custom, 0, sizeof(PinmameCustom));
+		custom.name = entry->name;
+		custom.base = entry->base;
+		custom.title = entry->title;
+		custom.version = entry->version;
+		custom.date = entry->date;
+		custom.problem = entry->problem;
+
+		if (callback)
+			(*callback)(&custom, p_userData);
 	}
 
 	return PINMAME_STATUS_OK;

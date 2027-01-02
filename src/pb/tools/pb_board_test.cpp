@@ -374,6 +374,37 @@ void requests_as_they_come()
 	check(r.b.requests_answered() == 3 && r.b.counts().frames == 0, "counted apart");
 }
 
+// LEDs the boards blink themselves (0x36), and in groups (0x38): Queen
+void blinking_leds()
+{
+	rig r;
+	auto red = [&](unsigned led, double t) { r.b.tick(t); return int(r.b.led(led).r); };
+	r.send({ 0xAB, 0x36, 0x04, 0x01, 12, 200, 100, 50, 0, 0, 0 });      // LED 260: HARD_240MS
+	check(r.answers == bytes({ 0x52, 0x00 }), "set_led_blink is acknowledged once");
+	check(red(260, 10) == 200 && red(260, 239) == 200 && red(260, 241) == 0 && red(260, 479) == 0 && red(260, 481) == 200, "HARD_240MS: 240 ms the first colour, 240 the second");
+	check(r.b.led(260).g == 100 && r.b.led(260).b == 50, "the whole colour");
+	r.send({ 0xAB, 0x36, 1, 0, 5, 200, 0, 0, 100, 0, 0 });              // FADE_240MS between two colours
+	check(red(1, 480) == 200 && red(1, 600) == 150 && red(1, 720) == 100 && red(1, 840) == 150, "FADE_240MS: there and back between the colours");
+	r.send({ 0xA7, 0x34, 1, 0, 30, 0, 0 });
+	check(red(1, 600) == 30 && red(1, 720) == 30, "a colour written ends the blinking");
+	for (uint8_t p = 8; p < 12; p++) r.send({ 0xAB, 0x36, uint8_t(p), 0, p, 255, 0, 0, 0, 0, 0 });
+	bool one = true;
+	for (int t = 5; t < 960; t += 10) { int on = 0; for (unsigned l = 8; l < 12; l++) on += red(l, t) == 255; one &= on == 1; }
+	check(one, "HARD_120_OF_480MS A-D: one of the four at a time");
+	r.send({ 0xA8, 0x38, 20, 0, 0x01, 0, 0, 0x80 });                    // LED 20 in groups 0 and 31, LED 21 in 31
+	r.send({ 0xA8, 0x38, 21, 0, 0, 0, 0, 0x80 });
+	r.send({ 0xAB, 0x36, 31, 0, 0x8D, 90, 0, 0, 0, 0, 0 });
+	check(red(20, 960) == 90 && red(21, 960) == 90 && red(20, 1090) == 0 && red(21, 1090) == 0, "a pattern to a group: every LED in it, as one");
+	check(!r.b.led(31).used, "and not the LED of the group's number");
+	r.send({ 0xAB, 0x36, 0, 0, 0x8C, 70, 0, 0, 70, 0, 0 });
+	check(red(20, 1200) == 70 && red(20, 1340) == 70 && red(21, 1340) == 0, "a steady colour to a group is the same colour twice; the others go on");
+	r.send({ 0xAB, 0x36, 0, 0, 0x8C, 0, 0, 0, 0, 0, 0 });
+	check(red(20, 1200) == 0, "off");
+	r.send({ 0xA2, 0x12 });
+	r.send({ 0xAB, 0x36, 31, 0, 0x8D, 90, 0, 0, 0, 0, 0 });
+	check(!r.b.led(20).used, "a reset forgets the groups");
+}
+
 int main()
 {
 	requests();
@@ -391,6 +422,7 @@ int main()
 	tongue();
 	programmed_tongue();
 	coil_v2_and_maps();
+	blinking_leds();
 	printf("pb_board_test: %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail;
 }

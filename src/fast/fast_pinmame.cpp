@@ -429,6 +429,9 @@ bool link_open(const bool (&used)[k_buses], std::string &error)
 		b = bus_state();
 		b.used = used[i];
 		if (!b.used) continue;
+#ifdef _WIN32
+		const vpmu_container::as_game as;   // a game that runs apart reaches only ports made as its own
+#endif
 		b.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 		if (b.listener != k_none) not_inherited(b.listener);
 		sockaddr_in a{};
@@ -503,7 +506,12 @@ std::string pictures_block(const fast_start_info &info)
 	const uint32_t room = uint32_t(std::max(info.width, 640) * 3 / 2) * uint32_t(std::max(info.height, 480) * 3 / 2) * 4;
 	g_pictures.width = info.width;
 	g_pictures.height = info.height;
-	if (g_pictures.block.create(block, room)) return block;
+#ifdef _WIN32
+	void *const access = vpmu_container::game().objects();
+#else
+	void *const access = nullptr;
+#endif
+	if (g_pictures.block.create(block, room, access)) return block;
 	logf("no block for the game's pictures: its screens stay black");
 	return std::string();
 }
@@ -632,6 +640,7 @@ bool launch(const std::wstring &exe, std::wstring cmd, const std::wstring &folde
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
 		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 		SetInformationJobObject(g_proc.job, JobObjectExtendedLimitInformation, &li, sizeof li);
+		vpmu_container::game().limit(g_proc.job);
 	}
 	STARTUPINFOW si{};
 	si.cb = sizeof si;
@@ -641,8 +650,8 @@ bool launch(const std::wstring &exe, std::wstring cmd, const std::wstring &folde
 		si.hStdOutput = si.hStdError = out;
 	}
 	PROCESS_INFORMATION pi{};
-	const BOOL started = CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, out != INVALID_HANDLE_VALUE, CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
-		env.data(), folder.c_str(), &si, &pi);
+	const BOOL started = vpmu_container::game().start(exe.c_str(), &cmd[0], CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
+		env.data(), folder.c_str(), si, out != INVALID_HANDLE_VALUE ? std::vector<HANDLE> { out } : std::vector<HANDLE>(), &pi, true);
 	if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
 	if (!started) {
 		char e[80];
@@ -713,14 +722,18 @@ bool process_start_godot(const fast_start_info &info, std::string &error)
 
 	first_settings(info, state);
 	const std::string block = pictures_block(info);
+	wchar_t read[16] = L"";   // how the game's picture is read (gd/fast_serial_gd.cpp)
+	if (GetEnvironmentVariableW(L"VPMU_FAST_READ", read, 16) >= 16) read[0] = 0;
 	std::vector<wchar_t> env = environment({
 		{ L"VPMU_FAST_LINKS", widen(links_env()) },
 		{ L"VPMU_FAST_TOKEN", widen(g_link.token) },
 		{ L"VPMU_FAST_GD_LOG", work + L"\\vpmu_fast_gd.log" },
 		{ L"VPMU_FAST_FRAMES", widen(block) },
 		{ L"VPMU_FAST_SOUND", widen(sound_ring()) },
-		// PinMAME shows 60 frames a second: a picture costs the game's render thread ~4 ms, so no more than that
+		// PinMAME shows 60 frames a second, so no more pictures than that: one costs the game's render thread some 0.5 to
+		// 1 ms, or 7 to 10 ms when it is read with the graphics card waited for
 		{ L"VPMU_FAST_FRAMES_HZ", L"60" },
+		{ L"VPMU_FAST_READ", read },
 		{ L"VPMU_FAST_PARK", L"1" },
 		{ L"APPDATA", state },
 		{ L"LOCALAPPDATA", work + L"\\local" },
@@ -847,7 +860,9 @@ void process_stop()
 		if (WaitForSingleObject(g_proc.process, 0) == WAIT_TIMEOUT) {
 			const std::vector<DWORD> pids = game_pids();
 			EnumWindows(close_windows, LPARAM(&pids));
+			DWORD code = 0;
 			if (WaitForSingleObject(g_proc.process, g_proc.mpf ? 8000 : 3000) == WAIT_TIMEOUT) logf("the game did not close: stopped");
+			else if (GetExitCodeProcess(g_proc.process, &code) && code >= 0xC0000000) logf("the game crashed as it closed (0x%08lX)", code);
 		}
 		if (g_proc.job) TerminateJobObject(g_proc.job, 1);
 		else TerminateProcess(g_proc.process, 1);
@@ -934,7 +949,7 @@ extern "C" {
 
 void fast_pinmame_set_log(fast_log_fn log) { g_log = log; }
 
-int fast_pinmame_start(const fast_start_info *info, char *error, int error_size)
+static int start_game(const fast_start_info *info, char *error, int error_size)
 {
 	fast::machine m;
 	fast::lisy_machine lisy;
@@ -985,6 +1000,22 @@ int fast_pinmame_start(const fast_start_info *info, char *error, int error_size)
 	return 0;
 }
 
+int fast_pinmame_start(const fast_start_info *info, char *error, int error_size)
+{
+#ifdef _WIN32
+	// apart from this computer (vpmu_container.h); when that cannot be, or the game does not start so, as it did before
+	const std::wstring pack = widen(info->pack ? info->pack : ""), state = widen(info->state ? info->state : "");
+	logf("%s", vpmu_container::enter(pack, std::wstring(), state, library_folder(),
+		info->start && *info->start ? std::vector<std::wstring> { L"elf_host.exe" }
+		: info->mpf && *info->mpf ? std::vector<std::wstring> { L"mpf" } : std::vector<std::wstring> { L"godot" }).c_str());
+	if (start_game(info, error, error_size)) return 1;
+	if (!vpmu_container::game().is_open()) return 0;
+	logf("the game does not start apart from this computer (%s): once more, as it did before", error);
+	fast_pinmame_stop();
+#endif
+	return start_game(info, error, error_size);
+}
+
 void fast_pinmame_stop(void)
 {
 #ifdef FAST_PROGRAMS
@@ -992,6 +1023,9 @@ void fast_pinmame_stop(void)
 #endif
 	process_stop();
 	link_close();
+#ifdef _WIN32
+	vpmu_container::game().close();
+#endif
 	g_board.reset();
 	g_lisy.reset();
 }

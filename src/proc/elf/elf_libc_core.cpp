@@ -362,6 +362,7 @@ int64_t l_strtol(const char *s, char **e, int b) { return _strtoi64(s, e, b); }
 uint64_t l_strtoul(const char *s, char **e, int b) { return _strtoui64(s, e, b); }
 double l_strtod(const char *s, char **e) { return strtod(s, e); }
 double l_strtod_l(const char *s, char **e, void *) { return strtod(s, e); }
+float l_strtof(const char *s, char **e) { return strtof(s, e); }
 float l_strtof_l(const char *s, char **e, void *) { return strtof(s, e); }
 // with a locale (GLib's g_ascii_strtoull: the C locale's, which ours always is); out of range: ERANGE, as glibc
 int64_t l_strtoll_l(const char *s, char **e, int b, void *)
@@ -919,6 +920,13 @@ int64_t l_times(ltms *t)
 	return int64_t(now_ns_monotonic() / 10000000);
 }
 
+char *l_ctime(const int64_t *t)
+{
+	static char line[26];
+	const __time64_t at = *t;
+	return _ctime64_s(line, sizeof line, &at) ? nullptr : line;
+}
+
 void to_ltm(const tm &w, ltm *l, int64_t gmtoff, const char *zone)
 {
 	l->sec = w.tm_sec; l->min = w.tm_min; l->hour = w.tm_hour; l->mday = w.tm_mday; l->mon = w.tm_mon;
@@ -1137,6 +1145,7 @@ void register_core()
 		S("strtol_l", l_strtoll_l, "i:ppip"),
 		S("strtoumax", l_strtoul, "i:ppi"),
 		S("strtod", l_strtod, "d:pp"),
+		S("strtof", l_strtof, "f:pp"),
 		S("strtold", l_strtod, "L:pp"),
 		S("__strtod_l", l_strtod_l, "d:ppp"),
 		S("strtold_l", l_strtod_l, "L:ppp"),
@@ -1174,6 +1183,7 @@ void register_core()
 		S("wmemcmp", l_wmemcmp, "i:ppi"),
 		S("wmemcpy", l_wmemcpy, "p:ppi"),
 		S("wmemmove", l_wmemmove, "p:ppi"),
+		S("__wmemmove_chk", l_wmemmove, "p:ppi"),
 		S("wmemset", l_wmemset, "p:pii"),
 		S("__wcscoll_l", l_wcscoll_l, "i:ppp"),
 		S("__wcsxfrm_l", l_wcsxfrm_l, "i:ppip"),
@@ -1183,6 +1193,10 @@ void register_core()
 		S("wcrtomb", l_wcrtomb, "i:pip"),
 		S("mbsnrtowcs", l_mbsnrtowcs, "i:ppiip"),
 		S("mbsrtowcs", l_mbsrtowcs, "i:ppip"),
+		S("__mbsnrtowcs_chk", l_mbsnrtowcs, "i:ppiip"),   // (the checked ones' last argument, the room there is, is left)
+		S("__mbsrtowcs_chk", l_mbsrtowcs, "i:ppip"),
+		S("__wmemcpy_chk", l_wmemcpy, "p:ppi"),
+		S("__wmemset_chk", l_wmemset, "p:pii"),
 		S("mbstowcs", l_mbstowcs, "i:ppi"),
 		S("wcsnrtombs", l_wcsnrtombs, "i:ppiip"),
 		S("__wctype_l", l_wctype_l, "i:pp"),
@@ -1238,6 +1252,7 @@ void register_core()
 		S("getgrgid", l_getgrgid, "p:i"),
 		S("getgrnam", l_getgrnam, "p:p"),
 		S("time", l_time, "i:p"),
+		S("ctime", l_ctime, "p:p"),
 		S("gettimeofday", l_gettimeofday, "i:pp"),
 		S("settimeofday", l_settimeofday, "i:pp"),
 		S("clock_gettime", l_clock_gettime, "i:ip"),

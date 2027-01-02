@@ -97,6 +97,8 @@
 #   VPMU_PROC_DISPLAY the display link's port: the master volume the game sets with amixer goes there (without it, to
 #                     the game's own mixer: own_mixer); <port>=<other>: the link is on another port, where the game's
 #                     connections to <port> go
+#   VPMU_PROC_DISPLAY_OWN  1: a display program of the game's own is there, which may end: the game then connects again, and
+#                     what it had set is told to the display that takes its place
 #   VPMU_PROC_PLAYER  ffpyplayer: the game's videos as above (set by the game's own VPMU_PROC_START)
 #   VPMU_PROC_MUTE    1: the maker's PinMAME runs silent (a headless run)
 #   VPMU_PROC_PINMAME_AT x,y: where the maker's PinMAME's window goes (to look at it); else behind VPX's window
@@ -2587,18 +2589,86 @@ def video_player(kind):
     note("the game's videos: VPMU's decoder in place of ffpyplayer, in a thread of the game's process")
 
 
-# --- the display link on another port than the one the game knows (VPMU_PROC_DISPLAY=<port>=<other>)
+# --- the display link: on another port than the one the game knows (VPMU_PROC_DISPLAY=<port>=<other>), and to a display
+# program of the game's own, which may end and another take its place (VPMU_PROC_DISPLAY_OWN=1)
+class display_state(object):
+    """what the game has told its display that lasts: the objects it made and each one's attributes as last set, in
+    their order. Not its sounds, nor its GLOBALS, which the game tells again by itself"""
+    def __init__(self):
+        import json
+        self.json, self.rest, self.made, self.set = json, b'', {}, {}
+
+    def sent(self, data):
+        lines = (self.rest + data).split(b'\r\n')
+        self.rest = lines.pop()
+        for line in lines:
+            try:
+                for kind, a in self.json.loads(line.decode('utf-8')).items():
+                    if kind == 'GLOBALS' or not isinstance(a, dict): continue
+                    if kind != 'setAttribute':
+                        self.made[a.get('id')] = line
+                        continue
+                    for k, v in a.items():
+                        if k in ('id', 'play', 'stop'): continue
+                        self.set.pop((a.get('id'), k), None)
+                        self.set[a.get('id'), k] = v
+            except (ValueError, AttributeError, TypeError):
+                pass
+
+    def again(self):
+        self.rest = b''
+        return b''.join([m + b'\r\n' for m in self.made.values()]
+            + [self.json.dumps({'setAttribute': {k: v, 'id': i}}).encode('ascii') + b'\r\n' for (i, k), v in self.set.items()])
+
+
 def display_port(spec):
     asked, _, at = spec.partition('=')
-    if not at: return
+    own = os.environ.get('VPMU_PROC_DISPLAY_OWN') == '1' and sys.version_info[0] >= 3
+    if not at and not own: return
     import socket
-    _connect = socket.socket.connect
+    _connect, _send, _recv = socket.socket.connect, socket.socket.send, socket.socket.recv
+    link, state = [None], display_state()
+    contained = WINDOWS and os.environ.get('VPMU_CONTAINER') == '1'
+    def apart(self, address):
+        # Windows tries a connect for 2 s, so the game reaches the display that takes an ended one's place. In Windows'
+        # container (src/vpmu_common/vpmu_container.h) a try from before that display listens is never taken, and ends after
+        # 20 s: so each try is refused at once here (SIO_TCP_INITIAL_RTO: no SYN again), and there are more for those 2 s
+        import ctypes
+        once, got, until = ctypes.create_string_buffer(b'\x2c\x01\xfe\x00', 4), ctypes.c_uint32(), monotonic() + 2
+        ctypes.WinDLL('ws2_32').WSAIoctl(ctypes.c_size_t(self.fileno()), ctypes.c_uint32(0x98000011), once, 4, None, 0,
+                                         ctypes.byref(got), None, None)
+        while True:
+            try:
+                return _connect(self, address)
+            except OSError:
+                if sys.exc_info()[1].errno != errno.ECONNREFUSED or monotonic() > until: raise
+            time.sleep(0.05)
     def connect(self, address):
-        if isinstance(address, tuple) and address[1:2] == (int(asked),) and address[0] in ('localhost', '127.0.0.1'):
-            address = ('127.0.0.1', int(at))
-        return _connect(self, address)
+        if not isinstance(address, tuple) or address[1:2] != (int(asked),) or address[0] not in ('localhost', '127.0.0.1'):
+            return _connect(self, address)
+        (apart if own and contained else _connect)(self, ('127.0.0.1', int(at or asked)))
+        if not own: return
+        link[0] = self
+        what = state.again()
+        if what:
+            note('the display is another one now: it is told what the game had set (%d bytes)' % len(what))
+            self.sendall(what)
+    def send(self, data, *a):
+        n = _send(self, data, *a)
+        if self is link[0]: state.sent(bytes(data[:n]))
+        return n
+    def recv(self, *a):
+        # When the display program ends the cabinet's Linux closes the link, which the game sees as its end and connects
+        # again; Windows resets it, which the game takes for a passing fault and never connects again
+        try:
+            return _recv(self, *a)
+        except OSError:
+            if self is not link[0] or sys.exc_info()[1].errno not in (errno.ECONNRESET, errno.ECONNABORTED): raise
+            note('the display ended: the game connects again')
+            return b''
     socket.socket.connect = connect
-    note('the display is on port %s, not %s: the game goes there' % (at, asked))
+    if own: socket.socket.send, socket.socket.recv = send, recv
+    if at: note('the display is on port %s, not %s: the game goes there' % (at, asked))
 
 
 # --- the board's calls the cabinet's pinproc has and pypinproc does not

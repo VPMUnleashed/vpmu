@@ -42,12 +42,12 @@ The plugin folder:
 | the VPX plugin that loads it (id `VPMU`) | `plugin-vpmu64.dll` | `plugin-vpmu.so` | `plugin-vpmu.dylib` |
 | the plugin's description for VPX | `plugin.cfg` | `plugin.cfg` | `plugin.cfg` |
 | what starts Spooky Pinball's, American Pinball's and Dutch Pinball's games | `spooky_host.exe`, `proc_host.py`, `ftd2xx.dll` (VPMU's own stand-in for the board's USB library), `pinproc.pyd` and `pinproc.cp314-win_amd64.pyd` (for Galactic Tank Force's Python 3.14) and their licences | x64: `libspooky_host.so`, `proc_host.py`, `pinproc.so` and `pinproc.cpython-314-x86_64-linux-gnu.so` (for Python 3.14) and their licences, `libvpmu_video.so` (the P-ROC games' video decoder); ARM64: not yet | not yet |
-| what starts Barrels of Fun's, Pinball Brothers', Heighway Pinball's, Haggis Pinball's and HEXA Pinball's games | `vpmu_fast_gd.dll` (the Godot extension Barrels of Fun's games and Looney Tunes load), `elf_host.exe` (runs the Linux programs of Alien and Predator), the `mpf` folder (starts Fathom Revisited, The 3 Musketeers and Space Hunt on MPF) | x64: `vpmu_fast_gd.so` (the Godot extension of Barrels of Fun's games and Looney Tunes), `libproc_native.so` (the pictures and the sound of Alien and Predator); the others not yet | not yet |
+| what starts Barrels of Fun's, Pinball Brothers', Heighway Pinball's, Haggis Pinball's and HEXA Pinball's games | `vpmu_fast_gd.dll` (the Godot extension Barrels of Fun's games and Looney Tunes load), `elf_host.exe` (runs the Linux programs of Alien, Queen and Predator, and the display program of Barry O's BBQ Challenge), the `mpf` folder (starts Fathom Revisited, The 3 Musketeers and Space Hunt on MPF) | x64: `vpmu_fast_gd.so` (the Godot extension of Barrels of Fun's games and Looney Tunes), `libproc_native.so` (the pictures and the sound of Alien, Queen and Predator); the others not yet | not yet |
 | ANGLE, which draws the SPIKE 2 games' screens, and its licences | `libEGL.dll`, `libGLESv2.dll`, `ANGLE-NOTICES.txt` (OpenGL ES on Direct3D 11) | none: the system's EGL and OpenGL ES | `libEGL.dylib`, `libGLESv2.dylib`, `ANGLE-NOTICES.txt` (OpenGL ES on Metal) |
 
 It needs Visual Pinball X 10.9 or newer. Tested on Windows and on Linux x64 (VPX standalone).
 
-- Windows: 64-bit Windows 10 or newer (version 1607 or newer for Alien and Predator). There is no Visual C++ runtime to
+- Windows: 64-bit Windows 10 or newer (version 1607 or newer for Alien, Queen and Predator). There is no Visual C++ runtime to
   install: the package has it built in.
 - Linux: glibc 2.38 or newer and the libstdc++ of GCC 14 or newer (Debian 13, Ubuntu 24.04 and later; on a Raspberry Pi,
   Raspberry Pi OS based on Debian 13).
@@ -57,7 +57,7 @@ It needs Visual Pinball X 10.9 or newer. Tested on Windows and on Linux x64 (VPX
 
 **No ROMs are included, and none will be.** You make a set yourself from the game's software for your machine (see
 "Making a ROM set"). A set is one code version of one model, exactly as the maker released it: another version
-needs its own entry.
+needs its own entry. (SPIKE 2 games changed by other people: see "Custom versions" under "Making a ROM set".)
 
 ### Stern SPIKE 2
 
@@ -223,7 +223,9 @@ set carries its own Python 2.7 (VPMU's build of it) and the game runs inside bub
 switches, coils, servos and lamps: [src/wpc/proc.c](src/wpc/proc.c). Galactic Tank Force is made for Python 3.14: VPMU runs it on
 python.org's embeddable Python 3.14 (fetched once, as below), on Linux on VPMU's own build of it, which goes in the set. Its WebM videos
 play with their transparency, at their own frame rate; on Linux that needs an FFmpeg built with libvpx. Legends of Valhalla
-has run on Windows only so far.
+has run on Windows only so far. Barry O's BBQ Challenge on Windows is drawn and played by the display
+program that comes with the game, which `elf_host.exe` runs out of the set; VPMU's own display takes over when that program
+does not run, and draws the game on Linux. `VPMU_PROC_DISPLAY_PROGRAM=0` in the environment always uses VPMU's.
 
 | Machine | Set |
 |---|---|
@@ -268,17 +270,22 @@ under "Installing in Visual Pinball X"). Their switches, coils, LEDs and servos:
 
 ### Pinball Brothers
 
-Pinball Brothers' Alien and Predator, and Heighway Pinball's Alien, the game theirs came from, each run two Linux
+Pinball Brothers' Alien, Queen and Predator, and Heighway Pinball's Alien, the game theirs came from, each run two Linux
 programs of their makers', the game and its video player. VPMU runs both as they ship: on Windows under a small loader of
 its own (`elf_host.exe`), with no WSL, no virtual machine and no CPU emulation; on Linux x64 as they are, in bubblewrap, as
-Spooky's games. It emulates the game's boards behind them, shows its screens (Alien two, Predator one) and plays its sound.
-On Linux we have run them without a sound card, and not in VPX yet. Switches, coils, lamps, motors
-and magnets: the notes in [src/wpc/pb.c](src/wpc/pb.c) (both Aliens) and [src/wpc/fast.c](src/wpc/fast.c) (Predator).
+Spooky's games. It emulates the game's boards behind them, shows its screens (Alien two, Queen and Predator one) and plays its sound.
+On Linux we have run the Aliens and Predator without a sound card, and not in VPX yet; Queen we have run on Windows only. We know of no VPX
+table for Queen yet. Switches, coils, lamps, motors
+and magnets: the notes in [src/wpc/pb.c](src/wpc/pb.c) (both Aliens and Queen) and [src/wpc/fast.c](src/wpc/fast.c) (Predator).
 
 | Machine | Set |
 |---|---|
 | Alien (4.0) | `alien_40` |
+| Alien (4.11) | `alien_411` |
 | Alien (4.14) | `alien_414` |
+| Queen (2.0) | `queen_20` |
+| Queen (2.04) | `queen_204` |
+| Queen (2.10) | `queen_210` |
 
 | Machine | Set |
 |---|---|
@@ -331,6 +338,13 @@ It also makes Stern SPIKE 1 sets, which PinMAME plays (Visual PinMAME, or VPX's 
 WWE WrestleMania LE's LCD videos need a key too (32 hex digits), which you obtain yourself: Add a game asks for it once the
 set is made, and puts it in `wwe_135h.txt` beside the set.
 
+**Custom versions.** Some SPIKE 2 games have versions made by other people, with other videos, sounds or rules. VPMU plays one
+of a game it has, without waiting for a VPMU release: choose its card image in **Add a game** and give it a short name. Its set is
+`<game>_<name>.zip`, beside the original, with its own settings and scores. In the list of games, **Open** beside it chooses which
+version each table plays (the table itself is not changed), takes a newer file of it, and removes it. It must be for the same
+machine: VPMU compares its switches, coils, motors and lamps with the original's and refuses one that has others. This works for
+Stern SPIKE 2 games only, so far.
+
 Spooky Pinball's, American Pinball's, Dutch Pinball's, Barrels of Fun's, Haggis Pinball's and HEXA Pinball's games, and Predator, need parts VPMU does not ship. Add a game says what it would fetch, from
 where and how much, and asks first: Unity's player from Unity's own server, Godot's release build from Godot's own releases, and Python's parts from their makers, each
 checked by its SHA-256. They go once in VPMU's plugin folder (`unity`, `python`, `python3.14`, `godot` and `mpf`), and in no set (on Linux a game's Python
@@ -361,8 +375,9 @@ VPMU has none, uses the one you type for that build only and keeps it nowhere.
 | Labyrinth | `lab.fun` (the 2026.01.30 update) | a passphrase | Godot 4.4.1's release build for Windows (33 MB of Godot's templates, from Godot's GitHub release) or for Linux (25 MB) |
 | Dune | `dune.fun` (the 2026.11.17 update; unzip `BOF_DUNE_20261117.zip` first) | a passphrase, then a key | Godot 4.5.2's release build for Windows (34 MB of Godot's templates, from Godot's GitHub release) or for Linux (27 MB) |
 | Winchester Mystery House | `winchester.fun` (the 2026.11.12 update; unzip `BOF_WMH_20261112.zip` first) | a passphrase, then a key | Godot 4.5.2's release build (Dune's: nothing if that set is made already) |
-| Alien | the maker's 4.0 disc image (`.iso`); for 4.14 its update `pbap414.upd` too | no | nothing |
+| Alien | the maker's 4.0 disc image (`.iso`); for 4.11 its update `pbap411.upd` too; for 4.14 both `pbap411.upd` and `pbap414.upd` | no | nothing |
 | Alien (Heighway Pinball) | the image of the machine's disk (`hpa14.img.gz`); for 1.8 its update `hpa18.upd` too | no | nothing |
+| Queen | the maker's 2.0 disc image (`clonezilla-live-queen20d.iso`); for 2.04 its update `pbq0204A.upd` too; for 2.10 both `pbq0204A.upd` and `pbq0210G.upd` | no | nothing |
 | Predator | the whole 1.0 update and the 1.0.2 one together (`pbpp_predator_game_1_0.upd`, `pbpp_predator_game_1_0_2.upd`) | no | 77 packages of Debian 13 (27 MB, from snapshot.debian.org); on Linux one more |
 | Fathom Revisited | the machine's update (`.iso`) | no | Python 3.10.11, MPF 0.57.1 and MPF-MC with the packages they import (258 MB, about 730 MB on the disk; from python.org and PyPI) |
 | The 3 Musketeers | the 1.002 update for the machine, as it comes (`.zip`) | no | Python 3.8.10, MPF 0.55.1 and MPF-MC with the packages they import (216 MB, about 670 MB on the disk; from python.org and PyPI) |
@@ -375,11 +390,11 @@ The 3 Musketeers' and Space Hunt's are 35 files, in the same way and with GPL pa
 `mpf\0.55.1\licences.txt`.
 
 Predator's libraries (SDL, GStreamer and what they need) are free software under their makers' licences, some the GNU LGPL
-or GPL; their source is in Debian's archive too. Packages that lie beside the update are used instead of fetching. For Alien 4.14 and
-Heighway's 1.8 the older version's set will do in place of the image: give it with the update. On Linux the games need one
-library more in their set than on Windows: make the set there, or, for the Aliens, with VPMU 1.4.7 or newer.
+or GPL; their source is in Debian's archive too. Packages that lie beside the update are used instead of fetching. For a newer
+version of Alien or Queen, a set you already have of an older one will do in place of the image: give it with the updates since. On Linux the games need one
+library more in their set than on Windows: make the set there, or, for the Aliens and Queen, with VPMU 1.4.7 or newer.
 
-A code version VPMU has no set for still gives a zip, named after the game's folder, but VPMU will not run it. Never
+Add a game makes no set of a code version VPMU does not know; a SPIKE 2 game's can go in as a custom version (above). Never
 share a set: it is the makers' software.
 
 ## Installing in Visual Pinball X
@@ -583,7 +598,7 @@ coils, lamps and mechs, and
   `core.vbs` for its other parts sets `UseSolenoids = 0` and `UseLamps = 0`.
 - Numbers are the game's own: the notes at the top of [src/wpc/spooky.c](src/wpc/spooky.c) (Evil Dead, Scooby-Doo) and
   [src/wpc/proc.c](src/wpc/proc.c) (the other P-ROC games), [src/wpc/fast.c](src/wpc/fast.c) (Barrels of Fun's games, Fathom Revisited, HEXA Pinball's games, Predator) and
-  [src/wpc/pb.c](src/wpc/pb.c) (both Aliens) list switches, coils, lamps and servos, game by game. An RGB LED is
+  [src/wpc/pb.c](src/wpc/pb.c) (both Aliens and Queen) list switches, coils, lamps and servos, game by game. An RGB LED is
   three lamps. GAME ON is solenoid 33. The servos are mechs.
 - Switches are logical: True is a ball there or a button pressed, optos too. After `Run`, set each trough switch a
   ball rests on once.
@@ -715,7 +730,7 @@ links), and `plugin-vpmu.so` finds it beside itself. Built this way they need gl
 of the GCC that built them or a newer one (GCC 14's for the released packages: Debian 13, Ubuntu 24.04 and later); on
 an older system, build them there.
 
-Barrels of Fun's games need `-DPINMAME_FAST=ON`, Alien and Predator `-DPINMAME_PROC=ON` with `-DPINMAME_PB=ON` and `-DPINMAME_FAST=ON`. Spooky Pinball's, American Pinball's and Dutch Pinball's games also need `pinproc.so`, built
+Barrels of Fun's games need `-DPINMAME_FAST=ON`, Alien, Queen and Predator `-DPINMAME_PROC=ON` with `-DPINMAME_PB=ON` and `-DPINMAME_FAST=ON`. Spooky Pinball's, American Pinball's and Dutch Pinball's games also need `pinproc.so`, built
 against VPMU's own Python 2.7 for Linux, and Galactic Tank Force the same built against VPMU's own Python 3.14. Build those Pythons first (from python.org's sources,
 inside bubblewrap when it is there, with no network once the sources are fetched):
 

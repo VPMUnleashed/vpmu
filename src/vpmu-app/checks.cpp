@@ -735,10 +735,10 @@ std::string make_report(const Vpx& x, const std::vector<Check>& checks, const st
          + " with ROMs wrong, " + std::to_string(missing) + " missing\n";
       for (const GameRow& g : *games)
          if (g.status == SetStatus::Ready)
-            r += "  " + g.name + ": ready (" + g.where() + ")\n";
+            r += "  " + g.name + ": ready (" + g.where() + ")" + (g.is_custom() ? ", " + g.custom_text() : std::string()) + "\n";
       for (const GameRow& g : *games)
          if (g.status == SetStatus::Wrong)
-            r += "  " + g.name + ": " + join(g.wrong, "; ") + " (" + g.where() + ")\n";
+            r += "  " + g.name + ": " + join(g.wrong, "; ") + " (" + g.where() + ")" + (g.is_custom() ? ", " + g.custom_text() : std::string()) + "\n";
    }
    return anonymize(r);
 }

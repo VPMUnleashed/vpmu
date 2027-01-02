@@ -13,6 +13,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #pragma comment(lib, "ws2_32.lib")
+#include "../vpmu_common/vpmu_container.h"
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -189,6 +190,9 @@ bool av_link::start(int port, const std::string &version, const std::string &tra
 	m->greeting = "{\"version\": \"" + version + "\"}\r\n";
 	m->port = port;
 	m->received = m->globals = m->definitions = m->attributes = m->sent = m->connections = 0;
+#ifdef _WIN32
+	const vpmu_container::as_game as;   // a game that runs apart reaches only ports made as its own
+#endif
 	const sock_t l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	if (l == k_none) { error = "the display link has no socket"; return false; }
 #ifdef _WIN32

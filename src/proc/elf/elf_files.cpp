@@ -21,12 +21,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #pragma comment(lib, "ws2_32.lib")
@@ -59,6 +61,26 @@ std::string narrow(const wchar_t *w)
 	const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, sizeof buf, nullptr, nullptr);
 	return n > 0 ? std::string(buf, size_t(n - 1)) : std::string();
 }
+
+// A file call that took long, in the log: a game's rules run on one thread (Pth's), so that what waits for the disk
+// stops them all. VPMU_ELF_SLOW_MS=n: from n ms (100; 0 = never)
+struct slow_call {
+	const char *what;
+	const std::string &path;
+	bool disk = true;   // not a pipe, which waits for its other end
+	uint64_t t0 = now_ns_monotonic();
+	~slow_call()
+	{
+		static const int from = [] { const char *e = getenv("VPMU_ELF_SLOW_MS"); return e && *e ? atoi(e) : 100; }();
+		static std::atomic<int> left{ 500 };
+		const uint64_t ms = (now_ns_monotonic() - t0) / 1000000;
+		if (disk && from > 0 && ms >= uint64_t(from) && left-- > 0) {
+			const DWORD e = GetLastError();
+			log("[elf] slow: %s %s took %llu ms (thread %lu)", what, path.c_str(), (unsigned long long)ms, GetCurrentThreadId());
+			SetLastError(e);
+		}
+	}
+};
 
 std::string normalize(const std::string &p)
 {
@@ -181,7 +203,7 @@ std::string write_path(const std::string &n, bool keep_contents)
 
 // ---- file descriptors
 
-enum class kind { file, dir, sock, pipe_r, pipe_w, null, zero, random, out, mem, dsp, zip };
+enum class kind { file, dir, sock, pipe_r, pipe_w, null, zero, random, out, mem, dsp, zip, device };
 
 struct fd_entry {
 	kind k = kind::null;
@@ -197,11 +219,15 @@ struct fd_entry {
 	size_t mem_pos = 0;
 	bool listening = false;
 	std::shared_ptr<dsp_device> dsp;   // dsp: the sound device (elf_dsp.cpp)
+	std::shared_ptr<fd_device> dev;    // device: what its reads and writes go to (elf_epoll.cpp)
 	const spooky_zip::entry *z = nullptr;   // zip: its file in the root's zip (h: a handle of its own on the zip)
 	uint64_t z_pos = 0;
 	bool tty = false;           // sock: a serial line to a board (serial_open): termios answers for it
 	uint8_t termios[60] = {};   // tty: glibc's struct termios as the program last set it
 };
+
+void (*g_fd_told)(int fd, fd_use what) = nullptr;   // elf_epoll.cpp's, for a program that waits with epoll
+void fd_used(int fd, fd_use what) { if (g_fd_told) g_fd_told(fd, what); }
 
 std::mutex g_fd_lock;
 std::map<int, std::shared_ptr<fd_entry>> g_fds;
@@ -526,6 +552,7 @@ int open_path(const char *path, int flags)
 		e->k = kind::mem;
 		return new_fd(e);
 	}
+	slow_call timed{ "open", n };
 	const int acc = flags & O_ACCMODE_;
 	const bool writing = acc != 0 || (flags & (O_CREAT_ | O_TRUNC_));
 	std::string host;
@@ -580,13 +607,16 @@ int64_t read_entry(fd_entry &e, void *buf, size_t n)
 {
 	DWORD got = 0;
 	switch (e.k) {
-	case kind::file: case kind::pipe_r:
+	case kind::file: case kind::pipe_r: {
+		slow_call timed{ "read", e.path, e.k == kind::file };
 		if (!ReadFile(e.h, buf, DWORD(std::min<size_t>(n, 1u << 30)), &got, nullptr)) {
 			if (GetLastError() == ERROR_BROKEN_PIPE) return 0;
 			return err_last();
 		}
 		return got;
+	}
 	case kind::zip: {
+		slow_call timed{ "read", e.path };
 		if (!g_zip->read(*e.z, e.z_pos, buf, DWORD(std::min<size_t>(n, 1u << 30)), got, e.h)) return fail(L_EIO);
 		e.z_pos += got;
 		return got;
@@ -601,6 +631,7 @@ int64_t read_entry(fd_entry &e, void *buf, size_t n)
 		e.mem_pos += c;
 		return int64_t(c);
 	}
+	case kind::device: return e.dev->read(buf, n);
 	case kind::sock: {
 		const int r = recv(e.s, static_cast<char *>(buf), int(std::min<size_t>(n, 1 << 30)), 0);
 		return r == SOCKET_ERROR ? err_wsa() : r;
@@ -616,10 +647,13 @@ int64_t write_entry(fd_entry &e, const void *buf, size_t n)
 	case kind::out: out_write(e, static_cast<const char *>(buf), n); return int64_t(n);
 	case kind::null: case kind::zero: case kind::random: return int64_t(n);
 	case kind::dsp: return dsp_write(*e.dsp, buf, n);
-	case kind::file: case kind::pipe_w:
+	case kind::file: case kind::pipe_w: {
+		slow_call timed{ "write", e.path, e.k == kind::file };
 		if (e.flags & O_APPEND_) { LARGE_INTEGER z = {}; SetFilePointerEx(e.h, z, nullptr, FILE_END); }
 		if (!WriteFile(e.h, buf, DWORD(std::min<size_t>(n, 1u << 30)), &put, nullptr)) return err_last();
 		return put;
+	}
+	case kind::device: return e.dev->write(buf, n);
 	case kind::sock: {
 		const int r = send(e.s, static_cast<const char *>(buf), int(std::min<size_t>(n, 1 << 30)), 0);
 		return r == SOCKET_ERROR ? err_wsa() : r;
@@ -648,6 +682,7 @@ int l_openat_2(int dirfd, const char *path, int flags) { return l_openat(dirfd, 
 int l_close(int fd)
 {
 	std::shared_ptr<fd_entry> e;
+	fd_used(fd, fd_use::close);
 	{
 		std::lock_guard<std::mutex> l(g_fd_lock);
 		auto it = g_fds.find(fd);
@@ -680,7 +715,7 @@ int l_dup2(int fd, int to)
 	return to;
 }
 int l_dup3(int fd, int to, int) { return to == fd ? fail(L_EINVAL) : l_dup2(fd, to); }
-int64_t l_read(int fd, void *buf, size_t n) { input_or_cancel(fd); cancel_point(); auto e = get_fd(fd); return e ? read_entry(*e, buf, n) : fail(L_EBADF); }
+int64_t l_read(int fd, void *buf, size_t n) { input_or_cancel(fd); cancel_point(); fd_used(fd, fd_use::read); auto e = get_fd(fd); return e ? read_entry(*e, buf, n) : fail(L_EBADF); }
 int64_t l_write(int fd, const void *buf, size_t n) { auto e = get_fd(fd); return e ? write_entry(*e, buf, n) : fail(L_EBADF); }
 struct liovec { void *base; size_t len; };
 int64_t l_writev(int fd, const liovec *v, int n)
@@ -820,6 +855,53 @@ int l_mkdir(const char *path, unsigned)
 	log("[elf] mkdir %s: %s", n.c_str(), host.c_str());
 	return 0;
 }
+// fsync and fdatasync: a thread of ours sees the file onto the disk, the program goes on at once. Pinball Brothers' games
+// sync their settings every two seconds and their log every ten, on the one thread their rules run on; a hard disk takes
+// 0.1 to 1 s for it, and Queen lost the ball it was serving to that (its trough counted in the middle of it). What the
+// program wrote is Windows' by then: it outlives the program, and the disk has it as soon as a sync would have given it
+class late_flush {
+public:
+	void add(const fd_entry &e)
+	{
+		HANDLE h;
+		if (!DuplicateHandle(GetCurrentProcess(), e.h, GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
+		std::lock_guard<std::mutex> l(m_lock);
+		if (!m_waiting.emplace(e.host, h).second) { CloseHandle(h); return; }   // one waits already: it takes these writes too
+		if (!m_runs) { m_runs = true; std::thread([this] { run(); }).detach(); }
+		m_more.notify_one();
+	}
+	// before a file is renamed, replaced or deleted: what was synced of it is on the disk, and no handle of ours is on it.
+	// Windows replaces no file that is open, and a program that saves to a new file and renames it over the old one
+	// counts on the new one's contents being there
+	void finish(const std::string &host)
+	{
+		std::unique_lock<std::mutex> l(m_lock);
+		m_done.wait(l, [&] { return m_now != host && !m_waiting.count(host); });
+	}
+private:
+	void run()
+	{
+		std::unique_lock<std::mutex> l(m_lock);
+		for (;;) {
+			m_more.wait(l, [this] { return !m_waiting.empty(); });
+			const auto one = *m_waiting.begin();
+			m_waiting.erase(m_waiting.begin());
+			m_now = one.first;
+			l.unlock();
+			FlushFileBuffers(one.second);
+			CloseHandle(one.second);
+			l.lock();
+			m_now.clear();
+			m_done.notify_all();
+		}
+	}
+	std::mutex m_lock;
+	std::condition_variable m_more, m_done;
+	std::map<std::string, HANDLE> m_waiting;   // by host path
+	std::string m_now;                         // the one being flushed
+	bool m_runs = false;
+};
+late_flush &g_late = *new late_flush;   // never destroyed: its thread runs to the end
 // a change to the tree: only in the upper folder or a map; the root is never changed
 std::string changeable(const char *path, std::string *n_out = nullptr)
 {
@@ -849,6 +931,7 @@ int l_unlink(const char *path)
 		log("[elf] unlink %s: refused (the game's own files)", n.c_str());
 		return fail(L_EROFS);
 	}
+	g_late.finish(h);
 	if (!DeleteFileW(wide(h).c_str())) return err_last();
 	return 0;
 }
@@ -873,6 +956,8 @@ int l_rename(const char *from, const char *to)
 		hf = write_path(nf, true);
 		ht = write_path(nt, false);
 	}
+	g_late.finish(hf);
+	g_late.finish(ht);
 	if (!MoveFileExW(wide(hf).c_str(), wide(ht).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return err_last();
 	return 0;
 }
@@ -919,7 +1004,13 @@ int l_ftruncate(int fd, int64_t len)
 	SetFilePointerEx(e->h, cur, nullptr, FILE_BEGIN);
 	return ok ? 0 : err_last();
 }
-int l_fsync(int fd) { auto e = get_fd(fd); if (e && e->k == kind::file) FlushFileBuffers(e->h); return e ? 0 : fail(L_EBADF); }
+int l_fsync(int fd)
+{
+	auto e = get_fd(fd);
+	if (!e) return fail(L_EBADF);
+	if (e->k == kind::file) g_late.add(*e);
+	return 0;
+}
 int64_t l_sendfile(int out, int in, int64_t *off, size_t n)
 {
 	auto ei = get_fd(in), eo = get_fd(out);
@@ -1299,6 +1390,13 @@ int l_socket(int family, int type, int proto)
 	log("[elf] socket(%d, %d, %d): fd %d", family, type, proto, fd);
 	return fd;
 }
+// VPMU_ELF_PORT=<the program's>=<another>: where it listens in place of its own, which another program may have
+uint16_t port_for(uint16_t port)
+{
+	const char *v = getenv("VPMU_ELF_PORT");
+	unsigned its = 0, other = 0;
+	return v && sscanf(v, "%u=%u", &its, &other) == 2 && its == port && other && other < 65536 ? uint16_t(other) : port;
+}
 int l_bind(int fd, const void *addr, uint32_t len)
 {
 	int err;
@@ -1313,6 +1411,8 @@ int l_bind(int fd, const void *addr, uint32_t len)
 		if (ip == 0) { ip = htonl(INADDR_LOOPBACK); memcpy(a.data() + 4, &ip, 4); }
 		uint16_t port;
 		memcpy(&port, a.data() + 2, 2);
+		port = htons(port_for(ntohs(port)));
+		memcpy(a.data() + 2, &port, 2);
 		log("[elf] bind fd %d: 127.0.0.1:%u", fd, ntohs(port));
 	}
 	return bind(s, reinterpret_cast<const sockaddr *>(a.data()), int(len)) ? err_wsa() : 0;
@@ -1331,6 +1431,7 @@ int l_accept(int fd, void *addr, uint32_t *len)
 	if (s == INVALID_SOCKET) return fail(err);
 	sockaddr_storage ss;
 	int sl = sizeof ss;
+	fd_used(fd, fd_use::read);
 	const SOCKET c = accept(s, reinterpret_cast<sockaddr *>(&ss), &sl);
 	if (c == INVALID_SOCKET) return err_wsa();
 	// Linux's accepted socket blocks whatever the listener's mode; Windows' takes the listener's (pinprog listens
@@ -1372,7 +1473,10 @@ int64_t l_send(int fd, const void *buf, size_t n, int flags)
 	const SOCKET s = sock_of(fd, err);
 	if (s == INVALID_SOCKET) return fail(err);
 	const int r = send(s, static_cast<const char *>(buf), int(n), win_flags(flags));
-	return r == SOCKET_ERROR ? err_wsa() : r;
+	if (r != SOCKET_ERROR) return r;
+	err_wsa();
+	if (linux_errno() == L_EAGAIN) fd_used(fd, fd_use::full);
+	return -1;
 }
 int64_t l_sendto(int fd, const void *buf, size_t n, int flags, const void *addr, uint32_t len)
 {
@@ -1389,6 +1493,7 @@ int64_t l_recv(int fd, void *buf, size_t n, int flags)
 	int err;
 	const SOCKET s = sock_of(fd, err);
 	if (s == INVALID_SOCKET) return fail(err);
+	fd_used(fd, fd_use::read);
 	const int r = recv(s, static_cast<char *>(buf), int(n), win_flags(flags));
 	return r == SOCKET_ERROR ? err_wsa() : r;
 }
@@ -1854,7 +1959,7 @@ void add_map(const std::string &linux_prefix, const std::string &host_dir)
 	make_dirs(host_dir);
 }
 bool host_file(const std::string &host) { std::lock_guard<std::mutex> l(g_fs_lock); return host_exists(host); }
-bool read_host(const std::string &host, std::vector<uint8_t> &out)
+bool read_host(const std::string &host, std::vector<uint8_t> &out, size_t most)
 {
 	bool into;
 	const spooky_zip::entry *z;
@@ -1867,7 +1972,7 @@ bool read_host(const std::string &host, std::vector<uint8_t> &out)
 		if (f == INVALID_HANDLE_VALUE) return false;
 		LARGE_INTEGER size;
 		GetFileSizeEx(f, &size);
-		out.resize(size_t(size.QuadPart));
+		out.resize(std::min(most, size_t(size.QuadPart)));
 		DWORD got = 0;
 		size_t at = 0;
 		while (at < out.size() && ReadFile(f, out.data() + at, DWORD(std::min<size_t>(out.size() - at, 1 << 30)), &got, nullptr) && got) at += got;
@@ -1875,7 +1980,7 @@ bool read_host(const std::string &host, std::vector<uint8_t> &out)
 		return at == out.size();
 	}
 	if (!z || z->dir) return false;
-	out.resize(size_t(z->size));
+	out.resize(std::min(most, size_t(z->size)));
 	size_t at = 0;
 	while (at < out.size()) {
 		DWORD got = 0;
@@ -1883,6 +1988,101 @@ bool read_host(const std::string &host, std::vector<uint8_t> &out)
 		at += got;
 	}
 	return true;
+}
+
+namespace {
+struct file_view {
+	HANDLE file = INVALID_HANDLE_VALUE, map = nullptr;
+	const uint8_t *base = nullptr;
+	uint64_t size = 0;
+	explicit file_view(const std::string &host)
+	{
+		file = CreateFileW(wide(host).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		LARGE_INTEGER n;
+		if (file == INVALID_HANDLE_VALUE || !GetFileSizeEx(file, &n) || n.QuadPart <= 0) return;
+		size = uint64_t(n.QuadPart);
+		map = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+		if (map) base = static_cast<const uint8_t *>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0));
+	}
+	file_view(const file_view &) = delete;
+	file_view &operator=(const file_view &) = delete;
+	~file_view()
+	{
+		if (base) UnmapViewOfFile(base);
+		if (map) CloseHandle(map);
+		if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+	}
+};
+}
+std::shared_ptr<const void> map_host(const std::string &host, const uint8_t *&data, size_t &size)
+{
+	bool into;
+	const spooky_zip::entry *z;
+	std::shared_ptr<file_view> v;
+	{
+		std::lock_guard<std::mutex> l(g_fs_lock);
+		z = zipped(host, into);
+		if (into) {   // one view of the set for all its files
+			static std::weak_ptr<file_view> set;
+			if (!z || z->dir) return nullptr;
+			v = set.lock();
+			if (!v) set = v = std::make_shared<file_view>(g_zip_path);
+		}
+	}
+	if (!into) v = std::make_shared<file_view>(host);
+	if (!v->base) return nullptr;
+	uint64_t at = 0, n = v->size;
+	if (into) {
+		const uint8_t *h = v->base + z->local;
+		if (z->local + 30 > v->size || memcmp(h, "PK\3\4", 4)) return nullptr;
+		at = z->local + 30 + (h[26] | h[27] << 8) + (h[28] | h[29] << 8);
+		n = z->size;
+		if (!n || at > v->size || n > v->size - at) return nullptr;
+	}
+	data = v->base + at;
+	size = size_t(n);
+	return v;
+}
+void read_ahead(const std::string &linux_dir)
+{
+	std::thread([linux_dir] {
+		const uint64_t t0 = now_ns_monotonic();
+		std::vector<uint8_t> buf(1 << 20);
+		size_t files = 0;
+		uint64_t bytes = 0;
+		// behind what the game itself reads
+		auto behind = [](HANDLE h) { alignas(8) FILE_IO_PRIORITY_HINT_INFO p = { IoPriorityHintLow }; SetFileInformationByHandle(h, FileIoPriorityHintInfo, &p, sizeof p); };
+		HANDLE in_zip = INVALID_HANDLE_VALUE;
+		if (g_zip) { in_zip = g_zip->reopen(); behind(in_zip); }
+		std::vector<std::string> dirs{ host_path(linux_dir) };
+		while (!dirs.empty()) {
+			const std::string dir = dirs.back();
+			dirs.pop_back();
+			std::map<std::string, uint8_t> names;
+			list_host_dir(dir, names);
+			for (auto &[name, type] : names) {
+				const std::string host = dir + "/" + name;
+				if (type == 4) { dirs.push_back(host); continue; }
+				DWORD got = 0;
+				uint64_t at = 0;
+				bool into;
+				if (const spooky_zip::entry *z = zipped(host, into); into) {
+					while (z && at < z->size && g_zip->read(*z, at, buf.data(), DWORD(buf.size()), got, in_zip) && got) at += got;
+				} else {
+					HANDLE h = CreateFileW(wide(host).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+						OPEN_EXISTING, 0, nullptr);   // no FILE_FLAG_SEQUENTIAL_SCAN: Windows drops those pages first
+					if (h == INVALID_HANDLE_VALUE) continue;
+					behind(h);
+					while (ReadFile(h, buf.data(), DWORD(buf.size()), &got, nullptr) && got) at += got;
+					CloseHandle(h);
+				}
+				files++;
+				bytes += at;
+			}
+		}
+		if (in_zip != INVALID_HANDLE_VALUE) CloseHandle(in_zip);
+		log("[elf] read ahead: %s, %zu files, %.0f MB in %.1f s", linux_dir.c_str(), files, double(bytes) / 1e6, double(now_ns_monotonic() - t0) / 1e9);
+	}).detach();
 }
 std::string host_path(const std::string &linux_path)
 {
@@ -1912,6 +2112,26 @@ int fd_close(int fd) { return l_close(fd); }
 bool fd_valid(int fd) { return get_fd(fd) != nullptr; }
 bool fd_is_tty(int fd) { auto e = get_fd(fd); return e && e->tty; }
 int fd_pipe(int *fds) { return l_pipe(fds); }
+int fd_of_device(std::shared_ptr<fd_device> d, int flags)
+{
+	auto e = std::make_shared<fd_entry>();
+	e->k = kind::device;
+	e->dev = std::move(d);
+	e->flags = flags;
+	return new_fd(e);
+}
+std::shared_ptr<fd_device> fd_device_of(int fd)
+{
+	auto e = get_fd(fd);
+	return e && e->k == kind::device ? e->dev : nullptr;
+}
+uintptr_t fd_socket(int fd)
+{
+	auto e = get_fd(fd);
+	return e && e->k == kind::sock ? uintptr_t(e->s) : uintptr_t(INVALID_SOCKET);
+}
+void tell_fd_use(void (*told)(int fd, fd_use what)) { g_fd_told = told; }
+std::string root_dir() { std::lock_guard<std::mutex> l(g_fs_lock); return g_root; }
 
 void register_files()
 {
@@ -1927,8 +2147,10 @@ void register_files()
 		S("openat64", l_openat, "i:ipi."),
 		S("openat", l_openat, "i:ipi."),
 		S("__openat64_2", l_openat_2, "i:ipi"),
+		S("__openat_2", l_openat_2, "i:ipi"),
 		S("close", l_close, "i:i"),
 		S("read", l_read, "i:ipi"),
+		S("__read_chk", l_read, "i:ipi"),
 		S("write", l_write, "i:ipi"),
 		S("writev", l_writev, "i:ipi"),
 		S("lseek64", l_lseek, "i:iii"),

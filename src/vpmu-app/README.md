@@ -34,6 +34,24 @@ runs: `%LOCALAPPDATA%\VPMU\runs`, `~/.local/share/VPMU/runs`, `~/Library/Applica
 1 sets are played by PinMAME (Visual PinMAME, or VPX's PinMAME plugin), not by VPMU; the app builds them and says so.
 Decoders: zlib (`ext/zlib`; Deflate, gzip), zlib's `contrib/infback9` (`ext/infback9`; Deflate64, on a thread of
 its own that feeds the reader) and the LZMA SDK's 7z reader (`ext/lzma`; LZMA, LZMA2).
+
+**Custom versions** (`rombuild/custom_set.h`, `customs.h`): a Stern Spike 2 card with other videos, sounds or rules than
+any set VPMU knows, for a machine VPMU runs, becomes a set of the user's own, `<game>_<name>`, with no change of VPMU.
+Add a game asks for its name when the card is no set's (or "It is a custom version" is ticked); the original's set stays
+as it is beside it. The builder finds the set it is a version of: the same game folder, and the same devices, which it
+reads out of the card's program (`rombuild/spike2_tables.cpp`: switches, coils, motors and lamps, each with its board and
+place) and compares with those of VPMU's sets (`rombuild/spike2_devices.txt`; made from the sets by `vpmu_rombuild_tests
+--spike2-devices <folder> <file>`, again when a set is added). Of those with the same devices it takes the same version,
+else the nearest. A card whose devices are others is refused, and the message names them. A card with an own set's sizes
+and other contents may be a damaged download, and the question says so. The set holds `vpmu/custom.txt`: its base, title,
+version, date and each ROM's size and CRC, which the library checks it by (`src/libpinmame/customs.h`). For a program of an
+older SDK, which has no coil numbers, it holds the original's too.
+An update is the newer card under the same name: the zip is replaced once the new one is complete, and the settings,
+scores and tables stay. One from an older day than the set there is asked about first. In the list a custom has
+**Open**: the tables' choice, Watch, Update, Remove (its zip; not its scores). The choice is a line for each of the
+machine's versions in `alias.txt` of the PinMAME folder a table uses, so a table with its own `pinmame` folder has its own
+choice and the table's script is not changed. They go before the lines the user wrote, which stay and count again without them. A name VPMU has a set for is never a custom: those keep their exact check.
+
 - **Check**: each check with its fix; the tab shows how many need a look. VPX found (64-bit, 10.9 or newer, and why
   that one; Change...), its settings, the VPMU copy VPX loads first (and others it does not), the files the installer
   put in (by its hash list, when it installed for this VPX), `[Plugin.VPMU] Enable = 1`, VPMU's and VPX's PinMAME
@@ -114,6 +132,7 @@ releases page opens instead.
     VPMU --games [...]                                    the games and their sets' status, one a line
     VPMU --fix <enable|pinmame|roms|unquarantine|repair|move> [...]
     VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [...]
+    VPMU --build <file> --custom <name> [--custom-title <title>] [--custom-version <version>] [--older] [...]
     VPMU --find-vpx [--state <file>] [--out <file>]       the VPX the Windows setup offers, how it was found, each VPX
                                                           found when it had to look (install=<folder>|<version>|<how>|<why
                                                           not> lines), its settings files (ini=<file>), then vpx=<folder>
@@ -134,7 +153,9 @@ WrestleMania LE's LCD videos (32 hex digits; it goes in `wwe_135h.txt` beside th
 standard input for `-`; the window asks for it. Dune's and Winchester Mystery House's updates take two: the update's
 passphrase, then the game's own key (64 hex digits). The window asks for one after the other; the text file has both, a
 line each. `--games` adds where each set is (the tables' names, "roms folder").
-Software of a version VPMU has no set for gives no zip, here and in the window: the build stops, says the game (a Stern
+`--custom <name>` makes the file a custom version (above), or with the name of one that is there an update of it;
+`--custom-title` and `--custom-version` are what lists show, `--older` takes a file older than the set there.
+Software of a version VPMU has no set for gives no zip without a custom's name: the build stops, says the game (a Stern
 card's game folder, and its version when the card's install index gives it), VPMU's sets of that game and how this one
 differs from the nearest, and that nothing was written; a folder's build passes it over.
 A Spike 2 card's set is the game folder on its games partition; a card that keeps another game's worth of files in its
