@@ -170,6 +170,10 @@ public:
    // true: go ahead. Not set, or false: the build stops and says how to give that part instead. Called on the
    // build's thread
    std::function<bool(const std::string& question)> may_download;
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD && defined(VPMU_MACOS_RUNTIME_TEST)
+   // Synthetic tests only: avoid downloading or executing a real installer.
+   std::function<void(const fs::path&)> test_macos_python_install;
+#endif
    // Asked when the game's software is encrypted with a key that is the user's (a P-ROC game's .pkg): the build uses
    // it and keeps it nowhere. And, once the set is made, when PinMAME reads a key from a file beside it (optional: a
    // Spike 1 game's LCD videos), but not in a folder's build, which goes on by itself. The answer is the key as typed,
@@ -231,6 +235,9 @@ public:
    std::vector<Need> needs(const std::string& set, const fs::path& zip) const;
 
 private:
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+   void install_macos_tank_python();
+#endif
    struct Request;
    using OnBytes = std::function<void(Bytes&)>;
    using OnDir = std::function<void(DirList&)>;

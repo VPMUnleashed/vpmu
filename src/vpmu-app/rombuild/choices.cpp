@@ -17,7 +17,7 @@ namespace
 
 // Where a game's set can be made and played: on every system VPMU runs on; on a PC (x64) with Windows or Linux, which run
 // Spooky Pinball's, the P-ROC and Barrels of Fun's games (VPMU_SPOOKY_PROC, sets.h: not an ARM64 board or a Mac); on Windows
-enum class On { every_system, pc, windows };
+enum class On { every_system, pc, windows, experimental_mac_tank };
 
 struct Game
 {
@@ -58,7 +58,12 @@ std::vector<Game> all_games()
    {
       // Windows only: a game that is a Linux program of the maker's (Builder::build_proc)
       const ProcGame& g = proc_games[i];
-      games.push_back({ g.maker, g.name, extension_of(g.package), g.image ? On::windows : On::pc });
+      On on = g.image ? On::windows : On::pc;
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+      if (std::strcmp(g.set, "tank_260727b") == 0)
+         on = On::experimental_mac_tank;
+#endif
+      games.push_back({ g.maker, g.name, extension_of(g.package), on });
    }
    for (size_t i = 0; i < pb_game_count; i++)
       if (!pb_games[i].over)   // a newer version, of the same name
@@ -82,7 +87,8 @@ bool here(On on)
    (void)on;
    return true;
 #else
-   return on == On::every_system || (on == On::pc && VPMU_SPOOKY_PROC);
+   return on == On::every_system || (on == On::pc && VPMU_SPOOKY_PROC)
+      || (on == On::experimental_mac_tank && VPMU_MACOS_TANK_BUILD);
 #endif
 }
 
@@ -129,7 +135,7 @@ std::vector<Choice> add_game_choices()
    for (const Maker& maker : makers)
    {
       std::string made, on_pc, on_windows, extensions;
-      bool windows_only = true;
+      bool windows_only = true, experimental = false;
       for (const Game& g : games)
       {
          if (g.maker != maker.name)
@@ -137,11 +143,17 @@ std::vector<Choice> add_game_choices()
          std::string& list = here(g.on) ? made : g.on == On::pc ? on_pc : on_windows;
          list += (list.empty() ? "" : ", ") + g.name;
          windows_only = windows_only && g.on == On::windows;
+         experimental = experimental || g.on == On::experimental_mac_tank;
          if (here(g.on) && !g.extension.empty() && (extensions + ",").find(g.extension + ",") == std::string::npos)
             extensions += (extensions.empty() ? "" : ", ") + g.extension;
       }
       if (!made.empty())
-         rows.push_back({ maker.name, maker.extensions ? maker.choose + " (" + extensions + ")" : maker.choose, made, windows_only ? only_windows : "" });
+      {
+         std::string choose = maker.extensions ? maker.choose + " (" + extensions + ")" : maker.choose;
+         if (experimental)
+            choose += " — experimental macOS Galactic Tank Force set creation";
+         rows.push_back({ maker.name, choose, made, windows_only ? only_windows : "" });
+      }
       if (!on_pc.empty())
          rows.push_back({ maker.name, maker.elsewhere + ", in VPMU on a Windows or Linux PC", on_pc, "Windows and Linux PCs only" });
       if (!on_windows.empty())

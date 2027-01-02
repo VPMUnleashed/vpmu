@@ -178,6 +178,18 @@ option(VPMU_APP_SPOOKY_PROC "make the sets of Spooky Pinball's and the other mak
 if(VPMU_APP_SPOOKY_PROC)
    target_compile_definitions(vpmu_app PRIVATE VPMU_SPOOKY_PROC=1)
 endif()
+option(VPMU_APP_MACOS_TANK_BUILD "test Galactic Tank Force set construction on macOS" OFF)
+if(VPMU_APP_MACOS_TANK_BUILD)
+   if(NOT APPLE)
+      message(FATAL_ERROR "VPMU_APP_MACOS_TANK_BUILD is intended for macOS test builds only")
+   endif()
+   target_compile_definitions(vpmu_app PRIVATE VPMU_MACOS_TANK_BUILD=1)
+   # The ROM builder can offer to install the pinned standalone runtime. It is
+   # a bundle resource, not a script resolved from the user's PATH.
+   set(_vpmu_macos_python "${VPMU_ROOT}/scripts/proc/install-python314-macos.sh")
+   set_source_files_properties("${_vpmu_macos_python}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+   target_sources(vpmu_app PRIVATE "${_vpmu_macos_python}")
+endif()
 # Barrels of Fun's games (FAST): the builder makes their sets, and Add a game lists them, only with this on, until a
 # release's library runs them
 option(VPMU_APP_FAST "make Barrels of Fun's sets and list their games in Add a game (a test, until a release runs them)" OFF)
@@ -268,6 +280,9 @@ if(VPMU_ROMBUILD_TESTS)
    target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_VERSION="${VPMU_VERSION}")
    if(VPMU_APP_SPOOKY_PROC)
       target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_SPOOKY_PROC=1)
+   endif()
+   if(VPMU_APP_MACOS_TANK_BUILD)
+      target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_MACOS_TANK_BUILD=1 VPMU_MACOS_RUNTIME_TEST=1)
    endif()
    if(VPMU_APP_FAST)
       target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_FAST=1)

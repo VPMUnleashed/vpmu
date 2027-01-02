@@ -1106,7 +1106,10 @@ struct av_draw::impl : av_painter, av_text {
 			for (const av_obj *c : o->children) if (c->enabled) return true;
 			return false;
 		}
-		if (o->kind == "Video") return rt(o).frame != nullptr;
+		if (o->kind == "Video") {
+			const std::shared_ptr<const av_bitmap> frame = rt(o).frame;
+			return frame && frame->opaque;
+		}
 		if (o->kind == "Rectangle") return rect_fill(o).a == 255;
 		if (o->kind == "Image") {
 			const std::shared_ptr<av_bitmap> bm = image_current(o);

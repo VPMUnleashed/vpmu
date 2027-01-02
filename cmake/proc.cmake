@@ -52,6 +52,8 @@
 # ---------------------------------------------------------------------------
 
 option(PINMAME_PROC "Build the P-ROC subsystem (src/proc)" OFF)
+option(PINMAME_PROC_MACOS_PYTHON314 "Build the experimental macOS Python 3.14 P-ROC module" OFF)
+set(PINMAME_PROC_MACOS_TEST_PYTHON "" CACHE FILEPATH "Python interpreter with PyYAML and oscpy for the experimental macOS host test")
 set(PINMAME_PROC_PYTHON27 "" CACHE PATH "A Python 2.7 (64-bit) for pinproc: Windows, one holding include/ and libs/python27.lib (empty: python.org's installer's); Linux, VPMU's own build holding include/python2.7/ (empty: no pinproc.so)")
 set(PINMAME_PROC_PYTHON27_MSI "" CACHE FILEPATH "python-2.7.18.amd64.msi, already downloaded; empty: fetched from python.org")
 set(PINMAME_PROC_PYTHON314 "" CACHE PATH "A Python 3.14 (64-bit) for a Python 3 game's pinproc: Windows, one holding include/ and libs/python314.lib (empty: python.org's dev.msi's); Linux, VPMU's own build holding include/python3.14/ (empty: no module for Python 3)")
@@ -213,6 +215,9 @@ function(_pinmame_proc_add_libraries reference_target)
       else()
          message(STATUS "P-ROC: no PINMAME_PROC_PYTHON27 (VPMU's Python 2.7 for Linux), so no pinproc.so: a P-ROC game finds no board")
       endif()
+   elseif(APPLE AND PINMAME_PROC_MACOS_PYTHON314)
+      include(${_PINMAME_PROC_LIST_DIR}/proc_macos.cmake)
+      pinmame_add_macos_pinproc314()
    endif()
 endfunction()
 

@@ -145,10 +145,21 @@ void pace_wait(device *d)
 	int64_t now = now_ns();
 	if (d->last_write && now < due) {
 		d->paced++;
+#ifdef __APPLE__
+		// macOS has no clock_nanosleep/TIMER_ABSTIME. Recalculate the
+		// relative delay against the monotonic deadline after interruptions.
+		while (now < due) {
+			const int64_t left = due - now;
+			const timespec t { time_t(left / 1000000000), long(left % 1000000000) };
+			if (nanosleep(&t, nullptr) != 0 && errno != EINTR) break;
+			now = now_ns();
+		}
+#else
 		timespec t;
 		t.tv_sec = time_t(due / 1000000000);
 		t.tv_nsec = long(due % 1000000000);
 		while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) == EINTR) {}
+#endif
 		now = now_ns();
 	}
 	d->last_write = now;

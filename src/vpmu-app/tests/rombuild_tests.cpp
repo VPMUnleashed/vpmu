@@ -1879,8 +1879,9 @@ void test_ready_set_gtf(const fs::path& dir)
    const fs::path given = in / "tank_260727b (1).zip";
    save(given, stored_zip_of(entries));
    check(rombuild::proc_game_of_set(given) == gtf && !rombuild::proc_game_of_zip(given),
-      "Galactic Tank Force's set made already, by its files: not an update");
-#ifndef _WIN32
+       "Galactic Tank Force's set made already, by its files: not an update");
+   std::error_code ec;
+#if !defined(_WIN32) && !(defined(__APPLE__) && VPMU_MACOS_TANK_BUILD)
    Log log;
    rombuild::Builder b;
    b.log = [&log](const std::string& s) { log.lines.push_back(s); };
@@ -1893,11 +1894,243 @@ void test_ready_set_gtf(const fs::path& dir)
    {
       r = x.what();
    }
-   std::error_code ec;
    const char* const why = VPMU_SPOOKY_PROC ? "holds no Python for this system" : "Windows and Linux PCs only for now";
    check(r.find(why) != std::string::npos && !fs::exists(out / "tank_260727b.zip", ec)
-         && !fs::exists(out / "tank_260727b.zip.partial", ec),
-      "Galactic Tank Force's set made already off Windows: refused, nothing written: " + r);
+          && !fs::exists(out / "tank_260727b.zip.partial", ec),
+       "Galactic Tank Force's set made already off Windows: refused, nothing written: " + r);
+#endif
+
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD && !VPMU_SPOOKY_PROC
+   // Synthetic files only; no game's package or key is needed.
+   std::vector<std::pair<std::string, Bytes>> update_entries;
+   for (const auto& entry : entries)
+      if (entry.first.rfind("game/", 0) == 0)
+         update_entries.emplace_back(entry.first.substr(5), entry.second);
+   const fs::path update = in / "synthetic-gtf-update.zip";
+   const Bytes original = stored_zip_of(update_entries);
+   save(update, original);
+   check(rombuild::proc_game_of_zip(update) == gtf, "the synthetic Galactic Tank Force update is identified");
+   Log update_log;
+   rombuild::Builder update_builder;
+   update_builder.log = [&update_log](const std::string& s) { update_log.lines.push_back(s); };
+   std::string update_result;
+   try { update_result = std::string("built ") + update_builder.build({ update }, out); }
+   catch (const std::exception& x) { update_result = x.what(); }
+   const fs::path made = out / "tank_260727b.zip";
+   const bool made_exists = fs::exists(made, ec);
+   check(update_result.rfind("built ", 0) == 0 && made_exists, "the experimental Mac builder writes the synthetic set: " + update_result);
+   if (made_exists)
+   {
+      const Bytes made_zip = load(made);
+      std::vector<Entry> made_entries;
+      bool zip64 = false;
+      bool same = list_zip(made_zip, made_entries, zip64) && made_entries.size() == entries.size();
+      for (size_t i = 0; same && i < made_entries.size(); i++)
+         same = made_entries[i].name == entries[i].first && entry_data(made_zip, made_entries[i]) == entries[i].second;
+      check(same, "the synthetic set contains exactly the synthetic update's game files");
+      rombuild::Builder again;
+      std::string refusal;
+      try { again.build({ update }, out); }
+      catch (const std::exception& x) { refusal = x.what(); }
+      check(refusal.find("already exists") != std::string::npos && load(made) == made_zip,
+         "an existing synthetic set is not overwritten: " + refusal);
+   }
+   check(update_log.has("separate macOS test runtime"), "the experimental builder reports its runtime requirement");
+   {
+      const fs::path plugin = dir / "gtf-auto-python";
+      const fs::path result_dir = dir / "gtf-auto-out";
+      fs::create_directories(plugin);
+      fs::create_directories(result_dir);
+      rombuild::Builder auto_builder;
+      auto_builder.python_dir = plugin / "python";
+      bool asked = false;
+      int installs = 0;
+      auto_builder.may_download = [&](const std::string& question) {
+         asked = question.find("Astral") != std::string::npos && question.find("PyYAML") != std::string::npos;
+         return true;
+      };
+      auto_builder.test_macos_python_install = [&](const fs::path& path) {
+         ++installs;
+         fs::create_directories(path / "bin");
+         save(path / "bin/python", Bytes { 't', 'e', 's', 't' });
+         fs::permissions(path / "bin/python", fs::perms::owner_exec, fs::perm_options::add);
+      };
+      check(auto_builder.needs("tank_260727b", given).size() == 1, "the Mac setup reports the missing Python runtime");
+      std::string result;
+      try { result = std::string("built ") + auto_builder.build({ update }, result_dir); }
+      catch (const std::exception& x) { result = x.what(); }
+      check(result.rfind("built ", 0) == 0 && asked && installs == 1
+            && auto_builder.needs("tank_260727b", given).empty(),
+         "a synthetic Mac update asks before installing its runtime once: " + result);
+
+      rombuild::Builder ready;
+      ready.python_dir = plugin / "python";
+      ready.players_only = true;
+      ready.test_macos_python_install = [&](const fs::path&) { ++installs; };
+      std::string ready_result;
+      try { ready_result = std::string("built ") + ready.build({ given }, result_dir); }
+      catch (const std::exception& x) { ready_result = x.what(); }
+      check(ready_result.rfind("built ", 0) == 0 && installs == 1,
+         "an existing synthetic set reuses an existing runtime without downloading: " + ready_result);
+   }
+   {
+      const fs::path plugin = dir / "gtf-no-consent";
+      const fs::path result_dir = dir / "gtf-no-consent-out";
+      fs::create_directories(plugin);
+      fs::create_directories(result_dir);
+      rombuild::Builder refused;
+      refused.python_dir = plugin / "python";
+      refused.may_download = [](const std::string&) { return false; };
+      bool installed = false;
+      refused.test_macos_python_install = [&](const fs::path&) { installed = true; };
+      std::string why;
+      try { refused.build({ update }, result_dir); }
+      catch (const std::exception& x) { why = x.what(); }
+      check(why.find("not installed") != std::string::npos && !installed && !fs::exists(plugin / "python3.14", ec)
+            && !fs::exists(result_dir / "tank_260727b.zip", ec),
+         "declining the runtime download leaves both the plugin and set untouched: " + why);
+   }
+   {
+      const fs::path plugin = dir / "gtf-existing-incomplete";
+      const fs::path runtime = plugin / "python3.14";
+      const fs::path result_dir = dir / "gtf-existing-incomplete-out";
+      fs::create_directories(runtime);
+      fs::create_directories(result_dir);
+      const Bytes prior = noise(27, 119);
+      save(runtime / "user-file", prior);
+      rombuild::Builder existing;
+      existing.python_dir = plugin / "python";
+      bool asked = false;
+      existing.may_download = [&](const std::string&) { asked = true; return true; };
+      std::string why;
+      try { existing.build({ update }, result_dir); }
+      catch (const std::exception& x) { why = x.what(); }
+      check(why.find("incomplete") != std::string::npos && !asked && load(runtime / "user-file") == prior,
+         "an incomplete existing runtime is never overwritten: " + why);
+   }
+   {
+      const fs::path plugin = dir / "gtf-existing-python-link";
+      const fs::path result_dir = dir / "gtf-existing-python-link-out";
+      fs::create_directories(plugin);
+      fs::create_directories(result_dir);
+      const fs::path runtime = plugin / "python3.14";
+      fs::create_symlink("missing-user-runtime", runtime, ec);
+      const bool made_link = !ec;
+      rombuild::Builder existing;
+      existing.python_dir = plugin / "python";
+      bool asked = false;
+      existing.may_download = [&](const std::string&) { asked = true; return true; };
+      std::string why;
+      try { existing.build({ update }, result_dir); }
+      catch (const std::exception& x) { why = x.what(); }
+      check(made_link && why.find("incomplete") != std::string::npos && !asked
+            && fs::is_symlink(fs::symlink_status(runtime, ec)) && fs::read_symlink(runtime, ec) == fs::path("missing-user-runtime"),
+         "a dangling Python symlink is never replaced: " + why);
+   }
+   {
+      const fs::path plugin = dir / "gtf-interrupted-python";
+      const fs::path runtime = plugin / "python3.14";
+      const fs::path result_dir = dir / "gtf-interrupted-python-out";
+      fs::create_directories(runtime / "bin");
+      fs::create_directories(result_dir);
+      save(runtime / "bin/python", Bytes { 't', 'e', 's', 't' });
+      fs::permissions(runtime / "bin/python", fs::perms::owner_exec, fs::perm_options::add);
+      save(runtime / ".vpmu-python-incomplete", Bytes { 'x' });
+      rombuild::Builder interrupted;
+      interrupted.python_dir = plugin / "python";
+      bool asked = false;
+      interrupted.may_download = [&](const std::string&) { asked = true; return true; };
+      const auto missing = interrupted.needs("tank_260727b", given);
+      std::string why;
+      try { interrupted.build({ update }, result_dir); }
+      catch (const std::exception& x) { why = x.what(); }
+      check(missing.size() == 1 && !missing[0].cannot.empty() && why.find("incomplete") != std::string::npos
+            && !asked && fs::exists(runtime / ".vpmu-python-incomplete", ec),
+         "an interrupted Python installation is not treated as ready or overwritten: " + why);
+   }
+   {
+      const fs::path plugin = dir / "gtf-failed-python-install";
+      const fs::path runtime = plugin / "python3.14";
+      const fs::path result_dir = dir / "gtf-failed-python-install-out";
+      fs::create_directories(plugin);
+      fs::create_directories(result_dir);
+      rombuild::Builder failed;
+      failed.python_dir = plugin / "python";
+      failed.may_download = [](const std::string&) { return true; };
+      failed.test_macos_python_install = [&](const fs::path& path) {
+         fs::create_directories(path);
+         save(path / ".vpmu-python-incomplete", Bytes { 'x' });
+         throw std::runtime_error("synthetic installer failure");
+      };
+      std::string why;
+      try { failed.build({ update }, result_dir); }
+      catch (const std::exception& x) { why = x.what(); }
+      check(why.find("synthetic installer failure") != std::string::npos
+            && fs::exists(runtime / ".vpmu-python-incomplete", ec)
+            && !fs::exists(result_dir / "tank_260727b.zip", ec)
+            && failed.needs("tank_260727b", given).size() == 1,
+         "a failed installer leaves its incomplete runtime and does not create a set: " + why);
+   }
+   {
+      const fs::path plugin = dir / "gtf-empty-python-install";
+      const fs::path result_dir = dir / "gtf-empty-python-install-out";
+      fs::create_directories(plugin);
+      fs::create_directories(result_dir);
+      rombuild::Builder empty;
+      empty.python_dir = plugin / "python";
+      empty.may_download = [](const std::string&) { return true; };
+      empty.test_macos_python_install = [](const fs::path& path) { fs::create_directories(path); };
+      std::string why;
+      try { empty.build({ update }, result_dir); }
+      catch (const std::exception& x) { why = x.what(); }
+      check(why.find("did not produce bin/python") != std::string::npos
+            && !fs::exists(result_dir / "tank_260727b.zip", ec),
+         "an installer that does not produce Python is rejected: " + why);
+   }
+   {
+      const fs::path blocked = dir / "gtf-existing-partial";
+      fs::create_directories(blocked);
+      const fs::path partial = blocked / "tank_260727b.zip.partial";
+      const Bytes prior = noise(31, 98);
+      save(partial, prior);
+      rombuild::Builder again;
+      std::string refusal;
+      try { again.build({ update }, blocked); }
+      catch (const std::exception& x) { refusal = x.what(); }
+      check(!refusal.empty() && load(partial) == prior && !fs::exists(blocked / "tank_260727b.zip", ec),
+         "an existing partial file is not overwritten or removed: " + refusal);
+   }
+   {
+      const fs::path raced = dir / "gtf-created-during-build";
+      fs::create_directories(raced);
+      const fs::path target = raced / "tank_260727b.zip";
+      const Bytes prior = noise(27, 99);
+      bool created = false;
+      rombuild::Builder again;
+      again.progress = [&](const std::string& stage, double) {
+         if (!created && stage == "Copying the game files") { save(target, prior); created = true; }
+      };
+      std::string refusal;
+      try { again.build({ update }, raced); }
+      catch (const std::exception& x) { refusal = x.what(); }
+      check(created && !refusal.empty() && load(target) == prior, "a set created during the build is not overwritten: " + refusal);
+   }
+   for (bool partial : { false, true })
+   {
+      const fs::path linked = dir / (partial ? "gtf-partial-symlink" : "gtf-target-symlink");
+      fs::create_directories(linked);
+      const fs::path target = linked / (partial ? "tank_260727b.zip.partial" : "tank_260727b.zip");
+      fs::create_symlink("missing-user-file", target, ec);
+      const bool made_link = !ec;
+      rombuild::Builder again;
+      std::string refusal;
+      try { again.build({ update }, linked); }
+      catch (const std::exception& x) { refusal = x.what(); }
+      check(made_link && !refusal.empty() && fs::is_symlink(fs::symlink_status(target, ec))
+            && fs::read_symlink(target, ec) == fs::path("missing-user-file"),
+         "an existing dangling symlink is not overwritten: " + refusal);
+   }
+   check(load(update) == original, "the synthetic update remains unchanged");
 #endif
 }
 
@@ -4638,6 +4871,14 @@ void test_choices()
    using namespace rombuild;
    const std::vector<Choice> rows = add_game_choices();
    const std::string shown = ";" + software_extensions() + ";";
+#if defined(__APPLE__) && VPMU_MACOS_TANK_BUILD
+   const auto tank_row = std::find_if(rows.begin(), rows.end(), [](const Choice& row) {
+      return row.maker == "American Pinball" && row.games.find("Galactic Tank Force") != std::string::npos;
+   });
+   check(tank_row != rows.end() && tank_row->only.empty() && tank_row->choose.find("experimental macOS") != std::string::npos
+         && tank_row->games.find("Houdini") == std::string::npos,
+      "the Mac choice labels Galactic Tank Force as experimental, without enabling other P-ROC games");
+#endif
    auto listed = [&](const std::string& maker, const std::string& game, const std::string& software) {
       int times = 0;
       for (const Choice& row : rows)
@@ -4679,7 +4920,9 @@ void test_choices()
       const bool mpf = row.maker == "Haggis Pinball" || row.maker == "HEXA Pinball";
       const bool pc = row.maker == "Spooky Pinball" || row.maker == "American Pinball" || row.maker == "Dutch Pinball"
          || row.maker == "Pinball Brothers" || row.maker == "Heighway Pinball" || row.maker == "Barrels of Fun";
-      check(row.only == (mpf ? "Windows only, for now" : pc && !VPMU_SPOOKY_PROC ? "Windows and Linux PCs only" : ""),
+      const bool mac_tank = VPMU_MACOS_TANK_BUILD && row.maker == "American Pinball"
+         && row.games == "Galactic Tank Force" && row.choose.find("experimental macOS") != std::string::npos;
+      check(row.only == (mpf ? "Windows only, for now" : pc && !VPMU_SPOOKY_PROC && !mac_tank ? "Windows and Linux PCs only" : ""),
          row.maker + "'s games (" + row.games + "): where they run: " + (row.only.empty() ? "here" : row.only));
       if (u8(env_path("VPMU_TEST_CHOICES")) == "1")
          std::printf("   %s%s | %s | %s\n", row.maker.c_str(), row.only.empty() ? "" : (" (" + row.only + ")").c_str(), row.choose.c_str(), row.games.c_str());

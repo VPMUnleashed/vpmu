@@ -51,6 +51,18 @@
 #include "../spooky/godot_screen_mode.h"
 #include "../spooky/program_env.h"
 #include "../spooky/spooky_sandbox.h"
+#if defined(__APPLE__) && (defined(VPMU_MACOS_SYNTHETIC_GAME_TEST) || defined(VPMU_MACOS_EXPERIMENTAL_GAME))
+#include "macos_process.h"
+#include <chrono>
+#include <cstdlib>
+#endif
+#if defined(__APPLE__) && defined(VPMU_MACOS_EXPERIMENTAL_GAME)
+#include "../../ext/nlohmann/json.hpp"
+#include <dlfcn.h>
+#include <filesystem>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -2190,6 +2202,431 @@ std::string game::describe() const
 		h ? h->frames.load() : 0u, (unsigned long long)m->frames_shown, (unsigned long long)m->pauses);
 	return m->av ? std::string(s) + "; " + m->av->describe() : std::string(s);
 }
+
+#elif defined(VPMU_MACOS_SYNTHETIC_GAME_TEST)
+
+// Test executable only: connects the real host, simulated board and display.
+// It is not a security boundary or an implementation for actual game software.
+struct game::impl {
+	log_fn log;
+	std::unique_ptr<av_link> link;
+	std::unique_ptr<av_display> display;
+	macos_process child;
+	mutable std::mutex child_mu, frame_mu;
+	std::vector<uint32_t> pixels;
+	int width = 0, height = 0;
+	uint64_t frame_count = 0, frame_seen = 0;
+	std::thread watcher;
+	std::atomic<bool> quit { false };
+	std::chrono::steady_clock::time_point last_pump;
+	bool suspended = false;
+	std::string failure;
+	void note(const std::string &line) { if (log) log(line); }
+};
+
+game::game(log_fn log) : m(new impl) { m->log = std::move(log); }
+game::~game() { stop(); }
+
+bool game::start(const game_setup &s, std::string &error)
+{
+	stop();
+	error.clear();
+	const char *python = std::getenv("VPMU_SYNTH_TEST_PYTHON");
+	const char *host = std::getenv("VPMU_SYNTH_TEST_HOST");
+	const char *module = std::getenv("VPMU_SYNTH_TEST_MODULE");
+	const char *profile = std::getenv("VPMU_SYNTH_TEST_PROFILE");
+	if (s.start != "synthetic_game:run" || s.code != "code" || !s.zip.empty() || !s.display.empty()
+		|| s.state.empty() || s.set.empty() || s.link.empty() || !python || !host || !module || !profile) {
+		error = "the test-only starter accepts only the synthetic fixture and explicit test paths";
+		return false;
+	}
+	const std::string code = s.set + "/game/code";
+	m->link.reset(new av_link([this](const std::string &line) { m->note(line); }));
+	m->display.reset(new av_display([this](const std::string &line) { m->note(line); }));
+	m->display->maker_version("1.7.1");
+	if (!m->display->start("", "", code + "/assets", "",
+		[this](const std::string &line) { return m->link && m->link->send(line); },
+		[this](int screen, const uint32_t *pixels, int width, int height) {
+			if (screen != 0) return;
+			std::lock_guard<std::mutex> lock(m->frame_mu);
+			m->pixels.assign(pixels, pixels + size_t(width) * size_t(height));
+			m->width = width;
+			m->height = height;
+			++m->frame_count;
+		}, error)) { stop(); return false; }
+	if (!m->link->start(0, "1.7.1", "", [this](const std::string &line) {
+		if (m->display) m->display->message(line);
+	}, error)) { stop(); return false; }
+	const std::vector<std::string> env = {
+		"HOME=" + s.state, "PATH=/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1",
+		"VPMU_PROC_CODE=" + code, "VPMU_PROC_GAME=" + s.set + "/game", "VPMU_PROC_STATE=" + s.state,
+		"VPMU_PROC_START=synthetic_game:run", "VPMU_PROC_PATH=" + std::string(module),
+		"VPMU_PROC_LINK=" + s.link, "VPMU_SYNTH_TEST_DISPLAY_PORT=" + std::to_string(m->link->port())
+	};
+	if (!m->child.start("/usr/bin/sandbox-exec", {"-f", profile, python, "-B", "-u", host}, env, code, error)) {
+		stop();
+		return false;
+	}
+	m->quit = false;
+	m->last_pump = std::chrono::steady_clock::now();
+	m->watcher = std::thread([this] {
+		while (!m->quit) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(25));
+			std::lock_guard<std::mutex> lock(m->child_mu);
+			if (!m->suspended && std::chrono::steady_clock::now() - m->last_pump > std::chrono::milliseconds(250)) {
+				std::string why;
+				if (m->child.pause(why)) { m->suspended = true; m->note("synthetic game paused"); }
+			}
+		}
+	});
+	return true;
+}
+
+void game::pump()
+{
+	std::lock_guard<std::mutex> lock(m->child_mu);
+	m->last_pump = std::chrono::steady_clock::now();
+	if (m->suspended) {
+		std::string error;
+		if (m->child.resume(error)) { m->suspended = false; m->note("synthetic game resumed"); }
+		else { m->failure = error; m->note("synthetic game resume failed: " + error); }
+	}
+}
+
+void game::stop()
+{
+	m->quit = true;
+	if (m->watcher.joinable()) m->watcher.join();
+	{
+		std::lock_guard<std::mutex> lock(m->child_mu);
+		std::string error;
+		if (!m->child.stop(error)) m->note("synthetic child stop: " + error);
+		if (m->child.cleanup_uncertain()) m->note("synthetic child group cleanup not confirmed");
+		m->suspended = false;
+		m->failure.clear();
+	}
+	if (m->display) m->display->stop();
+	if (m->link) m->link->stop();
+	m->link.reset();
+	m->display.reset();
+	std::lock_guard<std::mutex> lock(m->frame_mu);
+	m->pixels.clear();
+	m->width = m->height = 0;
+	m->frame_count = m->frame_seen = 0;
+}
+
+bool game::running(std::string &reason) const
+{
+	std::lock_guard<std::mutex> lock(m->child_mu);
+	if (!m->failure.empty()) { reason = m->failure; return false; }
+	bool live = false;
+	int status = 0;
+	if (!m->child.poll(live, status, reason)) return false;
+	if (!live) reason = "synthetic game process is not running";
+	return live;
+}
+
+int game::frame(uint32_t *dst, int pitch, int width, int height, int screen)
+{
+	if (!dst || width <= 0 || height <= 0 || pitch < width || screen != 0) return -1;
+	std::lock_guard<std::mutex> lock(m->frame_mu);
+	if (m->pixels.empty()) return -1;
+	if (m->frame_seen == m->frame_count) return 0;
+	for (int y = 0; y < height; ++y)
+		for (int x = 0; x < width; ++x)
+			dst[size_t(y) * pitch + x] = m->pixels[size_t(y) * m->height / height * m->width + size_t(x) * m->width / width];
+	m->frame_seen = m->frame_count;
+	return 1;
+}
+
+bool game::sound(int16_t *left, int16_t *right, int frames)
+{
+	return m->display && m->display->sound(left, right, frames);
+}
+std::string game::describe() const { return "synthetic macOS starter (test only)"; }
+int game::preparing() const { return -1; }
+bool game::start_processes(std::string &error) { error = "not used by synthetic test"; return false; }
+
+#elif defined(VPMU_MACOS_EXPERIMENTAL_GAME)
+
+// Local, opt-in Galactic Tank Force experiment. This is not a distributable
+// runtime or a complete security boundary; run it only with isolated VPX data.
+namespace {
+namespace fs = std::filesystem;
+
+// Resolve beside the library actually loaded by VPX, not beside the source or build tree.
+bool runtime_folder(fs::path &folder, std::string &error)
+{
+	Dl_info info {};
+	if (!dladdr(reinterpret_cast<const void *>(&runtime_folder), &info) || !info.dli_fname) {
+		error = "cannot locate the VPMU library's runtime folder";
+		return false;
+	}
+	std::error_code ec;
+	const fs::path library = fs::canonical(info.dli_fname, ec);
+	if (ec || library.empty()) {
+		error = "cannot resolve the VPMU library's runtime folder";
+		return false;
+	}
+	folder = library.parent_path();
+	return true;
+}
+
+bool make_folder(const std::string &path, std::string &error)
+{
+	std::error_code ec;
+	fs::create_directories(path, ec);
+	if (ec || !fs::is_directory(path, ec)) {
+		error = "cannot create the isolated state folder: " + path;
+		return false;
+	}
+	return true;
+}
+
+int board_port(const std::string &link)
+{
+	const std::string prefix = "tcp:127.0.0.1:";
+	if (link.compare(0, prefix.size(), prefix) != 0) return 0;
+	const size_t end = link.find('#', prefix.size());
+	const std::string digits = link.substr(prefix.size(), end - prefix.size());
+	if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) return 0;
+	const int port = std::atoi(digits.c_str());
+	return port > 0 && port <= 65535 ? port : 0;
+}
+}
+
+struct game::impl {
+	log_fn log;
+	game_setup setup;
+	spooky_unpack::set_unpack unpack;
+	std::unique_ptr<av_link> link;
+	std::unique_ptr<av_display> display;
+	macos_process child;
+	mutable std::mutex child_mu, frame_mu;
+	std::vector<uint32_t> pixels;
+	int width = 0, height = 0;
+	uint64_t frame_count = 0, frame_seen = 0;
+	std::thread watcher;
+	std::atomic<bool> quit { false };
+	std::chrono::steady_clock::time_point last_pump;
+	bool suspended = false;
+	enum class phase { idle, unpacking, running, failed } ph = phase::idle;
+	std::string failure, profile;
+	int lifeline = -1;
+	void note(const std::string &line) { if (log) log(line); }
+};
+
+game::game(log_fn log) : m(new impl) { m->log = std::move(log); }
+game::~game() { stop(); }
+
+bool game::start(const game_setup &s, std::string &error)
+{
+	stop();
+	error.clear();
+	// Other American/Spooky titles need different Python runtimes and hosts.
+	if (s.code != "tank") { error = "experimental macOS starter expects the tank game folder (got " + s.code + ")"; return false; }
+	if (s.python != "3.14") { error = "experimental macOS starter expects Python 3.14 (got " + s.python + ")"; return false; }
+	if (!s.display.empty()) { error = "experimental macOS starter does not support a separate display process"; return false; }
+	if (s.state.empty()) { error = "experimental macOS starter needs a separate NVRAM state folder"; return false; }
+	if (s.set.empty()) { error = "experimental macOS starter needs a set folder"; return false; }
+	if (s.display_port <= 0) { error = "experimental macOS starter needs a display port"; return false; }
+	if (!board_port(s.link)) { error = "experimental macOS starter needs a local P3-ROC link"; return false; }
+	m->setup = s;
+	std::string note;
+	const int result = m->unpack.begin(s.set, s.zip, note);
+	if (result == spooky_unpack::set_unpack::missing) { error = note; return false; }
+	if (!note.empty()) m->note(note);
+	if (result == spooky_unpack::set_unpack::unpacking) { m->ph = impl::phase::unpacking; return true; }
+	return start_processes(error);
+}
+
+bool game::start_processes(std::string &error)
+{
+	const game_setup &s = m->setup;
+	const std::string code = s.set + "/game/tank";
+	if (!fs::is_directory(code)) { error = "the set has no game/tank folder"; return false; }
+	if (!make_folder(s.state + "/vpmu/temp", error)) return false;
+	std::error_code ec;
+	const std::string state = fs::canonical(s.state, ec).string();
+	if (ec) { error = "cannot resolve the state folder"; return false; }
+	const std::string work = state + "/vpmu";
+	if (!make_folder(state + "/local_config", error)) return false;
+	fs::path runtime;
+	if (!runtime_folder(runtime, error)) return false;
+	const std::string python = (runtime / "python3.14/bin/python").string();
+	const std::string host = (runtime / "proc_host.py").string();
+	const std::string module = (runtime / "pinproc.cpython-314-darwin.so").string();
+	if (!fs::is_regular_file(host) || !fs::is_regular_file(module) || access(python.c_str(), X_OK) != 0) {
+		error = "the macOS runtime beside VPMU is incomplete: Python 3.14 environment, proc_host.py or pinproc module missing in " + runtime.string();
+		return false;
+	}
+	m->link.reset(new av_link([this](const std::string &line) { m->note(line); }));
+	m->display.reset(new av_display([this](const std::string &line) { m->note(line); }));
+	m->display->maker_version(s.display_version);
+	if (!m->display->start("", "", code + "/assets", "",
+		[this](const std::string &line) { return m->link && m->link->send(line); },
+		[this](int screen, const uint32_t *pixels, int width, int height) {
+			if (screen != 0) return;
+			std::lock_guard<std::mutex> lock(m->frame_mu);
+			m->pixels.assign(pixels, pixels + size_t(width) * size_t(height));
+			m->width = width;
+			m->height = height;
+			++m->frame_count;
+		}, error)) { stop(); return false; }
+	if (!m->link->start(s.display_port, s.display_version.empty() ? "1.7.1" : s.display_version, "",
+		[this](const std::string &line) { if (m->display) m->display->message(line); }, error)) {
+		stop(); return false;
+	}
+	// An explicitly sandboxed VPX test process cannot apply another profile on
+	// macOS. This override is only for the documented isolated launcher, which
+	// supplies the parent sandbox; the environment flag itself proves nothing.
+	const char *parent_sandbox = std::getenv("VPMU_MACOS_PARENT_SANDBOX");
+	const bool outer = parent_sandbox && std::string(parent_sandbox) == "1";
+	if (!outer) {
+		// Focused protection only: broad reads and other OS interfaces remain.
+		std::vector<char> filename;
+		const std::string pattern = work + "/sandbox-XXXXXX";
+		filename.assign(pattern.begin(), pattern.end());
+		filename.push_back('\0');
+		const int fd = mkstemp(filename.data());
+		if (fd < 0) { error = "cannot create the sandbox profile"; stop(); return false; }
+		m->profile = filename.data();
+		FILE *out = fdopen(fd, "w");
+		if (!out) { close(fd); error = "cannot open the sandbox profile"; stop(); return false; }
+		const std::string quoted = nlohmann::json(state).dump();
+		const int written = fprintf(out, "(version 1)\n(allow default)\n(deny file-write*)\n"
+			"(allow file-write* (subpath %s))\n(deny network*)\n"
+			"(allow network-outbound (remote ip \"localhost:%d\"))\n"
+			"(allow network-outbound (remote ip \"localhost:%d\"))\n",
+			quoted.c_str(), board_port(s.link), m->link->port());
+		const int closed = fclose(out);
+		if (written < 0 || closed != 0) { error = "cannot write the sandbox profile"; stop(); return false; }
+	}
+	const std::string original_port = std::to_string(s.display_port);
+	const std::string target_port = std::to_string(m->link->port());
+	int life[2] = {-1, -1};
+	if (pipe(life) != 0) { error = "cannot create the game lifeline"; stop(); return false; }
+	if (fcntl(life[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(life[1], F_SETFD, FD_CLOEXEC) < 0) {
+		close(life[0]); close(life[1]); error = "cannot protect the game lifeline"; stop(); return false;
+	}
+	const std::vector<std::string> env = {
+		"HOME=" + state, "PATH=/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1", "TMPDIR=" + work + "/temp",
+		"VPMU_PROC_CODE=" + code, "VPMU_PROC_GAME=" + s.set + "/game", "VPMU_PROC_STATE=" + state,
+		"VPMU_PROC_START=" + s.start, "VPMU_PROC_PATH=" + runtime.string(),
+		"VPMU_PROC_LINK=" + s.link, "VPMU_PROC_CONFIG=" + s.config,
+		"VPMU_PROC_DISPLAY=" + original_port + (original_port == target_port ? std::string() : "=" + target_port),
+		"VPMU_PROC_LOG=" + work + "/host.log", "VPMU_PROC_LIFELINE=" + std::to_string(life[0])
+	};
+	const std::string executable = outer ? python : "/usr/bin/sandbox-exec";
+	const std::vector<std::string> arguments = outer
+		? std::vector<std::string>{"-B", "-u", host}
+		: std::vector<std::string>{"-f", m->profile, python, "-B", "-u", host};
+	const bool started = m->child.start(executable, arguments, env, code, error, work + "/game.log", life[0]);
+	close(life[0]);
+	if (!started) { close(life[1]); stop(); return false; }
+	m->lifeline = life[1];
+	if (outer) m->note("using the caller's sandbox for the experimental host");
+	m->ph = impl::phase::running;
+	m->quit = false;
+	m->last_pump = std::chrono::steady_clock::now();
+	m->watcher = std::thread([this] {
+		while (!m->quit) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(25));
+			std::lock_guard<std::mutex> lock(m->child_mu);
+			if (!m->suspended && std::chrono::steady_clock::now() - m->last_pump > std::chrono::milliseconds(250)) {
+				std::string why;
+				if (m->child.pause(why)) m->suspended = true;
+			}
+		}
+	});
+	m->note("experimental macOS Galactic Tank Force host started; logs in " + work);
+	return true;
+}
+
+void game::pump()
+{
+	if (m->ph == impl::phase::unpacking) {
+		const int state = m->unpack.state();
+		if (state == 1) return;
+		m->unpack.finish();
+		std::string why;
+		if (state == 3) why = "the set could not be unpacked: " + m->unpack.error();
+		else if (start_processes(why)) return;
+		m->failure = why;
+		m->ph = impl::phase::failed;
+		m->note(why);
+		return;
+	}
+	std::lock_guard<std::mutex> lock(m->child_mu);
+	m->last_pump = std::chrono::steady_clock::now();
+	if (m->suspended) {
+		std::string error;
+		if (m->child.resume(error)) m->suspended = false;
+		else m->failure = error;
+	}
+}
+
+void game::stop()
+{
+	m->unpack.stop();
+	m->quit = true;
+	if (m->watcher.joinable()) m->watcher.join();
+	{
+		std::lock_guard<std::mutex> lock(m->child_mu);
+		std::string error;
+		if (!m->child.stop(error)) m->note("game process stop: " + error);
+		if (m->child.cleanup_uncertain()) m->note("warning: macOS could not confirm process group cleanup");
+		m->suspended = false;
+		m->failure.clear();
+	}
+	if (m->lifeline >= 0) { close(m->lifeline); m->lifeline = -1; }
+	if (m->display) m->display->stop();
+	if (m->link) m->link->stop();
+	m->link.reset();
+	m->display.reset();
+	if (!m->profile.empty()) { unlink(m->profile.c_str()); m->profile.clear(); }
+	{
+		std::lock_guard<std::mutex> lock(m->frame_mu);
+		m->pixels.clear();
+		m->width = m->height = 0;
+		m->frame_count = m->frame_seen = 0;
+	}
+	m->ph = impl::phase::idle;
+}
+
+bool game::running(std::string &reason) const
+{
+	if (m->ph == impl::phase::unpacking) return true;
+	if (m->ph == impl::phase::failed) { reason = m->failure; return false; }
+	if (m->ph != impl::phase::running) { reason = "not started"; return false; }
+	std::lock_guard<std::mutex> lock(m->child_mu);
+	if (!m->failure.empty()) { reason = m->failure; return false; }
+	bool live = false;
+	int status = 0;
+	if (!m->child.poll(live, status, reason)) return false;
+	if (!live) reason = "the experimental game host ended; see vpmu/game.log";
+	return live;
+}
+
+int game::frame(uint32_t *dst, int pitch, int width, int height, int screen)
+{
+	if (!dst || width <= 0 || height <= 0 || pitch < width || screen != 0) return -1;
+	std::lock_guard<std::mutex> lock(m->frame_mu);
+	if (m->pixels.empty()) return -1;
+	if (m->frame_seen == m->frame_count) return 0;
+	for (int y = 0; y < height; ++y)
+		for (int x = 0; x < width; ++x)
+			dst[size_t(y) * pitch + x] = m->pixels[size_t(y) * m->height / height * m->width + size_t(x) * m->width / width];
+	m->frame_seen = m->frame_count;
+	return 1;
+}
+
+bool game::sound(int16_t *left, int16_t *right, int frames)
+{
+	return m->display && m->display->sound(left, right, frames);
+}
+std::string game::describe() const { return "experimental macOS Galactic Tank Force host"; }
+int game::preparing() const { return m->ph == impl::phase::unpacking && m->unpack.state() == 1 ? m->unpack.percent() : -1; }
 
 #else // macOS: the board and its link run here; the game's processes are started on Windows and Linux only for now
 
