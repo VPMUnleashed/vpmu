@@ -198,8 +198,15 @@ struct av_draw::impl : av_painter, av_text {
 		std::vector<op_t> ops;
 		const uint32_t *dst = nullptr;
 		int W = 0, H = 0;
+		struct given_t {         // the alpha an Image below 255 gave its file, and the drawing it did so in
+			const av_obj *by;
+			int alpha;
+			uint64_t at;
+		};
+		std::unordered_map<std::string, given_t> given;
 	};
 	std::map<const av_obj *, shown_t> on_screen;   // by the screen's root
+	shown_t *screen = nullptr;                     // the one being drawn
 
 	const bool v16, v171;   // the maker's display program is 1.6B or later, 1.7.1 or later
 
@@ -1027,6 +1034,19 @@ struct av_draw::impl : av_painter, av_text {
 		return int(float(std::max<long long>(0, std::min<long long>(255, a))) * (float(in) / 255.0f));
 	}
 
+	// a picture file has one alpha for all that show it: an Image at 255 is drawn with what another one on this screen
+	// has given their file (Tank: a mission's box is as light as the smaller one in it)
+	int file_alpha(av_obj *o, int a)
+	{
+		const std::string rel = image_path(o);
+		if (a < 255) {
+			screen->given[rel] = { o, a, draws };
+			return a;
+		}
+		const auto it = screen->given.find(rel);
+		return it != screen->given.end() && it->second.by != o && it->second.at + 1 >= draws ? it->second.alpha : a;
+	}
+
 	// an object's rectangle on the screen; false: not known (a picture that is not there, a text that is empty)
 	bool rect_of(av_obj *o, const av_rect &in, av_rect &r)
 	{
@@ -1168,7 +1188,9 @@ struct av_draw::impl : av_painter, av_text {
 			if (k == "Video") scale_there(rt(o), r, part);
 			const double angle = sc.num(o, "angle", 0.0);
 			if (turned(angle)) turn_point(o, r, px, py);
-			blit(bm, r, alpha_of(o, alpha), angle, px, py, flip_of(o), sx, sy, sw, sh, rt(o).kept[0]);
+			int a = alpha_of(o, alpha);
+			if (k == "Image") a = file_alpha(o, a);
+			blit(bm, r, a, angle, px, py, flip_of(o), sx, sy, sw, sh, rt(o).kept[0]);
 		} else if (k == "Text") {
 			drawn_again(o);
 			o->dirty = false;
@@ -1276,8 +1298,9 @@ void av_draw::draw(std::vector<av_out> &screens)
 		m->W = s.width;
 		m->H = s.height;
 		m->ops.clear();
+		m->screen = &m->on_screen[s.root];
 		m->draw_children(s.root, m->sc.container_rect(s.root), 255);
-		s.fresh = m->draw_ops(m->on_screen[s.root]);
+		s.fresh = m->draw_ops(*m->screen);
 	}
 	for (av_obj *o : m->playing)
 		if (m->rt(o).drawn != m->draws) m->video_advance(o, true);

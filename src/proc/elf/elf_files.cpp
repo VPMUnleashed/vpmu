@@ -15,6 +15,7 @@
 #define NOMINMAX
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
 #include "../../spooky/host/spooky_zip_fs.h"
@@ -1445,13 +1446,33 @@ int l_accept(int fd, void *addr, uint32_t *len)
 	e->flags = 2;
 	return new_fd(e);
 }
+// A program may connect before the other one listens (Alien's display program does, once): Windows tries for 2 s, and the
+// listener is reached. In Windows' container (src/vpmu_common/vpmu_container.h, VPMU_CONTAINER) such a try is never taken,
+// and ends after 20 s: so each try is refused at once here (no SYN again), and there are more for those 2 s
+int connect_late(SOCKET s, const sockaddr *a, int len)
+{
+	static const bool contained = getenv("VPMU_CONTAINER") && !strcmp(getenv("VPMU_CONTAINER"), "1");
+	int type = 0, size = sizeof type;
+	if (!contained || getsockopt(s, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &size) || type != SOCK_STREAM) return connect(s, a, len);
+	TCP_INITIAL_RTO_PARAMETERS once {};
+	once.Rtt = 300;
+	once.MaxSynRetransmissions = TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS;
+	DWORD got = 0;
+	WSAIoctl(s, SIO_TCP_INITIAL_RTO, &once, sizeof once, nullptr, 0, &got, nullptr, nullptr);
+	const ULONGLONG until = GetTickCount64() + 2000;
+	for (;;) {
+		const int r = connect(s, a, len);
+		if (!r || WSAGetLastError() != WSAECONNREFUSED || GetTickCount64() > until) return r;
+		Sleep(50);
+	}
+}
 int l_connect(int fd, const void *addr, uint32_t len)
 {
 	int err;
 	const SOCKET s = sock_of(fd, err);
 	if (s == INVALID_SOCKET) return fail(err);
 	auto a = addr_to_win(addr, int(len));
-	const int r = connect(s, reinterpret_cast<const sockaddr *>(a.data()), int(len)) ? err_wsa() : 0;
+	const int r = connect_late(s, reinterpret_cast<const sockaddr *>(a.data()), int(len)) ? err_wsa() : 0;
 	// where the program connects, and how it went: the first few (a program that retries each second says so once)
 	static std::atomic<int> told { 0 };
 	uint16_t f;

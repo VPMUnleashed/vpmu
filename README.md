@@ -494,7 +494,9 @@ Good to know:
   environment chooses, for all of them: `window` is always the parked window, `none` never one. The log says which was
   taken and why, and the graphics card is named in `engine_host.log` (Spooky's: `host.log`; Alice Cooper's:
   `display-host.log`) in the `vpmu` folder of the game's NVRAM folder.
-- The games have no network here: their online features are not emulated.
+- The games' online features are not emulated. The games VPMU emulates as a whole machine, such as Stern's SPIKE 2, have no
+  network here. Where the maker's own programs run on your PC (Spooky Pinball's and Barrels of Fun's, for example), VPMU
+  does not keep them off it.
 
 ## Watching a game without VPX
 

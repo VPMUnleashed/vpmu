@@ -16,6 +16,7 @@
 #include <map>
 
 #include "display_plugins.h" // before driver.h: windows.h
+#include "stream_lag.h"
 
 #if (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64) || defined(__ia64__) || defined(__x86_64__)
  #define SSE_DISPLAY_OPT
@@ -299,6 +300,9 @@ static struct MsgLocals
    unsigned int onAudioCmdId;
    unsigned int onAudioLegacyCmdId;
    unsigned int onAudioUpdateId;
+   unsigned int getAudioStreamId;
+   StreamLag streamLag; // on the host's main thread
+   double streamLagTold; // what of it the log has
    unsigned int nAudioChannels;
    std::unique_ptr<AudioUpdateMsg> audioUpdate;
    std::unique_ptr<PinballPlugin::Controller::CtrlItemProvider<AudioSrcId>> audioProvider;
@@ -788,6 +792,28 @@ extern "C" int osd_start_audio_stream(const int stereo)
    }
 }
 
+// On the host's main thread: false if this block is left out, as the host is behind with the sound (see stream_lag.h)
+static bool NextAudioBlock(AudioUpdateMsg& msg)
+{
+   GetAudioStreamMsg stream {};
+   stream.sourceId = msg.sourceId;
+   stream.streamId = msg.streamId;
+   msgLocals.msgApi->BroadcastMsg(msgLocals.endpointId, msgLocals.getAudioStreamId, &stream);
+   const double held = stream.sampleRate != 0 ? static_cast<double>(stream.queuedFrames) : -1.;
+   const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+   const unsigned int channels = msg.channelFormat == CTLPI_AUDIO_FORMAT_CHANNEL_MONO ? 1 : 2;
+   const bool isFloat = msg.sampleFormat == CTLPI_AUDIO_FORMAT_SAMPLE_FLOAT;
+   const unsigned int frames = msg.bufferSize / (channels * static_cast<unsigned int>(isFloat ? sizeof(float) : sizeof(INT16)));
+   const bool send = isFloat ? msgLocals.streamLag.Next(reinterpret_cast<float*>(msg.buffer), frames, channels, msg.sampleRate, now, held)
+                             : msgLocals.streamLag.Next(reinterpret_cast<INT16*>(msg.buffer), frames, channels, msg.sampleRate, now, held);
+   if (send && msgLocals.streamLag.LeftOut() != msgLocals.streamLagTold)
+   {
+      libpinmame_log_info("The sound was late: %.0f ms of it left out", (msgLocals.streamLag.LeftOut() - msgLocals.streamLagTold) * 1000. / msg.sampleRate);
+      msgLocals.streamLagTold = msgLocals.streamLag.LeftOut();
+   }
+   return send;
+}
+
 /******************************************************
  * osd_update_audio_stream
  ******************************************************/
@@ -818,7 +844,8 @@ extern "C" int osd_update_audio_stream(INT16* p_buffer)
 
       msgLocals.msgApi->RunOnMainThread(msgLocals.endpointId, 0, [](void* userData) {
          AudioUpdateMsg* msg = static_cast<AudioUpdateMsg*>(userData);
-         msgLocals.msgApi->BroadcastMsg(msgLocals.endpointId, msgLocals.onAudioUpdateId, msg);
+         if (NextAudioBlock(*msg))
+            msgLocals.msgApi->BroadcastMsg(msgLocals.endpointId, msgLocals.onAudioUpdateId, msg);
          delete[] msg->buffer;
          delete msg;
          }, audioUpdate);
@@ -3503,6 +3530,9 @@ static void SetupMsgApiAudioStreaming()
    msgLocals.onAudioCmdId = msgLocals.msgApi->GetMsgID(PMPI_NAMESPACE, PMPI_EVT_ON_AUDIO_CMD);
    msgLocals.onAudioLegacyCmdId = msgLocals.msgApi->GetMsgID(PMPI_NAMESPACE, PMPI_EVT_ON_AUDIO_LEGACY_CMD);
    msgLocals.onAudioUpdateId = msgLocals.msgApi->GetMsgID(CTLPI_NAMESPACE, CTLPI_AUDIO_ON_UPDATE_MSG);
+   msgLocals.getAudioStreamId = msgLocals.msgApi->GetMsgID(CTLPI_NAMESPACE, CTLPI_AUDIO_GET_STREAM_MSG);
+   msgLocals.streamLag.Reset();
+   msgLocals.streamLagTold = 0.;
 
    msgLocals.audioProvider = std::make_unique<PinballPlugin::Controller::CtrlItemProvider<AudioSrcId>>(msgLocals.msgApi, msgLocals.endpointId, CTLPI_AUDIO_GET_SRC_MSG, CTLPI_AUDIO_ON_SRC_CHG_MSG);
    msgLocals.audioProvider->SetItem({ .id = { msgLocals.endpointId, 0 }, .overrideId = { 0, 0 }, .name = "PinMAME", .desc = "PinMAME audio stream", .target = CTLPI_AUDIO_TARGET_BACKGLASS });
@@ -3565,6 +3595,7 @@ static void ReleaseMsgApi()
    msgLocals.msgApi->ReleaseMsgID(msgLocals.onAudioCmdId);
    msgLocals.msgApi->ReleaseMsgID(msgLocals.onAudioLegacyCmdId);
    msgLocals.msgApi->ReleaseMsgID(msgLocals.onAudioUpdateId);
+   msgLocals.msgApi->ReleaseMsgID(msgLocals.getAudioStreamId);
 
    msgLocals.displayProvider = nullptr;
    memset(msgLocals.displays, 0, sizeof(msgLocals.displays));

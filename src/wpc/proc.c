@@ -475,6 +475,12 @@ static void proc_sync_coils(double now)
   if (proc_flipper_on(1, now)) sols2 |= CORE_LRFLIPSOLBITS;
   if (proc_flipper_on(2, now)) sols2 |= CORE_ULFLIPSOLBITS;
   if (proc_flipper_on(3, now)) sols2 |= CORE_URFLIPSOLBITS;
+  /* A WPC machine from before Fliptronics has its flippers wired: the game turns only their relay on and off (solenoid 31),
+     and while it is on, the cabinet's buttons drive the coils. PinMAME shows those as 45-48 in its WPC games too */
+  if (proc_game()->wpc && !proc_wpc_fliptronics() && (sols & CORE_SOLBIT(31))) {
+    if (core_getSw(sw->flip[0])) sols2 |= CORE_LLFLIPSOLBITS;
+    if (core_getSw(sw->flip[1])) sols2 |= CORE_LRFLIPSOLBITS;
+  }
   /* GAME ON: the game puts its flipper rules on the board while a ball is in play and takes them off
      when it drains, at a tilt and when the game ends. Only rules that drive a flipper's coil count: a game may
      have others on the buttons (Galactic Tank Force's attract mode flashes the topper from every switch) */
@@ -1524,7 +1530,8 @@ CORE_GAMEDEF(tbl, 115, "The Big Lebowski (1.15)", 2019, "Dutch Pinball", proc_wi
 / its driver boards as they are, the board set for WPC. Its numbers are WPC's own, as the 1991 game's (proc_wpc):
 / switches 11-88 and the coin door's 1-8, lamps 11-88, solenoids 1-28 its coils C01-C28 (drivers 40-67), 31 the
 / flipper relay (G08, driver 79: WPC's GameOn), GI strings 1-5 (G01-G05, drivers 72-76); the flippers' coils are
-/ drivers 32-35, its flipper buttons matrix switches 11 and 12 (no Fliptronics: SF1-SF8 read open). The update
+/ drivers 32-35, which the game leaves alone (the buttons drive them through the relay: 45-48, proc_sync_coils), its
+/ flipper buttons matrix switches 11 and 12 (no Fliptronics: SF1-SF8 read open). The update
 / (BOP2-v1.21.zip) is a cabinet's version folder, /game/1.21: a PyInstaller program for Windows, start.exe, with its libraries and data, which VPMU's Python 2.7 runs as files, as Lebowski's. An update
 / holds only what changed: the rest of the assets are a full version's (1.16), which the cabinet carried forward. Its
 / dot display (128x32 dots) it draws itself with pygame, in a process of its own, off screen here. Its menu also runs

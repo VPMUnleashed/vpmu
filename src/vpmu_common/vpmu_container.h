@@ -19,7 +19,7 @@
 //     (objects(), vpmu_block.h).
 //   - A connect to a port nobody listens on yet is lost in a container: when the listener comes it is not taken, as outside,
 //     but ends after 20 s. VPMU's listeners are there before the game. Where two programs of a game connect to each other,
-//     our Python starters see to it (VPMU_CONTAINER: proc_host.py, vpmu_mpf.py).
+//     our starters see to it (VPMU_CONTAINER: proc_host.py, vpmu_mpf.py, elf_files.cpp).
 //   - Files: an entry for the container in the access list of the set and the state folder; VPMU's own folders carry one
 //     entry for all games (a capability of ours), so they are marked once.
 //
@@ -60,6 +60,8 @@ constexpr bool k_by_default = false;   // with no VPMU_SANDBOX in the environmen
 // Windows' own, for whatever version the including file is set to
 struct capabilities { PSID container; SID_AND_ATTRIBUTES *list; DWORD count, reserved; };
 constexpr DWORD_PTR k_attribute_capabilities = 0x00020009;   // PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES
+constexpr DWORD_PTR k_attribute_mitigation = 0x00020007;     // PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY
+constexpr DWORD64 k_no_strict_handles = 0x02ull << 24;       // PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_OFF
 
 // what a game's programs need of this computer's files
 struct files {
@@ -132,7 +134,7 @@ public:
 		SID_AND_ATTRIBUTES ours { m_shared, SE_GROUP_ENABLED };
 		capabilities caps { m_sid, &ours, 1, 0 };
 		std::vector<HANDLE> handles = gets;
-		const DWORD n = (is_open() ? 1 : 0) + (handles.empty() ? 0 : 1);
+		const DWORD n = (is_open() ? 2 : 0) + (handles.empty() ? 0 : 1);
 		if (!n) {
 			si.StartupInfo.cb = sizeof si.StartupInfo;
 			return CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, flags, env, cwd, &si.StartupInfo, pi);
@@ -146,13 +148,17 @@ public:
 		if (is_open()) ok = UpdateProcThreadAttribute(si.lpAttributeList, 0, k_attribute_capabilities, &caps, sizeof caps, nullptr, nullptr);
 		if (ok && !handles.empty())
 			ok = UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.data(), handles.size() * sizeof(HANDLE), nullptr, nullptr);
+		// Windows ends a contained program that uses a handle that is none (0xC0000008); outside it only hears an error. A game
+		// with such a slip goes on here as it does there. Not for what the program starts itself. Refused: as Windows has it
+		DWORD64 policy = k_no_strict_handles;
+		if (ok && is_open()) UpdateProcThreadAttribute(si.lpAttributeList, 0, k_attribute_mitigation, &policy, sizeof policy, nullptr, nullptr);
 		std::vector<wchar_t> told;
 		if (ok && is_open() && env) {
 			make_local(env);
 			const wchar_t *e = env;
 			while (*e) e += wcslen(e) + 1;
 			told.assign(const_cast<const wchar_t *>(env), e);
-			const wchar_t in[] = L"VPMU_CONTAINER=1\0";   // for our own Python starters (a connect before its listener)
+			const wchar_t in[] = L"VPMU_CONTAINER=1\0";   // for our own starters (a connect before its listener)
 			told.insert(told.end(), in, in + sizeof in / sizeof in[0]);
 			env = told.data();
 		}
