@@ -42,6 +42,8 @@
 #include <thread>
 #include <vector>
 
+#include "../vpmu_common/vpmu_sleep.h"   // the steps' pacing
+
 #pragma comment(lib, "ole32.lib")
 
 namespace vpmu_sound_out {
@@ -293,9 +295,6 @@ private:
 	void run()
 	{
 		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-		// a timer to the millisecond where Windows has one (10, version 1803 and later), else its usual one at 1 ms
-		HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
-		if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
 		constexpr unsigned most = 4096;
 		// taken in small steps, each with its event, as a sound card does: a program may write one period an event and no
 		// more (SDL2), and PinMAME reads the ring a picture's worth at once
@@ -310,10 +309,7 @@ private:
 		float peak = 0;
 		double ticked = now(), owed = 0, slow = 0;     // real time less what was taken, seconds, and its mean
 		for (;;) {
-			LARGE_INTEGER due;
-			due.QuadPart = -30000;     // 3 ms
-			SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
-			WaitForSingleObject(timer, 20);
+			vpmu_sleep::sleep_us(3000);   // to half a millisecond (vpmu_sleep.h)
 			std::vector<std::shared_ptr<source>> clients;
 			{
 				std::lock_guard<std::mutex> l(m_mu);

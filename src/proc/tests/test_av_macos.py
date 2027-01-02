@@ -30,7 +30,9 @@ with tempfile.TemporaryDirectory(prefix="vpmu-av-test-", dir=os.environ.get("VPM
         {"Rectangle": {"id": "background", "container": "main", "width": 8, "height": 8, "fillColor": [0, 0, 0]}},
         {"Rectangle": {"id": "tile", "container": "main", "width": 4, "height": 4, "fillColor": [255, 0, 0], "z": 1}},
         {"Image": {"id": "image", "container": "main", "x": 4, "y": 0, "width": 2, "height": 2, "pathname": "green.png", "z": 2}},
-        {"Sound": {"id": "beep", "pathname": "synthetic.wav"}},
+        {"Channel": {"id": "test-channel"}},
+        {"ChannelGroup": {"id": "test-group", "channels": ["test-channel"]}},
+        {"Sound": {"id": "beep", "pathname": "synthetic.wav", "channelGroup": "test-group"}},
     ]
     (assets / "scene.json").write_text(json.dumps(scene), encoding="utf-8")
     # 2x2 opaque green RGBA, generated here instead of using game imagery.

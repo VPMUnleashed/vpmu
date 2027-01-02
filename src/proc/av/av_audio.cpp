@@ -170,7 +170,7 @@ struct pan_t {
 // how far a channel is lowered while others speak (duckingRules)
 struct duck_t {
 	double x = 1;                              // what the last one asked for, the lowest while they last
-	int n = 0;                                 // how many ask (1.7.1)
+	int n = 0;                                 // how many ask (1.6B, 1.7.1)
 	double from = 1, to = 1, t0 = 0, dur = 0;   // its way there
 	double at(double now) const { return dur <= 0 || now >= t0 + dur ? to : from + (to - from) * std::max(0.0, now - t0) / dur; }
 	void go(double v, double now, double secs)
@@ -208,7 +208,7 @@ struct av_audio::impl {
 	av_files &files;
 	av_scene &scene;
 	log_fn log;
-	const bool v171;
+	const bool v16;   // the maker's display program is 1.6B or later
 	float master = 1.f, cmaster = 1.f;   // the cabinet's volume, after the mixer; as mixed last (under its lock)
 
 	// the channels, in their ids' order (at least 8, as the display program allocates them), and the groups
@@ -233,7 +233,7 @@ struct av_audio::impl {
 	std::map<std::string, size_t> rr;
 	std::vector<duck_t> ducks;
 	std::list<std::shared_ptr<sequence>> sequences;
-	std::mt19937 rng { 20211024u };
+	std::mt19937 rng { av_random_seed() };
 	uint64_t plays = 0, missing = 0, failed = 0, loads = 0, peak = 0;
 	size_t kept = 0;
 
@@ -248,7 +248,7 @@ struct av_audio::impl {
 	bool quit = false;
 	std::thread loader;
 
-	impl(av_files &f, av_scene &s, log_fn l, const std::string &sound_log, bool v) : files(f), scene(s), log(std::move(l)), v171(v)
+	impl(av_files &f, av_scene &s, log_fn l, const std::string &sound_log, int version) : files(f), scene(s), log(std::move(l)), v16(version >= k_version_16b)
 	{
 		if (!sound_log.empty()) slog = fopen(sound_log.c_str(), "a");
 		int n = 0;
@@ -307,15 +307,11 @@ struct av_audio::impl {
 	}
 
 	// --- values
+	// A sound that a set chose gives its recording only: its volume, channel group, queue and ducking are the set's (of a
+	// set within a set, the outer one's), also when the set says nothing
 	json attr(const av_obj *o, const char *name, const chain_t &chain) const
 	{
-		json v = scene.get(o, name);
-		if (!v.is_null()) return v;
-		for (const av_obj *p : chain) {
-			v = scene.get(p, name);
-			if (!v.is_null()) return v;
-		}
-		return json();
+		return scene.get(chain.empty() ? o : chain.back(), name);
 	}
 
 	// a name: itself; [a, b]: in turn, a play each; [[a, b, c]]: one at random. Definitions name recordings and sounds
@@ -358,7 +354,7 @@ struct av_audio::impl {
 		json v = scene.get(o, "baseVolume");
 		if (!v.is_null()) return std::max(0.0, as_num(v, 1.0));
 		v = scene.get(o, "baseAttenuation");
-		return v.is_null() || !v171 ? 1.0 : atten_gain(v);
+		return v.is_null() || !v16 ? 1.0 : atten_gain(v);
 	}
 
 	// a sound's: above 1 it is louder than its recording
@@ -367,7 +363,7 @@ struct av_audio::impl {
 		json v = attr(o, "volume", chain);
 		if (!v.is_null()) return std::max(0.0, as_num(v, 1.0));
 		v = attr(o, "atten", chain);
-		return v.is_null() || !v171 ? 1.0 : atten_gain(v);
+		return v.is_null() || !v16 ? 1.0 : atten_gain(v);
 	}
 
 	// --- the mixer's channels
@@ -418,7 +414,7 @@ struct av_audio::impl {
 
 	void set_pan(int i, double pan)
 	{
-		const double a = v171 ? (std::max(-1.0, std::min(1.0, pan)) + 1.0) * 0.78539816339744831 : 0.78539816339744831;
+		const double a = v16 ? (std::max(-1.0, std::min(1.0, pan)) + 1.0) * 0.78539816339744831 : 0.78539816339744831;
 		pan_l[size_t(i)] = std::cos(a);
 		pan_r[size_t(i)] = std::sin(a);
 	}
@@ -438,7 +434,7 @@ struct av_audio::impl {
 	}
 
 	// --- ducking: a sound that starts lowers the channels its rules name, within duckTime, to the lowest that those
-	// playing ask for. When one ends they come back within unduckTime. 1.7.1 counts who asks, but takes each off twice
+	// playing ask for. When one ends they come back within unduckTime. 1.6B and 1.7.1 count who asks, but take each off twice
 	// (once only when another cut it off): with two at it, the first to end already brings the channels back; and a
 	// sound that starts on a lowered channel is not lowered. 1.1.3 does not count, and takes duckTime both ways
 	template <class F> void ducked(const json &rules, F f)
@@ -473,9 +469,9 @@ struct av_audio::impl {
 		const double now = now_s();
 		ducked(rules, [&](const json &r, duck_t &d) {
 			d.n = std::max(0, d.n - times);
-			if (v171 && d.n > 0) return;
+			if (v16 && d.n > 0) return;
 			d.x = 1;
-			d.go(1.0, now, num_or0(r, v171 ? "unduckTime" : "duckTime"));
+			d.go(1.0, now, num_or0(r, v16 ? "unduckTime" : "duckTime"));
 		});
 	}
 
@@ -490,15 +486,9 @@ struct av_audio::impl {
 		unduck(rules, taken ? 1 : 2);
 	}
 
-	// from a group's last channel to its first (smaller groups share the first ones); -1: none is free. No group: the
-	// first free channel
+	// from a group's last channel to its first (smaller groups share the first ones); -1: none is free
 	int free_channel(const std::string &group)
 	{
-		if (group.empty()) {
-			for (int i = 0; i < nchan; i++)
-				if (!is_busy(i)) return i;
-			return -1;
-		}
 		const std::vector<std::string> &list = groups[group];
 		for (auto it = list.rbegin(); it != list.rend(); ++it) {
 			const int i = channels[*it];
@@ -722,7 +712,7 @@ struct av_audio::impl {
 			if (of_it(it->second.sound, it->second.chain)) it = held.erase(it);
 			else ++it;
 		}
-		if (!v171) return;   // 1.1.3 goes on with the other parts of a sequence when one is stopped, 1.7.1 does not
+		if (!v16) return;   // 1.1.3 goes on with the other parts of a sequence when one is stopped, 1.6B and 1.7.1 do not
 		sequences.remove_if([&](const std::shared_ptr<sequence> &q) {
 			for (const auto &it : q->items)
 				if (it.second == rid) return true;
@@ -798,6 +788,7 @@ struct av_audio::impl {
 			if (on_start) on_start(0.0);
 			return false;
 		};
+		if (group.empty()) return no("no group");   // it has no channel to play on
 		if (is_true(attr(o, "loop", chain))) {   // a loop is not stacked
 			for (const auto &kv : playing)
 				if (kv.second.sound == o->id && is_playing(kv.first)) return no("on already");
@@ -805,7 +796,7 @@ struct av_audio::impl {
 				if (kv.second.sound == o->id) return no("on already");
 		}
 		int idx = free_channel(group);
-		if (idx < 0 && !group.empty() && !groups[group].empty()) {
+		if (idx < 0 && !groups[group].empty()) {
 			if (policy == "force") {
 				idx = channels[groups[group][0]];
 				auto was = playing.find(idx);
@@ -869,7 +860,7 @@ struct av_audio::impl {
 		const double now = now_s();
 		over(idx, false);   // (one that has ended just now)
 		duck_t &d = ducks[size_t(idx)];
-		d.set(v171 ? 1.0 : d.x);
+		d.set(v16 ? 1.0 : d.x);
 		playing_t &info = playing[idx];
 		info.sound = o->id;
 		info.group = group;
@@ -1074,7 +1065,7 @@ struct av_audio::impl {
 	}
 };
 
-av_audio::av_audio(av_files &files, av_scene &scene, log_fn log, const std::string &sound_log, bool v171) : m(new impl(files, scene, std::move(log), sound_log, v171)) {}
+av_audio::av_audio(av_files &files, av_scene &scene, log_fn log, const std::string &sound_log, int version) : m(new impl(files, scene, std::move(log), sound_log, version)) {}
 av_audio::~av_audio() {}
 void av_audio::command(const std::string &id, const json &attrs) { m->command(id, attrs); }
 void av_audio::update() { m->update(); }

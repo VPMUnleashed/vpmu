@@ -153,8 +153,9 @@ int main(int argc, char **argv)
 	const std::string base = g_opt.program.substr(g_opt.program.rfind('/') + 1);
 	set_progname(base.c_str());
 	register_libc();
-	register_sdl();
+	if (!register_av()) register_sdl();
 	start_profile();
+	if (const char *dir = getenv("VPMU_ELF_READ_AHEAD"); dir && *dir) read_ahead(dir);
 	log("[elf] %s, root %s%s%s", g_opt.program.c_str(), root.c_str(), upper.empty() ? "" : ", writes to ", upper.c_str());
 
 	// a Linux main thread's stack: 16 MB, all of it committed

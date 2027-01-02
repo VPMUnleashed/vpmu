@@ -5,12 +5,15 @@
 //
 //   1. The cabinet's /game. The game names its files by absolute /game paths; every file call with such a path
 //      (open, stat, opendir, mkdir, rename, ...) is given the set's folder instead: SPOOKY_HOST_GAME_ROOT is /game,
-//      SPOOKY_HOST_CODE (when set) is /game/code. Other paths are left alone.
+//      SPOOKY_HOST_CODE (when set) is /game/code. Other paths are left alone. A game that names a function of the C
+//      library itself (DllImport("libc"): Beetlejuice's rename) has Mono look it up in that library, past this one:
+//      Mono's reference to dlsym is pointed here too, and is given this library's function of that name.
 //   2. The board's serial device. A device named in SPOOKY_HOST_LINKS is a pseudo-terminal (so Mono's serial
 //      port gets a real tty: termios, poll) whose other end a thread of ours carries over TCP to the library,
-//      first sending the link's token. Its modem lines (TIOCMGET/SET/BIS/BIC) are answered here, as a tty pair
-//      has none. The host's own serial ports (/dev/ttyS*, ttyUSB*, ttyACM*, ttyAMA*, /dev/serial/) and any other
-//      /dev/spooky* are not there for the game: a device the cabinet has and this machine does not.
+//      first sending the link's token. Its modem lines (TIOCMGET/SET/BIS/BIC) and what it still has to send
+//      (TIOCOUTQ) are answered here, as a tty pair has neither, and it takes the game's bytes at the line's pace.
+//      The host's own serial ports (/dev/ttyS*, ttyUSB*, ttyACM*, ttyAMA*, /dev/serial/) and any other /dev/spooky*
+//      are not there for the game: a device the cabinet has and this machine does not.
 //   3. Programs. Nothing the game starts runs: the cabinet's shell commands (bash -c "touch ...", a reboot) are
 //      logged and end at once with exit code 0, as on the Windows host (its inert /bin/bash); one that holds a text
 //      SPOOKY_HOST_SHELL lists prints the answer beside it. An exec in the game's own process fails instead (ENOENT),
@@ -32,17 +35,22 @@
 //   SPOOKY_HOST_LOADED  a text of the line the game logs once it has loaded (the library's, from spooky.c); none: off
 //   SPOOKY_HOST_LOAD_FPS  the loading rate: 240 frames a second when not given, -1 as many as it can, 0 off
 //   SPOOKY_HOST_SIZE    "1280x720", with SPOOKY_HOST_PARK: the program's window that big and never full screen (section 6)
+//   SPOOKY_HOST_SCREEN  "3286x768": the game with no window system, on a screen that big (godot_screen.c)
+//   SPOOKY_HOST_SCREEN_CPU  1, with it: also when only a driver that draws on the CPU is there
 //   SPOOKY_HOST_SCREEN_HZ  the refresh rate of the game's screen: the cabinet's 60 when not given, 0 the user's screen's
 //                       (a game that follows its screen draws at this rate, or at a half or less of it as it asks)
 //
 //   6. The LCD's frames (SPOOKY_HOST_FRAMES), read at the game's buffer swap as the Windows host does, and the game's
-//      window parked off every monitor (SPOOKY_HOST_WINDOW=show keeps it): section 6.
+//      window on no screen at all (SPOOKY_HOST_SCREEN) or parked off every monitor (SPOOKY_HOST_WINDOW=show keeps it):
+//      section 6.
 //
 // The FAST games' Godot starts under it too (src/fast/fast_linux.cpp), for 2 (no port of this machine's), 3 and 4, and
 // with SPOOKY_HOST_PARK=1 for the window alone: VPMU's extension takes that engine's pictures. The dlsym pointed here
 // is then the program's own, as Godot is one program that opens libX11 itself.
 
 #define _GNU_SOURCE
+#include "godot_screen.h"
+
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <dlfcn.h>
@@ -154,7 +162,8 @@ static const char *map_path(const char *p, char *buf, size_t n)
 struct link { char dev[64], host[64]; int port; int bps; char token[96]; };
 static struct link g_links[MAX_LINKS];
 static int g_link_count;
-struct port { int slave; int master; int modem; int used; const struct link *link; };
+// busy_until: when the game's bytes so far have left a paced line's wire
+struct port { int slave; int master; int modem; int used; const struct link *link; double busy_until; };
 static struct port g_ports[MAX_PORTS];
 static pthread_mutex_t g_ports_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -242,19 +251,13 @@ static void *bridge_thread(void *arg)
 	}
 	logf_("[serial] %s: linked to %s:%d", b.link->dev, b.link->host, b.link->port);
 	unsigned char buf[4096];
-	double busy_until = 0;   // the UART's pace: when the bytes sent so far would have left the wire
 	for (;;) {
 		struct pollfd p[2] = { { b.master, POLLIN, 0 }, { s, POLLIN, 0 } };
 		if (poll(p, 2, 200) < 0) { if (errno == EINTR) continue; break; }
 		if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) {
 			const ssize_t n = read(b.master, buf, sizeof buf);
 			if (n <= 0) break;   // EIO: the game closed its end
-			if (b.link->bps > 0) {
-				const double t = now_s();
-				if (busy_until > t) usleep((useconds_t)((busy_until - t) * 1e6));
-				busy_until = (busy_until > t ? busy_until : t) + (double)n / b.link->bps;
-			}
-			if (send(s, buf, (size_t)n, MSG_NOSIGNAL) != n) break;
+			if (send(s, buf, (size_t)n, MSG_NOSIGNAL) != n) break;   // at once: write() below keeps the line's pace
 		}
 		if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
 			const ssize_t n = recv(s, buf, sizeof buf, 0);
@@ -296,7 +299,7 @@ static int serial_open(const struct link *l, int flags)
 	struct port *slot = NULL;
 	for (int i = 0; i < MAX_PORTS && !slot; i++)
 		if (!g_ports[i].used) slot = &g_ports[i];
-	if (slot) { slot->slave = s; slot->master = m; slot->modem = 0; slot->used = 1; slot->link = l; }
+	if (slot) { slot->slave = s; slot->master = m; slot->modem = 0; slot->busy_until = 0; slot->used = 1; slot->link = l; }
 	pthread_mutex_unlock(&g_ports_mu);
 	struct bridge *b = malloc(sizeof *b);
 	pthread_t th;
@@ -395,6 +398,47 @@ EXPORT int close(int fd)
 	return REAL(close)(fd);
 }
 
+// A paced line is a UART with a 4 KB driver buffer, as on the Windows host: a write returns once its bytes fit in the
+// buffer. A pseudo-terminal alone takes some 20 KB before a write waits: the lights at the start of a ball were two seconds
+// ahead of the board, and a coil's on and off, queued behind them, reached it in one piece. Scooby-Doo served no ball
+#define LINE_BUFFER 4096
+static ssize_t (*real_write)(int, const void *, size_t);   // found at the start: a signal's handler may write
+
+// n more bytes (fewer than 0: bytes that were not taken) for a paced line; the seconds until they fit in its buffer
+static double line_takes(int fd, double n)
+{
+	double wait = 0;
+	pthread_mutex_lock(&g_ports_mu);
+	struct port *pt = port_of(fd);
+	if (pt && pt->link->bps > 0) {
+		const double now = now_s();
+		if (pt->busy_until < now) pt->busy_until = now;
+		pt->busy_until += n / pt->link->bps;
+		wait = pt->busy_until - now - (double)LINE_BUFFER / pt->link->bps;
+	}
+	pthread_mutex_unlock(&g_ports_mu);
+	return wait;
+}
+
+EXPORT ssize_t write(int fd, const void *buf, size_t n)
+{
+	// without the lock: every other file's writes come by here too, also in a child just forked
+	int ours = 0;
+	for (int i = 0; i < MAX_PORTS && fd >= 0 && !ours; i++)
+		ours = __atomic_load_n(&g_ports[i].used, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_ports[i].slave, __ATOMIC_RELAXED) == fd;
+	if (!ours || !n) return REAL(write)(fd, buf, n);
+	const double wait = line_takes(fd, (double)n);
+	if (wait > 0) {
+		struct timespec t = { (time_t)wait, (long)((wait - (double)(time_t)wait) * 1e9) };
+		while (nanosleep(&t, &t) != 0 && errno == EINTR) { }
+	}
+	const ssize_t w = REAL(write)(fd, buf, n);
+	const int e = errno;
+	if (w < (ssize_t)n) line_takes(fd, (double)(w > 0 ? w : 0) - (double)n);
+	errno = e;
+	return w;
+}
+
 EXPORT int ioctl(int fd, unsigned long req, ...)
 {
 	static int (*real_ioctl)(int, unsigned long, ...);
@@ -416,22 +460,38 @@ EXPORT int ioctl(int fd, unsigned long req, ...)
 		}
 		pthread_mutex_unlock(&g_ports_mu);
 	}
+	if (req == TIOCOUTQ) {
+		// a pseudo-terminal says 0 always. Beetlejuice sends its next light once the line is empty: told so each time, it
+		// filled the line, and its other commands to the board ran into their time limit and were lost
+		pthread_mutex_lock(&g_ports_mu);
+		struct port *pt = port_of(fd);
+		int n = 0;
+		const int ours = pt && arg && pt->link->bps > 0;
+		if (ours) {
+			const double left = pt->busy_until - now_s();
+			if (left > 0) n = (int)(left * pt->link->bps);
+			*(int *)arg = n;
+		}
+		pthread_mutex_unlock(&g_ports_mu);
+		if (ours) return 0;
+	}
 	return REAL(ioctl)(fd, req, arg);
 }
 
-// --- 1. the other file calls with a path
+// --- 1. the other file calls with a path. A linked device is there: stat has this machine's /dev/null for it, a device too
+#define STATTED(var, p) char var##_buf[PATH_MAX + 64]; const char *var = link_for(p) ? "/dev/null" : map_path((p), var##_buf, sizeof var##_buf)
 EXPORT FILE *fopen(const char *p, const char *m) { static FILE *(*real_fopen)(const char *, const char *); if (link_for(p)) return serial_fopen(link_for(p), m); MAPPED(q, p); return REAL(fopen)(q, m); }
 EXPORT FILE *fopen64(const char *p, const char *m) { static FILE *(*real_fopen64)(const char *, const char *); if (link_for(p)) return serial_fopen(link_for(p), m); MAPPED(q, p); return REAL(fopen64)(q, m); }
 EXPORT FILE *freopen(const char *p, const char *m, FILE *f) { static FILE *(*real_freopen)(const char *, const char *, FILE *); MAPPED(q, p); return REAL(freopen)(q, m, f); }
 EXPORT FILE *freopen64(const char *p, const char *m, FILE *f) { static FILE *(*real_freopen64)(const char *, const char *, FILE *); MAPPED(q, p); return REAL(freopen64)(q, m, f); }
 
-EXPORT int stat(const char *p, struct stat *st) { static int (*real_stat)(const char *, struct stat *); MAPPED(q, p); return REAL(stat)(q, st); }
-EXPORT int lstat(const char *p, struct stat *st) { static int (*real_lstat)(const char *, struct stat *); MAPPED(q, p); return REAL(lstat)(q, st); }
-EXPORT int stat64(const char *p, struct stat64 *st) { static int (*real_stat64)(const char *, struct stat64 *); MAPPED(q, p); return REAL(stat64)(q, st); }
-EXPORT int lstat64(const char *p, struct stat64 *st) { static int (*real_lstat64)(const char *, struct stat64 *); MAPPED(q, p); return REAL(lstat64)(q, st); }
+EXPORT int stat(const char *p, struct stat *st) { static int (*real_stat)(const char *, struct stat *); STATTED(q, p); return REAL(stat)(q, st); }
+EXPORT int lstat(const char *p, struct stat *st) { static int (*real_lstat)(const char *, struct stat *); STATTED(q, p); return REAL(lstat)(q, st); }
+EXPORT int stat64(const char *p, struct stat64 *st) { static int (*real_stat64)(const char *, struct stat64 *); STATTED(q, p); return REAL(stat64)(q, st); }
+EXPORT int lstat64(const char *p, struct stat64 *st) { static int (*real_lstat64)(const char *, struct stat64 *); STATTED(q, p); return REAL(lstat64)(q, st); }
 EXPORT int fstatat(int d, const char *p, struct stat *st, int f) { static int (*real_fstatat)(int, const char *, struct stat *, int); MAPPED(q, p); return REAL(fstatat)(d, q, st, f); }
 EXPORT int fstatat64(int d, const char *p, struct stat64 *st, int f) { static int (*real_fstatat64)(int, const char *, struct stat64 *, int); MAPPED(q, p); return REAL(fstatat64)(d, q, st, f); }
-EXPORT int statx(int d, const char *p, int f, unsigned int mask, struct statx *st) { static int (*real_statx)(int, const char *, int, unsigned int, struct statx *); MAPPED(q, p); return REAL(statx)(d, q, f, mask, st); }
+EXPORT int statx(int d, const char *p, int f, unsigned int mask, struct statx *st) { static int (*real_statx)(int, const char *, int, unsigned int, struct statx *); STATTED(q, p); return REAL(statx)(d, q, f, mask, st); }
 
 // glibc before 2.33 had programs call these for stat (Unity's and Mono's builds are older)
 static void *real_xstat_of(const char *name, void **slot)
@@ -441,10 +501,10 @@ static void *real_xstat_of(const char *name, void **slot)
 	return *slot;
 }
 #define REALX(name, type) ((type)real_xstat_of(#name, (void **)&real_##name))
-EXPORT int __xstat(int v, const char *p, struct stat *st) { static void *real___xstat; MAPPED(q, p); int (*f)(int, const char *, struct stat *) = REALX(__xstat, int (*)(int, const char *, struct stat *)); if (f) return f(v, q, st); return stat(q, st); }
-EXPORT int __lxstat(int v, const char *p, struct stat *st) { static void *real___lxstat; MAPPED(q, p); int (*f)(int, const char *, struct stat *) = REALX(__lxstat, int (*)(int, const char *, struct stat *)); if (f) return f(v, q, st); return lstat(q, st); }
-EXPORT int __xstat64(int v, const char *p, struct stat64 *st) { static void *real___xstat64; MAPPED(q, p); int (*f)(int, const char *, struct stat64 *) = REALX(__xstat64, int (*)(int, const char *, struct stat64 *)); if (f) return f(v, q, st); return stat64(q, st); }
-EXPORT int __lxstat64(int v, const char *p, struct stat64 *st) { static void *real___lxstat64; MAPPED(q, p); int (*f)(int, const char *, struct stat64 *) = REALX(__lxstat64, int (*)(int, const char *, struct stat64 *)); if (f) return f(v, q, st); return lstat64(q, st); }
+EXPORT int __xstat(int v, const char *p, struct stat *st) { static void *real___xstat; STATTED(q, p); int (*f)(int, const char *, struct stat *) = REALX(__xstat, int (*)(int, const char *, struct stat *)); if (f) return f(v, q, st); return stat(q, st); }
+EXPORT int __lxstat(int v, const char *p, struct stat *st) { static void *real___lxstat; STATTED(q, p); int (*f)(int, const char *, struct stat *) = REALX(__lxstat, int (*)(int, const char *, struct stat *)); if (f) return f(v, q, st); return lstat(q, st); }
+EXPORT int __xstat64(int v, const char *p, struct stat64 *st) { static void *real___xstat64; STATTED(q, p); int (*f)(int, const char *, struct stat64 *) = REALX(__xstat64, int (*)(int, const char *, struct stat64 *)); if (f) return f(v, q, st); return stat64(q, st); }
+EXPORT int __lxstat64(int v, const char *p, struct stat64 *st) { static void *real___lxstat64; STATTED(q, p); int (*f)(int, const char *, struct stat64 *) = REALX(__lxstat64, int (*)(int, const char *, struct stat64 *)); if (f) return f(v, q, st); return lstat64(q, st); }
 EXPORT int __fxstatat(int v, int d, const char *p, struct stat *st, int fl) { static void *real___fxstatat; MAPPED(q, p); int (*f)(int, int, const char *, struct stat *, int) = REALX(__fxstatat, int (*)(int, int, const char *, struct stat *, int)); if (f) return f(v, d, q, st, fl); return fstatat(d, q, st, fl); }
 EXPORT int __fxstatat64(int v, int d, const char *p, struct stat64 *st, int fl) { static void *real___fxstatat64; MAPPED(q, p); int (*f)(int, int, const char *, struct stat64 *, int) = REALX(__fxstatat64, int (*)(int, int, const char *, struct stat64 *, int)); if (f) return f(v, d, q, st, fl); return fstatat64(d, q, st, fl); }
 
@@ -720,6 +780,7 @@ _Static_assert(sizeof(struct sf_slot) == 32 && sizeof(struct sf_header) == 96, "
 
 static struct sf_header *g_block;
 static int g_park;                 // park the game's window
+static int g_screen;               // SPOOKY_HOST_SCREEN: the game with no window system (godot_screen.c)
 static int g_park_only;            // SPOOKY_HOST_PARK: that alone, no frames; the program finds libX11 itself
 static unsigned long g_parked;     // the parked window (an X11 Window); 0: none yet
 static uint64_t g_swaps;
@@ -1004,13 +1065,16 @@ static unsigned int h_egl_swap(void *dpy, void *surface)
 	return ok;
 }
 
+// another GLX function from where the one just found is: that library, or the stand-in for it (godot_screen.c)
+static void *glx_beside(void *handle, const char *name) { return g_screen ? godot_screen_fn(name, NULL) : dlsym(handle, name); }
+
 // the swap functions Unity asks for, by either way of finding them
 static void *frame_fn(const char *name, void *real, void *handle)
 {
 	if (!real || !name || !g_block) return real;
 	if (strcmp(name, "glXSwapBuffers") == 0) {
 		real_glx_swap = (void (*)(void *, unsigned long))real;
-		if (!real_glx_query_drawable) *(void **)&real_glx_query_drawable = handle ? dlsym(handle, "glXQueryDrawable") : NULL;
+		if (!real_glx_query_drawable) *(void **)&real_glx_query_drawable = handle ? glx_beside(handle, "glXQueryDrawable") : NULL;
 		return (void *)h_glx_swap;
 	}
 	if (strcmp(name, "eglSwapBuffers") == 0) {
@@ -1226,14 +1290,26 @@ static void *window_fn(const char *name, void *real, void *handle)
 	return real;
 }
 
+static void point_mono_dlsym(void);
+
 // UnityPlayer.so's dlsym. Unity asks with Mono's handle (an RTLD_NEXT from it would be answered as from this library)
 static void *unity_dlsym(void *handle, const char *name)
 {
 	void *f = dlsym(handle, name);
+	if (f && name && g_root[0] && strncmp(name, "mono_", 5) == 0) {
+		static pthread_once_t once = PTHREAD_ONCE_INIT;
+		pthread_once(&once, point_mono_dlsym);   // Mono is in, and has run nothing of the game's yet
+	}
 	if (f && name && strcmp(name, "mono_add_internal_call") == 0) {
 		real_add_icall = (add_icall_fn)f;
 		g_mono = handle;
 		return (void *)h_add_icall;
+	}
+	if (name && g_screen) {
+		void *const ours = godot_screen_fn(name, f);
+		// Unity's GLX is the stand-in's alone, and goes on to the hooks below: its swap is where the frames are read
+		if (g_block && strncmp(name, "glX", 3) == 0) f = ours;
+		else if (ours) return ours;
 	}
 	if (f && name && g_block) {
 		if (strcmp(name, "glXGetProcAddressARB") == 0 || strcmp(name, "glXGetProcAddress") == 0) {
@@ -1248,13 +1324,25 @@ static void *unity_dlsym(void *handle, const char *name)
 			if (strcmp(name, "glXQueryDrawable") == 0 && !real_glx_query_drawable) *(void **)&real_glx_query_drawable = f;
 			if (strcmp(name, "eglQuerySurface") == 0 && !real_egl_query_surface) *(void **)&real_egl_query_surface = f;
 			// a swap found here before the loader: the loader too, from the same library
-			if (strcmp(name, "glXSwapBuffers") == 0 && !real_glx_gpa) real_glx_gpa = (glx_gpa_fn)dlsym(handle, "glXGetProcAddressARB");
+			if (strcmp(name, "glXSwapBuffers") == 0 && !real_glx_gpa) real_glx_gpa = (glx_gpa_fn)glx_beside(handle, "glXGetProcAddressARB");
 			if (strcmp(name, "eglSwapBuffers") == 0 && !real_egl_gpa) real_egl_gpa = (egl_gpa_fn)dlsym(handle, "eglGetProcAddress");
 			return frame_fn(name, f, handle);
 		}
 	}
 	if (f && name && g_park && name[0] == 'X') return window_fn(name, f, handle);
 	return f;
+}
+
+// Mono's dlsym: a function of the C library that this library has its own of is this library's
+static void *mono_dlsym(void *handle, const char *name)
+{
+	void *const f = dlsym(handle, name);
+	if (!f || !name || f != dlsym(RTLD_NEXT, name)) return f;
+	void *const first = dlsym(RTLD_DEFAULT, name);
+	Dl_info ours, its;
+	if (!first || first == f || !dladdr((void *)mono_dlsym, &ours) || !dladdr(first, &its) || its.dli_fbase != ours.dli_fbase) return f;
+	logf_("the game's code calls the C library's %s: the host's", name);
+	return first;
 }
 
 #if defined(__x86_64__)
@@ -1265,19 +1353,17 @@ static void *unity_dlsym(void *handle, const char *name)
 #define SLOT_RELOC(t) 0
 #endif
 
-// the module whose references to dlsym (its GOT) are pointed at unity_dlsym: Unity's player, UnityPlayer.so, or with
-// SPOOKY_HOST_PARK the program itself, which the loader names ""
-static int is_player(const char *name)
-{
-	const char *b = name ? strrchr(name, '/') : NULL;
-	return name && (g_park_only ? !*name : strcmp(b ? b + 1 : name, "UnityPlayer.so") == 0);
-}
+// a module whose references to dlsym (its GOT) are pointed at one of ours: Unity's player, UnityPlayer.so, or for a game on
+// Godot the program itself, which the loader names "" (unity_dlsym); Mono (mono_dlsym)
+struct dlsym_user { const char *module; void *to; int places; };
 
-// that done to it; how many places in *(int *)data
-static int point_unity_dlsym(struct dl_phdr_info *info, size_t size, void *data)
+// that done to it; how many places in the struct dlsym_user that data is
+static int point_dlsym(struct dl_phdr_info *info, size_t size, void *data)
 {
+	struct dlsym_user *const user = data;
+	const char *const path = info->dlpi_name, *const slash = path ? strrchr(path, '/') : NULL;
 	(void)size;
-	if (!is_player(info->dlpi_name)) return 0;
+	if (!path || strcmp(slash ? slash + 1 : path, user->module) != 0) return 0;
 	const ElfW(Addr) base = info->dlpi_addr;
 	const ElfW(Dyn) *dyn = NULL;
 	ElfW(Addr) relro = 0, relro_end = 0;
@@ -1312,12 +1398,19 @@ static int point_unity_dlsym(struct dl_phdr_info *info, size_t size, void *data)
 			void **slot = (void **)(base + r->r_offset);
 			void *const at = (void *)((uintptr_t)slot & ~(uintptr_t)(page - 1));
 			const int ro = (ElfW(Addr))slot >= relro && (ElfW(Addr))slot < relro_end;
-			if (mprotect(at, (size_t)page, PROT_READ | PROT_WRITE) != 0) { logf_("[fps] UnityPlayer.so's dlsym: not writable (%d)", errno); continue; }
-			*slot = (void *)unity_dlsym;
+			if (mprotect(at, (size_t)page, PROT_READ | PROT_WRITE) != 0) { logf_("%s's dlsym: not writable (%d)", user->module, errno); continue; }
+			*slot = user->to;
 			if (ro) mprotect(at, (size_t)page, PROT_READ);
-			++*(int *)data;
+			user->places++;
 		}
 	return 1;
+}
+
+static void point_mono_dlsym(void)
+{
+	struct dlsym_user mono = { "libmonobdwgc-2.0.so", (void *)mono_dlsym, 0 };
+	dl_iterate_phdr(point_dlsym, &mono);
+	if (!mono.places) logf_("no %s with a dlsym: a file the game's code names to the C library itself is not found below /game", mono.module);
 }
 
 // a child the game forks starts with our locks free, whatever another thread held at the fork
@@ -1331,6 +1424,7 @@ __attribute__((constructor)) static void spooky_host_init(void)
 {
 	clock_gettime(CLOCK_MONOTONIC, &g_t0);
 	g_game_pid = getpid();
+	(void)REAL(write);
 	pthread_atfork(NULL, NULL, after_fork_child);
 	const char *root = getenv("SPOOKY_HOST_GAME_ROOT"), *code = getenv("SPOOKY_HOST_CODE");
 	if (root) snprintf(g_root, sizeof g_root, "%s", root);
@@ -1348,7 +1442,9 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	open_block(getenv("SPOOKY_HOST_FRAMES"));
 	const char *show = getenv("SPOOKY_HOST_WINDOW"), *park = getenv("SPOOKY_HOST_PARK");
 	g_park_only = !g_block && park && strcmp(park, "1") == 0;
-	g_park = (g_block || g_park_only) && !(show && strcmp(show, "show") == 0);
+	g_screen = !g_park_only && godot_screen_init(getenv("SPOOKY_HOST_SCREEN"), logf_);
+	unsetenv("SPOOKY_HOST_SCREEN");   // the engine's own, not for the programs the game starts
+	g_park = !g_screen && (g_block || g_park_only) && !(show && strcmp(show, "show") == 0);
 	const char *size = getenv("SPOOKY_HOST_SIZE");
 	unsigned sw = 0, sh = 0;
 	if (g_park_only && g_park && size && sscanf(size, "%ux%u", &sw, &sh) == 2 && sw >= 64 && sh >= 64 && sw <= 16384 && sh <= 16384) {
@@ -1360,13 +1456,21 @@ __attribute__((constructor)) static void spooky_host_init(void)
 	const char *hz = getenv("SPOOKY_HOST_SCREEN_HZ");
 	if (hz && *hz) g_screen_hz = atoi(hz);
 	const int load_rate = loaded && *loaded && g_load_fps != 0;
-	int places = 0;
-	if (load_rate || g_block || (g_park_only && g_park)) dl_iterate_phdr(point_unity_dlsym, &places);
+	// Unity's frames go into a block of ours; a Godot game, which has none here, is the program itself
+	struct dlsym_user player = { g_park_only || (g_screen && !g_block) ? "" : "UnityPlayer.so", (void *)unity_dlsym, 0 };
+	if (load_rate || g_block || (g_park_only && g_park) || g_screen || g_root[0]) dl_iterate_phdr(point_dlsym, &player);
+	const int places = player.places;
 	if (load_rate) {
 		snprintf(g_load_end, sizeof g_load_end, "%s", loaded);
 		__atomic_store_n(&g_loading, places > 0, __ATOMIC_RELEASE);
 		logf_(places ? "[fps] Unity's player finds Mono through the host (%d place(s)): the loading rate until the game's line"
 			: "[fps] no UnityPlayer.so with a dlsym (%d): the game's own rate", places);
+	}
+	if (g_park_only || (g_screen && !g_block)) setvbuf(stdout, NULL, _IOLBF, 0);   // what Godot says, in its log as it says it
+	if (g_screen && !places) {
+		logf_("[screen] the program has no dlsym to point here");
+		fprintf(stderr, "vpmu: this game does not take a screen without a window\n");
+		_exit(1);
 	}
 	if (g_park_only)
 		logf_(!g_park ? "[lcd] the program's window stays in sight (%d)"
@@ -1374,7 +1478,7 @@ __attribute__((constructor)) static void spooky_host_init(void)
 			: "[lcd] the program has no dlsym to point here (%d): its window is NOT parked", places);
 	if (g_block)
 		logf_(places ? "[lcd] frames into the block (%u bytes a slot), the window %s; Unity's dlsym is the host's"
-			: "[lcd] no UnityPlayer.so with a dlsym: no frames (%u bytes a slot, window %s)", g_block->slot_bytes, g_park ? "parked" : "shown");
+			: "[lcd] no UnityPlayer.so with a dlsym: no frames (%u bytes a slot, window %s)", g_block->slot_bytes, g_screen ? "on no screen" : g_park ? "parked" : "shown");
 	logf_("libspooky_host: /game = %s%s%s; %d link(s)", g_root[0] ? g_root : "(not mapped)", g_code[0] ? ", /game/code = " : "", g_code, g_link_count);
 	const char *life = getenv("SPOOKY_HOST_LIFELINE");
 	if (life && *life) {

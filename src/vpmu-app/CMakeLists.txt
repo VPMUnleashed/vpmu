@@ -126,6 +126,15 @@ else()
    target_compile_options(vpmu_zstd PRIVATE -w)
 endif()
 
+# --- the devices of the Spike 2 sets VPMU has, which the builder compares a custom's with (rombuild/spike2_tables.h)
+set(_vpmu_devices "${CMAKE_CURRENT_BINARY_DIR}/spike2_devices.cpp")
+add_custom_command(OUTPUT "${_vpmu_devices}"
+   COMMAND ${CMAKE_COMMAND} -DOUT=${_vpmu_devices} "-DFILES=spike2_devices_txt=${CMAKE_CURRENT_SOURCE_DIR}/rombuild/spike2_devices.txt"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake"
+   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake" "${CMAKE_CURRENT_SOURCE_DIR}/rombuild/spike2_devices.txt"
+   VERBATIM)
+add_library(vpmu_spike2_devices STATIC "${_vpmu_devices}")
+
 # --- Dear ImGui, with the SDL3 backends
 set(_imgui "${VPMU_ROOT}/ext/imgui")
 add_library(vpmu_imgui STATIC
@@ -139,12 +148,13 @@ target_link_libraries(vpmu_imgui PUBLIC SDL3::SDL3-static)
 # --- the app
 set(_vpmu_sources
    main.cpp app.h ui.cpp common.cpp common.h platform.h ini.cpp ini.h sha256.cpp sha256.h vpx.cpp vpx.h
-   library.cpp library.h looks.h checks.cpp checks.h update.cpp update.h "${_vpmu_embedded}"
+   library.cpp library.h customs.cpp customs.h looks.h checks.cpp checks.h update.cpp update.h "${_vpmu_embedded}"
    rombuild/builder.h rombuild/internal.h rombuild/engine.cpp rombuild/machines.cpp rombuild/sets.h rombuild/sets.cpp
    rombuild/sets_data.cpp rombuild/source.h rombuild/source.cpp rombuild/inflate64.cpp rombuild/unity.h rombuild/unity.cpp
    rombuild/aes.h rombuild/aes.cpp rombuild/msi.h rombuild/msi.cpp rombuild/package.h rombuild/package.cpp
    rombuild/pyinstaller.h rombuild/pyinstaller.cpp rombuild/partclone.h rombuild/partclone.cpp
-   rombuild/choices.h rombuild/choices.cpp)
+   rombuild/choices.h rombuild/choices.cpp rombuild/custom_set.h rombuild/custom_set.cpp rombuild/spike2_tables.h
+   rombuild/spike2_tables.cpp)
 if(WIN32)
    list(APPEND _vpmu_sources platform_win.cpp app.manifest)
 else()
@@ -162,9 +172,9 @@ if(VPMU_UPDATE_TEST)
    target_compile_definitions(vpmu_app PRIVATE VPMU_UPDATE_TEST)
    message(WARNING "VPMU_UPDATE_TEST is on: a test build, not for a release")
 endif()
-# Add a game makes Spooky Pinball's and American Pinball's sets on Windows, and refuses their software elsewhere while
-# VPMU's library runs them on Windows only (VPMU_SPOOKY_PROC, rombuild/sets.h). On: also here
-option(VPMU_APP_SPOOKY_PROC "make Spooky Pinball's sets on Linux too (a test: the library must run them)" OFF)
+# Add a game makes the sets of Spooky Pinball's and the other makers' PC games on Windows, and elsewhere only with this on:
+# for Linux x64, whose library runs them (VPMU_SPOOKY_PROC, rombuild/sets.h). Off, it refuses their software in one line
+option(VPMU_APP_SPOOKY_PROC "make the sets of Spooky Pinball's and the other makers' PC games too (Linux x64)" OFF)
 if(VPMU_APP_SPOOKY_PROC)
    target_compile_definitions(vpmu_app PRIVATE VPMU_SPOOKY_PROC=1)
 endif()
@@ -187,7 +197,7 @@ if(VPMU_APP_FAST)
    target_compile_definitions(vpmu_app PRIVATE VPMU_FAST=1)
 endif()
 target_compile_features(vpmu_app PRIVATE cxx_std_20)
-target_link_libraries(vpmu_app PRIVATE vpmu_imgui vpmu_zlib vpmu_lzma vpmu_zstd SDL3::SDL3-static Threads::Threads)
+target_link_libraries(vpmu_app PRIVATE vpmu_imgui vpmu_zlib vpmu_lzma vpmu_zstd vpmu_spike2_devices SDL3::SDL3-static Threads::Threads)
 set_target_properties(vpmu_app PROPERTIES
    CXX_STANDARD 20
    CXX_STANDARD_REQUIRED ON
@@ -220,7 +230,8 @@ endif()
 # --- tests of finding VPX, choosing it and the update (tests/app_tests.cpp: how to run them), on request only
 option(VPMU_APP_TESTS "build vpmu_app_tests" OFF)
 if(VPMU_APP_TESTS)
-   set(_vpmu_test_sources tests/app_tests.cpp common.cpp ini.cpp sha256.cpp vpx.cpp library.cpp checks.cpp update.cpp)
+   set(_vpmu_test_sources tests/app_tests.cpp common.cpp ini.cpp sha256.cpp vpx.cpp library.cpp customs.cpp checks.cpp update.cpp
+      rombuild/sets.cpp rombuild/sets_data.cpp)
    if(WIN32)
       list(APPEND _vpmu_test_sources platform_win.cpp)
    else()
@@ -277,7 +288,7 @@ if(VPMU_ROMBUILD_TESTS)
       target_compile_definitions(vpmu_rombuild_tests PRIVATE VPMU_FAST=1)
    endif()
    target_compile_features(vpmu_rombuild_tests PRIVATE cxx_std_20)
-   target_link_libraries(vpmu_rombuild_tests PRIVATE vpmu_zlib vpmu_lzma vpmu_zstd Threads::Threads)
+   target_link_libraries(vpmu_rombuild_tests PRIVATE vpmu_zlib vpmu_lzma vpmu_zstd vpmu_spike2_devices Threads::Threads)
    set_target_properties(vpmu_rombuild_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>)
    if(MSVC)
       target_compile_options(vpmu_rombuild_tests PRIVATE /utf-8 /W3)

@@ -83,6 +83,8 @@ uintptr_t module_base(module *m);
 bool module_eh(const void *pc, void **map_start, void **map_end, void **eh_frame, void **link_map);
 int each_module(const void *callback, void *data); // dl_iterate_phdr
 void *tls_get(uint64_t module_id, uint64_t offset);
+void thread_starts();   // a thread that will run the program's code: its own thread-local storage, as fs would point at
+bool image_has(const std::string &soname);   // the image has this library
 // the program and its arguments: maps and starts it on the calling thread; returns only when it fails to start
 int run_program(const std::string &path, const std::vector<std::string> &args, std::string &error);
 [[noreturn]] void exit_program(int status); // atexit handlers, then the process ends
@@ -95,7 +97,13 @@ std::string host_path(const std::string &linux_path);
 // the game's files, read only: a folder, or a folder in the set's zip (<set>.zip/game/root); false with why
 bool set_root(const std::string &host_dir, std::string &error);
 bool host_file(const std::string &host);                              // a host path's file is there (in the zip or not)
-bool read_host(const std::string &host, std::vector<uint8_t> &out);   // a host path's file, whole
+bool read_host(const std::string &host, std::vector<uint8_t> &out, size_t most = ~size_t(0));   // a host path's file, whole or its first bytes
+// a host path's file where it lies, for as long as the result is held: its bytes are read as they are used, and take no
+// memory of this process's own. nullptr: none
+std::shared_ptr<const void> map_host(const std::string &host, const uint8_t *&data, size_t &size);
+// a folder of the game's read into Windows' file cache, from a thread of ours: a program that loads its sounds on the
+// thread its rules run on stops them while a hard disk looks for each (VPMU_ELF_READ_AHEAD=<folder>)
+void read_ahead(const std::string &linux_dir);
 void set_upper(const std::string &host_dir);  // where the program's writes go
 void set_program_path(const std::string &linux_path);  // /proc/self/exe
 void add_map(const std::string &linux_prefix, const std::string &host_dir);
@@ -109,6 +117,22 @@ int fd_close(int fd);
 bool fd_valid(int fd);
 bool fd_is_tty(int fd);      // a serial line to a board
 int fd_pipe(int *fds);
+// a descriptor of the host's own making: its reads and writes go to d
+struct fd_device {
+	enum class what { other, event, timer, epoll };
+	const what is;   // (the library is built without type information)
+	explicit fd_device(what w = what::other) : is(w) {}
+	virtual ~fd_device() {}
+	virtual int64_t read(void *buf, size_t n) = 0;
+	virtual int64_t write(const void *buf, size_t n) = 0;
+};
+int fd_of_device(std::shared_ptr<fd_device> d, int flags);
+std::shared_ptr<fd_device> fd_device_of(int fd);   // nullptr: it is none
+uintptr_t fd_socket(int fd);                       // its Windows socket; INVALID_SOCKET: it is none
+// who hears of a socket being read from (before the read), of one that takes no more now, and of a close
+enum class fd_use { read, full, close };
+void tell_fd_use(void (*told)(int fd, fd_use what));
+std::string root_dir();   // set_root's
 void register_files();
 void register_stdio();
 char *dup_string(const char *s, size_t n); // in the program's heap
@@ -151,6 +175,11 @@ void register_newer();   // more of glibc, for newer libraries (elf_libc_newer.c
 void register_pthsem();  // GNU Pth as pthsem builds it, on fibers (elf_pthsem.cpp)
 uint64_t pthsem_switches();
 void register_sdl();   // the game's windows: its pictures to VPMU (elf_sdl.cpp)
+// for a program whose set has none of the libraries it draws and plays with, ours in their place
+bool register_av();        // SDL2, its pictures, its text and its sound (elf_av_sdl.cpp); false: the set has them
+void register_av_video();  // GStreamer's part of it (elf_av_video.cpp)
+void register_epoll();     // epoll, eventfd and timerfd (elf_epoll.cpp)
+void register_unwind();    // libgcc_s: C++ exceptions (elf_unwind.cpp)
 int cpu_count();       // the CPUs the program sees (VPMU_ELF_CPUS, elf_libc_core.cpp)
 void start_profile();   // VPMU_ELF_PROFILE=1: where the time goes, in the log (elf_profile.cpp)
 void faster_sdl_blits(module *sdl);  // SDL2's slowest blitter, ours instead when the same (elf_sdl_blit.cpp)

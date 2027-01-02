@@ -9,8 +9,9 @@
 // window's frame in software, as SDL would: nearest-neighbour scaling, SDL's blend modes and alpha
 // mod, RenderCopyEx's rotation and flips, YUV clips converted as SDL's automatic mode does (BT.601
 // up to 576 lines, BT.709 above). Text arrives as SDL_ttf's surfaces from guest memory; IMG_LoadTexture
-// decodes the PNG on the host. The rest of SDL (its init with the dummy video driver, the frame
-// pacing, surfaces) stays the program's own.
+// decodes the picture on the host (src/vpmu_common/vpmu_image.h). Blending, turning and YUV are VPMU's
+// shared helpers' (src/vpmu_common/vpmu_pixels.h). The rest of SDL (its init with the dummy video driver,
+// the frame pacing, surfaces) stays the program's own.
 
 #pragma once
 
@@ -74,7 +75,7 @@ private:
 	uint32_t new_texture(texture t);
 	void copy(target &t, const texture &s, const rect *src, const rect *dst, double angle, bool has_center, double cx, double cy, int flip);
 	void fill(target &t, const rect *r, bool blend);
-	bool load_png(const std::vector<uint8_t> &file, texture &t, std::string &why);
+	bool load_image(const std::vector<uint8_t> &file, texture &t, std::string &why);
 	bool from_surface(uint32_t surface, texture &t);
 	void yuv_to_argb(texture &t, const rect &r, const uint8_t *y, int yp, const uint8_t *u, int up, const uint8_t *v, int vp);
 	void note(const std::string &s) const { if (log) log("fh2 video: " + s); }

@@ -4,10 +4,10 @@
 
 #include "cgc_fh2_video.h"
 
-#include <zlib.h>
+#include "../vpmu_common/vpmu_image.h"
+#include "../vpmu_common/vpmu_pixels.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 
 namespace {
@@ -19,10 +19,6 @@ enum { BLEND_NONE = 0, BLEND_BLEND = 1, BLEND_ADD = 2, BLEND_MOD = 4, BLEND_MUL 
 enum { FLIP_H = 1, FLIP_V = 2 };
 // The handles the program holds: addresses in the kernel's half, which it never dereferences
 constexpr uint32_t HANDLE_WINDOWS = 0xc0400000u, HANDLE_TARGETS = 0xc0800000u, HANDLE_TEXTURES = 0xc1000000u;
-
-uint32_t be32(const uint8_t *p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
-
-inline uint8_t clamp8(int v) { return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v); }
 
 // one source pixel onto one target pixel, as SDL's blend mode says; a = the source's alpha, alpha mod applied
 inline uint32_t blend(uint32_t dst, uint32_t src, unsigned a, int mode)
@@ -107,10 +103,14 @@ void cgc_fh2_video::fill(target &t, const rect *r, bool blend_it)
 {
 	rect d = r ? *r : rect{ 0, 0, t.w, t.h };
 	const int x0 = std::max(0, d.x), y0 = std::max(0, d.y), x1 = std::min(t.w, d.x + d.w), y1 = std::min(t.h, d.y + d.h);
+	if (x0 >= x1 || y0 >= y1) return;
 	const uint32_t c = uint32_t(t.r) << 16 | uint32_t(t.g) << 8 | t.b;
+	thread_local std::vector<uint32_t> line;
+	if (blend_it) line.assign(size_t(x1 - x0), uint32_t(t.a) << 24 | c);
 	for (int y = y0; y < y1; y++) {
 		uint32_t *row = &t.fb[size_t(y) * t.w];
-		for (int x = x0; x < x1; x++) row[x] = blend_it ? blend(row[x], c, t.a, BLEND_BLEND) : 0xff000000u | c;
+		if (blend_it) vpmu_pixels::blend_straight_row(row + x0, line.data(), x1 - x0, 255, 0xff000000u);
+		else std::fill(row + x0, row + x1, 0xff000000u | c);
 	}
 }
 
@@ -127,62 +127,73 @@ void cgc_fh2_video::copy(target &t, const texture &s, const rect *src, const rec
 	t.copies++;
 	const int mode = s.blend;
 	const unsigned mod = s.alpha;
-	auto plot = [&](uint32_t &out, int u, int v) { // u, v: the pixel in the destination rectangle
-		if (flip & FLIP_H) u = dr.w - 1 - u;
-		if (flip & FLIP_V) v = dr.h - 1 - v;
-		const int sx = sr.x + int((int64_t(u) * 2 + 1) * sr.w / (int64_t(dr.w) * 2));
-		const int sy = sr.y + int((int64_t(v) * 2 + 1) * sr.h / (int64_t(dr.h) * 2));
-		const uint32_t p = s.px[size_t(sy) * s.w + sx];
-		out = blend(out, p, ((p >> 24) * mod + 127) / 255, mode);
+	// the blend mode, the usual one, four pixels at a time (SDL's sums, as blend() has them); the rarer ones one by one
+	const bool over = mode == BLEND_BLEND;
+	const uint32_t *px = s.px.data();
+	const auto one = [&](uint32_t &out, uint32_t p) {
+		out = mode == BLEND_NONE ? 0xff000000u | p : blend(out, p, ((p >> 24) * mod + 127) / 255, mode);
 	};
-	if (angle == 0.0) {
-		// the usual case, 50 frames a second: each target column's source column once, then rows
+	// each destination pixel (u, v in the rectangle) shows the source pixel nearest its centre, flipped as asked
+	const auto src_col = [&](int u) { return sr.x + int((int64_t((flip & FLIP_H) ? dr.w - 1 - u : u) * 2 + 1) * sr.w / (int64_t(dr.w) * 2)); };
+	const auto src_row = [&](int v) { return sr.y + int((int64_t((flip & FLIP_V) ? dr.h - 1 - v : v) * 2 + 1) * sr.h / (int64_t(dr.h) * 2)); };
+	thread_local std::vector<int> cols, rows;
+	thread_local std::vector<uint32_t> line;
+	if (angle == 0.0) {   // the usual case: the visible columns' sources once, each row's as it comes
 		const int x0 = std::max(0, dr.x), y0 = std::max(0, dr.y), x1 = std::min(t.w, dr.x + dr.w), y1 = std::min(t.h, dr.y + dr.h);
 		if (x0 >= x1 || y0 >= y1) return;
-		thread_local std::vector<int> cols;
-		cols.resize(size_t(x1 - x0));
-		for (int x = x0; x < x1; x++) {
-			const int u = (flip & FLIP_H) ? dr.w - 1 - (x - dr.x) : x - dr.x;
-			cols[size_t(x - x0)] = sr.x + int((int64_t(u) * 2 + 1) * sr.w / (int64_t(dr.w) * 2));
-		}
+		const int n = x1 - x0;
+		cols.resize(size_t(n));
+		for (int x = x0; x < x1; x++) cols[size_t(x - x0)] = src_col(x - dr.x);
+		const int *col = cols.data();
+		line.resize(size_t(n));
 		for (int y = y0; y < y1; y++) {
-			const int v = (flip & FLIP_V) ? dr.h - 1 - (y - dr.y) : y - dr.y;
-			const uint32_t *in = &s.px[size_t(sr.y + int((int64_t(v) * 2 + 1) * sr.h / (int64_t(dr.h) * 2))) * s.w];
+			const uint32_t *in = &px[size_t(src_row(y - dr.y)) * s.w];
 			uint32_t *out = &t.fb[size_t(y) * t.w + x0];
-			const int n = x1 - x0;
-			if (mode == BLEND_NONE)
-				for (int i = 0; i < n; i++) out[i] = 0xff000000u | in[cols[size_t(i)]];
-			else if (mode == BLEND_BLEND && mod == 255)
-				for (int i = 0; i < n; i++) {
-					const uint32_t p = in[cols[size_t(i)]], a = p >> 24;
-					if (a == 255) out[i] = p;
-					else if (a) out[i] = blend(out[i], p, a, BLEND_BLEND);
-				}
-			else
-				for (int i = 0; i < n; i++) { const uint32_t p = in[cols[size_t(i)]]; out[i] = blend(out[i], p, ((p >> 24) * mod + 127) / 255, mode); }
+			if (over) {
+				for (int i = 0; i < n; i++) line[size_t(i)] = in[col[i]];
+				vpmu_pixels::blend_straight_row(out, line.data(), n, mod, 0xff000000u);
+			} else
+				for (int i = 0; i < n; i++) one(out[i], in[col[i]]);
 		}
 		return;
 	}
-	// rotated clockwise by `angle` degrees about the centre (in the destination rectangle's terms)
+	// turned clockwise by `angle` degrees about the centre (in the destination rectangle's terms): row by row, the
+	// pixels it can reach, each one's place in the rectangle (stepped in 32.32 fixed point) and so its source pixel.
+	// The rectangle's columns' and rows' sources in tables, but for a rectangle too large for that (each worked out)
 	if (!has_center) { cx = dr.w / 2.0; cy = dr.h / 2.0; }
-	const double rad = angle * 3.14159265358979323846 / 180.0, c = std::cos(rad), sn = std::sin(rad);
-	const double px = dr.x + cx, py = dr.y + cy;
-	double minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9;
-	for (int k = 0; k < 4; k++) {
-		const double ux = (k & 1 ? dr.w : 0) - cx, uy = (k & 2 ? dr.h : 0) - cy;
-		const double X = px + ux * c - uy * sn, Y = py + ux * sn + uy * c;
-		minx = std::min(minx, X); maxx = std::max(maxx, X); miny = std::min(miny, Y); maxy = std::max(maxy, Y);
+	const bool tables = dr.w <= 16384 && dr.h <= 16384;
+	if (tables) {
+		cols.resize(size_t(dr.w));
+		rows.resize(size_t(dr.h));
+		for (int u = 0; u < dr.w; u++) cols[size_t(u)] = src_col(u);
+		for (int v = 0; v < dr.h; v++) rows[size_t(v)] = src_row(v);
 	}
-	const int x0 = std::max(0, int(std::floor(minx))), x1 = std::min(t.w, int(std::ceil(maxx)));
-	const int y0 = std::max(0, int(std::floor(miny))), y1 = std::min(t.h, int(std::ceil(maxy)));
+	const vpmu_pixels::turn tr(dr.w, dr.h, angle, cx, cy);
+	const int x0 = std::max(0, dr.x + tr.x0), x1 = std::min(t.w, dr.x + tr.x1);
+	const int y0 = std::max(0, dr.y + tr.y0), y1 = std::min(t.h, dr.y + tr.y1);
+	if (x0 >= x1 || y0 >= y1) return;
+	const int n = x1 - x0;
+	line.resize(size_t(n));
+	const int64_t du = vpmu_pixels::fixed32(tr.cs), dv = vpmu_pixels::fixed32(-tr.sn);
+	const int64_t uw = int64_t(dr.w) << 32, vh = int64_t(dr.h) << 32;
 	for (int y = y0; y < y1; y++) {
-		uint32_t *row = &t.fb[size_t(y) * t.w];
-		for (int x = x0; x < x1; x++) {
-			const double X = x + 0.5 - px, Y = y + 0.5 - py;
-			const double u = X * c + Y * sn + cx, v = -X * sn + Y * c + cy; // back into the rectangle
-			if (u < 0 || v < 0 || u >= dr.w || v >= dr.h) continue;
-			plot(row[x], int(u), int(v));
+		int a, b;
+		double ua, va;
+		tr.row(y - dr.y, x0 - dr.x, n, a, b, ua, va);
+		uint32_t *out = &t.fb[size_t(y) * t.w + x0];
+		if (over) {
+			std::fill(line.begin(), line.begin() + a, 0u);
+			std::fill(line.begin() + b, line.end(), 0u);
 		}
+		int64_t u = vpmu_pixels::fixed32(ua), v = vpmu_pixels::fixed32(va);
+		for (int i = a; i < b; i++, u += du, v += dv) {
+			const bool inside = u >= 0 && v >= 0 && u < uw && v < vh;
+			const int iu = int(u >> 32), iv = int(v >> 32);
+			const uint32_t p = !inside ? 0 : px[size_t(tables ? rows[size_t(iv)] : src_row(iv)) * s.w + size_t(tables ? cols[size_t(iu)] : src_col(iu))];
+			if (over) line[size_t(i)] = p;
+			else if (inside) one(out[i], p);
+		}
+		if (over) vpmu_pixels::blend_straight_row(out, line.data(), n, mod, 0xff000000u);
 	}
 }
 
@@ -190,20 +201,24 @@ void cgc_fh2_video::copy(target &t, const texture &s, const rect *src, const rec
 
 void cgc_fh2_video::yuv_to_argb(texture &t, const rect &r, const uint8_t *yp_, int ypitch, const uint8_t *up_, int upitch, const uint8_t *vp_, int vpitch)
 {
-	// SDL's automatic conversion: BT.601 up to 576 lines, BT.709 above; studio range
-	const bool hd = t.h > 576;
-	const int cr_r = hd ? 1836 : 1634, cb_g = hd ? 218 : 401, cr_g = hd ? 546 : 832, cb_b = hd ? 2163 : 2066; // x1024
+	// SDL's automatic conversion: BT.601 up to 576 lines, BT.709 above, studio range
+	const vpmu_pixels::yuv_matrix &m = t.h > 576 ? vpmu_pixels::k_sdl_bt709 : vpmu_pixels::k_sdl_bt601;
+	const bool whole = r.x >= 0 && r.y >= 0 && r.x + r.w <= t.w && r.y + r.h <= t.h;
 	for (int y = 0; y < r.h; y++) {
 		const int ty = r.y + y;
 		if (ty < 0 || ty >= t.h) continue;
 		const uint8_t *Y = yp_ + size_t(y) * ypitch, *U = up_ + size_t(y / 2) * upitch, *V = vp_ + size_t(y / 2) * vpitch;
 		uint32_t *out = &t.px[size_t(ty) * t.w];
+		if (whole) {   // all of the row inside the texture: eight pixels at a time
+			vpmu_pixels::yuv_row<true>(Y, U, V, r.w, m, reinterpret_cast<uint8_t *>(out + r.x));
+			continue;
+		}
 		for (int x = 0; x < r.w; x++) {
 			const int tx = r.x + x;
 			if (tx < 0 || tx >= t.w) continue;
-			const int yy = (int(Y[x]) - 16) * 1192, u = int(U[x / 2]) - 128, v = int(V[x / 2]) - 128;
-			out[tx] = 0xff000000u | uint32_t(clamp8((yy + cr_r * v + 512) >> 10)) << 16 | uint32_t(clamp8((yy - cb_g * u - cr_g * v + 512) >> 10)) << 8 |
-				clamp8((yy + cb_b * u + 512) >> 10);
+			uint8_t R, G, B;
+			vpmu_pixels::yuv_pixel(m, Y[x], U[x / 2], V[x / 2], R, G, B);
+			out[tx] = 0xff000000u | uint32_t(R) << 16 | uint32_t(G) << 8 | B;
 		}
 	}
 }
@@ -249,77 +264,15 @@ bool cgc_fh2_video::from_surface(uint32_t surface, texture &t)
 	return true;
 }
 
-// A PNG, decoded: non-interlaced, any colour type, 1-16 bits
-bool cgc_fh2_video::load_png(const std::vector<uint8_t> &f, texture &t, std::string &why)
+// A picture file, decoded (PNG, JPEG, BMP, TGA: src/vpmu_common/vpmu_image.h)
+bool cgc_fh2_video::load_image(const std::vector<uint8_t> &f, texture &t, std::string &why)
 {
-	static const uint8_t SIG[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
-	if (f.size() < 33 || std::memcmp(f.data(), SIG, 8)) { why = "not a PNG"; return false; }
-	uint32_t w = 0, h = 0;
-	int depth = 0, ctype = 0, interlace = 0;
-	std::vector<uint8_t> idat, plte, trns;
-	for (size_t p = 8; p + 12 <= f.size(); ) {
-		const uint32_t len = be32(&f[p]);
-		if (p + 12 + len > f.size()) break;
-		const uint8_t *type = &f[p + 4], *data = &f[p + 8];
-		if (!std::memcmp(type, "IHDR", 4) && len >= 13) { w = be32(data); h = be32(data + 4); depth = data[8]; ctype = data[9]; interlace = data[12]; }
-		else if (!std::memcmp(type, "PLTE", 4)) plte.assign(data, data + len);
-		else if (!std::memcmp(type, "tRNS", 4)) trns.assign(data, data + len);
-		else if (!std::memcmp(type, "IDAT", 4)) idat.insert(idat.end(), data, data + len);
-		else if (!std::memcmp(type, "IEND", 4)) break;
-		p += 12 + len;
-	}
-	const int channels = ctype == 0 ? 1 : ctype == 2 ? 3 : ctype == 3 ? 1 : ctype == 4 ? 2 : ctype == 6 ? 4 : 0;
-	if (!w || !h || w > 8192 || h > 8192 || !channels || !depth) { why = "a header it cannot read"; return false; }
-	if (interlace) { why = "interlaced"; return false; }
-	const size_t bits = size_t(channels) * depth, stride = (size_t(w) * bits + 7) / 8, bpp = std::max<size_t>(1, bits / 8);
-	std::vector<uint8_t> raw((stride + 1) * h);
-	uLongf got = uLongf(raw.size());
-	if (uncompress(raw.data(), &got, idat.data(), uLong(idat.size())) != Z_OK || got != raw.size()) { why = "its image data does not inflate"; return false; }
-	// the filters, row by row
-	std::vector<uint8_t> prev(stride, 0), cur(stride);
-	t.w = int(w); t.h = int(h); t.format = FMT_ARGB8888;
-	t.px.assign(size_t(w) * h, 0);
-	bool alpha = ctype == 4 || ctype == 6 || !trns.empty();
-	for (uint32_t y = 0; y < h; y++) {
-		const uint8_t ft = raw[y * (stride + 1)];
-		const uint8_t *in = &raw[y * (stride + 1) + 1];
-		for (size_t i = 0; i < stride; i++) {
-			const int a = i >= bpp ? cur[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0;
-			int pred = 0;
-			switch (ft) {
-			case 1: pred = a; break;
-			case 2: pred = b; break;
-			case 3: pred = (a + b) / 2; break;
-			case 4: { const int pa = std::abs(b - c), pb = std::abs(a - c), pc = std::abs(a + b - 2 * c); pred = pa <= pb && pa <= pc ? a : pb <= pc ? b : c; break; }
-			}
-			cur[i] = uint8_t(in[i] + pred);
-		}
-		uint32_t *out = &t.px[size_t(y) * w];
-		for (uint32_t x = 0; x < w; x++) {
-			auto sample = [&](int ch) -> unsigned { // one channel, scaled to 8 bits
-				if (depth == 8) return cur[x * channels + ch];
-				if (depth == 16) return cur[(x * channels + ch) * 2];
-				const size_t bit = (size_t(x) * channels + ch) * depth;
-				const unsigned v = (cur[bit / 8] >> (8 - depth - bit % 8)) & ((1u << depth) - 1);
-				return ctype == 3 ? v : v * 255 / ((1u << depth) - 1);
-			};
-			unsigned r, g, b, a = 255;
-			if (ctype == 3) {
-				const unsigned i = sample(0);
-				r = 3 * i + 2 < plte.size() ? plte[3 * i] : 0; g = 3 * i + 2 < plte.size() ? plte[3 * i + 1] : 0; b = 3 * i + 2 < plte.size() ? plte[3 * i + 2] : 0;
-				if (i < trns.size()) a = trns[i];
-			} else if (channels <= 2) {
-				r = g = b = sample(0);
-				if (ctype == 4) a = sample(1);
-			} else {
-				r = sample(0); g = sample(1); b = sample(2);
-				if (ctype == 6) a = sample(3);
-			}
-			out[x] = a << 24 | r << 16 | g << 8 | b;
-		}
-		std::swap(prev, cur);
-	}
-	t.blend = alpha ? BLEND_BLEND : BLEND_NONE;
+	vpmu_image::picture pic;
+	if (!vpmu_image::decode(f.data(), f.size(), pic, why)) return false;
+	if (pic.w > 8192 || pic.h > 8192) { why = "larger than 8192 pixels"; return false; }
+	t.w = pic.w; t.h = pic.h; t.format = FMT_ARGB8888;
+	t.px = std::move(pic.px);
+	t.blend = pic.alpha ? BLEND_BLEND : BLEND_NONE;   // as SDL_CreateTextureFromSurface sets it for a surface with alpha
 	return true;
 }
 
@@ -365,7 +318,7 @@ void cgc_fh2_video::add_functions(cgc_hle &hle)
 		std::vector<uint8_t> bytes;
 		texture t;
 		std::string why = "not found";
-		if (m_read(file, bytes) && load_png(bytes, t, why)) { m_images++; c.ret(new_texture(std::move(t))); return; }
+		if (m_read(file, bytes) && load_image(bytes, t, why)) { m_images++; c.ret(new_texture(std::move(t))); return; }
 		if (m_image_failures++ < 20) note("image " + file + ": " + why);
 		c.ret(0);
 	});

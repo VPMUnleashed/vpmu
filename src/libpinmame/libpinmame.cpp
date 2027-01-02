@@ -16,6 +16,7 @@
 #include <map>
 
 #include "display_plugins.h" // before driver.h: windows.h
+#include "stream_lag.h"
 
 #if (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64) || defined(__ia64__) || defined(__x86_64__)
  #define SSE_DISPLAY_OPT
@@ -43,6 +44,7 @@ extern "C" {
 #include "mech.h"
 #include "snd_cmd.h"
 #include "memory.h"
+#include "customs.h"
 
 extern int throttle;
 extern int autoframeskip;
@@ -53,6 +55,8 @@ int g_fHandleMechanics = 0xFF;
 int g_fDumpFrames = 0;
 int g_fPause = 0;
 PINMAME_DMD_MODE g_fDmdMode = PINMAME_DMD_MODE_BRIGHTNESS;
+
+int libpinmame_microphone = 0; // PinmameSetMicrophone(): a game may listen to its player (src/wpc/spooky.c)
 
 char g_szGameName[256] = {}; // String containing requested game name (may be different from ROM if aliased), set by PinmameRun
 }
@@ -296,6 +300,9 @@ static struct MsgLocals
    unsigned int onAudioCmdId;
    unsigned int onAudioLegacyCmdId;
    unsigned int onAudioUpdateId;
+   unsigned int getAudioStreamId;
+   StreamLag streamLag; // on the host's main thread
+   double streamLagTold; // what of it the log has
    unsigned int nAudioChannels;
    std::unique_ptr<AudioUpdateMsg> audioUpdate;
    std::unique_ptr<PinballPlugin::Controller::CtrlItemProvider<AudioSrcId>> audioProvider;
@@ -413,19 +420,13 @@ static const char* CheckGameAlias(const char* const romName)
 
 static int GetGameNumFromString(const char* const name)
 {
-	int gameNum = 0;
-	const char* gameName = CheckGameAlias(name);
+	const char* const gameName = CheckGameAlias(name);
 
-	while (drivers[gameNum]) {
+	for (int gameNum = 0; gameNum < customs_first(); gameNum++)
 		if (!strcasecmp(drivers[gameNum]->name, gameName))
-			break;
-		gameNum++;
-	}
+			return gameNum;
 
-	if (!drivers[gameNum])
-		return -1;
-
-	return gameNum;
+	return customs_find(gameName); // a custom set on the ROM path, or -1
 }
 
 /* Expand a 5 or 6 bit colour channel to 8 bits, replicating the high bits into the low ones so that the channel maximum maps to 255 */
@@ -791,6 +792,28 @@ extern "C" int osd_start_audio_stream(const int stereo)
    }
 }
 
+// On the host's main thread: false if this block is left out, as the host is behind with the sound (see stream_lag.h)
+static bool NextAudioBlock(AudioUpdateMsg& msg)
+{
+   GetAudioStreamMsg stream {};
+   stream.sourceId = msg.sourceId;
+   stream.streamId = msg.streamId;
+   msgLocals.msgApi->BroadcastMsg(msgLocals.endpointId, msgLocals.getAudioStreamId, &stream);
+   const double held = stream.sampleRate != 0 ? static_cast<double>(stream.queuedFrames) : -1.;
+   const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+   const unsigned int channels = msg.channelFormat == CTLPI_AUDIO_FORMAT_CHANNEL_MONO ? 1 : 2;
+   const bool isFloat = msg.sampleFormat == CTLPI_AUDIO_FORMAT_SAMPLE_FLOAT;
+   const unsigned int frames = msg.bufferSize / (channels * static_cast<unsigned int>(isFloat ? sizeof(float) : sizeof(INT16)));
+   const bool send = isFloat ? msgLocals.streamLag.Next(reinterpret_cast<float*>(msg.buffer), frames, channels, msg.sampleRate, now, held)
+                             : msgLocals.streamLag.Next(reinterpret_cast<INT16*>(msg.buffer), frames, channels, msg.sampleRate, now, held);
+   if (send && msgLocals.streamLag.LeftOut() != msgLocals.streamLagTold)
+   {
+      libpinmame_log_info("The sound was late: %.0f ms of it left out", (msgLocals.streamLag.LeftOut() - msgLocals.streamLagTold) * 1000. / msg.sampleRate);
+      msgLocals.streamLagTold = msgLocals.streamLag.LeftOut();
+   }
+   return send;
+}
+
 /******************************************************
  * osd_update_audio_stream
  ******************************************************/
@@ -821,7 +844,8 @@ extern "C" int osd_update_audio_stream(INT16* p_buffer)
 
       msgLocals.msgApi->RunOnMainThread(msgLocals.endpointId, 0, [](void* userData) {
          AudioUpdateMsg* msg = static_cast<AudioUpdateMsg*>(userData);
-         msgLocals.msgApi->BroadcastMsg(msgLocals.endpointId, msgLocals.onAudioUpdateId, msg);
+         if (NextAudioBlock(*msg))
+            msgLocals.msgApi->BroadcastMsg(msgLocals.endpointId, msgLocals.onAudioUpdateId, msg);
          delete[] msg->buffer;
          delete msg;
          }, audioUpdate);
@@ -1282,7 +1306,7 @@ PINMAMEAPI PINMAME_STATUS PinmameGetGame(const char* const p_name, PinmameGameCa
 	game.year = drivers[gameNum]->year;
 	game.manufacturer = drivers[gameNum]->manufacturer;
 	game.flags = drivers[gameNum]->flags;
-	game.found = RomsetMissing(gameNum) == 0;
+	game.found = gameNum >= customs_first() || RomsetMissing(gameNum) == 0; // a custom is there only with its zip
 
 	if (callback)
 		(*callback)(&game, p_userData);
@@ -1321,6 +1345,9 @@ PINMAMEAPI PINMAME_STATUS PinmameGetGames(PinmameGameCallback callback, void* co
 	if (!_p_Config)
 		return PINMAME_STATUS_CONFIG_NOT_SET;
 
+	if (!_isRunning)
+		customs_scan();
+
 	int gameNum = 0;
 
 	while (drivers[gameNum]) {
@@ -1334,12 +1361,44 @@ PINMAMEAPI PINMAME_STATUS PinmameGetGames(PinmameGameCallback callback, void* co
 		game.year = drivers[gameNum]->year;
 		game.manufacturer = drivers[gameNum]->manufacturer;
 		game.flags = drivers[gameNum]->flags;
-		game.found = RomsetMissing(gameNum) == 0;
+		game.found = gameNum >= customs_first() || RomsetMissing(gameNum) == 0;
 
 		if (callback)
 			(*callback)(&game, p_userData);
 
 		gameNum++;
+	}
+
+	return PINMAME_STATUS_OK;
+}
+
+/******************************************************
+ * PinmameGetCustoms
+ ******************************************************/
+
+PINMAMEAPI PINMAME_STATUS PinmameGetCustoms(PinmameCustomCallback callback, void* const p_userData)
+{
+	if (!_p_Config)
+		return PINMAME_STATUS_CONFIG_NOT_SET;
+
+	if (_isRunning)
+		return PINMAME_STATUS_GAME_ALREADY_RUNNING;
+
+	customs_scan();
+
+	for (int i = 0; i < customs_count(); i++) {
+		const customs_entry* const entry = customs_get(i);
+		PinmameCustom custom;
+		memset(&custom, 0, sizeof(PinmameCustom));
+		custom.name = entry->name;
+		custom.base = entry->base;
+		custom.title = entry->title;
+		custom.version = entry->version;
+		custom.date = entry->date;
+		custom.problem = entry->problem;
+
+		if (callback)
+			(*callback)(&custom, p_userData);
 	}
 
 	return PINMAME_STATUS_OK;
@@ -1677,6 +1736,24 @@ PINMAMEAPI void PinmameSetDmdMode(const PINMAME_DMD_MODE dmdMode)
 PINMAMEAPI PINMAME_DMD_MODE PinmameGetDmdMode()
 {
 	return g_fDmdMode;
+}
+
+/******************************************************
+ * PinmameGetMicrophone
+ ******************************************************/
+
+PINMAMEAPI int PinmameGetMicrophone()
+{
+	return libpinmame_microphone;
+}
+
+/******************************************************
+ * PinmameSetMicrophone
+ ******************************************************/
+
+PINMAMEAPI void PinmameSetMicrophone(const int microphone)
+{
+	libpinmame_microphone = microphone != 0;
 }
 
 /******************************************************
@@ -2302,14 +2379,9 @@ static int ReadThroughRamBase(const uint32_t address, uint8_t* const p_buffer, c
  * PinmameReadMainCPUMemory
  ******************************************************/
 
-PINMAMEAPI int PinmameReadMainCPUMemory(const uint32_t address, uint8_t* const p_buffer, const int size)
+/* the caller holds _stateMutex, and the emulation is running */
+static int ReadMainCPUMemory(const uint32_t address, uint8_t* const p_buffer, const int size)
 {
-	const std::shared_lock lock(_stateMutex);
-	if (!IsEmulationRunning() || p_buffer == nullptr || size <= 0)
-	{
-		return 0;
-	}
-
 	if (core_readMemoryHook != nullptr)
 	{
 		return core_readMemoryHook(address, p_buffer, size);
@@ -2327,6 +2399,61 @@ PINMAMEAPI int PinmameReadMainCPUMemory(const uint32_t address, uint8_t* const p
 	}
 
 	return size;
+}
+
+PINMAMEAPI int PinmameReadMainCPUMemory(const uint32_t address, uint8_t* const p_buffer, const int size)
+{
+	const std::shared_lock lock(_stateMutex);
+	if (!IsEmulationRunning() || p_buffer == nullptr || size <= 0)
+	{
+		return 0;
+	}
+
+	return ReadMainCPUMemory(address, p_buffer, size);
+}
+
+/******************************************************
+ * PinmameReadMainCPUValue
+ ******************************************************/
+
+PINMAMEAPI int PinmameReadMainCPUValue(const uint32_t address, const int size, uint32_t* const p_value)
+{
+	const std::shared_lock lock(_stateMutex);
+	if (!IsEmulationRunning() || p_value == nullptr || (size != 1 && size != 2 && size != 4))
+	{
+		return 0;
+	}
+
+	bool highByteFirst;
+	if (core_readMemoryHook != nullptr)
+	{
+		highByteFirst = address < core_readMemoryBigEndianEnd;
+	}
+	else
+	{
+		highByteFirst = cpunum_endianess(0) == CPU_IS_BE;
+
+		/* memory_get_read_ptr() gives such a CPU's bytes swapped within each bus word */
+		if (highByteFirst && cpunum_databus_width(0) > 8)
+		{
+			return 0;
+		}
+	}
+
+	uint8_t bytes[4];
+	if (ReadMainCPUMemory(address, bytes, size) != size)
+	{
+		return 0;
+	}
+
+	uint32_t value = 0;
+	for (int i = 0; i < size; i++)
+	{
+		value = (value << 8) | bytes[highByteFirst ? i : size - 1 - i];
+	}
+	*p_value = value;
+
+	return 1;
 }
 
 /******************************************************
@@ -3403,6 +3530,9 @@ static void SetupMsgApiAudioStreaming()
    msgLocals.onAudioCmdId = msgLocals.msgApi->GetMsgID(PMPI_NAMESPACE, PMPI_EVT_ON_AUDIO_CMD);
    msgLocals.onAudioLegacyCmdId = msgLocals.msgApi->GetMsgID(PMPI_NAMESPACE, PMPI_EVT_ON_AUDIO_LEGACY_CMD);
    msgLocals.onAudioUpdateId = msgLocals.msgApi->GetMsgID(CTLPI_NAMESPACE, CTLPI_AUDIO_ON_UPDATE_MSG);
+   msgLocals.getAudioStreamId = msgLocals.msgApi->GetMsgID(CTLPI_NAMESPACE, CTLPI_AUDIO_GET_STREAM_MSG);
+   msgLocals.streamLag.Reset();
+   msgLocals.streamLagTold = 0.;
 
    msgLocals.audioProvider = std::make_unique<PinballPlugin::Controller::CtrlItemProvider<AudioSrcId>>(msgLocals.msgApi, msgLocals.endpointId, CTLPI_AUDIO_GET_SRC_MSG, CTLPI_AUDIO_ON_SRC_CHG_MSG);
    msgLocals.audioProvider->SetItem({ .id = { msgLocals.endpointId, 0 }, .overrideId = { 0, 0 }, .name = "PinMAME", .desc = "PinMAME audio stream", .target = CTLPI_AUDIO_TARGET_BACKGLASS });
@@ -3465,6 +3595,7 @@ static void ReleaseMsgApi()
    msgLocals.msgApi->ReleaseMsgID(msgLocals.onAudioCmdId);
    msgLocals.msgApi->ReleaseMsgID(msgLocals.onAudioLegacyCmdId);
    msgLocals.msgApi->ReleaseMsgID(msgLocals.onAudioUpdateId);
+   msgLocals.msgApi->ReleaseMsgID(msgLocals.getAudioStreamId);
 
    msgLocals.displayProvider = nullptr;
    memset(msgLocals.displays, 0, sizeof(msgLocals.displays));

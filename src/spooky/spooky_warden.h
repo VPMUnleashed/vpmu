@@ -19,6 +19,10 @@
 // inversion a game gives a switch first is how it is wired, and changes nothing; a later one that
 // differs turns the switch round for the game and for the board's own rules, until the game puts it
 // back (Scooby-Doo's Snow Ghost: the flippers are up until their buttons are pressed).
+//
+// The board has more switch lines than the 96 a table has a use for, and the game may drive one as an output. That
+// is how Beetlejuice's "Speak & Spook" snake is wired (fit_snake): four lines light and move it, and the game finds it
+// by driving a fifth and reading the same line back.
 
 #pragma once
 
@@ -37,6 +41,8 @@ public:
 	static constexpr int LEDS = 256;    // the two chains together (Evil Dead: 53 + 76, Scooby-Doo: 100 + 19)
 	static constexpr int FLIPPERS = 8;
 	static constexpr int AUTOACTIONS = 32;
+	static constexpr int SNAKE_LINES = 96;      // the snake's head, right eye, left eye and tail: on while low
+	static constexpr int SNAKE_LOOP = 100;      // the line the game finds it by
 
 	// stepper status, as the board answers 0xD4: the state in the low 6 bits, the limits above
 	enum stepper_state : uint8_t { ST_ACCEL = 0, ST_DECEL = 1, ST_MAX_VELOCITY = 2, ST_IDLE = 3, ST_DISABLED = 4, ST_HOMING = 5 };
@@ -72,6 +78,8 @@ public:
 	void led(int index, uint8_t rgb[3], double now_ms) const override;  // the colour the LED shows now
 	int led_count() const override { return m_chain[0] + m_chain[1]; }
 	uint8_t cabinet_lights() const override { return m_cabinet; }
+	bool topper_line(int k) const override { return m_snake && k >= 0 && k < SNAKE_LOOP - SNAKE_LINES && !m_line[k]; }
+	void fit_snake(bool on) { m_snake = on; }                // the snake plugged onto the board, or not
 	bool flippers_enabled() const override;                   // any flipper rule on (the game puts them on with a ball in play)
 	bool autoactions_on() const override;                     // any coil the board fires from a switch by itself (the slingshots')
 	int flipper_rule(int k, int *button, int *high, int *low, int *eos) const override;
@@ -139,6 +147,9 @@ private:
 	led_state m_led[2][LEDS];       // the base layer and the overlay the game draws on
 	int m_chain[2];
 	uint8_t m_cabinet = 0;
+	bool m_snake = false;
+	uint8_t m_line[SNAKE_LOOP - SNAKE_LINES + 1]; // the levels the game drives the snake's lines at: high until it does
+	bool m_loop_inverted = false;
 	int m_sign = -1;                // the number sign: what it shows, -1 for off
 	bool m_pwm_enabled = false, m_hv_enabled = false;
 	uint8_t m_flip_high_ms = 100;   // the firmware's own until the game sets it

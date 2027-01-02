@@ -13,9 +13,8 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mftransform.h>
-#if defined(_M_X64)
-#include <emmintrin.h>
-#endif
+
+#include "../../vpmu_common/vpmu_pixels.h"   // a WebM's transparency premultiplied in, NV12 frames to pixels
 
 #include <algorithm>
 #include <atomic>
@@ -510,34 +509,7 @@ public:
 			scale_plane(m_plane.data(), m_pw, 1, m_pw, m_ph, m_scaled.data(), bm.w, bm.h);
 			a = m_scaled.data();
 		}
-		bool opaque = true;
-		size_t p = 0;
-#if defined(_M_X64)
-		// four at a time, the plain code's results exactly: n / 255 is (n + 1 + (n >> 8)) >> 8 for any n here
-		const __m128i zero = _mm_setzero_si128(), n127 = _mm_set1_epi16(127), one = _mm_set1_epi16(1), rgb = _mm_set1_epi32(0x00FFFFFF);
-		for (; p + 4 <= bm.px.size(); p += 4) {
-			int four;
-			memcpy(&four, a + p, 4);
-			if (four == -1) continue;
-			opaque = false;
-			const __m128i a16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(four), zero), aa = _mm_unpacklo_epi16(a16, a16);
-			const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&bm.px[p]));
-			__m128i lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(c, zero), _mm_unpacklo_epi32(aa, aa)), n127);
-			__m128i hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(c, zero), _mm_unpackhi_epi32(aa, aa)), n127);
-			lo = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(lo, one), _mm_srli_epi16(lo, 8)), 8);
-			hi = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(hi, one), _mm_srli_epi16(hi, 8)), 8);
-			const __m128i out = _mm_or_si128(_mm_and_si128(_mm_packus_epi16(lo, hi), rgb), _mm_slli_epi32(_mm_unpacklo_epi16(a16, zero), 24));
-			_mm_storeu_si128(reinterpret_cast<__m128i *>(&bm.px[p]), out);
-		}
-#endif
-		for (; p < bm.px.size(); p++) {
-			const uint32_t al = a[p];
-			if (al == 255) continue;
-			opaque = false;
-			const uint32_t c = bm.px[p], r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
-			bm.px[p] = (al << 24) | (((r * al + 127) / 255) << 16) | (((g * al + 127) / 255) << 8) | ((b * al + 127) / 255);
-		}
-		bm.opaque = opaque;
+		bm.opaque = vpmu_pixels::premultiply_by(bm.px.data(), a, bm.px.size());
 		return std::string();
 	}
 
@@ -769,21 +741,30 @@ public:
 		return std::shared_ptr<av_bitmap>(bm.release(), [pool](av_bitmap *b) {
 			{
 				std::lock_guard<std::mutex> lk(pool->m_mu);
-				if (pool->m_free.size() < 3) pool->m_free.push_back(std::move(b->px));
+				if (!pool->m_closed && pool->m_free.size() < 3) pool->m_free.push_back(std::move(b->px));
 			}
 			delete b;
 		});
 	}
+	// no more frames are made: a frame still shown keeps the pool, but not the memory that waits in it
+	void close()
+	{
+		std::lock_guard<std::mutex> lk(m_mu);
+		m_closed = true;
+		m_free.clear();
+	}
 
 private:
 	std::mutex m_mu;
+	bool m_closed = false;
 	std::vector<std::vector<uint32_t>> m_free;
 };
 
 class mf_decoder {
 public:
-	mf_decoder(const av_blob &file, const std::string &ext, bool loop, int yuv_w, int yuv_h)
-		: m_file(file), m_ext(ext), m_loop(loop), m_yw(yuv_w), m_yh(yuv_h) {}
+	mf_decoder(const av_blob &file, const std::string &ext, bool loop, int yuv_w, int yuv_h, bool see_through)
+		: m_file(file), m_ext(ext), m_loop(loop), m_yw(yuv_w), m_yh(yuv_h), m_see(see_through && !yuv_w) {}
+	~mf_decoder() { m_pool->close(); }
 	static void start(const std::shared_ptr<mf_decoder> &self)
 	{
 		{
@@ -891,8 +872,9 @@ private:
 			m_aw = std::min<int>(area.Area.cx, m_w - m_ax);
 			m_ah = std::min<int>(area.Area.cy, m_h - m_ay);
 		}
-		UINT32 matrix = 0, range = 0;
-		m_bt709 = SUCCEEDED(t->GetUINT32(MF_MT_YUV_MATRIX, &matrix)) && matrix ? matrix != MFVideoTransferMatrix_BT601 : m_ah > 576;
+		GUID sub {};
+		m_nv12 = SUCCEEDED(t->GetGUID(MF_MT_SUBTYPE, &sub)) && sub == MFVideoFormat_NV12;
+		UINT32 range = 0;
 		m_full = SUCCEEDED(t->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &range)) && range == MFNominalRange_0_255;
 		UINT32 num = 0, den = 0;
 		if (m_file_fps > 0) m_fps = m_file_fps;   // a WebM's own
@@ -901,6 +883,17 @@ private:
 		m_pw = m_aw;
 		m_ph = m_ah;
 		return m_w > 0 && m_h > 0 && m_aw > 0 && m_ah > 0;
+	}
+
+	bool bt709() const { return m_see && m_ah > av_video::k_sd; }
+
+	// a row of a frame's planes (Y, then U and V a byte each in turn at half the size) as pixels, by BT.601's matrix
+	// or BT.709's (vpmu_pixels.h)
+	static void nv12_row(const uint8_t *y, const uint8_t *uv, uint32_t *out, int w, bool full, bool hd)
+	{
+		namespace px = vpmu_pixels;
+		const px::yuv_matrix &m = hd ? (full ? px::k_bt709_full : px::k_bt709) : (full ? px::k_bt601_full : px::k_bt601);
+		px::nv12_row<true>(y, uv, w, m, reinterpret_cast<uint8_t *>(out));
 	}
 
 	std::shared_ptr<av_bitmap> frame_of(IMFSample *s)
@@ -924,7 +917,7 @@ private:
 			locked = true;
 			pitch = m_stride;
 			scan0 = pitch < 0 ? p + size_t(-pitch) * size_t(m_h - 1) : p;
-			const uint64_t rows = m_yw ? uint64_t(m_h) * 3 / 2 : uint64_t(m_h);
+			const uint64_t rows = m_nv12 ? uint64_t(m_h) * 3 / 2 : uint64_t(m_h);
 			if (uint64_t(pitch < 0 ? -pitch : pitch) * rows > len) scan0 = nullptr;
 		}
 		if (scan0 && m_yw) {   // NV12: the Y plane, then U and V a byte each in turn, at half the size
@@ -933,6 +926,10 @@ private:
 			scale_plane(scan0 + ptrdiff_t(pitch) * m_ay + m_ax, pitch, 1, m_aw, m_ah, bm->yuv.data(), m_yw, m_yh);
 			scale_plane(uv, pitch, 2, m_aw / 2, m_ah / 2, bm->yuv.data() + ys, m_yw / 2, m_yh / 2);
 			scale_plane(uv + 1, pitch, 2, m_aw / 2, m_ah / 2, bm->yuv.data() + ys + ys / 4, m_yw / 2, m_yh / 2);
+		} else if (scan0 && m_nv12) {
+			for (int y = 0; y < m_ah; y++)
+				nv12_row(scan0 + ptrdiff_t(pitch) * (y + m_ay) + m_ax, scan0 + ptrdiff_t(pitch) * (m_h + (y + m_ay) / 2) + (m_ax & ~1),
+					&bm->px[size_t(y) * size_t(m_aw)], m_aw, m_full, bt709());
 		} else if (scan0) {
 			for (int y = 0; y < m_ah; y++) {
 				const uint32_t *row = reinterpret_cast<const uint32_t *>(scan0 + ptrdiff_t(y + m_ay) * pitch) + m_ax;
@@ -962,7 +959,7 @@ private:
 		}
 		bm->opaque = true;
 		const RECT part { m_ax, m_ay, m_ax + m_aw, m_ay + m_ah };
-		why = gpu.send(s, part, bm->w, bm->h, m_bt709, m_full);
+		why = gpu.send(s, part, bm->w, bm->h, m_full, bt709());
 		return why.empty() ? bm : nullptr;
 	}
 
@@ -1000,8 +997,12 @@ private:
 		}
 		const bool planes = m_yw || gpu;
 		t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-		t->SetGUID(MF_MT_SUBTYPE, planes ? MFVideoFormat_NV12 : MFVideoFormat_RGB32);
+		t->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
 		hr = r->SetCurrentMediaType(DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, t);
+		if (FAILED(hr) && !planes) {   // a decoder without them: Windows makes the pixels
+			t->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+			hr = r->SetCurrentMediaType(DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, t);
+		}
 		release(t);
 		if (FAILED(hr) || !read_type(r)) {
 			release(r);
@@ -1038,9 +1039,9 @@ private:
 			error = open_reader(api, nullptr, r);
 			if (!error.empty()) return error;
 		}
-		// a WebM's transparency (RGB only: the planes a game asks for have no alpha)
+		// a WebM's transparency, when it is asked for
 		std::unique_ptr<alpha_decoder> alpha;
-		if (!m_yw && webm && wt.alpha) {
+		if (m_see && webm && wt.alpha) {
 			alpha.reset(new alpha_decoder(std::move(wt)));
 			const std::string e = alpha->open(api);
 			if (!e.empty()) {
@@ -1160,6 +1161,7 @@ private:
 	std::string m_ext;
 	bool m_loop;
 	const int m_yw, m_yh;   // the size of the planes asked for; 0: RGB at the video's own
+	const bool m_see;       // with its transparency
 	mutable std::mutex m_mu;
 	std::condition_variable m_cv;
 	std::deque<item> m_q;
@@ -1170,7 +1172,7 @@ private:
 	std::atomic<uint64_t> m_want { 0 };   // the size its frames are shown at, w << 32 | h (0: its own)
 	std::atomic<bool> m_on_gpu { false };
 	std::shared_ptr<frame_pool> m_pool = std::make_shared<frame_pool>();
-	bool m_bt709 = false, m_full = false;   // its colours' matrix and range
+	bool m_nv12 = false, m_full = false;   // planes, not RGB; their full range
 	std::atomic<int> m_pw { 0 }, m_ph { 0 };
 	int m_w = 0, m_h = 0, m_ax = 0, m_ay = 0, m_aw = 0, m_ah = 0;
 	LONG m_stride = 0;
@@ -1197,10 +1199,10 @@ private:
 
 } // namespace
 
-std::unique_ptr<av_video> av_video::open(const av_blob &file, const std::string &ext, bool loop, int yuv_w, int yuv_h)
+std::unique_ptr<av_video> av_video::open(const av_blob &file, const std::string &ext, bool loop, int yuv_w, int yuv_h, bool see_through)
 {
 	if (!file || yuv_w < 0 || yuv_h < 0 || (yuv_w & 1) || (yuv_h & 1) || !yuv_w != !yuv_h) return nullptr;
-	auto d = std::make_shared<mf_decoder>(file, ext, loop, yuv_w, yuv_h);
+	auto d = std::make_shared<mf_decoder>(file, ext, loop, yuv_w, yuv_h, see_through);
 	mf_decoder::start(d);
 	return std::unique_ptr<av_video>(new mf_video(d));
 }
@@ -1223,7 +1225,7 @@ std::string av_video::gpu() { return gpu_device::name(); }
 
 namespace vpmu_proc {
 
-std::unique_ptr<av_video> av_video::open(const av_blob &, const std::string &, bool, int, int)
+std::unique_ptr<av_video> av_video::open(const av_blob &, const std::string &, bool, int, int, bool)
 {
 	return nullptr;
 }

@@ -25,6 +25,7 @@ D2(hypot) F2(hypotf) D1(log) D1(log10) F1(log10f) D1(log2) F1(log2f) F1(logf) D2
 D1(sin) F1(sinf) D1(sinh) D1(sqrt) F1(sqrtf) D1(tan) F1(tanf) D1(tanh) D1(trunc) F1(truncf)
 double m_exp10(double x) { return ::pow(10.0, x); }
 float m_fminf(float x, float y) { return ::fminf(x, y); }
+float m_fmaxf(float x, float y) { return ::fmaxf(x, y); }
 double m_frexp(double x, int *e) { return frexp(x, e); }
 double m_frexpl(double x, int *e) { return frexp(x, e); }
 double m_ldexp(double x, int e) { return ldexp(x, e); }
@@ -67,7 +68,7 @@ void register_math()
 		M(sin, "d:d"), M(sinf, "f:f"), M(sinh, "d:d"), M(sqrt, "d:d"), M(sqrtf, "f:f"), M(tan, "d:d"),
 		M(tanf, "f:f"), M(tanh, "d:d"), M(trunc, "d:d"), M(truncf, "f:f"), M(frexp, "d:dp"), M(frexpl, "L:Lp"),
 		M(ldexp, "d:di"), M(ldexpf, "f:fi"), M(scalbn, "d:di"), M(scalbnf, "f:fi"), M(modf, "d:dp"),
-		M(lrint, "i:d"), M(llrint, "i:d"), M(lrintf, "i:f"), M(hypotf, "f:ff"), M(lround, "i:d"), M(lroundf, "i:f"), M(sincos, "v:dpp"), M(sincosf, "v:fpp"),
+		M(lrint, "i:d"), M(llrint, "i:d"), M(lrintf, "i:f"), M(hypotf, "f:ff"), M(fmaxf, "f:ff"), M(lround, "i:d"), M(lroundf, "i:f"), M(sincos, "v:dpp"), M(sincosf, "v:fpp"),
 		M(fegetround, "i:"), M(fesetround, "i:i"), M(exp10, "d:d"), M(fminf, "f:ff"),
 	};
 #undef M

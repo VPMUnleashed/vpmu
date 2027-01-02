@@ -9,6 +9,7 @@
 
 #include "libpinmame.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -22,6 +23,7 @@ struct Library::Api
    decltype(&PinmameGetGameRoms) GetGameRoms = nullptr;
    decltype(&PinmameAuditGameRom) AuditGameRom = nullptr;
    decltype(&PinmameIsGameRomsetAvailable) IsGameRomsetAvailable = nullptr;
+   decltype(&PinmameGetCustoms) GetCustoms = nullptr;   // none in a library before customs
 };
 
 namespace
@@ -40,6 +42,18 @@ void PINMAMECALLBACK on_game(PinmameGame* g, void* const user)
    r.year = text_of(g->year);
    r.maker = text_of(g->manufacturer);
    static_cast<std::vector<GameRow>*>(user)->push_back(std::move(r));
+}
+
+struct CustomEntry
+{
+   std::string name, base, title, version, date, problem;
+};
+
+void PINMAMECALLBACK on_custom(PinmameCustom* c, void* const user)
+{
+   if (c && c->name)
+      static_cast<std::vector<CustomEntry>*>(user)->push_back(
+         { lower(c->name), lower(text_of(c->base)), text_of(c->title), text_of(c->version), text_of(c->date), text_of(c->problem) });
 }
 
 struct RomName
@@ -93,6 +107,11 @@ const char* status_text(const GameRow& g)
    }
 }
 
+std::string GameRow::custom_text() const
+{
+   return "a custom version of " + custom.base + (custom.version.empty() ? "" : ", version " + custom.version) + (custom.date.empty() ? "" : ", from " + custom.date);
+}
+
 Library::Library() = default;
 Library::~Library() { close(); }
 
@@ -109,6 +128,7 @@ bool Library::open(const fs::path& file, std::string& error)
    api->GetGameRoms = reinterpret_cast<decltype(api->GetGameRoms)>(plat::lib_sym(lib, "PinmameGetGameRoms"));
    api->AuditGameRom = reinterpret_cast<decltype(api->AuditGameRom)>(plat::lib_sym(lib, "PinmameAuditGameRom"));
    api->IsGameRomsetAvailable = reinterpret_cast<decltype(api->IsGameRomsetAvailable)>(plat::lib_sym(lib, "PinmameIsGameRomsetAvailable"));
+   api->GetCustoms = reinterpret_cast<decltype(api->GetCustoms)>(plat::lib_sym(lib, "PinmameGetCustoms"));
    if (!api->SetConfig || !api->SetPath || !api->GetGames || !api->GetGameRoms || !api->AuditGameRom || !api->IsGameRomsetAvailable)
    {
       error = "it is not VPMU's library (a libpinmame call is missing in it)";
@@ -162,6 +182,55 @@ bool Library::configure(const PinmameFolders& f, std::string& error)
    return true;
 }
 
+// Each custom gets a row, after its game's others (the library lists the shared folder's with its own games, which their
+// rows then say they are). One that can not run is there with the reason
+void Library::add_customs(const SetPlace* of_table, std::vector<GameRow>& rows)
+{
+   std::vector<CustomEntry> found;
+   if (!m_api->GetCustoms || m_api->GetCustoms(on_custom, &found) != PINMAME_STATUS_OK)
+      return;
+   auto row_of = [&rows](const std::string& name) {
+      return std::find_if(rows.begin(), rows.end(), [&name](const GameRow& g) { return lower(g.name) == name; });
+   };
+   for (const CustomEntry& c : found)
+   {
+      auto it = row_of(c.name);
+      if (it == rows.end())
+      {
+         GameRow r;
+         r.name = c.name;
+         if (const auto b = row_of(c.base); b != rows.end())
+         {
+            r = *b;
+            r.name = c.name;
+            r.clone_of = b->clone_of.empty() ? b->name : b->clone_of;
+            r.places.clear();
+         }
+         rows.push_back(std::move(r));
+         it = rows.end() - 1;
+      }
+      it->title = c.title.empty() ? c.name : c.title;
+      it->custom = { c.base.empty() ? "?" : c.base, c.version, c.date };
+      if (c.date.size() >= 4)
+         it->year = c.date.substr(0, 4);
+      if (!c.problem.empty())
+      {
+         SetPlace p;
+         if (of_table)
+            p = *of_table;
+         else
+         {
+            const std::vector<fs::path> shared = m_shared.rom_folders();
+            p.roms = shared.empty() ? fs::path() : shared.front();
+            p.pinmame = m_shared.vpm;
+         }
+         p.status = SetStatus::Wrong;
+         p.wrong = { c.name + ".zip: " + c.problem };
+         it->places.push_back(std::move(p));
+      }
+   }
+}
+
 void Library::run_scan(bool publish, std::vector<GameRow>* out)
 {
    std::vector<GameRow> rows;
@@ -171,6 +240,23 @@ void Library::run_scan(bool publish, std::vector<GameRow>* out)
       m_error = "the library did not list its games";
       return;
    }
+   // the customs: the shared folder's, and each table's that holds a set the library does not list
+   add_customs(nullptr, rows);
+   for (const TableFolder& t : m_tables)
+   {
+      if (t.roms.empty() || !m_api->GetCustoms || m_stop
+          || std::all_of(t.sets.begin(), t.sets.end(), [&rows](const std::string& s) {
+                return std::any_of(rows.begin(), rows.end(), [&s](const GameRow& g) { return !g.is_custom() && lower(g.name) == s; });
+             }))
+         continue;
+      SetPlace p;
+      p.table = t.name();
+      p.roms = t.roms;
+      p.pinmame = t.roms.parent_path();
+      m_api->SetPath(PINMAME_FILE_TYPE_ROMS, u8(t.roms).c_str());
+      add_customs(&p, rows);
+   }
+   m_api->SetPath(PINMAME_FILE_TYPE_ROMS, m_shared.roms.c_str());
    std::map<std::string, size_t> index;
    for (size_t i = 0; i < rows.size(); i++)
       index[lower(rows[i].name)] = i;
@@ -385,6 +471,8 @@ bool Library::games(const PinmameFolders& f, std::vector<GameRow>& out, std::str
       error = "the library did not list its games";
       return false;
    }
+   m_shared = f;
+   add_customs(nullptr, out);
    return true;
 }
 
@@ -425,8 +513,35 @@ std::string machine_title(const std::string& title)
    return inner.empty() ? name : name + " (" + inner + ")";
 }
 
-fs::path place_set(const Vpx& x, const std::vector<GameRow>& games, const std::string& set, std::string& why)
+fs::path place_set(const Vpx& x, const std::vector<GameRow>& games, const std::string& set, std::string& why, const std::string& custom_base)
 {
+   if (!custom_base.empty())
+   {
+      // a custom: where it is now, else where its base would go
+      const TableFolder* at = nullptr;
+      std::string also;
+      for (const TableFolder& t : x.tables)
+         if (!t.roms.empty() && std::find(t.sets.begin(), t.sets.end(), lower(set)) != t.sets.end())
+         {
+            if (at)
+               also += (also.empty() ? "" : ", ") + t.name();
+            else
+               at = &t;
+         }
+      if (at)
+      {
+         why = "the roms folder of the table " + at->name() + ", where it is now"
+            + (also.empty() ? "" : " (the copy of it with " + also + " stays as it is)");
+         return at->roms;
+      }
+      for (const fs::path& d : x.pinmame.rom_folders())
+         if (!find_ci(d, set + ".zip").empty())
+         {
+            why = "the roms folder, where it is now";
+            return d;
+         }
+      return place_set(x, games, custom_base, why);
+   }
    const fs::path shared = x.pinmame.first_roms();
    std::map<std::string, const GameRow*> by_name;
    for (const GameRow& g : games)

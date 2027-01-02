@@ -9,7 +9,8 @@
 //    VPMU --games [...]                                      the games and their sets' status, one a line
 //    VPMU --fix <enable|pinmame|roms|unquarantine|repair> [...]
 //    VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--python <folder>] [--unity <folder>]
-//         [--continue] [--download] [--key-file <file|->] [--install-only] [...]
+//         [--continue] [--download] [--key-file <file|->] [--install-only]
+//         [--custom <name> [--custom-title <title>] [--custom-version <version>] [--older]] [...]
 //    VPMU --use-vpx <folder|auto>                            the Visual Pinball X VPMU uses from now on (auto: the one found)
 //    VPMU --use-ini <file|auto> [--use-ini <file>...]        the settings files VPX starts with, from now on (auto: VPMU finds them)
 //    VPMU --find-vpx [--state <file>] [--out <file>]         the Visual Pinball X VPMU's setup offers, and how it was found
@@ -24,8 +25,9 @@
 // VPinballX.ini and the files its shortcuts and a running VPX name with -ini.
 //
 // --find-vpx is the setup's search (installer/windows/VPMU.iss runs it, with its state file): lines "<how it was found>",
-// a line "ini=<file>" for each settings file VPX starts with that is there, then the last one, "vpx=<folder>", with
-// no folder when there is none.
+// a line "install=<folder>|<version>|<how>|<why VPMU does not run in it>" for each VPX found when it had to look, a line
+// "ini=<file>" for each settings file VPX starts with that is there, then the last one, "vpx=<folder>", with no folder
+// when there is none.
 //
 // --build makes a game's set from the game's software (Add a game, without the window): one file, a Pedretti
 // kit's files (a --build each), or a folder of them. The sets go in the --out folder, else as the user's setup has them:
@@ -35,13 +37,18 @@
 // its packages), else the build says what it would fetch and stops; --key-file gives the key of an encrypted update (a
 // P-ROC game's .pkg, Spooky's or American Pinball's; the build uses it and keeps it nowhere) or of a Spike 1 game's LCD
 // videos (WWE WrestleMania LE's; it goes in <set>.txt beside the set, where PinMAME reads it): a line of the user's file,
-// or of standard input for "-". Several keys, a line each: the build takes the first that fits. What a game runs on besides its set - Python 2.7 (a P-ROC game's), Unity's
+// or of standard input for "-". Several keys, a line each: the build takes the first that fits; Dune's and Winchester
+// Mystery House's updates take two, the update's passphrase and the game's key.
+// What a game runs on besides its set - Python 2.7 (a P-ROC game's), Unity's
 // player (Evil Dead, Alice Cooper's display), Godot's release build (Barrels of Fun's games, with VPMU_FAST), MPF with
 // its Python (Haggis Pinball's game, with VPMU_FAST) - the build installs once beside VPMU, in the python, unity, godot
 // and mpf folders of VPX's VPMU, and puts in no set; --python, --unity, --godot and --mpf name other folders for them,
 // and with --out and none of them the build installs none. --install-only, given a game's set made already (one moved
 // from another computer, without what its game runs on): only those are installed, the set is left where it is (the
-// Games page's Install). A game VPMU does not run on this system yet is refused by
+// Games page's Install). --custom makes the software a custom set, a changed version of a Stern Spike 2 game VPMU has:
+// <game>_<name>, with its own settings and scores, on the machine of that game's set; given a name that is there, an
+// update of it (one from an older day only with --older). Without --custom, software of no set of VPMU's is not built.
+// A game VPMU does not run on this system yet is refused by
 // name (Builder::not_on_this_system). The log on stdout; exit 0, 1 (a set not built), 2 (usage). Ctrl+C stops it.
 
 #include "app.h"
@@ -75,8 +82,8 @@ struct Options
 {
    Overrides where;
    bool report = false, games = false, version = false, help = false, go_on = false, check_update = false, update = false, find_vpx = false;
-   bool download = false, install_only = false;
-   std::string fix, out, bad, use_vpx, state, key_file, python, unity, godot, mpf;
+   bool download = false, install_only = false, older = false;
+   std::string fix, out, bad, use_vpx, state, key_file, python, unity, godot, mpf, custom, custom_title, custom_version;
    std::vector<std::string> build, software, use_ini;
 };
 
@@ -84,9 +91,9 @@ const char* const usage_text =
    "usage: VPMU [<where>] [<file|folder>...]\n"
    "       VPMU --report [--out <file>] [<where>]\n"
    "       VPMU --games [<where>]\n"
-   "       VPMU --fix <enable|pinmame|roms|unquarantine|repair> [<where>]\n"
+   "       VPMU --fix <enable|pinmame|roms|unquarantine|repair|move> [<where>]\n"
    "       VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [--download] [--key-file <file|->]\n"
-   "                    [--install-only]\n"
+   "                    [--install-only] [--custom <name> [--custom-title <title>] [--custom-version <version>] [--older]]\n"
 #if VPMU_FAST
    "                    [--python <folder>] [--unity <folder>] [--godot <folder>] [--mpf <folder>] [<where>]\n"
 #else
@@ -157,6 +164,14 @@ Options parse(int argc, char** argv)
          o.install_only = true;
       else if (a == "--key-file" && has_value)
          o.key_file = argv[++i];
+      else if (a == "--custom" && has_value)
+         o.custom = argv[++i];
+      else if (a == "--custom-title" && has_value)
+         o.custom_title = argv[++i];
+      else if (a == "--custom-version" && has_value)
+         o.custom_version = argv[++i];
+      else if (a == "--older")
+         o.older = true;
       else if (a == "--python" && has_value)
          o.python = argv[++i];
       else if (a == "--unity" && has_value)
@@ -293,11 +308,14 @@ int build_command(const Options& o)
    size_t next_key = 0;
    builder.ask_key = [&](const rombuild::KeyRequest& ask) {
       const bool first = ask.wrong.empty();
+      const std::string what = ask.field == "Key" ? "key" : "passphrase";
       if (o.key_file.empty())
       {
          if (!ask.optional)
-            print(ask.question + " " + ask.format + " No key: give it with --key-file <file> (a text file with the key on a line), or --key-file - to read "
-               "it from standard input.\n");
+            print(ask.question + " " + ask.format + (ask.more ? " Give both with --key-file <file> (a text file with the passphrase and the key, a line each), or "
+                                                                "--key-file - to read them from standard input.\n"
+                                                              : " No " + what + ": give it with --key-file <file> (a text file with the " + what + " on a line), or "
+                                                                "--key-file - to read it from standard input.\n"));
          return std::string();
       }
       if (first)
@@ -327,18 +345,43 @@ int build_command(const Options& o)
          else if (!more)
          {
             if (first)
-               print(ask.question + " " + ask.format + " There is no key in what --key-file names.\n");
+               print(ask.question + " " + ask.format + " There is no " + what + " in what --key-file names.\n");
             return std::string();
          }
       }
       if (first)
-         print(ask.question + " " + ask.format + " A key was given (--key-file).\n");
+         print(ask.question + " " + ask.format + " A " + what + " was given (--key-file).\n");
       return keys[next_key++];
    };
+   // a custom: its name is --custom's
+   std::string custom_base;
+   builder.as_custom = !o.custom.empty();
+   builder.ask_custom = [&o, &custom_base](const rombuild::CustomRequest& ask) {
+      rombuild::CustomAnswer answer;
+      custom_base = ask.base;
+      std::string differ;
+      for (const std::string& f : ask.differ)
+         differ += (differ.empty() ? "" : ", ") + f;
+      if (ask.wrong.empty())
+         print("A custom version of " + ask.title + (ask.date.empty() ? "" : ", from " + ask.date) + "."
+            + (differ.empty() ? "" : " Not as Stern made them: " + differ + ". If the file is from Stern itself, it is damaged.") + "\n");
+      if (o.custom.empty())
+         print("Give it a name with --custom <name>: its set is then " + ask.game + "_<name>.\n");
+      else if (!ask.wrong.empty())
+         print(ask.wrong + (ask.older ? " --older puts it in its place all the same.\n" : "\n"));
+      else
+      {
+         answer.name = o.custom;
+         answer.title = o.custom_title;
+         answer.version = o.custom_version;
+         answer.older_too = o.older;
+      }
+      return answer;
+   };
    if (by_game)
-      builder.place = [&x, &games](const std::string& set) {
+      builder.place = [&x, &games, &custom_base](const std::string& set) {
          std::string why;
-         fs::path p = place_set(x, games, set, why);
+         fs::path p = place_set(x, games, set, why, custom_base);
          if (p.empty())
             throw rombuild::BuildError(set + ": " + why);
          print(set + ".zip goes in " + why + ": " + u8(p) + "\n");
@@ -470,10 +513,13 @@ int use_ini_command(const Options& o)
 int find_vpx_command(const Options& o)
 {
    std::vector<std::string> log;
-   const fs::path dir = vpx_for_setup(path_u8(o.state), log);
+   std::vector<VpxInstall> installs;
+   const fs::path dir = vpx_for_setup(path_u8(o.state), log, &installs);
    std::string text;
    for (const std::string& l : log)
       text += l + "\n";
+   for (const VpxInstall& in : installs)   // '|' is in no Windows path
+      text += "install=" + u8(in.dir) + "|" + in.version_text() + "|" + (in.recency < 0 ? std::string("it is running") : in.found_by) + "|" + in.problem + "\n";
    if (!dir.empty())
       for (const fs::path& f : settings_for_setup(dir))
          text += "ini=" + u8(f) + "\n";
@@ -583,6 +629,12 @@ int command_line(const Options& o)
       return find_vpx_command(o);
    if (o.check_update || o.update)
       return update_command_line(o);
+   if (o.older || !o.custom.empty() || !o.custom_title.empty() || !o.custom_version.empty())
+   {
+      std::fputs("VPMU: --custom, --custom-title, --custom-version and --older go with --build\n", stderr);
+      std::fputs(usage_text, stderr);
+      return 2;
+   }
    if (o.go_on || o.download || o.install_only || !o.key_file.empty() || !o.python.empty() || !o.unity.empty() || !o.godot.empty() || !o.mpf.empty())
    {
       std::fputs(o.go_on ? "VPMU: --continue goes with --build\n" : o.download ? "VPMU: --download goes with --build\n"
@@ -597,9 +649,16 @@ int command_line(const Options& o)
    if (!o.fix.empty())
    {
       std::string text;
-      if (o.fix == "repair")
+      const bool move = o.fix == "move";   // VPMU's plugin to VPX's program folder: its setup does it, as a repair
+      if (move)
+         if (const std::string why = move_problem(x); !why.empty())
+         {
+            std::fprintf(stderr, "VPMU: not moved: %s\n", why.c_str());
+            return 1;
+         }
+      if (o.fix == "repair" || move)
       {
-         const std::vector<std::string> cmd = repair_command(x, false);
+         const std::vector<std::string> cmd = move ? move_command(x) : repair_command(x, false);
          if (cmd.empty())
          {
             std::fprintf(stderr, "VPMU: the installer's copy is gone: download VPMU again (%s)\n", releases_url);
@@ -615,7 +674,8 @@ int command_line(const Options& o)
             return 1;
          }
          if constexpr (plat::os == plat::Os::Windows)
-            print("VPMU's setup is repairing VPMU (its log: " + u8(repair_log()) + ")\n");
+            print((move ? "VPMU's setup is moving VPMU to " + u8(x.app_plugins / "vpmu") : std::string("VPMU's setup is repairing VPMU"))
+               + " (its log: " + u8(repair_log()) + ")\n");
          else
             print(code == 0 ? "VPMU is repaired\n" : "the repair failed\n");
          return code == 0 ? 0 : 1;
@@ -650,7 +710,7 @@ int command_line(const Options& o)
       for (const GameRow& g : rows)
       {
          s += g.name + "\t" + (g.status == SetStatus::Wrong ? std::to_string(g.wrong.size()) + " ROMs wrong" : status_text(g)) + "\t" + g.title
-            + (g.places.empty() ? std::string() : "\t" + g.where()) + "\n";
+            + (g.places.empty() ? std::string() : "\t" + g.where()) + (g.is_custom() ? "\t" + g.custom_text() : std::string()) + "\n";
          for (const std::string& w : g.wrong)
             s += "\t" + w + "\n";
          const SetPlace* p = g.status == SetStatus::Ready && !x.plugin().empty() ? g.ready_place() : nullptr;

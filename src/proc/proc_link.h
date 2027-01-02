@@ -71,12 +71,17 @@ public:
 	void original_end(int code);
 	void original_send(const std::string &line);
 
+	// A topper that is a board on a serial line of its own (Alice Cooper's): what the game writes there comes over a
+	// connection of its own, whose first line is "<token> topper". False while none has come since open(); else its
+	// bytes since the last call
+	bool topper_take(std::string &bytes);
+
 private:
 	using socket_t = intptr_t;
 	static constexpr socket_t k_none = -1;
 
 	void run();
-	enum class caller { refused, board, original };
+	enum class caller { refused, board, original, topper };
 	caller check_token(socket_t s, std::string &what);   // who connects, by the first line; an ask's <what>
 	void note(const std::string &line);
 	void send_locked(const std::vector<uint8_t> &out);
@@ -97,6 +102,9 @@ private:
 	socket_t m_original = k_none;  // the one waiting for its original game's end
 	std::string m_original_what;
 	bool m_original_new = false;
+	socket_t m_topper = k_none;    // the topper's line, once the game opened it
+	std::string m_topper_in;
+	bool m_topper_there = false;
 	std::vector<uint8_t> m_request_out;
 	stats m_stats;
 	std::atomic<bool> m_run { false };

@@ -23,6 +23,9 @@
 #include <unistd.h>
 #endif
 
+#include "../vpmu_common/vpmu_container.h"
+#include "../vpmu_common/vpmu_sleep.h"   // the answer's delay
+
 namespace vpmu_proc {
 
 namespace {
@@ -82,6 +85,9 @@ bool link::open(std::string &error)
 	WSADATA wsa;
 	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { error = "Winsock does not start"; return false; }
 #endif
+#ifdef _WIN32
+	const vpmu_container::as_game as;   // a game that runs apart reaches only ports made as its own
+#endif
 	const native_t l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	m_listener = wrap(l);
 	if (m_listener == k_none) { error = "no socket for the board's link"; return false; }
@@ -116,8 +122,10 @@ void link::close()
 	close_socket(m_client);
 	close_socket(m_listener);
 	close_socket(m_original);
-	m_client = m_listener = m_original = k_none;
-	m_original_new = false;
+	close_socket(m_topper);
+	m_client = m_listener = m_original = m_topper = k_none;
+	m_original_new = m_topper_there = false;
+	m_topper_in.clear();
 	m_in.clear();
 	m_notes.clear();
 	m_stats.up = false;
@@ -149,6 +157,7 @@ link::caller link::check_token(socket_t s, std::string &what)
 			continue;
 		}
 		if (got == m_token) return caller::board;
+		if (got == m_token + " topper") return caller::topper;
 		if (got.size() <= ask.size() || got.compare(0, ask.size(), ask) != 0) return caller::refused;
 		what = got.substr(ask.size());
 		return caller::original;
@@ -158,16 +167,7 @@ link::caller link::check_token(socket_t s, std::string &what)
 
 void link::wait_answer_delay()
 {
-#ifdef _WIN32
-	// 0x00000002: CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803); a plain sleep may take 15 ms
-	static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS);
-	if (timer) {
-		LARGE_INTEGER due;
-		due.QuadPart = -int64_t(m_delay_us) * 10;
-		if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) { WaitForSingleObject(timer, INFINITE); return; }
-	}
-#endif
-	std::this_thread::sleep_for(std::chrono::microseconds(m_delay_us));
+	vpmu_sleep::sleep_us(m_delay_us);   // a plain sleep may take 15 ms on Windows
 }
 
 void link::run()
@@ -187,10 +187,15 @@ void link::run()
 			FD_SET(native(client), &rd);
 			if (int(native(client)) > top) top = int(native(client));
 		}
-		socket_t asker;
+		socket_t asker, topper;
 		{
 			std::lock_guard<std::mutex> lk(m_mu);
 			asker = m_original;
+			topper = m_topper;
+		}
+		if (topper != k_none) {
+			FD_SET(native(topper), &rd);
+			if (int(native(topper)) > top) top = int(native(topper));
 		}
 		if (asker != k_none) {
 			FD_SET(native(asker), &rd);
@@ -213,6 +218,18 @@ void link::run()
 						m_original_what = what;
 						m_original_new = true;
 						m_notes.push_back("the game asks for its original game: " + what);
+					}
+					close_socket(old);
+					continue;
+				}
+				if (who == caller::topper) {
+					socket_t old;
+					{
+						std::lock_guard<std::mutex> lk(m_mu);
+						old = m_topper;
+						m_topper = s;
+						m_topper_there = true;
+						m_notes.push_back(old != k_none ? "the game opened its topper's line again" : "the game opened its topper's line");
 					}
 					close_socket(old);
 					continue;
@@ -249,6 +266,19 @@ void link::run()
 					close_socket(asker);
 					m_original = k_none;
 					m_notes.push_back("the game no longer waits for its original game");
+				}
+			}
+		}
+		if (topper != k_none && FD_ISSET(native(topper), &rd)) {
+			char c[256];
+			const int n = int(recv(native(topper), c, sizeof c, 0));
+			std::lock_guard<std::mutex> lk(m_mu);
+			if (m_topper == topper) {
+				if (n > 0) m_topper_in.append(c, size_t(n));
+				else {
+					close_socket(topper);
+					m_topper = k_none;
+					m_notes.push_back("the game closed its topper's line");
 				}
 			}
 		}
@@ -357,6 +387,14 @@ void link::original_send(const std::string &line)
 		if (n <= 0) break;
 		sent += size_t(n);
 	}
+}
+
+bool link::topper_take(std::string &bytes)
+{
+	bytes.clear();
+	std::lock_guard<std::mutex> lk(m_mu);
+	bytes.swap(m_topper_in);
+	return m_topper_there;
 }
 
 link::stats link::get_stats()

@@ -116,15 +116,16 @@ std::string hex(HRESULT hr)
 	return b;
 }
 
-// COM on the thread that makes a decoder: the machine's own. It joins the multithreaded apartment
-// and stays there until it ends; a thread already in a single-threaded one stays there (the decoder
-// is a free-threaded in-process object: it works from either)
-void com_on_this_thread()
+// COM on a thread that makes a decoder. The machine's own joins the multithreaded apartment and stays
+// there until it ends, a clip's leaves it when it is done (spike2_h264::on_thread); a thread already in
+// a single-threaded one stays there (the decoder is a free-threaded in-process object: it works from
+// either). True: this call joined it
+thread_local bool t_com = false;
+bool com_on_this_thread()
 {
-	thread_local bool done = false;
-	if (done) return;
-	done = true;
-	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	if (t_com) return false;
+	t_com = true;
+	return SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
 }
 
 const char *const N_EDITION = "on an \"N\" edition of Windows install the Media Feature Pack (Settings > Apps > Optional features)";
@@ -399,8 +400,15 @@ private:
 bool system_available(std::string &what)
 {
 	what = mf().what;
+	// the machine's thread asks when its first clip opens: it stays in COM from then on, so COM does not
+	// end and start again with each clip's thread
+	if (mf().ok) com_on_this_thread();
 	return mf().ok;
 }
+
+bool system_join() { return com_on_this_thread(); }
+void system_leave() { CoUninitialize(); t_com = false; }
+bool system_ending() { return process_ending(); }
 
 std::unique_ptr<spike2_h264> system_create(bool low_delay)
 {
@@ -747,6 +755,10 @@ bool system_available(std::string &what)
 	return av().ok;
 }
 
+bool system_join() { return false; }
+void system_leave() {}
+bool system_ending() { return false; }
+
 std::unique_ptr<spike2_h264> system_create(bool low_delay)
 {
 	if (!av().ok) return nullptr;
@@ -769,6 +781,10 @@ bool system_available(std::string &what)
 	what = "no H.264 decoder on this system (Windows', Linux's and macOS's are used)";
 	return false;
 }
+
+bool system_join() { return false; }
+void system_leave() {}
+bool system_ending() { return false; }
 
 std::unique_ptr<spike2_h264> system_create(bool)
 {
@@ -793,6 +809,10 @@ bool switched_off(std::string &why)
 }
 
 } // anonymous namespace
+
+spike2_h264::on_thread::on_thread() : m_joined(system_join()) {}
+spike2_h264::on_thread::~on_thread() { if (m_joined) system_leave(); }
+bool spike2_h264::process_ending() { return system_ending(); }
 
 bool spike2_h264::available(std::string &what)
 {

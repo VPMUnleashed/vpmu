@@ -2430,6 +2430,7 @@ int core_getSwCol(int colEn) {
 /-----------------------*/
 void (*core_swChangedHook)(int swMatrixNo) = NULL;
 int (*core_readMemoryHook)(UINT32 address, UINT8 *buffer, int size) = NULL;
+UINT32 core_readMemoryBigEndianEnd = 0;
 
 void core_setSw(int swNo, int value) {
   UINT8 bit, set, was;

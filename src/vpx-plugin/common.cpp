@@ -53,11 +53,7 @@ std::filesystem::path GetPluginPath()
    if (GetModuleHandleEx(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, _T("VPMUPluginLoad"), &hm) == 0)
       return std::filesystem::path();
 
-#ifdef _UNICODE
-   const std::wstring pathBuf = GetModulePath<std::wstring>(hm);
-#else
-   const string pathBuf = GetModulePath<string>(hm);
-#endif
+   const std::wstring pathBuf = GetModulePath<std::wstring>(hm); // not the ANSI one: the user may have picked any folder
 #else
    Dl_info info {};
    if (dladdr((void*)&GetPluginPath, &info) == 0 || !info.dli_fname)

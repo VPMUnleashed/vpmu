@@ -12,9 +12,11 @@
 #include "spike2_linux.h"
 #include "spike2_memory.h"
 #include "spike2_paths.h"
+#include "spike2_saves.h"
 #include "spike2_set.h"
 #include "spike2_tv_stills.h"
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -71,11 +73,16 @@ struct machine
 	uint64_t back_since_ns = 0;
 	const spike2_devices::switch_info *back = nullptr; // the coin door's BACK, once found
 	uint64_t last_input_ns = 0; // while the program that chooses the code runs: when a switch last changed
+	// Each code's own settings and scores, in a set with such a program (null in the others), and the code that runs
+	std::shared_ptr<spike2_saves> saves;
+	unsigned code = 0;
 };
 
 std::unique_ptr<machine> g_machine;
 std::mutex g_machine_lock; // the machine coming and going (start, stop) against spike2_pinmame_read_memory() on another thread
 bool g_log_all = false;
+unsigned g_video_ahead = 2;
+uint64_t g_run_ns = 0;
 
 void copy_text(const std::string &s, char *dst, unsigned size)
 {
@@ -145,7 +152,7 @@ void spike2_pinmame_set_lcd(unsigned width, unsigned height)
 
 void spike2_pinmame_set_mini(unsigned width, unsigned height)
 {
-	const bool fits = width && height && width <= SPIKE2_PROJECTOR_WIDTH && height <= SPIKE2_PROJECTOR_HEIGHT;
+	const bool fits = width && height && width <= SPIKE2_TOPPER_WIDTH && height <= SPIKE2_TOPPER_HEIGHT;
 	g_mini_width = fits ? width : SPIKE2_MINI_WIDTH;
 	g_mini_height = fits ? height : SPIKE2_MINI_HEIGHT;
 }
@@ -236,6 +243,15 @@ static bool start_machine(std::unique_ptr<machine> m, spike2_linux::config &cfg,
 		return false;
 	}
 	return true;
+}
+
+// The list of codes (images.conf)
+static std::string conf_text(const spike2_linux::config &cfg)
+{
+	for (const auto &f : cfg.files)
+		if (f.path == MENU_CONF)
+			if (const uint8_t *data = f.resolve ? f.resolve(f.data) : f.data) return std::string(reinterpret_cast<const char *>(data), f.size);
+	return std::string();
 }
 
 // A setting of the list of codes (images.conf: <key>=<value>), false when it has none
@@ -370,6 +386,10 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 		if (*v && !spike2_linux::parse_utc(v, cfg.wall_start_ns)) std::fprintf(stderr, "[spike2] SPIKE2_DATE wants YYYY-MM-DD[THH:MM[:SS]], not '%s': the host's clock\n", v);
 	if (nvram && nvram_size) cfg.nvram.assign(nvram, nvram + nvram_size);
 	cfg.log = machine_log;
+	// VPMU_VIDEO_AHEAD=<0-8>: so many pictures of a clip decoded ahead on its own thread, 0: on the machine's
+	cfg.video_ahead = g_video_ahead;
+	if (const char *v = std::getenv("VPMU_VIDEO_AHEAD"); v && std::isdigit(static_cast<unsigned char>(*v)))
+		cfg.video_ahead = unsigned((std::min)(8ul, std::strtoul(v, nullptr, 10)));
 
 	// A program that chooses the code, when the set has one and its list of codes: it runs first, reading the flippers
 	// and START through the game's boards, and the game starts when it has chosen (start_after_menu). It does not
@@ -379,6 +399,10 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 		program = program || f.path == MENU_PROGRAM;
 		conf = conf || f.path == MENU_CONF;
 	}
+	if (program && conf) { // each code has its own save (spike2_saves.h)
+		m->saves = std::make_shared<spike2_saves>(spike2_saves::titles_of(conf_text(cfg)), cfg.nvram.data(), cfg.nvram.size());
+		cfg.nvram = m->saves->of(0);
+	}
 	const char *menu_env = std::getenv("SPIKE2_MENU");
 	if (program && conf && !(menu_env && *menu_env == '0')) {
 		m->menu = true;
@@ -386,15 +410,18 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 		cfg.executable = MENU_PROGRAM;
 		cfg.tables_program = dir + "/game";
 		cfg.hooks.clear(); // they are the game's addresses
+		cfg.nvram = m->saves->of_menu();
 		m->back_hold_ms = back_hold_ms(cfg);
 		m->menu_start = cfg;
 		machine_log("codes: the set's program that chooses the code runs first (" + std::to_string(m->codes.size() + 1) + " codes)");
 		const std::shared_ptr<spike2_set> kept = m->set;
+		const std::shared_ptr<spike2_saves> saves = m->saves;
 		spike2_linux::config game_cfg = m->game;
 		if (start_machine(std::move(m), cfg, error, error_size)) return 1;
 		machine_log(std::string("codes: the program that chooses the code does not start (") + error + "): the first code");
 		auto first = std::make_unique<machine>();
 		first->set = kept;
+		first->saves = saves;
 		if (error && error_size) *error = 0;
 		return start_machine(std::move(first), game_cfg, error, error_size) ? 1 : 0;
 	}
@@ -402,8 +429,8 @@ int spike2_pinmame_start(const char *game, unsigned boards, const spike2_file *f
 }
 
 // The program that chooses the code has ended: the game starts with the code it chose - its index, the first line of
-// the choice file. No choice, or one the set does not hold: the first code. The program's NVRAM (its last choice,
-// under /data) and the switches the table holds go on to the game
+// the choice file. No choice, or one the set does not hold: the first code. The game starts with that code's own save, with
+// the program's last choice (under /data) in it, and the switches the table holds go on to it
 static void start_after_menu(int forced = -1, const std::string &why = std::string())
 {
 	machine &old = *g_machine;
@@ -438,8 +465,11 @@ static void start_after_menu(int forced = -1, const std::string &why = std::stri
 	m->codes = old.codes;
 	m->menu_start = old.menu_start;
 	m->back_hold_ms = old.back_hold_ms;
+	m->saves = old.saves;
+	m->code = code;
 	spike2_linux::config cfg = old.game;
-	cfg.nvram = old.os.nvram();
+	m->saves->keep_menu(old.os.nvram());
+	cfg.nvram = m->saves->of(code);
 	if (code) {
 		std::map<std::string, size_t> at;
 		for (size_t i = 0; i < cfg.files.size(); i++) at[cfg.files[i].path] = i;
@@ -482,8 +512,10 @@ static void back_to_menu()
 	m->codes = old.codes;
 	m->menu_start = old.menu_start;
 	m->back_hold_ms = old.back_hold_ms;
+	m->saves = old.saves;
 	spike2_linux::config cfg = old.menu_start;
-	cfg.nvram = old.os.nvram();
+	m->saves->keep(old.code, old.os.nvram());
+	cfg.nvram = m->saves->of_menu();
 	held_switches held;
 	switches_held(old, held);
 	m->lcd = std::move(old.lcd);
@@ -555,13 +587,23 @@ int spike2_pinmame_running(char *reason, unsigned reason_size)
 	return 0;
 }
 
+void spike2_pinmame_set_video_ahead(unsigned pictures) { g_video_ahead = pictures; }
+
+void spike2_pinmame_work(unsigned long long *run_ns, unsigned long long *pictures_ns)
+{
+	if (run_ns) *run_ns = g_run_ns;
+	if (pictures_ns) *pictures_ns = spike2_hle_gst_picture_ns();
+}
+
 int spike2_pinmame_run(int cycles)
 {
+	const auto began = std::chrono::steady_clock::now();
 	if (g_machine && cycles > 0 && g_machine->os.state() == spike2_linux::status::running)
 		g_machine->os.run(cycles);
 	if (g_machine && g_machine->menu && g_machine->os.state() != spike2_linux::status::running) start_after_menu();
 	else if (g_machine && g_machine->menu) watch_chooser();
 	else if (g_machine) watch_back();
+	g_run_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count());
 	return cycles;
 }
 
@@ -574,7 +616,12 @@ unsigned spike2_pinmame_read_memory(unsigned address, unsigned char *buffer, uns
 unsigned spike2_pinmame_nvram(unsigned char *dst, unsigned capacity)
 {
 	if (!g_machine) return 0;
-	const std::vector<uint8_t> block = g_machine->os.nvram();
+	std::vector<uint8_t> block = g_machine->os.nvram();
+	if (g_machine->saves) {
+		if (g_machine->menu) g_machine->saves->keep_menu(block);
+		else g_machine->saves->keep(g_machine->code, block);
+		block = g_machine->saves->file();
+	}
 	if (dst && block.size() <= capacity) std::memcpy(dst, block.data(), block.size());
 	return unsigned(block.size());
 }
@@ -792,6 +839,12 @@ unsigned spike2_pinmame_mini_lcd(unsigned char *bgra)
 	if (!g_machine) return 0;
 	if (bgra && g_machine->mini_frames) std::memcpy(bgra, g_machine->mini.data(), g_machine->mini.size());
 	return g_machine->mini_frames;
+}
+
+const unsigned char *spike2_pinmame_mini_lcd_view(unsigned width, unsigned height)
+{
+	if (!g_machine || !g_machine->mini_frames || width != g_mini_width || height != g_mini_height) return nullptr;
+	return g_machine->mini.data();
 }
 
 int spike2_pinmame_tv(unsigned *still, unsigned *level)

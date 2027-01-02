@@ -28,6 +28,9 @@
 //   8. Joysticks: there are none, as on the cabinet, whose buttons come in through the board. Unity's menus move their
 //      selection by any joystick's stick, seen by a program in the background too: a pinball controller's nudge
 //      or plunger axes would choose for the player.
+//   9. The cabinet's speech program. Beetlejuice opens a line to one on 127.0.0.1:12346; the host takes that connection to
+//      the library's link, so the port is never used, and the library starts a second process of this program for it
+//      (spooky_host.exe --listen, spooky_listen.h).
 //
 // Settings come from the environment, so Unity's command line stays exactly what the caller passed:
 //   SPOOKY_HOST_GAME       the game's folder, holding main_Data (default: the current directory)
@@ -36,11 +39,12 @@
 //                          game's folder, the player copied in)
 //   SPOOKY_HOST_CODE       the folder that is /game/code, when it is not <game root>\code (the game's files apart
 //                          from what it writes)
-//   SPOOKY_HOST_CODE_WRITES  "config;...": folders of /game/code the game writes in, which are <game root>\code\...
+//   SPOOKY_HOST_CODE_WRITES  "config;...": folders (or files) of /game/code the game writes in, which are <game root>\code\...
 //                          all the same
 //   SPOOKY_HOST_SHELL      "uname -r=5.10.0-19-amd64;...": a shell command that holds the text gets the answer
 //   SPOOKY_HOST_LINKS      "/dev/WARDEN=tcp:127.0.0.1:49070@11520#token;..."  (@bps = UART pacing, optional;
-//                          #token = the first line sent on the link, which the board's end checks, optional)
+//                          #token = the first line sent on the link, which the board's end checks, optional). "tcp:12346"
+//                          for a device is a port of this computer the game connects to
 //   SPOOKY_HOST_GAME_ROOT  the folder that is /game on the cabinet (default: two folders above the player)
 //   SPOOKY_HOST_OS         answer for GetOSName (default linux; "-" leaves Mono's own answer)
 //   SPOOKY_HOST_LOG        log file;  SPOOKY_HOST_TRACE=1 also logs every new path and P/Invoke name
@@ -83,7 +87,9 @@
 #include <vector>
 
 #include "../../proc/proc_sound_out.h"
+#include "../../vpmu_common/vpmu_sleep.h"   // the pictures' pacing
 #include "spooky_grab_gl.h"
+#include "spooky_listen.h"
 #include "spooky_zip_fs.h"
 
 #pragma comment(lib, "ws2_32.lib")
@@ -223,6 +229,25 @@ bool patch_import(HMODULE mod, const char* func, void* repl) {
             hit = true;
         }
     }
+    return hit;
+}
+
+// The same for a function a module may import by its number alone (Winsock's): every place that holds its address.
+bool patch_import_of(HMODULE mod, void* real, void* repl) {
+    auto base = reinterpret_cast<BYTE*>(mod);
+    auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress || !real) return false;
+    bool hit = false;
+    for (auto imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); imp->Name; ++imp)
+        for (auto at = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imp->FirstThunk); at->u1.Function; ++at) {
+            if (at->u1.Function != reinterpret_cast<ULONG_PTR>(real)) continue;
+            DWORD old;
+            VirtualProtect(&at->u1.Function, sizeof(void*), PAGE_READWRITE, &old);
+            at->u1.Function = reinterpret_cast<ULONG_PTR>(repl);
+            VirtualProtect(&at->u1.Function, sizeof(void*), old, &old);
+            hit = true;
+        }
     return hit;
 }
 
@@ -386,8 +411,11 @@ bool map_game(LPCWSTR p, std::wstring& out) {
     out = g_game_root;
     if (!g_code_dir.empty() && sep(rest[0]) && _wcsnicmp(rest + 1, L"code", 4) == 0 && (rest[5] == 0 || sep(rest[5]))) {
         bool own = false;
-        for (const std::wstring& w : g_code_writes)
-            if (rest[5] && _wcsnicmp(rest + 6, w.c_str(), w.size()) == 0 && (rest[6 + w.size()] == 0 || sep(rest[6 + w.size()]))) own = true;
+        for (const std::wstring& w : g_code_writes) {   // either slash, as the game has them
+            size_t n = 0;
+            while (rest[5] && n < w.size() && rest[6 + n] && (sep(w[n]) ? sep(rest[6 + n]) : towlower(w[n]) == towlower(rest[6 + n]))) ++n;
+            if (rest[5] && n == w.size() && (rest[6 + n] == 0 || sep(rest[6 + n]))) own = true;
+        }
         if (!own) {
             out = g_code_dir;
             rest += 5;
@@ -945,7 +973,22 @@ HANDLE WINAPI h_CreateFileW(LPCWSTR p, DWORD a, DWORD s, LPSECURITY_ATTRIBUTES s
     HANDLE h = zip_create(m, a, s, sa, c, f, t, handled);
     return handled ? h : real_CreateFileW(m, a, s, sa, c, f, t);
 }
+// a device the game's links name (/dev/<name>, \dev\<name>, X:\dev\<name>): it is there, as on the cabinet
+bool dev_linked(LPCWSTR p) {
+    if (!p) return false;
+    if (wcsncmp(p, L"\\\\?\\", 4) == 0) p += 4;
+    if (p[0] && p[1] == L':') p += 2;
+    std::string n = u8(p);
+    for (char& c : n)
+        if (c == '\\') c = '/';
+    if (n.compare(0, 5, "/dev/") != 0) return false;
+    for (const Link& L : g_links)
+        if (_stricmp(L.dev.c_str(), n.c_str()) == 0) return true;
+    return false;
+}
+
 DWORD WINAPI h_GetFileAttributesW(LPCWSTR p) {
+    if (dev_linked(p)) return FILE_ATTRIBUTE_NORMAL;
     std::wstring k;
     LPCWSTR m = mapped("GetFileAttributesW", p, k);
     WIN32_FILE_ATTRIBUTE_DATA d{};
@@ -954,6 +997,12 @@ DWORD WINAPI h_GetFileAttributesW(LPCWSTR p) {
     return real_GetFileAttributesW(m);
 }
 BOOL WINAPI h_GetFileAttributesExW(LPCWSTR p, GET_FILEEX_INFO_LEVELS l, LPVOID d) {
+    if (l == GetFileExInfoStandard && d && dev_linked(p)) {
+        WIN32_FILE_ATTRIBUTE_DATA x{};
+        x.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        *static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(d) = x;
+        return TRUE;
+    }
     std::wstring k;
     LPCWSTR m = mapped("GetFileAttributesExW", p, k);
     if (g_zip_on && l == GetFileExInfoStandard && d) {
@@ -1399,6 +1448,43 @@ HANDLE open_port(const char* dev) {
     logf("[serial] open %s -> tcp %s:%d, handle %p, pacing %.0f B/s", dev, L->host.c_str(), L->port, p->token, p->bps);
     SetLastError(ERROR_SUCCESS);
     return p->token;
+}
+
+// The game's connections to this computer's own ports: one that has a link ("tcp:12346") goes there, its token first
+decltype(&connect) real_connect;
+
+int WSAAPI h_connect(SOCKET s, const sockaddr* name, int len) {
+    const auto* to = reinterpret_cast<const sockaddr_in*>(name);
+    const Link* L = nullptr;
+    if (to && len >= int(sizeof *to) && to->sin_family == AF_INET && to->sin_addr.s_addr == htonl(INADDR_LOOPBACK))
+        L = find_link(("tcp:" + std::to_string(ntohs(to->sin_port))).c_str());
+    if (!L) return real_connect(s, name, len);
+    sockaddr_in a = *to;
+    a.sin_port = htons(u_short(L->port));
+    int rc = real_connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    if (rc != 0 && WSAGetLastError() == WSAEWOULDBLOCK) {   // a socket that does not wait: it is there in a moment
+        fd_set up;
+        FD_ZERO(&up);
+        FD_SET(s, &up);
+        const timeval tv{ 2, 0 };
+        rc = select(0, nullptr, &up, nullptr, &tv) == 1 ? 0 : -1;
+    }
+    const std::string line = L->token + "\n";
+    if (rc == 0 && send(s, line.data(), int(line.size()), 0) != int(line.size())) rc = -1;
+    logf("[net] the game's connection to %s -> %s:%d%s", L->dev.c_str(), L->host.c_str(), L->port, rc ? ": refused" : "");
+    if (rc) WSASetLastError(WSAECONNREFUSED);
+    else WSASetLastError(0);
+    return rc;
+}
+
+// Mono's connect, when a link stands for a port
+void hook_connect(HMODULE mono) {
+    bool any = false;
+    for (auto& L : g_links) any = any || L.dev.compare(0, 4, "tcp:") == 0;
+    if (!any) return;
+    real_connect = reinterpret_cast<decltype(real_connect)>(GetProcAddress(GetModuleHandleW(L"ws2_32.dll"), "connect"));
+    if (!patch_import_of(mono, reinterpret_cast<void*>(real_connect), reinterpret_cast<void*>(&h_connect)))
+        logf("[net] mono does not import connect: the game's ports are this computer's");
 }
 
 u_long pending_in(Port& p) {
@@ -2848,23 +2934,12 @@ void screen_wait() {
     static LONGLONG due = 0;
     const double hz = g_loading ? double(g_load_fps) : every ? double(g_screen_hz) / every : 0;
     if (!every || hz <= 0) { due = 0; return; }
-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-#endif
-    static HANDLE timer = [] {
-        HANDLE h = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-        return h ? h : CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);   // before Windows 10 1803
-    }();
     static const LONGLONG second = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart; }();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     const LONGLONG one = LONGLONG(double(second) / hz);
     if (!due || now.QuadPart > due + one) due = now.QuadPart;   // the first, or later than a whole picture: from here on
-    else if (now.QuadPart < due && timer) {
-        LARGE_INTEGER t;
-        t.QuadPart = -std::max<LONGLONG>(1, (due - now.QuadPart) * 10000000 / second);
-        if (SetWaitableTimer(timer, &t, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 1000);
-    }
+    else if (now.QuadPart < due) vpmu_sleep::sleep_ns(std::min<LONGLONG>((due - now.QuadPart) * 1000000000 / second, 1000000000));
     due += one;
 }
 
@@ -2995,6 +3070,7 @@ void hook_mono(HMODULE m) {
     patch_import(m, "LoadLibraryExW", reinterpret_cast<void*>(&unity_LoadLibraryExW));
     patch_paths(m);
     patch_zip(m);
+    hook_connect(m);
 }
 
 void on_loaded(HMODULE m) {
@@ -3149,6 +3225,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int show) {
     std::wstring logp = env(L"SPOOKY_HOST_LOG");
     if (!logp.empty()) g_log = _wfopen(logp.c_str(), L"w");
     g_trace = env(L"SPOOKY_HOST_TRACE") == L"1";
+    if (cmdline && wcsncmp(cmdline, L"--listen", 8) == 0) {   // not a game: what listens to the player for one
+        WSADATA wsa;
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        return spooky_listen::run(&logf, g_trace);
+    }
     g_fps_log = env(L"SPOOKY_HOST_FPS_LOG") == L"1";
     g_joysticks = env(L"SPOOKY_HOST_JOYSTICKS") == L"1";
     {

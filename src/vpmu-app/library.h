@@ -32,6 +32,16 @@ struct GameRow
    int roms = 0;                    // ROM files in the set
    std::vector<std::string> wrong;  // "<file>: <what is wrong>" (the first place it is wrong in)
    std::vector<SetPlace> places;    // where it is: the tables' own roms folders holding it, then the shared one
+   // A custom set: a changed version of one of the games, in no driver of the library's. Its zip says what it is
+   // (src/libpinmame/customs.h); the library lists those in the folders it is given
+   struct Custom
+   {
+      std::string base;             // the library's set whose machine it runs on
+      std::string version, date;    // its maker's version, the day its files are from ("2026-12-30"); empty: not known
+   };
+   std::string custom_text() const;   // "a custom version of jpark_116h, version 3, from 2026-12-30"
+   bool is_custom() const { return !custom.base.empty(); }
+   Custom custom;
    std::string where() const;       // the tables' names and "roms folder", for a list
    const SetPlace* ready_place() const;
 };
@@ -42,8 +52,10 @@ std::string machine_title(const std::string& title);
 
 // Where Add a game puts a set, by the user's setup. Sets kept with the tables (Vpx::sets_with_tables): the roms folder
 // of the table that holds another version of the same game (the same model first: LE, Pro, ...); if no table does,
-// the shared roms folder. Otherwise the shared roms folder. Empty if there is none; why says where and why, or why not
-fs::path place_set(const Vpx& x, const std::vector<GameRow>& games, const std::string& set, std::string& why);
+// the shared roms folder. Otherwise the shared roms folder. Empty if there is none; why says where and why, or why not.
+// A custom set that is there stays where it is; a new one goes where its base's would (`custom_base`: VPMU's set it runs
+// on the machine of, for a set the library does not list)
+fs::path place_set(const Vpx& x, const std::vector<GameRow>& games, const std::string& set, std::string& why, const std::string& custom_base = {});
 
 class Library
 {
@@ -77,6 +89,7 @@ private:
    struct Api;
    bool configure(const PinmameFolders& f, std::string& error);
    void run_scan(bool publish, std::vector<GameRow>* out);
+   void add_customs(const SetPlace* of_table, std::vector<GameRow>& rows);   // of the roms folder the library has now
    void wait();
 
    PinmameFolders m_shared;

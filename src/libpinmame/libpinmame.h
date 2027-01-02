@@ -351,6 +351,16 @@ typedef struct {
 	int32_t found;
 } PinmameGame;
 
+/* A custom set on the ROM path: a game the library runs, changed by someone else (libpinmame/customs.h) */
+typedef struct {
+	const char* name;
+	const char* base;    /* the library's set whose machine it runs on */
+	const char* title;
+	const char* version; /* "" when its maker gave none */
+	const char* date;    /* of its software, "2026-12-30", or "" */
+	const char* problem; /* why it does not run, or NULL: then PinmameGetGames lists it too */
+} PinmameCustom;
+
 // Audit state of a ROM file, reported in PinmameRom::state. UNKNOWN until the ROM has been audited by
 // PinmameAuditGameRom. The other values are PinMAME's internal AUD_* codes, which are also the values
 // VPinMAME's IRom::get_State reports
@@ -472,6 +482,7 @@ typedef struct {
 } PinmameKeyboardInfo;
 
 typedef void (PINMAMECALLBACK *PinmameGameCallback)(PinmameGame* p_game, void* const p_userData);
+typedef void (PINMAMECALLBACK *PinmameCustomCallback)(PinmameCustom* p_custom, void* const p_userData);
 typedef void (PINMAMECALLBACK *PinmameRomCallback)(PinmameRom* p_rom, void* const p_userData);
 typedef void (PINMAMECALLBACK *PinmameOnStateUpdatedCallback)(int state, void* const p_userData);
 typedef void (PINMAMECALLBACK *PinmameOnDisplayAvailableCallback)(int index, int displayCount, PinmameDisplayLayout* p_displayLayout, void* const p_userData);
@@ -506,6 +517,11 @@ typedef struct {
 
 PINMAMEAPI PINMAME_STATUS PinmameGetGame(const char* const p_name, PinmameGameCallback callback, void* const p_userData);
 PINMAMEAPI PINMAME_STATUS PinmameGetGames(PinmameGameCallback callback, void* const p_userData);
+
+/* The custom sets on the ROM path, those that do not run too. Not while a game runs (PINMAME_STATUS_GAME_ALREADY_RUNNING).
+   The strings are valid until the next PinmameGetCustoms or PinmameGetGames */
+PINMAMEAPI PINMAME_STATUS PinmameGetCustoms(PinmameCustomCallback callback, void* const p_userData);
+
 // The file that defines the named game's driver, without its folders (as "spike2.c"); NULL if no game has that name
 // or the config is not set. It tells a game's system before the game runs (PinmameGetHardwareGen answers only for
 // the running game)
@@ -546,6 +562,10 @@ PINMAMEAPI int PinmameGetHandleMechanics();
 PINMAMEAPI void PinmameSetHandleMechanics(const int handleMechanics);
 PINMAMEAPI PINMAME_DMD_MODE PinmameGetDmdMode();
 PINMAMEAPI void PinmameSetDmdMode(const PINMAME_DMD_MODE dmdMode);
+// Nonzero lets a game that listens to its player (Beetlejuice) open this computer's default microphone, from the next
+// PinmameRun() on. 0 unless the host sets it: no game does. Windows only, elsewhere no game listens
+PINMAMEAPI int PinmameGetMicrophone();
+PINMAMEAPI void PinmameSetMicrophone(const int microphone);
 PINMAMEAPI PINMAME_STATUS PinmameRun(const char* const p_name);
 PINMAMEAPI int PinmameIsRunning();
 PINMAMEAPI PINMAME_STATUS PinmamePause(const int pause);
@@ -588,6 +608,9 @@ PINMAMEAPI int PinmameGetNVRAM(PinmameNVRAMState* const p_nvramStates);
 PINMAMEAPI int PinmameGetChangedNVRAM(PinmameNVRAMState* const p_nvramStates);
 PINMAMEAPI int PinmameReadMainCPUByte(uint32_t address, uint8_t* const p_value);
 PINMAMEAPI int PinmameReadMainCPUMemory(uint32_t address, uint8_t* const p_buffer, int size);
+// A number of 1, 2 or 4 bytes in the byte order of the game's own program. Returns 1 with p_value set, or 0 when it can't
+// be read: no game running, or not all of its bytes readable
+PINMAMEAPI int PinmameReadMainCPUValue(uint32_t address, int size, uint32_t* const p_value);
 PINMAMEAPI int PinmameWriteMainCPUMemory(uint32_t address, const uint8_t* const p_buffer, int size);
 PINMAMEAPI const uint8_t* PinmameGetRawMemoryRegion(const int region);
 PINMAMEAPI size_t PinmameGetRawMemoryRegionLength(const int region);

@@ -117,11 +117,12 @@ function(pinmame_add_macos_pinproc314)
       DEPENDS proc_process_macos_test USES_TERMINAL VERBATIM)
 
    # Synthetic scene, PNG and WAV through the existing portable AV components.
-   add_executable(proc_av_macos_test
+    add_executable(proc_av_macos_test
       ${_src}/proc/tests/macos_av_test.cpp
       ${_src}/proc/av/av_decode.c ${_src}/proc/av/av_audio.cpp ${_src}/proc/av/av_draw.cpp
       ${_src}/proc/av/av_files.cpp ${_src}/proc/av/av_scene.cpp
-      ${_src}/proc/av/av_video.cpp)
+       ${_src}/proc/av/av_video.cpp)
+    vpmu_common_attach(proc_av_macos_test)
    set_target_properties(proc_av_macos_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
    add_custom_target(check_proc_av_macos
       COMMAND ${Python3_EXECUTABLE} ${_src}/proc/tests/test_av_macos.py $<TARGET_FILE:proc_av_macos_test>
@@ -158,12 +159,13 @@ function(pinmame_add_macos_pinproc314)
          target_compile_definitions(proc PRIVATE ${_game_defs})
 
          # Separate diagnostic harness: never replaces the installed plugin.
-         add_executable(proc_tank_macos_harness ${_src}/proc/tests/macos_tank_harness.cpp
+          add_executable(proc_tank_macos_harness ${_src}/proc/tests/macos_tank_harness.cpp
             ${_src}/proc/macos_process.cpp ${_src}/proc/proc_game.cpp ${_src}/proc/proc_av.cpp
             ${_src}/proc/proc_board.cpp ${_src}/proc/proc_link.cpp ${_src}/spooky/spooky_unpack.cpp
             ${_src}/proc/av/av_decode.c ${_src}/proc/av/av_audio.cpp ${_src}/proc/av/av_display.cpp
             ${_src}/proc/av/av_draw.cpp ${_src}/proc/av/av_files.cpp ${_src}/proc/av/av_scene.cpp
-            ${_src}/proc/av/av_video.cpp ${_src}/proc/av/av_video_ffmpeg.cpp)
+             ${_src}/proc/av/av_video.cpp ${_src}/proc/av/av_video_ffmpeg.cpp)
+          vpmu_common_attach(proc_tank_macos_harness)
          target_include_directories(proc_tank_macos_harness PRIVATE ${CMAKE_BINARY_DIR})
          target_sources(proc_tank_macos_harness PRIVATE $<TARGET_OBJECTS:proc_ffmpeg9>)
          target_compile_definitions(proc_tank_macos_harness PRIVATE ${_game_defs})
@@ -191,10 +193,11 @@ function(pinmame_add_macos_pinproc314)
             $<TARGET_FILE:proc_video_macos_test> "${_ff}/bin/ffmpeg" "${_ff}/lib"
          DEPENDS proc_video_macos_test USES_TERMINAL VERBATIM)
 
-      add_executable(proc_display_macos_test ${_src}/proc/tests/macos_display_test.cpp
+       add_executable(proc_display_macos_test ${_src}/proc/tests/macos_display_test.cpp
          ${_src}/proc/proc_av.cpp ${_src}/proc/av/av_decode.c ${_src}/proc/av/av_audio.cpp
          ${_src}/proc/av/av_display.cpp ${_src}/proc/av/av_draw.cpp ${_src}/proc/av/av_files.cpp
-         ${_src}/proc/av/av_scene.cpp ${_src}/proc/av/av_video.cpp ${_src}/proc/av/av_video_ffmpeg.cpp)
+          ${_src}/proc/av/av_scene.cpp ${_src}/proc/av/av_video.cpp ${_src}/proc/av/av_video_ffmpeg.cpp)
+       vpmu_common_attach(proc_display_macos_test)
       target_include_directories(proc_display_macos_test PRIVATE ${CMAKE_BINARY_DIR})
       target_sources(proc_display_macos_test PRIVATE $<TARGET_OBJECTS:proc_ffmpeg9>)
       target_compile_definitions(proc_display_macos_test PRIVATE VPMU_PROC_FFMPEG=1)
@@ -207,11 +210,12 @@ function(pinmame_add_macos_pinproc314)
 
       # Diagnostic only: this measures VPMU's synthetic audio/video outputs,
       # not VPX's rendering queue or the Mac's physical audio/display latency.
-      add_executable(proc_sync_macos_probe ${_src}/proc/tests/macos_sync_probe.cpp
+       add_executable(proc_sync_macos_probe ${_src}/proc/tests/macos_sync_probe.cpp
          ${_src}/proc/proc_av.cpp ${_src}/proc/av/av_decode.c ${_src}/proc/av/av_audio.cpp
          ${_src}/proc/av/av_display.cpp ${_src}/proc/av/av_draw.cpp ${_src}/proc/av/av_files.cpp
          ${_src}/proc/av/av_scene.cpp ${_src}/proc/av/av_video.cpp ${_src}/proc/av/av_video_ffmpeg.cpp
-         $<TARGET_OBJECTS:proc_ffmpeg9>)
+          $<TARGET_OBJECTS:proc_ffmpeg9>)
+       vpmu_common_attach(proc_sync_macos_probe)
       target_include_directories(proc_sync_macos_probe PRIVATE ${CMAKE_BINARY_DIR})
       target_compile_definitions(proc_sync_macos_probe PRIVATE VPMU_PROC_FFMPEG=1)
       set_target_properties(proc_sync_macos_probe PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -223,11 +227,12 @@ function(pinmame_add_macos_pinproc314)
 
       # This variant of game::start is compiled into this test executable ONLY.
       # The actual macOS plugin keeps rejecting P-ROC game startup.
-      add_executable(proc_game_macos_test ${_src}/proc/tests/macos_game_test.cpp
+       add_executable(proc_game_macos_test ${_src}/proc/tests/macos_game_test.cpp
          ${_src}/proc/macos_process.cpp ${_src}/proc/proc_game.cpp ${_src}/proc/proc_av.cpp
          ${_src}/proc/av/av_decode.c ${_src}/proc/av/av_audio.cpp ${_src}/proc/av/av_display.cpp
          ${_src}/proc/av/av_draw.cpp ${_src}/proc/av/av_files.cpp ${_src}/proc/av/av_scene.cpp
-         ${_src}/proc/av/av_video.cpp ${_src}/proc/av/av_video_ffmpeg.cpp)
+          ${_src}/proc/av/av_video.cpp ${_src}/proc/av/av_video_ffmpeg.cpp)
+       vpmu_common_attach(proc_game_macos_test)
       target_include_directories(proc_game_macos_test PRIVATE ${CMAKE_BINARY_DIR})
       target_sources(proc_game_macos_test PRIVATE $<TARGET_OBJECTS:proc_ffmpeg9>)
       target_compile_definitions(proc_game_macos_test PRIVATE VPMU_MACOS_SYNTHETIC_GAME_TEST=1

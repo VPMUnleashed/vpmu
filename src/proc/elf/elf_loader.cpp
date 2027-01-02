@@ -80,12 +80,12 @@ struct module {
 	uint64_t init = 0, init_array = 0, init_arraysz = 0;
 	size_t tls_id = 0;
 	const uint8_t *tls_image = nullptr;
-	size_t tls_filesz = 0, tls_memsz = 0, tls_align = 1;
+	size_t tls_filesz = 0, tls_memsz = 0, tls_align = 1, tls_own_align = 1;
 	void *eh_frame = nullptr;
 	const Phdr *ph_mem = nullptr;
 	link_map_t lm = {};
 	bool relocated = false, inited = false;
-	int guards = 0;
+	int guards = 0, fs_reads = 0;
 };
 
 namespace {
@@ -197,6 +197,48 @@ int patch_guards(module *m)
 	return n;
 }
 
+// A program's own thread-local variables (its executable's: a library asks for its own by __tls_get_addr): its code has
+// them at fixed places below fs's base, `mov r64, fs:[-24]` and the like, and takes the base itself from fs:[0]. Each such
+// place becomes a slot of Windows' own thread-local storage, which is as near (gs:[0x1480 + 8 * slot], an instruction of the
+// same 9 bytes); the base's slot points past a block of the thread's own, made by thread_starts.
+struct fs_place { int32_t at; DWORD slot; uint64_t first; };
+std::vector<fs_place> g_fs_places;
+size_t g_fs_block = 0;             // the block's size; 0: the program asks for no base
+const module *g_fs_module = nullptr;
+
+bool patch_fs(module *m, std::string &error)
+{
+	const int32_t lowest = -int32_t((m->tls_memsz + m->tls_own_align - 1) / m->tls_own_align * m->tls_own_align);
+	for (const Phdr &p : m->ph) {
+		if (p.type != PT_LOAD || !(p.flags & PF_X) || p.filesz < 9) continue;
+		uint8_t *c = reinterpret_cast<uint8_t *>(m->base + p.vaddr);
+		for (size_t i = 0; i + 9 <= p.filesz; i++) {
+			if (c[i] != 0x64 || (c[i + 1] != 0x48 && c[i + 1] != 0x4C) || (c[i + 2] != 0x8B && c[i + 2] != 0x89)) continue;
+			if ((c[i + 3] & 0xC7) != 0x04 || c[i + 4] != 0x25) continue;
+			int32_t at;
+			memcpy(&at, c + i + 5, 4);
+			if (at > 0 || at < lowest || (at == 0 && c[i + 2] != 0x8B)) continue;
+			auto f = std::find_if(g_fs_places.begin(), g_fs_places.end(), [&](const fs_place &x) { return x.at == at; });
+			if (f == g_fs_places.end()) {
+				const DWORD slot = TlsAlloc();
+				if (slot >= 64) { error = m->soname + ": no slot left for its thread-local storage"; return false; }
+				uint64_t first = 0;
+				const size_t from = size_t(at - lowest);
+				if (at && from + 8 <= m->tls_filesz) memcpy(&first, m->tls_image + from, 8);
+				g_fs_places.push_back({ at, slot, first });
+				f = std::prev(g_fs_places.end());
+				if (!at) { g_fs_block = size_t(-lowest); g_fs_module = m; }
+			}
+			c[i] = 0x65;   // gs:
+			const uint32_t to = 0x1480 + 8 * uint32_t(f->slot);
+			memcpy(c + i + 5, &to, 4);
+			m->fs_reads++;
+			i += 8;
+		}
+	}
+	return true;
+}
+
 module *map_elf(const std::string &soname, const std::string &host, std::string &error)
 {
 	auto m = std::make_unique<module>();
@@ -257,6 +299,7 @@ module *map_elf(const std::string &soname, const std::string &host, std::string 
 			m->tls_filesz = size_t(p.filesz);
 			m->tls_memsz = size_t(p.memsz);
 			m->tls_align = size_t(std::max<uint64_t>(p.align, 16));
+			m->tls_own_align = size_t(std::max<uint64_t>(p.align, 1));
 		}
 	}
 	if (!m->ph_mem) {
@@ -290,6 +333,7 @@ module *map_elf(const std::string &soname, const std::string &host, std::string 
 	m->lm.l_name = m->path.c_str();
 	m->lm.l_ld = m->dyn;
 	m->guards = patch_guards(m.get());
+	if (m->tls_memsz && g_modules.end() == std::find_if(g_modules.begin(), g_modules.end(), [](auto &x) { return !x->provided; }) && !patch_fs(m.get(), error)) return nullptr;
 	module *r = m.get();
 	if (!g_modules.empty()) { r->lm.l_prev = &g_modules.back()->lm; g_modules.back()->lm.l_next = &r->lm; }
 	g_modules.push_back(std::move(m));
@@ -624,6 +668,20 @@ void *tls_get(uint64_t id, uint64_t offset)
 	return blk + offset;
 }
 
+void thread_starts()
+{
+	for (const fs_place &f : g_fs_places) {
+		if (f.at) { TlsSetValue(f.slot, reinterpret_cast<void *>(f.first)); continue; }
+		// (not given back: the program has few threads, and they stay)
+		uint8_t *b = static_cast<uint8_t *>(_aligned_malloc(g_fs_block + 64, 64));
+		memset(b, 0, g_fs_block + 64);
+		memcpy(b, g_fs_module->tls_image, std::min(g_fs_module->tls_filesz, g_fs_block));
+		TlsSetValue(f.slot, b + g_fs_block);
+	}
+}
+
+bool image_has(const std::string &soname) { return !lib_path(soname).empty(); }
+
 void at_exit(const void *fn, void *arg, void *)
 {
 	std::lock_guard<std::recursive_mutex> l(g_lock);
@@ -691,6 +749,7 @@ int run_program(const std::string &path, const std::vector<std::string> &args, s
 		}
 		if (!finish(added, error)) return -1;
 	}
+	thread_starts();
 	g_argv_store = args;
 	for (std::string &s : g_argv_store) g_argv.push_back(s.data());
 	g_argv.push_back(nullptr);

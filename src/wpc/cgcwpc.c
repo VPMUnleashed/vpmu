@@ -486,6 +486,7 @@ static void wr_start(const wr_build *build)
   cgc_title_run = wr_run;
   /* the machine at rest: the coin door shut (the table moves the balls) */
   core_setSw(22, 1);
+  core_readMemoryBigEndianEnd = 0x10000; /* the 6809's 64 KB; the ARM program's own numbers are low byte first */
   core_readMemoryHook = wr_readMemory;
   /* the outputs as wpc.c sets them up */
   coreGlobals.nLamps = 64 + core_gameData->hw.lampCol * 8;
@@ -510,6 +511,7 @@ static MACHINE_STOP(cgcwpc)
   cgc_title_run = NULL;
   cgc_pinmame_stop();
   core_readMemoryHook = NULL; /* after the stop: a read meanwhile finds no machine and gets nothing */
+  core_readMemoryBigEndianEnd = 0;
 }
 
 /* the FRAM: 32 KB, as the game keeps it (the ROM's NVRAM, the remake's settings, audits) */

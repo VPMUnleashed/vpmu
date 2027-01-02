@@ -7,6 +7,7 @@
 
 #include "nlohmann/json.hpp"
 
+#include <cmath>
 #include <thread>
 #include <format>
 #include <fstream>
@@ -396,6 +397,41 @@ vector<uint8_t> Controller::GetNVRAM() const
       buffer[i] = nvramBuffer[i].currStat;
 
    return buffer;
+}
+
+// An address as a script gives it. VBScript has no unsigned 32-bit number: a hexadecimal literal from &H80000000 on is a
+// negative Long, and a sum that passes &H7FFFFFFF is a Double. Both are taken; a fraction, or a range that is not within
+// the 32-bit address space, is no address
+static bool GetMemoryAddress(double value, int size, uint32_t& address)
+{
+   if (value < 0.0 && value >= -2147483648.0)
+      value += 4294967296.0;
+   if (value < 0.0 || value > 4294967296.0 - size || value != std::floor(value))
+      return false;
+   address = static_cast<uint32_t>(value);
+   return true;
+}
+
+static int32_t ReadMemoryValue(double where, int size, int32_t otherwise)
+{
+   uint32_t address, value;
+   return GetMemoryAddress(where, size, address) && PinmameReadMainCPUValue(address, size, &value) ? static_cast<int32_t>(value) : otherwise;
+}
+
+int32_t Controller::ReadMemory32(double address, int32_t otherwise) const { return ReadMemoryValue(address, 4, otherwise); }
+
+int32_t Controller::ReadMemory8(double address, int32_t otherwise) const { return ReadMemoryValue(address, 1, otherwise); }
+
+vector<uint8_t> Controller::ReadMemory(double address, int size) const
+{
+   constexpr int maxSize = 65536; // VPX gives the script a VARIANT (24 bytes) for each byte
+   uint32_t start;
+   if (size <= 0 || size > maxSize || !GetMemoryAddress(address, size, start))
+      return {};
+   vector<uint8_t> bytes(size);
+   if (PinmameReadMainCPUMemory(start, bytes.data(), size) != size)
+      return {};
+   return bytes;
 }
 
 const vector<PinmameNVRAMState>& Controller::GetChangedNVRAM()

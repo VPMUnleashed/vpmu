@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -35,7 +36,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "../vpmu_common/vpmu_block.h"
 #else
+#include "shm_leftovers.h"
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -87,15 +90,17 @@ public:
 
 	Header *header() const { return m_header; }
 
-	bool create(const std::string &name, uint32_t slot_bytes) {
+	// access: on Windows a game's place for it when the game runs in a container (vpmu_block.h), else null
+	bool create(const std::string &name, uint32_t slot_bytes, void *access = nullptr) {
 		close();
 		const size_t size = block_size(slot_bytes);
 #ifdef _WIN32
-		m_handle = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, DWORD(uint64_t(size) >> 32), DWORD(size),
-			os_name(name).c_str());
+		m_handle = vpmu_container::make_block(access, name, size);
 		if (!m_handle) return false;
 		void *p = MapViewOfFile(m_handle, FILE_MAP_ALL_ACCESS, 0, 0, size);
 #else
+		(void)access;
+		shm_leftovers::clear();
 		m_name = os_name(name);
 		m_owner = true;
 		const int fd = shm_open(m_name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -200,6 +205,12 @@ private:
 	int m_slot = 0;
 };
 
+// A writer that ended, perhaps in the middle of a frame, before another one starts: no slot is left half written
+inline void writer_gone(Header *h) {
+	if (!h) return;
+	for (Slot &s : h->slot) if (s.seq.load(std::memory_order_acquire) & 1) s.seq.fetch_add(1, std::memory_order_acq_rel);
+}
+
 // The reader's side: the newest frame, scaled (nearest pixel) to dst's width x height, top row first, as
 // 32-bit pixels; dst_pitch in pixels. 1: a new frame is in dst; 0: none new since `seen` (dst untouched);
 // -1: none yet, or this one was torn (dst may be partly written: the caller keeps its last good frame
@@ -217,13 +228,19 @@ inline int read_newest(Header *h, uint32_t &seen, uint32_t *dst, int dst_pitch, 
 	const uint32_t sw = s.width, sh = s.height, stride = s.stride, flags = s.flags;
 	if (!sw || !sh || uint64_t(stride) * sh > h->slot_bytes) return -1;
 	const uint8_t *src = slot_data(h, i);
+	// scaled: each column's source column worked out once a frame, not with a division a pixel
+	thread_local std::vector<uint32_t> cols;
+	if (sw != uint32_t(width)) {
+		cols.resize(size_t(width));
+		for (int x = 0; x < width; x++) cols[size_t(x)] = uint32_t(uint64_t(x) * sw / uint32_t(width));
+	}
 	for (int y = 0; y < height; y++) {
 		uint32_t sy = uint32_t(uint64_t(y) * sh / uint32_t(height));
 		if (flags & kBottomUp) sy = sh - 1 - sy;
 		const uint32_t *row = reinterpret_cast<const uint32_t *>(src + size_t(sy) * stride);
 		uint32_t *out = dst + size_t(y) * size_t(dst_pitch);
 		if (sw == uint32_t(width)) memcpy(out, row, size_t(width) * 4);
-		else for (int x = 0; x < width; x++) out[x] = row[uint64_t(x) * sw / uint32_t(width)];
+		else for (int x = 0; x < width; x++) out[x] = row[cols[size_t(x)]];
 	}
 	std::atomic_thread_fence(std::memory_order_acquire);
 	if (s.seq.load(std::memory_order_acquire) != seq) return -1;   // written over while read: dropped

@@ -6,6 +6,7 @@
 
 #ifdef __linux__
 
+#include "../spooky/program_env.h"
 #include "../spooky/spooky_sandbox.h"
 
 #include <dlfcn.h>
@@ -61,15 +62,6 @@ bool write_file(const std::string &path, const std::string &text)
 	return bool(out);
 }
 
-// the engine: Godot's release export template for Linux, as the cabinet's own program is, else that version's editor
-std::string find_engine(const std::string &version)
-{
-	const std::string dir = library_folder() + "/godot/" + version + "/";
-	for (const std::string &name : { std::string("linux_release.x86_64"), "Godot_v" + version + "-stable_linux.x86_64" })
-		if (game::is_file(dir + name) && access((dir + name).c_str(), X_OK) == 0) return dir + name;
-	return std::string();
-}
-
 // this process's environment with ours set over it, and no other setting of ours in it but SPOOKY_HOST_WINDOW (show: the
 // game's window stays in sight)
 std::vector<std::string> environment(const std::vector<std::pair<std::string, std::string>> &set)
@@ -83,6 +75,7 @@ std::vector<std::string> environment(const std::vector<std::pair<std::string, st
 	}
 	for (const auto &kv : set)
 		if (!kv.second.empty()) out.push_back(kv.first + "=" + kv.second);
+	program_env::drop_static_tls(out);
 	return out;
 }
 
@@ -96,6 +89,19 @@ std::vector<char *> pointers(const std::vector<std::string> &strings)
 
 } // namespace
 
+// the settings the game starts with before its first boot (fast_public.h's first), in the engine's folder of the
+// game's files (user://, below XDG_DATA_HOME). True: written; nothing when the game has run, or has none
+static bool first_settings(const std::string &first, const std::string &state, std::string &name)
+{
+	const size_t eq = first.find('='), slash = first.find('/');
+	if (eq == std::string::npos || slash == std::string::npos || slash > eq) return false;
+	const std::string folder = state + "/godot/app_userdata/" + first.substr(0, slash);
+	std::error_code ec;
+	if (fs::exists(folder, ec)) return false;   // they are the player's
+	name = first.substr(slash + 1, eq - slash - 1);
+	return make_dirs(folder) && write_file(folder + "/" + name, first.substr(eq + 1));
+}
+
 bool game::is_file(const std::string &path)
 {
 	struct stat st;
@@ -104,10 +110,26 @@ bool game::is_file(const std::string &path)
 
 bool game::start(const setup &s, std::string &error)
 {
+	m_setup = s;
+	m_screen = godot_screen::choice();
+	if (!s.frames.empty() && !godot_screen::choose(m_screen, error)) { stop(); return false; }
+	return start(error);
+}
+
+bool game::start_in_window(std::string &reason)
+{
+	if (!m_pid || !ended() || !godot_screen::in_window_now(m_screen, WIFSIGNALED(m_status) || WEXITSTATUS(m_status) != 0, reason)) return false;
+	m_log("%s: it starts once more, in a window", reason.c_str());
+	return start(reason);
+}
+
+bool game::start(std::string &error)
+{
+	const setup &s = m_setup;
 	stop();
-	const std::string lib = library_folder(), engine = find_engine(s.version);
+	const std::string lib = library_folder(), engine = godot_screen::engine(lib, s.version, error);
 	const std::string extension = lib + "/vpmu_fast_gd.so", shim = lib + "/libspooky_host.so";
-	if (engine.empty()) { error = "Godot " + s.version + " is not beside VPMU (godot/" + s.version + "/): in the VPMU app, Games, its Install puts it there"; return false; }
+	if (engine.empty()) return false;
 	for (const std::string &needed : { extension, shim })
 		if (!is_file(needed)) { error = needed.substr(lib.size() + 1) + " is not beside the library"; return false; }
 	const bool sandboxed = spooky_sandbox::wanted();
@@ -133,6 +155,8 @@ bool game::start(const setup &s, std::string &error)
 		return false;
 	}
 	fs::remove(work + "/vpmu_fast_gd.log", ec);
+	std::string made;
+	if (first_settings(s.first, s.state, made)) m_log("the game starts with a %s of VPMU's: what it names is on, all else as the game has it", made.c_str());
 
 	// the lifeline: the game holds the read end, and the shim ends the game's process group when ours closes
 	int life[2];
@@ -145,7 +169,11 @@ bool game::start(const setup &s, std::string &error)
 		{ "SPOOKY_HOST_LIFELINE", std::to_string(life[0]) },
 	};
 	// the extension takes the pictures; without a block for them the window is the only place they are seen
-	if (!s.frames.empty()) for_engine.push_back({ "SPOOKY_HOST_PARK", "1" });
+	spooky_sandbox::paths box;
+	if (!s.frames.empty()) {
+		godot_screen::apply(m_screen, s.width, s.height, for_engine, box);
+		m_log("the game draws %s, %dx%d (%s)", m_screen.window ? "in a window out of sight" : "without a window", s.width, s.height, m_screen.why.c_str());
+	}
 	std::vector<std::pair<std::string, std::string>> set = {
 		{ "LD_PRELOAD", std::string() },
 		{ "VPMU_FAST_LINKS", s.links },
@@ -159,9 +187,10 @@ bool game::start(const setup &s, std::string &error)
 		{ "XDG_CACHE_HOME", work + "/temp" },
 		{ "TMPDIR", work + "/temp" },
 	};
+	if (const char *read = getenv("VPMU_FAST_READ")) for_engine.push_back({ "VPMU_FAST_READ", read });   // the game's picture (gd/fast_serial_gd.cpp)
+	if (!s.frames.empty()) godot_screen::hide_displays(m_screen, set);
 	std::vector<std::string> args;
 	if (sandboxed) {
-		spooky_sandbox::paths box;
 		box.ro = { s.pack, lib };
 		box.rw = { s.state };
 		box.home = home;
@@ -174,9 +203,10 @@ bool game::start(const setup &s, std::string &error)
 		set.insert(set.end(), for_engine.begin(), for_engine.end());
 	}
 	const size_t engine_at = args.size();
-	// X11, also on a Wayland desktop (XWayland): Wayland lets no program place its window. A window out of sight gets
-	// about one frame a second from vsync, so the engine keeps the time itself, at the cabinet's 60 frames a second
-	args.insert(args.end(), { engine, "--display-driver", "x11", "--disable-vsync", "--max-fps", "60", "--path", folder, "--main-pack", s.pack });
+	// X11, also on a Wayland desktop (XWayland): Wayland lets no program place its window
+	args.push_back(engine);
+	for (const std::string &a : godot_screen::arguments(s.width, s.height)) args.push_back(a);
+	args.insert(args.end(), { "--path", folder, "--main-pack", s.pack });
 	const bool ok = launch(sandboxed ? bwrap : engine, args, engine_at, environment(set), folder, work + "/godot.log", life[0], error);
 	close(life[0]);
 	if (ok) m_lifeline = life[1];
@@ -265,12 +295,10 @@ bool game::alive(std::string &reason)
 	if (!ended()) return true;
 	if (WIFSIGNALED(m_status)) reason = "the game's process ended (signal " + std::to_string(WTERMSIG(m_status)) + ")";
 	else reason = "the game's process ended (exit code " + std::to_string(WEXITSTATUS(m_status)) + ")";
-	// an error end after a line of bubblewrap's own is bubblewrap's: that line, short enough for the table's display
+	// an error end that bubblewrap or the shim explains is told as they do, short enough for the table's display
 	if (!WIFSIGNALED(m_status) && WEXITSTATUS(m_status) != 0) {
-		std::ifstream in(m_output);
-		std::string line;
-		for (int i = 0; i < 20 && std::getline(in, line); i++)
-			if (line.rfind("bwrap: ", 0) == 0) { reason = "bubblewrap did not start the game: " + line.substr(7, 80); break; }
+		const std::string why = godot_screen::why_ended(m_output);
+		if (!why.empty()) reason = why;
 	}
 	return false;
 }

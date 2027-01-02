@@ -6,11 +6,12 @@
 // headers are of) are looked up when the first video plays: nothing is linked.
 // The file is read where its bytes lie, through a stream of our own; the frames come as Media Foundation's do on
 // Windows (av_video.cpp): 0xFFRRGGBB at the picture's own size, or I420 planes at the size asked for. A WebM's
-// transparency (AlphaMode 1) is decoded by libvpx's decoders, for FFmpeg's own VP8 and VP9 ones leave it out: such a
-// video's RGB frames are premultiplied ARGB, as on Windows.
+// transparency (AlphaMode 1), when asked for, is decoded by libvpx's decoders, for FFmpeg's own VP8 and VP9 ones leave it
+// out: such a video's RGB frames are premultiplied ARGB, as on Windows.
 
 #include "av_video_ffmpeg.h"
 #include "av_draw.h"
+#include "../../vpmu_common/vpmu_pixels.h"   // a video's transparency, premultiplied in
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -263,6 +264,7 @@ public:
 		codec = decoder_for(api, st, codec);
 		s.cc = api.avcodec_alloc_context3(codec);
 		if (!s.cc) return "no decoder for the video";
+		s.cc->log_level_offset = AV_LOG_VERBOSE - AV_LOG_INFO;   // libvpx's says its version for every video
 		r = api.avcodec_parameters_to_context(s.cc, st->codecpar);
 		if (r < 0) return ff_text(api, "no decoder for the video", r);
 		// a game that asks for planes keeps up to 24 videos open ahead of their turn: one thread each, without the
@@ -343,24 +345,13 @@ public:
 
 private:
 	// colours times their transparency, as the display draws them; false: every pixel is opaque
-	static bool premultiply(std::vector<uint32_t> &px)
-	{
-		bool seethrough = false;
-		for (uint32_t &p : px) {
-			const uint32_t a = p >> 24;
-			if (a == 255) continue;
-			seethrough = true;
-			const auto by_a = [a](uint32_t c) { return ((c & 255) * a + 127) / 255; };
-			p = a << 24 | by_a(p >> 16) << 16 | by_a(p >> 8) << 8 | by_a(p);
-		}
-		return seethrough;
-	}
+	static bool premultiply(std::vector<uint32_t> &px) { return !vpmu_pixels::premultiply(px.data(), px.size()); }
 
-	// libvpx's decoder for a video that has transparency; else, or with none in this FFmpeg, the one FFmpeg chose
+	// libvpx's decoder for a video whose transparency is asked for; else, or with none in this FFmpeg, the one FFmpeg chose
 	const AVCodec *decoder_for(const ff_api &api, const AVStream *st, const AVCodec *chosen)
 	{
 		const AVCodecID id = st->codecpar->codec_id;
-		if (m_job.yw || (id != AV_CODEC_ID_VP8 && id != AV_CODEC_ID_VP9)) return chosen;
+		if (!m_job.see || (id != AV_CODEC_ID_VP8 && id != AV_CODEC_ID_VP9)) return chosen;
 		const AVDictionaryEntry *mode = api.av_dict_get(st->metadata, "alpha_mode", nullptr, 0);
 		if (!mode || !mode->value || strcmp(mode->value, "1") != 0) return chosen;
 		if (const AVCodec *vpx = api.avcodec_find_decoder_by_name(id == AV_CODEC_ID_VP9 ? "libvpx-vp9" : "libvpx")) return vpx;
@@ -369,8 +360,8 @@ private:
 	}
 
 	// the frame as 0xFFRRGGBB at its own size, or as I420 planes at the size asked for: swscale converts (and
-	// scales, bilinear), with the colours' matrix and range the frame says it has (unsaid: BT.709 from 720 rows up,
-	// BT.601 below, limited range)
+	// scales, bilinear), with the matrix av_video.h says, whatever the frame says, and the range the frame says it has
+	// (unsaid: limited)
 	std::shared_ptr<av_bitmap> frame_of(ff_state &s, const AVFrame *f)
 	{
 		AVPixelFormat fmt = AVPixelFormat(f->format);
@@ -397,21 +388,9 @@ private:
 			m_sf = fmt;
 		}
 		SwsContext *c = s.sws;
-		int cs;
-		switch (f->colorspace) {
-		case AVCOL_SPC_BT709: cs = SWS_CS_ITU709; break;
-		case AVCOL_SPC_FCC: cs = SWS_CS_FCC; break;
-		case AVCOL_SPC_BT470BG:
-		case AVCOL_SPC_SMPTE170M: cs = SWS_CS_ITU601; break;
-		case AVCOL_SPC_SMPTE240M: cs = SWS_CS_SMPTE240M; break;
-		case AVCOL_SPC_BT2020_NCL:
-		case AVCOL_SPC_BT2020_CL: cs = SWS_CS_BT2020; break;
-		default: cs = f->height >= 720 ? SWS_CS_ITU709 : SWS_CS_ITU601; break;
-		}
-		if (fresh || cs != m_cs || full != m_full) {
-			const int *t = s.api.sws_getCoefficients(cs);
+		if (fresh || full != m_full) {
+			const int *t = s.api.sws_getCoefficients(m_job.see && f->height > av_video::k_sd ? SWS_CS_ITU709 : SWS_CS_ITU601);
 			s.api.sws_setColorspaceDetails(c, t, full ? 1 : 0, t, m_job.yw ? 0 : 1, 0, 1 << 16, 1 << 16);
-			m_cs = cs;
 			m_full = full;
 		}
 		auto bm = std::make_shared<av_bitmap>();
@@ -435,7 +414,26 @@ private:
 			dst[0] = reinterpret_cast<uint8_t *>(bm->px.data());
 			pitch[0] = dw * 4;
 		}
-		if (s.api.sws_scale(c, f->data, f->linesize, 0, f->height, dst, pitch) != dh) return nullptr;
+		// swscale writes a row in whole vectors. A row with no room for its last one is left without its end (FFmpeg 7, YUV to
+		// RGB) or runs into what lies behind it (planes): at such a width it writes into rows that have the room, copied from there
+		const int unit = m_job.yw ? 64 : 8, step = (dw + unit - 1) / unit * unit, planes = m_job.yw ? 3 : 1;
+		uint8_t *to[4] = { dst[0], dst[1], dst[2] };
+		int to_pitch[4] = { pitch[0], pitch[1], pitch[2] };
+		if (step != dw) {
+			const size_t first = size_t(step) * size_t(m_job.yw ? 1 : 4) * size_t(dh);
+			m_rows.resize(first * 3 / 2 + 64);
+			to[0] = m_rows.data();
+			to_pitch[0] = m_job.yw ? step : step * 4;
+			if (m_job.yw) {
+				to[1] = to[0] + first;
+				to[2] = to[1] + first / 4;
+				to_pitch[1] = to_pitch[2] = step / 2;
+			}
+		}
+		if (s.api.sws_scale(c, f->data, f->linesize, 0, f->height, to, to_pitch) != dh) return nullptr;
+		for (int i = 0; step != dw && i < planes; i++)
+			for (int y = 0; y < (i ? dh / 2 : dh); y++)
+				memcpy(dst[i] + size_t(y) * size_t(pitch[i]), to[i] + size_t(y) * size_t(to_pitch[i]), size_t(pitch[i]));
 		if (m_job.yw) return bm;
 		if (fmt == AV_PIX_FMT_YUVA420P || fmt == AV_PIX_FMT_YUVA422P || fmt == AV_PIX_FMT_YUVA444P) bm->opaque = !premultiply(bm->px);
 		else for (uint32_t &p : bm->px) p |= 0xFF000000u;
@@ -443,9 +441,9 @@ private:
 	}
 
 	ff_job &m_job;
-	int m_sw = 0, m_sh = 0;   // the frames swscale's context is for, and the colours' matrix and range it was told
+	std::vector<uint8_t> m_rows;   // a frame's rows with room behind each (frame_of)
+	int m_sw = 0, m_sh = 0;   // the frames swscale's context is for, and the range it was told
 	AVPixelFormat m_sf = AV_PIX_FMT_NONE;
-	int m_cs = -1;
 	bool m_full = false;
 };
 

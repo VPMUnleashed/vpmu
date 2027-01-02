@@ -137,9 +137,9 @@ extern const char* const version;   // the game's version the set plays
 extern const std::span<const KnownFile> totan_files;
 
 // Spooky Pinball's (Unity's and P-ROC's), American Pinball's and Pinball Brothers' games: made where VPMU's library runs them, which is
-// Windows only for now. Elsewhere the builder refuses their software in one line, before it reads, asks for or fetches
-// anything (Builder::not_on_this_system), and Add a game says so. The one switch: CMake's VPMU_APP_SPOOKY_PROC turns
-// them on for Linux again, where the builder makes them all (a Mac's are still to come)
+// a PC (x64) with Windows or Linux for now. Elsewhere (an ARM64 board, a Mac) the builder refuses their software in one
+// line, before it reads, asks for or fetches anything (Builder::not_on_this_system), and Add a game says so. The one
+// switch off Windows: CMake's VPMU_APP_SPOOKY_PROC, which the Linux x64 build turns on
 #ifndef VPMU_SPOOKY_PROC
 #ifdef _WIN32
 #define VPMU_SPOOKY_PROC 1
@@ -178,7 +178,7 @@ struct GodotEngine
    uint32_t crc;
    const char* sha256;
    bool on_linux = false;      // it is the one for Linux, not Windows
-   bool here() const;          // it is this system's (none is a Mac's)
+   bool here() const;          // it is this system's (none is a Mac's, or an ARM64 board's)
 };
 extern const GodotEngine godot_engines[];
 extern const size_t godot_engine_count;
@@ -432,14 +432,17 @@ extern const size_t proc_game_count;
 // Pinball Brothers' games (src/wpc/pb.c): a PC in the backbox runs two Linux programs, pinprog (the game, its sound)
 // and vidprog (both screens), which VPMU runs under its ELF host on Windows and natively on Linux (VPMU_SPOOKY_PROC). The set is
 // what they read, out of the machine's root file system on the maker's restore image, a Clonezilla Live .iso: its
-// root partition's backup is a raw image packed with gzip (Clonezilla's dd mode). Heighway Pinball's Alien, the same
+// root partition's backup is a raw image packed with gzip (Clonezilla's dd mode), in one piece or, past Clonezilla's
+// size limit, in several (Queen's .aa, .ab, .ac), one gzip stream across them. Heighway Pinball's Alien, the same
 // game's first maker's, comes as the image of its whole disk, packed with gzip (`disk`: its MBR's signature, by which
 // it is told; its root is the partition `root`, counted from 1). The folders and the files the game
 // says (`trees`, `files`: the libraries by the names the programs open, their links followed), each under game/root/
 // at its path on the machine. Not /etc: it holds the machine's password hashes, and neither program reads it.
 // A newer version is the maker's update (.upd, a gzipped tar the machine unpacks over its root from a USB stick) over
 // the version its row says (`over`): the set is that version's files, from its set or the restore image, with the
-// update's over them; its trees, files and image are that row's
+// update's over them; its trees, files and image are that row's. That version may be an update's itself (Queen 2.10 goes
+// over 2.04, which goes over 2.0; Alien 4.14 over 4.11, which goes over 4.0): then its update is needed too, when its set
+// is not there
 struct PbGame
 {
    const char* name;     // "Alien"
@@ -447,7 +450,7 @@ struct PbGame
    const char* title;
    const char* version;  // the game's, as the image installs it ("4.0")
    const char* image;    // the maker's name for its restore image
-   const char* backup;   // the root partition's backup on it; nullptr: the image is the whole disk's
+   const char* backup;   // the root partition's backup on it (its first piece); nullptr: the image is the whole disk's
    std::span<const char* const> trees;
    std::span<const char* const> files;
    std::span<const KnownFile> roms;   // the driver's ROMs and the files that tell the version, by their paths in the set
@@ -462,6 +465,12 @@ struct PbGame
    // of these packages (KitPart::deb), which the builder fetches from Debian when the user agrees
    int64_t whole = 0;
    std::span<const KitPart> packages = {};
+   // files the machine has twice, under names that differ only in their letters' case, by the name the game opens: a set
+   // holds one of such twins, and this is its name
+   std::span<const char* const> spelled = {};
+   // a file of the version an update goes over, as that version's own update brings it: a set without it was made before
+   // the builder knew that this update needs the other one first, and holds older files. An empty name: no such sets
+   KnownFile between = {};
 };
 extern const PbGame pb_games[];
 extern const size_t pb_game_count;

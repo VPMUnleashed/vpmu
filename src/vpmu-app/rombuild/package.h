@@ -12,6 +12,10 @@
 namespace rombuild
 {
 
+// A key or passphrase as the user typed or pasted it, without what a copy from a page, a mail or a text file brings along
+// around it: spaces, a line's end, a byte order mark, one pair of quotes
+std::string bare_key(std::string typed);
+
 // ---------- Spooky Pinball's .pkg
 
 // The update the cabinet's own update program takes from a USB stick: the zip's length (8 bytes, little-endian),

@@ -16,6 +16,7 @@
 #include "ControllerSettings.h"
 #include "Controller.h"
 #include "SystemScript.h"
+#include "LibraryBeside.h"
 
 #include <algorithm>
 #include <array>
@@ -179,6 +180,9 @@ PSC_CLASS_START(VPMU_Controller, Controller)
    PSC_PROP_RW_ARRAY1(int32, Dip, int)
    PSC_PROP_R(VPMU_ByteArray, NVRAM)
    PSC_PROP_R_StructArray3(PinmameNVRAMState, nvramNo, oldStat, currStat, ChangedNVRAM);
+   PSC_FUNCTION2(int32, ReadMemory32, double, int32)
+   PSC_FUNCTION2(int32, ReadMemory8, double, int32)
+   PSC_FUNCTION2(VPMU_ByteArray, ReadMemory, double, int)
    PSC_PROP_R_StructArray2(PinmameLampState, lampNo, state, ChangedLamps);
    PSC_PROP_R_StructArray2(PinmameGIState, giNo, state, ChangedGIStrings);
    PSC_PROP_R_StructArray2(PinmameSolenoidState, solNo, state, ChangedSolenoids);
@@ -253,6 +257,7 @@ LPI_IMPLEMENT_CPP // Implement shared log support
 
 MSGPI_FOLDER_VAL_SETTING(pinMAMEPathProp, "PinMAMEPath", "PinMAME Folder", "Folder that contains PinMAME subfolders (roms, nvram, ...)", true, "", 1024);
 MSGPI_BOOL_VAL_SETTING(cheatProp, "Cheat", "Cheat Mode", "Enable the PinMAME cheat option (applied when a game starts)", true, false);
+MSGPI_BOOL_VAL_SETTING(microphoneProp, "Microphone", "Microphone", "Let a game that listens to its player (Beetlejuice: say his name three times) use Windows' default microphone while it runs. What it hears stays on this computer and is not recorded (applied when a game starts)", true, true);
 MSGPI_BOOL_VAL_SETTING(updateNoticeProp, "UpdateNotice", "Table Update Notice", "Show a notice each time a table that loads spike2.vbs or cgc.vbs itself starts (the older start of a table's script: it runs, but should be updated)", true, true);
 
 void PINMAMECALLBACK OnLogMessage(PINMAME_LOG_LEVEL logLevel, const char* format, va_list args, void* const pUserData)
@@ -337,6 +342,7 @@ static std::array<std::filesystem::path, PINMAME_FILE_TYPE_HIGHSCORE + 1> GetVPi
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Overall game messages
 
+static bool libraryLoaded = false; // VPMU's library, from beside this plugin (LibraryBeside.h)
 static string updateNotice; // the notice for the table being played, shown when its game starts (SystemScripts::Load)
 
 static void OnControllerGameStart(Controller*)
@@ -551,8 +557,17 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
    // Request and setup shared login API
    LPISetup(endpointId, msgApi);
 
+   string why;
+   libraryLoaded = LoadLibraryBeside(why);
+   if (!libraryLoaded)
+   {
+      LOGE(why);
+      return;
+   }
+
    msgApi->RegisterSetting(endpointId, &pinMAMEPathProp);
    msgApi->RegisterSetting(endpointId, &cheatProp);
+   msgApi->RegisterSetting(endpointId, &microphoneProp);
    msgApi->RegisterSetting(endpointId, &updateNoticeProp);
 
    // Contribute our API to the script engine
@@ -698,6 +713,7 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
       pController->SetOnGameEndHandler(OnControllerGameEnd);
       pController->SetOnGameNamedHandler(OnControllerGameNamed);
       pController->SetCheat(cheatProp_Val);
+      PinmameSetMicrophone(microphoneProp_Val);
       controller = pController;
 
       return static_cast<void*>(pController);
@@ -722,6 +738,12 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginLoad(const uint32_t sessionId, const MsgPlu
 
 MSGPI_EXPORT void MSGPIAPI VPMUPluginUnload()
 {
+   if (!libraryLoaded) // then VPMUPluginLoad went no further
+   {
+      msgApi->ReleaseMsgID(getVpxApiMsgId);
+      msgApi = nullptr;
+      return;
+   }
    ReleaseRunCmdController();
    if (controller)
    {
@@ -761,4 +783,6 @@ MSGPI_EXPORT void MSGPIAPI VPMUPluginUnload()
    msgApi->ReleaseMsgID(getScriptApiMsgId);
    PinmameSetMsgAPI(nullptr, 0);
    msgApi = nullptr;
+   UnloadLibraryBeside();
+   libraryLoaded = false;
 }

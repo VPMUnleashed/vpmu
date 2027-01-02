@@ -237,7 +237,7 @@ bool spooky_pkg_is_gzip(const fs::path& p)
 
 // What a copy from a page, a mail or a text file brings along around a key: spaces (a web page's too), a line's end, a
 // text file's byte order mark; and one pair of quotes
-static std::string bare_key(std::string t)
+std::string bare_key(std::string t)
 {
    const auto trim = [&t] {
       static const char* const around[] = { " ", "\t", "\r", "\n", "\xC2\xA0", "\xE2\x80\x8B", "\xEF\xBB\xBF" };

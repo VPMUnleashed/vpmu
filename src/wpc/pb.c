@@ -4,14 +4,14 @@
   Pinball Brothers - Alien and Queen, the PC games on Pinball Brothers' own I/O boards
 
   The game is two programs on a PC in the cabinet (a Buildroot Linux system): pinprog, the rules, the sound
-  and the playfield, and vidprog, its two screens, which pinprog drives over 127.0.0.1. pinprog reaches the
+  and the playfield, and vidprog, its screens (Alien two, Queen one), which pinprog drives over 127.0.0.1. pinprog reaches the
   playfield through seven PIC32 I/O boards behind two USB serial lines (ttyACM0, its commands and their
   answers; ttyUSB0, switch notifications). src/pb runs pinprog as the maker ships it, under VPMU's ELF host
   (elf_host.exe, beside this library), with the machine's own libraries from the set, and models the boards
   (src/pb/pb_board.h), each serial line a link to it; this driver connects the boards to PinMAME.
 
   A set is <set>.zip on PinMAME's ROM path, or a folder <set>/ of the user's own: the machine's root
-  filesystem as game/root/ (its /game/alien, /lib, /usr...). What the game writes goes in PinMAME's
+  filesystem as game/root/ (its /game/alien or /game/queen, /lib, /usr...). What the game writes goes in PinMAME's
   nvram/<set>/files by its path, the host's log and temporary files in nvram/<set>/vpmu.
 
   PinMAME numbers:
@@ -26,7 +26,7 @@
     solenoid 33       GAME ON, as SAM's and Spike's: on while the game has play on, which is when the boards
                       fire the flippers, slings and jets themselves, from their switches
     solenoids 45-48   the lower flippers' coils, as the core has them (core_getAllSol): the upper flippers'
-                      are only their coils (Alien: 6, 17) - the core's upper flipper solenoids, 33-36, are GAME
+                      are only their coils (Alien: 6, 17; Queen: 6) - the core's upper flipper solenoids, 33-36, are GAME
                       ON for this generation, and so are its upper flipper bits (CORE_URFLIPSOLBITS holds 0x10)
     solenoids 51-78   the GPIO outputs 0-27, as GPIO + 51 (Alien: 6-8 the tongue's stepper - enable, direction,
                       step; 16-23 its flashers: L RAMP TOP 16, L RAMP MID 17, MINI-BEACON 18-20, L RAMP BOT 21,
@@ -102,6 +102,7 @@ typedef struct {
   int boards;            /* whose boards: PB_BOARDS_ (pb_public.h) */
   const int *optos;      /* switches that read closed at rest, -1 ends; NULL: none */
   int door;              /* the coin door's switch, closed from the start (0: none) */
+  int firmware;          /* the version PB's boards report, major << 8 | minor (0: 0.72, all Alien asks for) */
 } pb_tGameData;
 
 static const pb_tGameData *pb_game(void) { return (const pb_tGameData *)core_gameData; }
@@ -509,6 +510,14 @@ static core_tLCDLayout hw_lcd[] = {
   {0}
 };
 
+/* Queen: the backbox screen only */
+#define QUEEN_WIDTH  1920
+#define QUEEN_HEIGHT 1080
+static core_tLCDLayout queen_lcd[] = {
+  {0, 0, QUEEN_HEIGHT, QUEEN_WIDTH, CORE_VIDEO, (genf *)pb_video, NULL},
+  {0}
+};
+
 /*-------------------------------------------------
 /  the machine
 /-------------------------------------------------*/
@@ -532,9 +541,12 @@ static int pb_find_set(char *folder, int folder_size, char *zip, int zip_size)
   return folder[0] != 0;
 }
 
+/* a set whose version goes over another than its parent (a clone's parent is the game's first set) */
+static const char *const pb_overs[][2] = { { "alien_414", "alien_411" }, { "queen_210", "queen_204" } };
+
 static MACHINE_INIT(pb)
 {
-  static char set[1024], zip[1024], state[1024], older[1024];
+  static char set[1024], zip[1024], state[1024], older[2][1024];
   const pb_tGameData *g = pb_game();
   pb_start_info info;
   char error[256];
@@ -553,10 +565,14 @@ static MACHINE_INIT(pb)
   if (zip[0]) pb_log(zip);
   /* what the game writes: a folder of its own in PinMAME's NVRAM folder */
   if (osd_get_full_path(FILETYPE_NVRAM, 0, Machine->gamedrv->name, state, sizeof(state))) state[0] = 0;
-  /* an update keeps the machine's scores and settings: the version it goes over is the set's parent */
-  older[0] = 0;
+  /* an update keeps the machine's scores and settings: the version it goes over is the set's parent, or for an update of
+     an update that one (pb_overs) and then the parent */
+  older[0][0] = older[1][0] = 0;
+  for (i = 0; i < (int)(sizeof(pb_overs) / sizeof(pb_overs[0])); i++)
+    if (!strcmp(Machine->gamedrv->name, pb_overs[i][0])
+      && osd_get_full_path(FILETYPE_NVRAM, 0, pb_overs[i][1], older[0], sizeof(older[0]))) older[0][0] = 0;
   if (Machine->gamedrv->clone_of && !(Machine->gamedrv->clone_of->flags & NOT_A_DRIVER)
-    && osd_get_full_path(FILETYPE_NVRAM, 0, Machine->gamedrv->clone_of->name, older, sizeof(older))) older[0] = 0;
+    && osd_get_full_path(FILETYPE_NVRAM, 0, Machine->gamedrv->clone_of->name, older[1], sizeof(older[1]))) older[1][0] = 0;
   /* the core counts lamps in whole columns: the LEDs' channels. Past the core's last lamp output are its solenoids' */
   coreGlobals.nLamps = 8 * (CORE_CUSTLAMPCOL + core_gameData->hw.lampCol);
   if (coreGlobals.nLamps > CORE_MODOUT_LAMP_MAX) {
@@ -580,12 +596,14 @@ static MACHINE_INIT(pb)
   info.set = set;
   info.zip = zip[0] ? zip : NULL;
   info.state = state[0] ? state : NULL;
-  info.older = older[0] ? older : NULL;
+  info.older = older[0][0] ? older[0] : NULL;
+  info.older2 = older[1][0] ? older[1] : NULL;
   info.start = g->start;
   info.screens = g->screens;
   info.rules = g->rules;
   info.steppers = g->steppers;
   info.boards = g->boards;
+  info.firmware = g->firmware;
   info.log_coils = 40;
   if (!pb_pinmame_start(&info, error, sizeof(error))) {
     usrintf_showmessage_secs(30, "Pinball Brothers: %s", error);
@@ -658,6 +676,12 @@ MACHINE_DRIVER_START(pb_heighway)
   MDRV_VISIBLE_AREA(0, HW_WIDTH - 1, 0, HW_HEIGHT + PB_HEIGHT2 - 1)
 MACHINE_DRIVER_END
 
+MACHINE_DRIVER_START(pb_queen)
+  MDRV_IMPORT_FROM(pb)
+  MDRV_SCREEN_SIZE(QUEEN_WIDTH, QUEEN_HEIGHT)
+  MDRV_VISIBLE_AREA(0, QUEEN_WIDTH - 1, 0, QUEEN_HEIGHT - 1)
+MACHINE_DRIVER_END
+
 /*-------------------------------------------------
 /  the games
 /-------------------------------------------------*/
@@ -705,7 +729,7 @@ static const pb_stepper alien_steppers[] = {
   { 6, 7, 8, 450, 0, 10, 10, 0 },                             /* the tongue: TONGUE MOTOR -> TONGUE MICRO */
   { 0 } };
 PB_INIT(alien, 242, FLIP_SW(FLIP_L | FLIP_U) | FLIP_SOL(FLIP_L),
-  "SDL_AUDIODRIVER=dsp /game/alien/pinprog ; VPMU_ELF_SCREENS=1366x768,800x480 GST_REGISTRY_FORK=no /game/alien/vidprog -2 -o /var/log/vidprog.log",
+  "SDL_AUDIODRIVER=dsp VPMU_ELF_READ_AHEAD=/game/alien/audio /game/alien/pinprog ; VPMU_ELF_SCREENS=1366x768,800x480 GST_REGISTRY_FORK=no /game/alien/vidprog -2 -o /var/log/vidprog.log",
   "1366x768 800x480",
   { { 77, 78, 48, 49, 79, 80, 50, 53 }, { 14, 2, 16, 5 }, 82, 75, 76, 88, { 73, 74, 71, 72 } },
   alien_rules, alien_steppers)
@@ -715,8 +739,16 @@ ROM_START(alien_40)
     ROM_LOAD("game/root/game/alien/vidprog", 0x000c4000, 0x0006b018, CRC(2a680a76) SHA1(d177649e1a4aa7f3efc879dfcf12a1825072e551))
 ROM_END
 CORE_GAMEDEF(alien, 40, "Alien (4.0)", 2023, "Pinball Brothers", pb, 0)
-/* 4.14: the maker's update pbap414.upd over 4.0. Its pinprog's maps of the switches, the coils and the LEDs
-   (defaultSwitchMap, defaultCoilMap, defaultLedTable: this one has its symbols) are 4.0's, byte for byte */
+/* 4.11 (the maker's 4.1.1): the update pbap411.upd over 4.0, nearly the whole game. 4.14 (4.1.4): pbap414.upd, the two
+   programs and the service menu's files, over 4.11. Their pinprogs' maps of the switches, the coils and the LEDs
+   (defaultSwitchMap, defaultCoilMap, defaultLedTable: these have their symbols) are 4.0's, byte for byte */
+ROM_START(alien_411)
+  ROM_REGION(0x00dc0000, REGION_USER1, 0)
+    ROM_LOAD("game/root/game/alien/pinprog", 0x00000000, 0x0055b5b0, CRC(49e7a838) SHA1(655b707647e84742eb8356d4bca677cb21acee4a))
+    ROM_LOAD("game/root/game/alien/vidprog", 0x00560000, 0x0085fb48, CRC(395bb924) SHA1(20399f40e1735773ea24c5a657d70d68382ca915))
+ROM_END
+CORE_CLONEDEF(alien, 411, 40, "Alien (4.11)", 2024, "Pinball Brothers", pb, 0)
+
 ROM_START(alien_414)
   ROM_REGION(0x00dd0000, REGION_USER1, 0)
     ROM_LOAD("game/root/game/alien/pinprog", 0x00000000, 0x00562b30, CRC(a5601608) SHA1(39e5267a220812aef14ea6bc2a4148a03191dbb7))
@@ -738,7 +770,7 @@ static const int hw_optos[] = { 31, 32, 33, 54, 55, 56, 57, 58, 59, 60, -1 };
 PB_INPUT_PORTS(alienh)
 static pb_tGameData alienhGameData = {
   { GEN_PB, hw_lcd, { FLIP_SW(FLIP_L | FLIP_U) | FLIP_SOL(FLIP_L), 0, PB_LAMPCOLS(200), PB_GPIOS, 0, 0, 0, 0, pb_getSol, NULL, pb_getMech } },
-  "SDL_AUDIODRIVER=dsp /game/alien/pinprog -o /var/log/pinprog.log ; VPMU_ELF_SCREENS=1280x800,800x480 GST_REGISTRY_FORK=no /game/alien/vidprog -2 -o /var/log/vidprog.log",
+  "SDL_AUDIODRIVER=dsp VPMU_ELF_READ_AHEAD=/game/alien/audio /game/alien/pinprog -o /var/log/pinprog.log ; VPMU_ELF_SCREENS=1280x800,800x480 GST_REGISTRY_FORK=no /game/alien/vidprog -2 -o /var/log/vidprog.log",
   "1280x800 800x480",
   { { 72, 88, 65, 66, 73, 89, 37, 38 }, { 20, 19, 21, 9 }, 84, 75, 91, 82, { 80, 79, 78, 77 } },
   NULL, NULL, 200, PB_BOARDS_HEIGHWAY, hw_optos, 83 };
@@ -755,5 +787,53 @@ ROM_START(alienh_18)
     ROM_LOAD("game/root/game/alien/vidprog", 0x00202000, 0x00536000, CRC(19b28969) SHA1(f262c0b726b5fcaa3c94b00848af698e2ea41c22))
 ROM_END
 CORE_CLONEDEF(alienh, 18, 14, "Alien (Heighway 1.8)", 2026, "Heighway Pinball", pb_heighway, 0)
+
+/*-------------------------------------------------------------------
+/ Queen (Pinball Brothers, 2021): the numbers are its pinprog's own (names_of_switches, names_of_drives, defaultSwitchMap,
+/ defaultLedTable, by the symbols 2.04 and 2.10 have; the same tables in 2.0), on Alien's boards with newer firmware: the
+/ game refuses any below 1.00 and has them blink its LEDs, alone and in groups (pb_board.h), so they report 5.00. Flipper buttons: left 77 (coil 14), right 78
+/ (coil 2), and the upper right flipper's (coil 5) 80, which the right button fires too until the game maps the two
+/ apart; 79 is the left button's second contact. EOS 54, 55, the upper flipper has none. Slings 52 -> 15 (left), 51 -> 3,
+/ pop bumpers 15 -> 22 (left), 14 -> 7 (right), 25 -> 23 (bottom): the game maps them itself (0x57) as a ball starts.
+/ No launch button: the flipper buttons choose a song, and both together start it and send the ball (coil 0). Trough 57, 58, 60-63 (TROUGH 1-6), its jam 56, the shooter
+/ lane 59. Coin 82 (COIN 1; 2-4 are 83-85), start 75, tilt 88, the lock down bar 89; the service buttons escape 73, down
+/ 74, up 71, enter 72. Its RGB LEDs: indexes 0-351, 309 of them there. One screen, the backbox's 1920x1080.
+/ The set: the machine's root filesystem as the maker's image (clonezilla-live-queen20d.iso) has it, as game/root.
+/-------------------------------------------------------------------*/
+#if 3 * 352 > CORE_MODOUT_LAMP_MAX
+#error "Queen's RGB LEDs need 1056 lamps: raise CORE_MAXLAMPCOL (core.h)"
+#endif
+static const pb_rule queen_rules[] = {
+  { 77, 14, 1 }, { 78, 2, 1 }, { 78, 5, 1 },
+  { 52, 15, 0 }, { 51, 3, 0 },
+  { 15, 22, 0 }, { 14, 7, 0 }, { 25, 23, 0 },
+  { -1, 0, 0 } };
+PB_INPUT_PORTS(queen)
+static pb_tGameData queenGameData = {
+  { GEN_PB, queen_lcd, { FLIP_SW(FLIP_L | FLIP_U) | FLIP_SOL(FLIP_L), 0, PB_LAMPCOLS(352), PB_GPIOS, 0, 0, 0, 0, pb_getSol, NULL, pb_getMech } },
+  "SDL_AUDIODRIVER=dsp VPMU_ELF_READ_AHEAD=/game/queen/audio /game/queen/pinprog -o /var/log/pinprog.log ; VPMU_ELF_SCREENS=1920x1080 GST_REGISTRY_FORK=no /game/queen/vidprog -2 -o /var/log/vidprog.log",
+  "1920x1080",
+  { { 77, 78, 54, 55, 79, 80, -1, -1 }, { 14, 2, -1, 5 }, 82, 75, -1, 88, { 73, 74, 71, 72 } },
+  queen_rules, NULL, 352, PB_BOARDS_PB, NULL, 0, 0x0500 };
+static void init_queen(void) { core_gameData = &queenGameData.core; }
+ROM_START(queen_20)
+  ROM_REGION(0x00530000, REGION_USER1, 0)
+    ROM_LOAD("game/root/game/queen/pinprog", 0x00000000, 0x004b1bd8, CRC(e416ab63) SHA1(fdac17745b3cff1dfa07d3a390a6267e97f15a33))
+    ROM_LOAD("game/root/game/queen/vidprog", 0x004b2000, 0x00072f50, CRC(0b04c98f) SHA1(529649d23bd102bda5da05b2938529356ac43a0f))
+ROM_END
+CORE_GAMEDEF(queen, 20, "Queen (2.0)", 2023, "Pinball Brothers", pb_queen, 0)
+// 2.04 (pbq0204A.upd) goes over the image; 2.10 (pbq0210G.upd) over 2.04, whose sounds it plays too
+ROM_START(queen_204)
+  ROM_REGION(0x010d0000, REGION_USER1, 0)
+    ROM_LOAD("game/root/game/queen/pinprog", 0x00000000, 0x00889540, CRC(fec67aa1) SHA1(1b2e4d144cde1c70e95d517b3cb7a09c5fc15a31))
+    ROM_LOAD("game/root/game/queen/vidprog", 0x00890000, 0x00836088, CRC(0df9cde4) SHA1(8aa57a4453ca42f40f7559a7602e8d7c7e1e7bac))
+ROM_END
+CORE_CLONEDEF(queen, 204, 20, "Queen (2.04)", 2023, "Pinball Brothers", pb_queen, 0)
+ROM_START(queen_210)
+  ROM_REGION(0x01100000, REGION_USER1, 0)
+    ROM_LOAD("game/root/game/queen/pinprog", 0x00000000, 0x008a75d0, CRC(41642da0) SHA1(d0cc9f237974df7369922b85be34f6bce854270a))
+    ROM_LOAD("game/root/game/queen/vidprog", 0x008a8000, 0x0084bb08, CRC(213724f4) SHA1(78320a7705000afbb0a13623800dc5c77cd869e0))
+ROM_END
+CORE_CLONEDEF(queen, 210, 20, "Queen (2.10)", 2024, "Pinball Brothers", pb_queen, 0)
 
 #endif /* HAS_PB */

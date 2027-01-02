@@ -22,7 +22,9 @@ with tempfile.TemporaryDirectory(prefix="vpmu-sync-probe-", dir=os.environ.get("
         {"SCREENS": [{"main": {"width": 1920, "height": 1080}}]},
         {"Rectangle": {"id": "background", "container": "main", "width": 1920, "height": 1080, "fillColor": [0, 0, 255]}},
         {"Video": {"id": "video", "container": "main", "width": 1920, "height": 1080, "pathname": "red.mp4", "enableSync": "beep", "z": 1, "enabled": False}},
-        {"Sound": {"id": "beep", "pathname": "tone.wav"}},
+        {"Channel": {"id": "test-channel"}},
+        {"ChannelGroup": {"id": "test-group", "channels": ["test-channel"]}},
+        {"Sound": {"id": "beep", "pathname": "tone.wav", "channelGroup": "test-group"}},
     ]
     (assets / "scene.json").write_text(json.dumps(scene), encoding="utf-8")
     with wave.open(str(assets / "sounds/tone.wav"), "wb") as audio:

@@ -7,8 +7,10 @@
 // checked against the set's CRCs. Given a folder, a set from each game's software in it and its subfolders, one at a time.
 #pragma once
 
+#include "custom_set.h"
 #include "sets.h"
 #include "source.h"
+#include "spike2_tables.h"
 
 #include <atomic>
 #include <functional>
@@ -16,6 +18,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -35,7 +38,32 @@ struct KeyRequest
    std::string question;    // what it opens, and what becomes of it
    std::string format;      // what such a key looks like
    std::string wrong;       // why the key given last was not taken; empty the first time it is asked
+   std::string title = "The update's key";   // which key it is, in a few words
+   std::string field = "Key";                // what is typed: "Key", "Passphrase"
+   bool more = false;       // another is asked for after it: a passphrase, then the game's key
    bool optional = false;   // the set is made without it: the key goes in a file beside the set
+};
+
+// Asked when the software is a custom: a changed version of a game VPMU has a set for, in no set of its own (ask_custom).
+// Its set gets a name of its own, <game>_<name>, and runs on the machine of `base` (custom_set.h)
+struct CustomRequest
+{
+   std::string game;                 // what its set's name starts with: "jpark"
+   std::string base, base_title;     // VPMU's set it is a version of: the same game and model, with the same devices
+   std::string title;                // the game with the card's own code version, which VPMU may have no set of: base_title
+                                     // with that version in it
+   std::string version, date;        // the code version the card says it is, and the day of its newest file; empty: not known
+   std::vector<std::string> differ;  // the files that are not Stern's, when everything else is a set's of VPMU's: a file
+                                     // from Stern itself is damaged then
+   std::string wrong;                // why the last answer was not taken; empty the first time it is asked
+   bool older = false;               // it was not taken because the custom that is there is newer
+};
+struct CustomAnswer
+{
+   std::string name;                 // as typed (custom_set_name); empty: do not build it. A custom's that is there: an update of it
+   std::string title, version;       // as lists show it, and its version as its maker names it; empty: an update's stays as
+                                     // it is, a new one gets a title of the game's and its name
+   bool older_too = false;           // an older one takes the place of the newer
 };
 
 // A game's set made already (a build's, here or on another computer, shared or downloaded) of a game that runs on
@@ -63,6 +91,13 @@ struct MapState;
 struct CgcContext;
 class OutFile;
 struct PlayerFile;
+// A file of a gzipped tar (a Pedretti kit's game package, a Pinball Brothers update): the path, the size, and where the
+// data starts in the unpacked stream
+struct TarEntry
+{
+   std::string name;
+   int64_t size = 0, at = 0;
+};
 struct ZipMember;
 struct GodotUnlocked;
 
@@ -145,6 +180,16 @@ public:
    // empty for none; one that is not taken is asked for again, with what was wrong. Not set: the build stops, or for
    // an optional key goes on, and says how to give the key. Called on the build's thread
    std::function<std::string(const KeyRequest&)> ask_key;
+   // Asked when a Stern Spike 2 card holds a custom of a game VPMU has: what its set is to be called. Not set, or no
+   // answer: the build stops, as for software of a version VPMU has no set for. Not in a folder's build, which goes on by
+   // itself. Called on the build's thread, before the files are copied; after that only when their sizes are a set's
+   // and their contents are not
+   std::function<CustomAnswer(const CustomRequest&)> ask_custom;
+   // The software is to be a custom, also when it is a set's of VPMU's: ask_custom is asked. Refused for another game than
+   // a Stern Spike 2 one
+   bool as_custom = false;
+   // The devices of the Spike 2 sets, which a custom's are compared with (spike2_tables.h): VPMU's. A test gives its own
+   std::string_view spike2_devices = known_spike2_devices();
    // The User-Agent of those requests
    std::string user_agent = "VPMU";
    // Given a game's set made already (MadeSet), install only what the game runs on beside VPMU and leave the set where
@@ -227,6 +272,8 @@ private:
    void read_link(const std::shared_ptr<Partition>& p, const Bytes& inode, std::function<void(const std::string&)> done);
    // a regular file's bytes, read in the metadata passes: for a file of a few KB (a list the build reads)
    void read_small(const std::shared_ptr<Partition>& p, const Bytes& inode, OnBytes done);
+   // Files of a few MB, whole, in memory: there after the next run_metadata_passes()
+   std::vector<std::shared_ptr<Bytes>> want_files(const std::vector<std::shared_ptr<FoundFile>>& files);
    void resolve(const std::shared_ptr<Partition>& p, const std::string& path, int depth, OnInode found);
    void resolve_step(const std::shared_ptr<Partition>& p, const std::shared_ptr<std::vector<std::string>>& parts, uint32_t dir, size_t i,
       int depth, OnInode found);
@@ -242,8 +289,16 @@ private:
    // the zip
    fs::path set_folder(const fs::path& out_dir, const std::string& set_name);   // where the set goes: place's, else out_dir
    // `comment`, when set: the zip's comment, made once the files are checked, from where the comment starts (it ends the zip)
+   // `late`, when set: asked once the files are checked and taken, for files made out of what was checked, and for another
+   // name than the set was begun with
+   struct LateFiles
+   {
+      std::string set_name;   // empty: the same
+      std::vector<std::pair<std::string, Bytes>> files;
+   };
    std::string write_zip(const fs::path& out_dir, const std::string& set_name, std::vector<std::shared_ptr<FoundFile>>& files,
-      const std::function<std::string(OutFile&)>& verify, const std::function<Bytes(OutFile&, int64_t comment_at)>& comment = {});
+      const std::function<std::string(OutFile&)>& verify, const std::function<Bytes(OutFile&, int64_t comment_at)>& comment = {},
+      const std::function<LateFiles()>& late = {});
 
    // the machines
    std::string build_one(const std::vector<fs::path>& inputs, const fs::path& out_dir);
@@ -253,6 +308,18 @@ private:
    std::string build_spike1(const fs::path& image, const fs::path& out_dir);
    void video_key_file(const std::string& set, const fs::path& folder);
    std::string build_spike2(const fs::path& image, const fs::path& out_dir);
+   // A Spike 2 custom: the set of VPMU's it is a version of - by its programs' devices (`programs`: each code's, and what
+   // the message calls it), then its version and how many of its files have the sizes of that set's - and its name and
+   // texts, asked for. Throws BuildError when its machine is none of VPMU's, or there is no answer
+   struct Custom
+   {
+      const Spike2Set* base = nullptr;
+      std::string name;
+      CustomSet set;
+   };
+   bool m_may_be_custom = false;   // it is a Spike 2 card
+   Custom plan_custom(const std::string& folder, const std::string& version, const std::vector<std::shared_ptr<FoundFile>>& files,
+      const std::vector<std::pair<std::string, Bytes>>& programs, std::vector<std::string> differ, const fs::path& out_dir);
    // a Spike 2 card's program that chooses the code and the codes its list gives after the first: the set's files for
    // them (none without one)
    std::vector<std::shared_ptr<FoundFile>> spike2_code_menu(const std::shared_ptr<Tree>& game, const std::shared_ptr<Tree>& menu,
@@ -280,6 +347,12 @@ private:
    RootFiles take_root(const std::string& what, int64_t device, std::function<std::unique_ptr<Stream>()> open,
       std::span<const char* const> trees, std::span<const char* const> files, const std::string& base, const std::string& whose,
       const std::string& version);
+   // what an update goes over, lowest first: a set or an image, and the updates between (machines.cpp)
+   struct PbUnder;
+   PbUnder pb_find_under(const PbGame& row, const fs::path& given, const PbGame* its, const std::map<const PbGame*, fs::path>& updates,
+      const fs::path& beside, const std::vector<fs::path>& set_folders) const;
+   std::map<std::string, TarEntry> pb_update_files(const fs::path& update);
+   size_t pb_lay_over(std::map<std::string, std::shared_ptr<FoundFile>>& by_name, const fs::path& update, const std::map<std::string, TarEntry>& held);
    // a Pinball Brothers game's files off its maker's restore image; and the set written, the version's files checked
    RootFiles pb_image_files(const PbGame& game, const fs::path& image, const std::string& version);
    std::string write_pb(const PbGame& game, std::map<std::string, std::shared_ptr<FoundFile>>& by_name, const fs::path& out_dir,
@@ -295,11 +368,22 @@ private:
    bool has_mpf(const MpfGame& game) const;               // it is beside VPMU, whole
    void install_mpf(const MpfGame& game, const std::vector<fs::path>& given, const fs::path& update);
    std::string build_spooky_godot(const std::vector<fs::path>& inputs, const fs::path& out_dir);
+   // The keys of a game's locked pack that were typed where its update's passphrase was asked for: kept for that question
+   // of the same build, wiped after it, or when the build stops before
+   struct EarlyKeys
+   {
+      bool locked = false;   // the update is a locked game's, by its name: its key is asked for next
+      std::vector<std::string> typed;
+      void wipe();
+      ~EarlyKeys() { wipe(); }
+   };
    // A gzipped tar encrypted with a passphrase (OpenPGP): the passphrase asked for until it opens the file, then what
-   // reads the tar with it. `whose`: whose update it is, for the question ("Halloween's")
-   std::function<std::unique_ptr<ForwardReader>()> open_with_passphrase(const fs::path& package, const std::string& whose);
-   // A game's pack unlocked (package.h), by its header and directory: the key asked for until it opens it, and kept nowhere
-   GodotUnlocked unlock_pack(const Bytes& header, const Bytes& directory, const std::string& game);
+   // reads the tar with it. `whose`: whose update it is, for the question ("Halloween's"); `early`: for an update whose
+   // game may be locked with a key of its own
+   std::function<std::unique_ptr<ForwardReader>()> open_with_passphrase(const fs::path& package, const std::string& whose, EarlyKeys* early = nullptr);
+   // A game's pack unlocked (package.h), by its header and directory: with a key typed early, else the key asked for until
+   // it opens it, and kept nowhere
+   GodotUnlocked unlock_pack(const Bytes& header, const Bytes& directory, const std::string& game, const EarlyKeys& early);
    void install_godot(const FastGame& game, fs::path templates, const fs::path& update);
    bool has_godot(const FastGame& game) const;   // Godot's release build of the game's version is beside VPMU
    std::string build_proc(const std::vector<fs::path>& inputs, const fs::path& out_dir);
@@ -389,6 +473,8 @@ bool pb_is_update(const fs::path& p);
 bool pb_goes_with_another(const fs::path& p);
 // A Pinball Brothers game's set made already, by the files that tell its version; nullptr for none (machines.cpp)
 const PbGame* pb_game_of_set(const fs::path& p);
+// A set of that game made without the update its own goes over (PbGame::between): it plays, with older videos and sounds
+bool pb_set_lacks_update(const PbGame& game, const fs::path& set_file);
 // An MPF game's update (sets.h, MpfGame), by what it holds: a Clonezilla Live ISO image whose Clonezilla image saved a
 // partition of a row's name, or that partition's own file ("<partition>.<file system>-ptcl-img.gz.aa"); or a zip of a
 // game's folder with its script (MpfGame::script) (machines.cpp)

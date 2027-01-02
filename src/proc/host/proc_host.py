@@ -29,7 +29,8 @@
 #   - The aux port's output command of a PDB machine (Lebowski's bowling alley and rug), which pypinproc builds for
 #     the WPC alphanumeric and Stern machines only: the cabinet's pinproc builds it for a PDB machine too, with the
 #     data and delay given, no extra data, no enables, no mux enables (VPMU_PROC_STANDINS aux).
-#   - os.fdatasync where the OS has none (Windows): the game's saves call it.
+#   - os.fdatasync where the OS has none (Windows): the game's saves call it. One of the same file every second does not
+#     wait for the disk.
 #   - The cabinet's locale names (en_US.UTF-8) as Windows names them, when Windows does not take them.
 #   - locale.format, which Python 3.12 took out (Galactic Tank Force's high scores call it): locale.format_string, the
 #     same call.
@@ -60,6 +61,9 @@
 #   - A game that plays videos with ffpyplayer in processes of its own (Rick and Morty): VPMU's decoder stands in for
 #     the player and reads them where they lie, in the set's zip, and a thread runs what the process would
 #     (VPMU_PROC_PLAYER).
+#   - A topper that is a board on a USB serial line of its own (Alice Cooper's: the first of /dev/ttyUSB0 to 9 that opens,
+#     commands of three letters, no answers): pyserial finds it on /dev/ttyUSB0, and what the game writes to it goes to
+#     VPMU on the board's link (VPMU_PROC_STANDINS topper).
 #   - /proc/meminfo and os.getloadavg, which that game logs, where the OS has none (Windows).
 #
 # The library sets it up through the environment:
@@ -86,12 +90,15 @@
 #                     empty value: the key left out)
 #   VPMU_PROC_FILES   <file below /game>,... made empty when it is not there (Lebowski's serial)
 #   VPMU_PROC_STANDINS which of the stand-ins above marked so the game gets (aux, pygame, numpy, sqlite, pywin32,
-#                     multiprocessing, by commas; set by the game's own VPMU_PROC_START): a game that names none runs as
+#                     multiprocessing, topper, by commas; set by the game's own VPMU_PROC_START): a game that names none runs as
 #                     it did before them, and numpy, which VPMU's Python carries for such a game, is hidden from it
 #                     (pygame imports numpy when it is there)
 #   VPMU_PROC_FRAMES  <block>=<width>x<height> ..., the game's windows by their size
-#   VPMU_PROC_DISPLAY the display link's port: the master volume the game sets with amixer goes there; <port>=<other>: the
-#                     link is on another port, where the game's connections to <port> go
+#   VPMU_PROC_DISPLAY the display link's port: the master volume the game sets with amixer goes there (without it, to
+#                     the game's own mixer: own_mixer); <port>=<other>: the link is on another port, where the game's
+#                     connections to <port> go
+#   VPMU_PROC_DISPLAY_OWN  1: a display program of the game's own is there, which may end: the game then connects again, and
+#                     what it had set is told to the display that takes its place
 #   VPMU_PROC_PLAYER  ffpyplayer: the game's videos as above (set by the game's own VPMU_PROC_START)
 #   VPMU_PROC_MUTE    1: the maker's PinMAME runs silent (a headless run)
 #   VPMU_PROC_PINMAME_AT x,y: where the maker's PinMAME's window goes (to look at it); else behind VPX's window
@@ -123,6 +130,9 @@ ROOT = os.path.join(STATE, 'vpmu', 'root')
 MEMINFO = os.path.join(ROOT, 'proc', 'meminfo')     # the cabinet's /proc/meminfo
 WINDOWS = os.name == 'nt'
 PY2 = sys.version_info[0] == 2
+# what time spans are measured by: a monotonic clock (setting the date does not move it), to the microsecond. Python 2 has
+# none: time.clock on Windows (the performance counter; time.time moves in 15.6 ms steps there), time.time elsewhere
+monotonic = time.clock if WINDOWS and PY2 else time.time if PY2 else time.perf_counter
 TRACE = os.environ.get('VPMU_PROC_TRACE') == '1'
 STANDINS = set()   # VPMU_PROC_STANDINS, filled by main() once the start's words have set the environment
 SHARED = []        # VPMU_PROC_IMPORT's folders of the set's game folder, filled by main() as STANDINS is
@@ -539,12 +549,53 @@ def listdir(p):
     if not names and not in_set and not _isdir(a) and not (o is not None and _isdir(o)): return _listdir(a)   # its error
     return names
 
+HELD = 2.0      # s: how long a save waits for another program
+BUSY = 5, 32, 183   # Windows' errors for that: 32 it is in use; 5 it is mapped into memory; 5 or 183 it is deleted, but its
+                    # name stays taken until the other program closes it (on network drives, and Windows' older way)
+_clock, _sleep = getattr(time, 'perf_counter', None) or time.clock, time.sleep
+_waited = {}    # the files waited for: True when that was in vain, they are not waited for again until they are free
+
+def when_free(f, *paths):
+    """f(*paths), a rename or remove of files the game saves (the state folder). While another program has such a file
+    open (a virus scanner, a backup), Windows refuses it (BUSY). On the cabinet's Linux that cannot happen, so the game
+    has no answer to it and stops. It is tried again until the file is free, for up to HELD seconds; then the error is
+    the game's. Every other error is, at once, and so is one about a folder"""
+    began = None
+    while True:
+        try:
+            got = f(*paths)
+            break
+        except EnvironmentError as e:
+            if getattr(e, 'winerror', None) not in BUSY or _waited.get(paths): raise
+            if not all(isinstance(p, _text) and inside(p, STATE) and not _isdir(p) for p in paths): raise
+            now = _clock()
+            if began is None: began = now
+            if now - began > HELD:
+                _waited[paths] = True
+                note('%s: another program still has it open after %.1f s, the game gets the error'
+                     % (_named(paths), now - began))
+                raise
+        _sleep(0.01)
+    if _waited.get(paths): _waited[paths] = False
+    elif began is not None and paths not in _waited:
+        _waited[paths] = False
+        note('%s: another program had it open, the game waited %.0f ms' % (_named(paths), (_clock() - began) * 1000))
+    return got
+
+def _named(paths):
+    """the files' names for the log, in ASCII, which it takes on any computer"""
+    return ' -> '.join(repr(os.path.basename(p)) for p in paths).encode('ascii', 'backslashreplace').decode('ascii')
+
 def remove(p):
     a, o = where(p)
     if o is None: o = own_copy(a)
-    if o is None: return _remove(a)
-    if _lexists(o): return _remove(o)
+    if o is None: return when_free(_remove, a)
+    if _lexists(o): return when_free(_remove, o)
     note('kept %s: the set is not changed' % a)
+
+def _rename_onto(s, d):
+    if WINDOWS and _lexists(d) and _key(s) != _key(d): _remove(d)   # POSIX rename replaces; Windows' does not
+    _rename(s, d)
 
 def rename(src, dst):
     s = for_read(src)
@@ -552,8 +603,7 @@ def rename(src, dst):
     if (of_set(s) and not of_set(d)) or own_copy(s) is not None:
         shutil.copy2(s, d)    # a file of the set or of this computer: copied, the original kept as it is
         return
-    if WINDOWS and _lexists(d) and _key(s) != _key(d): _remove(d)   # POSIX rename replaces; Windows' does not
-    _rename(s, d)
+    when_free(_rename_onto, s, d)
 
 def touching(f):
     """chmod, utime: on the game's own copy; a file of the set is left as it is"""
@@ -837,11 +887,52 @@ def sdl_loaders():
     done = ['SDL_RWFromFile']
     try:
         from sdl2 import sdlimage as img
-        img.IMG_Load = via(img.IMG_Load, lambda rw: img.IMG_Load_RW(rw, 1))
+        by_pillow = {}     # the files SDL_image gave nothing for: whether Pillow reads them
+
+        def grey(name):
+            """a greyscale picture that SDL_image gave nothing for, as a new surface; None for any other file, and the
+            game then has SDL_image's own answer. SDL_image 2.6, which a Linux set has, takes no greyscale PNG; the
+            game's Pillow does. As SDL_image has a colour picture: 24 bits a pixel, 32 with transparency"""
+            if not isinstance(name, (bytes, _text)): return None
+            path = for_read(name.decode('utf-8') if not PY2 and isinstance(name, bytes) else name)
+            i = SET.entry(path) if SET is not None else None
+            if not by_pillow.get(path, True) or (i is None and not _isfile(path)): return None
+            s = None
+            try:
+                from PIL import Image
+                f = io.BytesIO(SET.read(i)) if i is not None else _open(path, 'rb')
+                try:
+                    p = Image.open(f)
+                    if p.mode not in ('1', 'L', 'LA'): raise ValueError('its kind is %s' % p.mode)
+                    n = 4 if p.mode == 'LA' or 'transparency' in p.info else 3
+                    (w, h), dots = p.size, p.convert('RGBA' if n == 4 else 'RGB').tobytes()
+                finally:
+                    f.close()
+                s = sdl2.SDL_CreateRGBSurface(0, w, h, 8 * n, 0xff, 0xff00, 0xff0000, 0xff000000 if n == 4 else 0)
+                for y in range(h):     # a surface's lines may be longer than the picture's
+                    ctypes.memmove(s.contents.pixels + y * s.contents.pitch, dots[y * w * n:(y + 1) * w * n], w * n)
+            except Exception as e:
+                if s: sdl2.SDL_FreeSurface(s)
+                s = None
+                note('%s: no picture that SDL_image or Pillow reads (%s)' % (path, e))
+            if s and path not in by_pillow: note('%s: a greyscale picture, read by Pillow' % path)
+            by_pillow[path] = bool(s)
+            return s
+
+        load = via(img.IMG_Load, lambda rw: img.IMG_Load_RW(rw, 1))
+        def load_picture(name):
+            s = load(name)
+            return s if s else grey(name) or s
+        img.IMG_Load = load_picture
         real_texture = img.IMG_LoadTexture
         def load_texture(renderer, name):
             rw = set_rw(name)
-            return img.IMG_LoadTexture_RW(renderer, rw, 1) if rw is not None else real_texture(renderer, here(name))
+            t = img.IMG_LoadTexture_RW(renderer, rw, 1) if rw is not None else real_texture(renderer, here(name))
+            s = None if t else grey(name)
+            if not s: return t
+            t = sdl2.SDL_CreateTextureFromSurface(renderer, s)
+            sdl2.SDL_FreeSurface(s)
+            return t
         img.IMG_LoadTexture = load_texture
         done += ['IMG_Load', 'IMG_LoadTexture']
     except Exception as e:
@@ -855,6 +946,10 @@ def sdl_loaders():
         mix.Mix_LoadMUS = via(mix.Mix_LoadMUS, lambda rw: music_rw(rw, 1), True)
         done += ['Mix_LoadWAV', 'Mix_LoadMUS']
         sound_out(u'SDL2.dll', 0)
+        try:
+            own_mixer(mix)
+        except Exception as e:
+            note("the game's volume buttons do nothing (%s)" % e)
     except Exception as e:
         note('SDL_mixer as it is (%s)' % e)
     try:
@@ -913,6 +1008,26 @@ def sound_out(module, dsound):
         note("%s plays %s" % (module, "into PinMAME's sound" if ok else "on this computer's sound out"))
     except Exception as e:
         note("%s plays on this computer's sound out (%s)" % (module, e))
+
+_mixer = []      # VPMU's library that has the volume of the game's own mixer (own_mixer)
+
+def own_mixer(mix):
+    """A game that plays its sounds itself, with SDL's mixer: the volume it sets (master_volume) scales what the mixer
+    has mixed, in VPMU's library beside this file (host_volume.cpp), for as long as the mixer is open"""
+    import ctypes
+    lib = ctypes.CDLL(os.path.join(os.path.dirname(_abspath(__file__)), 'ftd2xx.dll' if WINDOWS else 'libvpmu_video.so'))
+    lib.vpmu_mix_volume.argtypes, lib.vpmu_mix_volume.restype = [ctypes.c_double], None
+    gain, opened = ctypes.cast(lib.vpmu_mix_gain, mix.mix_func), mix.Mix_OpenAudio
+    def open_audio(*a):
+        r = opened(*a)
+        if r == 0:
+            rate, kind, channels = ctypes.c_int(), ctypes.c_uint16(), ctypes.c_int()
+            mix.Mix_QuerySpec(ctypes.byref(rate), ctypes.byref(kind), ctypes.byref(channels))
+            if lib.vpmu_mix_format(kind.value, channels.value): mix.Mix_SetPostMix(gain, None)
+            else: note("the game's mixer: no volume for samples of SDL's kind 0x%x" % kind.value)
+        return r
+    mix.Mix_OpenAudio = open_audio
+    _mixer[:] = [lib]
 
 def pygame_sounds():
     sound_out(u'SDL.dll', 1)
@@ -1649,7 +1764,7 @@ def original_game(args):
     in_set = '/'.join(['game'] + CODE_PARTS + in_code.split(os.sep)) if in_code else '-'
     hold = hold_time(for_read(os.path.normpath(os.path.join(here, settings.replace('\\', '/'))))) if settings else 0
     note("the original game: VPMU is asked to play %s (%s), Start held for %d ms ends it" % (rom, in_set, hold))
-    started, answer, rest = time.time(), None, b''
+    started, answer, rest = monotonic(), None, b''
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         s.connect((link.group(1), int(link.group(2))))
@@ -1669,7 +1784,7 @@ def original_game(args):
         _ORIGINAL['segments'] = None
         s.close()
     code = 1 if answer is None else answer
-    note('the original game ended (%d) after %.0f s: the menu is back' % (code, time.time() - started))
+    note('the original game ended (%d) after %.0f s: the menu is back' % (code, monotonic() - started))
     return code
 
 def _ftd2xx_as_ours(folder):
@@ -1750,7 +1865,7 @@ def maker_pinmame(cmd):
     log = _open(log_path, 'a')
     note("the game runs its PinMAME (the original game): %s %s, in %s (%d of the set's files put there)"
          % (exe, ' '.join(args), cwd, copied))
-    started = time.time()
+    started = monotonic()
     front = _window_api()[0].GetForegroundWindow()
     shown = subprocess.STARTUPINFO()
     shown.dwFlags |= 1          # STARTF_USESHOWWINDOW: its window's first show,
@@ -1769,7 +1884,7 @@ def maker_pinmame(cmd):
     code = proc.wait()
     _PINMAME['pid'] = None
     log.close()
-    note("the game's PinMAME ended (exit code %s) after %.0f s" % (code, time.time() - started))
+    note("the game's PinMAME ended (exit code %s) after %.0f s" % (code, monotonic() - started))
     return code
 
 # --- a game that runs parts of itself in processes of their own (Bride of Pinbot 2.0's dot display and its online
@@ -1795,9 +1910,9 @@ def multiprocessing_standins():
         def put(self, data):
             with self.changed:
                 if len(self.items) >= Box.LIMIT:
-                    until = time.time() + Box.WAIT
+                    until = monotonic() + Box.WAIT
                     while len(self.items) >= Box.LIMIT:
-                        left = until - time.time()
+                        left = until - monotonic()
                         if left <= 0: break
                         self.changed.wait(min(left, 0.05))
                 self.items.append(data)
@@ -1931,23 +2046,28 @@ class no_popen_class(object):
     def __exit__(self, *a): return False
 
 def master_volume(a):
-    """the game's master volume (its volume buttons, its settings): `amixer sset Master N%` is the cabinet's sound card;
-    here VPMU's display plays the sound, told by a datagram (VPMU_PROC_DISPLAY). True when it was sent"""
+    """the game's master volume (its volume buttons, its settings): `amixer sset Master N%` is the cabinet's sound card.
+    Here it goes to what plays the game's sound: VPMU's display, told by a datagram (VPMU_PROC_DISPLAY), or the game's
+    own mixer (own_mixer). True when it did"""
     port = os.environ.get('VPMU_PROC_DISPLAY', '').split('=')[-1]
     c = a[0] if a else None
-    if not port.isdigit() or not isinstance(c, (list, tuple)) or len(c) < 4 or c[0] != 'amixer' or 'Master' not in c:
-        return False
+    if not port.isdigit() and not _mixer: return False
+    if not isinstance(c, (list, tuple)) or len(c) < 4 or c[0] != 'amixer' or 'Master' not in c: return False
     for x in c[1:]:
         try:
             if str(x).endswith('%'): v = float(str(x)[:-1]) / 100.0
             else: continue
         except ValueError: continue
+        v = min(1.0, max(0.0, v))
         try:
-            import socket
-            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            u.sendto(('{"vpmu": {"masterVolume": %.4f}}' % min(1.0, max(0.0, v))).encode('ascii'), ('127.0.0.1', int(port)))
-            u.close()
-            note('master volume %g%% to the display' % (v * 100))
+            if port.isdigit():
+                import socket
+                u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                u.sendto(('{"vpmu": {"masterVolume": %.4f}}' % v).encode('ascii'), ('127.0.0.1', int(port)))
+                u.close()
+            else:
+                _mixer[0].vpmu_mix_volume(v)
+            note("master volume %g%% to the %s" % (v * 100, 'display' if port.isdigit() else "game's mixer"))
             return True
         except Exception as e:
             note('master volume: %s' % e)
@@ -1974,7 +2094,24 @@ subprocess.check_call = no_check('subprocess.check_call')
 subprocess.check_output = no_check('subprocess.check_output')
 if hasattr(subprocess, 'run'): subprocess.run = no_process('subprocess.run')
 
-if not hasattr(os, 'fdatasync'): os.fdatasync = os.fsync
+_forced = {}     # the files the game had put on the disk, and when it last asked
+
+def forced(f):
+    """fsync, fdatasync: a file the game saves over and over (Galactic Tank Force and Barry O's BBQ Challenge: the
+    players' data, once a second, in the thread that runs the game) is on the disk soon after without the game waiting
+    for it, which on a busy one is a third of a second in every second. The first time, and one not asked for in the
+    last 5 s (settings, high scores), it waits, as on the cabinet"""
+    def g(file, *a, **k):
+        name = getattr(file, 'name', None)
+        if isinstance(name, _text):
+            now, last = monotonic(), _forced.get(name)
+            _forced[name] = now
+            if last is not None and 0 <= now - last < 5: return None
+        return f(file, *a, **k)
+    return _func(g)
+
+os.fsync = forced(os.fsync)
+os.fdatasync = forced(os.fdatasync) if hasattr(os, 'fdatasync') else os.fsync
 
 
 # --- the cabinet's memory and load, which a game logs (Rick and Morty, at each reset), where the OS has neither
@@ -2252,7 +2389,6 @@ def video_player(kind):
     lib.vpmu_video_info.restype = None
     lib.vpmu_video_error.argtypes = [P]
     lib.vpmu_video_close.argtypes, lib.vpmu_video_close.restype = [P], None
-    clock = time.clock if WINDOWS and PY2 else time.time     # Windows' time.time() moves in steps of a tick
     WAIT_MS = 5         # the longest a call waits: the thread looks for the game's next command between calls
     LATE = 0.5          # seconds behind its time a video still catches up
 
@@ -2328,7 +2464,7 @@ def video_player(kind):
                 return None, 'paused'
             if not self.v or (self.ended and self.ahead is None): return None, 'eof'
             if not self._next(WAIT_MS): return None, ('eof' if self.ended else 0.01)
-            now = clock()
+            now = monotonic()
             if self.start is None: self.start = now - self.ahead[0]
             fps = self._info()[2]
             if fps > 24.5:
@@ -2384,9 +2520,9 @@ def video_player(kind):
         def put(self, item, block=True, timeout=None):
             import Queue as errors
             with self.changed:
-                until = None if timeout is None else clock() + timeout
+                until = None if timeout is None else monotonic() + timeout
                 while self.full() and not self.ended:
-                    left = 0.05 if until is None else until - clock()
+                    left = 0.05 if until is None else until - monotonic()
                     if not block or left <= 0: raise errors.Full
                     self.changed.wait(min(left, 0.05))
                 self.items.append(item)
@@ -2394,9 +2530,9 @@ def video_player(kind):
         def get(self, block=True, timeout=None):
             import Queue as errors
             with self.changed:
-                until = None if timeout is None else clock() + timeout
+                until = None if timeout is None else monotonic() + timeout
                 while not self.items:
-                    left = 0.05 if until is None else until - clock()
+                    left = 0.05 if until is None else until - monotonic()
                     if not block or left <= 0: raise errors.Empty
                     self.changed.wait(min(left, 0.05))
                 item = self.items.popleft()
@@ -2453,18 +2589,86 @@ def video_player(kind):
     note("the game's videos: VPMU's decoder in place of ffpyplayer, in a thread of the game's process")
 
 
-# --- the display link on another port than the one the game knows (VPMU_PROC_DISPLAY=<port>=<other>)
+# --- the display link: on another port than the one the game knows (VPMU_PROC_DISPLAY=<port>=<other>), and to a display
+# program of the game's own, which may end and another take its place (VPMU_PROC_DISPLAY_OWN=1)
+class display_state(object):
+    """what the game has told its display that lasts: the objects it made and each one's attributes as last set, in
+    their order. Not its sounds, nor its GLOBALS, which the game tells again by itself"""
+    def __init__(self):
+        import json
+        self.json, self.rest, self.made, self.set = json, b'', {}, {}
+
+    def sent(self, data):
+        lines = (self.rest + data).split(b'\r\n')
+        self.rest = lines.pop()
+        for line in lines:
+            try:
+                for kind, a in self.json.loads(line.decode('utf-8')).items():
+                    if kind == 'GLOBALS' or not isinstance(a, dict): continue
+                    if kind != 'setAttribute':
+                        self.made[a.get('id')] = line
+                        continue
+                    for k, v in a.items():
+                        if k in ('id', 'play', 'stop'): continue
+                        self.set.pop((a.get('id'), k), None)
+                        self.set[a.get('id'), k] = v
+            except (ValueError, AttributeError, TypeError):
+                pass
+
+    def again(self):
+        self.rest = b''
+        return b''.join([m + b'\r\n' for m in self.made.values()]
+            + [self.json.dumps({'setAttribute': {k: v, 'id': i}}).encode('ascii') + b'\r\n' for (i, k), v in self.set.items()])
+
+
 def display_port(spec):
     asked, _, at = spec.partition('=')
-    if not at: return
+    own = os.environ.get('VPMU_PROC_DISPLAY_OWN') == '1' and sys.version_info[0] >= 3
+    if not at and not own: return
     import socket
-    _connect = socket.socket.connect
+    _connect, _send, _recv = socket.socket.connect, socket.socket.send, socket.socket.recv
+    link, state = [None], display_state()
+    contained = WINDOWS and os.environ.get('VPMU_CONTAINER') == '1'
+    def apart(self, address):
+        # Windows tries a connect for 2 s, so the game reaches the display that takes an ended one's place. In Windows'
+        # container (src/vpmu_common/vpmu_container.h) a try from before that display listens is never taken, and ends after
+        # 20 s: so each try is refused at once here (SIO_TCP_INITIAL_RTO: no SYN again), and there are more for those 2 s
+        import ctypes
+        once, got, until = ctypes.create_string_buffer(b'\x2c\x01\xfe\x00', 4), ctypes.c_uint32(), monotonic() + 2
+        ctypes.WinDLL('ws2_32').WSAIoctl(ctypes.c_size_t(self.fileno()), ctypes.c_uint32(0x98000011), once, 4, None, 0,
+                                         ctypes.byref(got), None, None)
+        while True:
+            try:
+                return _connect(self, address)
+            except OSError:
+                if sys.exc_info()[1].errno != errno.ECONNREFUSED or monotonic() > until: raise
+            time.sleep(0.05)
     def connect(self, address):
-        if isinstance(address, tuple) and address[1:2] == (int(asked),) and address[0] in ('localhost', '127.0.0.1'):
-            address = ('127.0.0.1', int(at))
-        return _connect(self, address)
+        if not isinstance(address, tuple) or address[1:2] != (int(asked),) or address[0] not in ('localhost', '127.0.0.1'):
+            return _connect(self, address)
+        (apart if own and contained else _connect)(self, ('127.0.0.1', int(at or asked)))
+        if not own: return
+        link[0] = self
+        what = state.again()
+        if what:
+            note('the display is another one now: it is told what the game had set (%d bytes)' % len(what))
+            self.sendall(what)
+    def send(self, data, *a):
+        n = _send(self, data, *a)
+        if self is link[0]: state.sent(bytes(data[:n]))
+        return n
+    def recv(self, *a):
+        # When the display program ends the cabinet's Linux closes the link, which the game sees as its end and connects
+        # again; Windows resets it, which the game takes for a passing fault and never connects again
+        try:
+            return _recv(self, *a)
+        except OSError:
+            if self is not link[0] or sys.exc_info()[1].errno not in (errno.ECONNRESET, errno.ECONNABORTED): raise
+            note('the display ended: the game connects again')
+            return b''
     socket.socket.connect = connect
-    note('the display is on port %s, not %s: the game goes there' % (at, asked))
+    if own: socket.socket.send, socket.socket.recv = send, recv
+    if at: note('the display is on port %s, not %s: the game goes there' % (at, asked))
 
 
 # --- the board's calls the cabinet's pinproc has and pypinproc does not
@@ -2530,9 +2734,51 @@ def resolve(name, default):
     return getattr(default, name)
 
 
+# --- a topper on a USB serial line of its own (VPMU_PROC_STANDINS topper): what the game writes to it goes to VPMU on
+#     the board's link, "<token> topper" its first line
+TOPPER_PORT = '/dev/ttyUSB0'
+
+class TopperLine(object):
+    """pyserial's Serial, as a game uses it that only writes"""
+    def __init__(self, port):
+        import re, socket
+        self.port, self.is_open = port, False
+        link = re.match(r'tcp:([0-9.]+):([0-9]+)#([0-9a-f]+)$', os.environ.get('VPMU_PROC_LINK', ''))
+        if not link: raise IOError(errno.ENOENT, 'no board link', port)
+        self._s = socket.create_connection((link.group(1), int(link.group(2))), 5)
+        self._s.sendall(('%s topper\n' % link.group(3)).encode('ascii'))
+        self.is_open = True
+        note("the topper's line, %s, is VPMU's" % port)
+    def write(self, data):
+        if not isinstance(data, bytes): data = data.encode('ascii') if hasattr(data, 'encode') else bytes(data)
+        self._s.sendall(data)
+        return len(data)
+    def isOpen(self): return self.is_open
+    def flush(self): pass
+    def read(self, size=1): return b''
+    def close(self):
+        if self.is_open: self._s.close()
+        self.is_open = False
+
+def topper_line():
+    serial = sys.modules['serial']
+    real = serial.Serial
+    def Serial(port=None, *a, **k):
+        return TopperLine(port) if port == TOPPER_PORT else real(port, *a, **k)
+    serial.Serial = Serial
+
+
 # --- the game
 def main():
     if not WINDOWS and os.environ.get('VPMU_PROC_LIFELINE'): lifeline(os.environ['VPMU_PROC_LIFELINE'])
+    if WINDOWS:
+        # Windows gives each program its own timer resolution: without this the game's sleeps and timed waits (time.sleep,
+        # a Condition's or a Queue's timeout) last at least a tick of 15.6 ms, which paces its videos too
+        try:
+            import ctypes
+            ctypes.windll.winmm.timeBeginPeriod(1)
+        except Exception as e:
+            note('timer resolution: %s' % e)
     words = START.split()
     for w in words[:-1]:     # the start-up's environment first, as it sets it before the game is imported
         k, _, v = w.partition('=')
@@ -2561,13 +2807,14 @@ def main():
         _chdir(CODE)
     sdl_loaders()   # the set as one file: SDL reads its files from the zip; unpacked: cabinet paths as its folder has them
     standins = STANDINS
-    for x in sorted(standins - set(['aux', 'pygame', 'numpy', 'sqlite', 'pywin32', 'multiprocessing', 'pinmame'])):
+    for x in sorted(standins - set(['aux', 'pygame', 'numpy', 'sqlite', 'pywin32', 'multiprocessing', 'pinmame', 'topper'])):
         note('VPMU_PROC_STANDINS: no stand-in %r' % x)
     sys.meta_path[0:0] = [AfterImport('pygame', pygame_sounds, *([pygame_files, pygame_windows] if 'pygame' in standins else []))]
     sys.meta_path.insert(0, AfterImport('numpy', numpy_files) if 'numpy' in standins else Hidden('numpy'))
     if 'sqlite' in standins: sys.meta_path.insert(0, AfterImport('sqlite3', sqlite_paths))
     if 'pywin32' in standins and (WINDOWS or 'pinmame' in standins): win32_standins(WINDOWS and 'pinmame' in standins)
     if 'pinmame' in standins and not WINDOWS: sys.meta_path.insert(0, AfterImport('game.modes.alphanumeric', original_display))
+    if 'topper' in standins: sys.meta_path.insert(0, AfterImport('serial', topper_line))
     if not WINDOWS: ssl_standin()
     if 'multiprocessing' in standins: multiprocessing_standins()
     for var, setup in (('VPMU_PROC_CONFIG', cabinet_config), ('VPMU_PROC_FILES', made_files), ('VPMU_PROC_FRAMES', screens),

@@ -51,8 +51,10 @@ with tempfile.TemporaryDirectory(prefix="vpmu-video-test-", dir=os.environ.get("
         scene = [
             {"SCREENS": [{"main": {"width": 16, "height": 16}}]},
             {"Rectangle": {"id": "background", "container": "main", "width": 16, "height": 16, "fillColor": [0, 0, 255]}},
-            {"Video": {"id": "video", "container": "main", "width": 16, "height": 16, "pathname": "alpha.webm", "z": 1, "loop": True}},
-            {"Sound": {"id": "beep", "pathname": "tone.wav"}},
+            {"Video": {"id": "video", "container": "main", "width": 16, "height": 16, "pathname": "alpha.webm", "z": 1, "loop": True, "transparent": True}},
+            {"Channel": {"id": "test-channel"}},
+            {"ChannelGroup": {"id": "test-group", "channels": ["test-channel"]}},
+            {"Sound": {"id": "beep", "pathname": "tone.wav", "channelGroup": "test-group"}},
         ]
         (assets / "scene.json").write_text(json.dumps(scene), encoding="utf-8")
         shutil.copyfile(Path(scratch) / "alpha.webm", assets / "screen" / "alpha.webm")

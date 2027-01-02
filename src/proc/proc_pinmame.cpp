@@ -78,6 +78,43 @@ void lock_front(bool lock)
 #endif
 }
 
+// Alice Cooper's topper (proc_public.h)
+constexpr int k_topper_parts = 4, k_topper_logged = 60;
+struct topper_state {
+	bool there = false;
+	std::string in;                           // a command not whole yet
+	int part[k_topper_parts] = { -1, -1, -1, 0 };
+} g_topper;
+
+void topper_command(const std::string &c)
+{
+	static const struct { const char *name; int part, value; } commands[] = {
+		{ "MAD", 0, 1 }, { "ARC", 0, 20 }, { "ADD", 0, 21 }, { "BLD", 0, 22 }, { "C1W", 0, 23 }, { "FAR", 0, 24 }, { "CIS", 0, 25 },
+		{ "C0S", 0, 26 }, { "CSS", 0, 27 }, { "SWT", 0, 28 }, { "TAR", 0, 29 }, { "RON", 0, 30 }, { "ROF", 0, 31 }, { "MON", 0, 32 },
+		{ "BRL", 1, 1 }, { "BRC", 1, 2 }, { "BRR", 1, 3 }, { "SBL", 1, 4 }, { "SBC", 1, 5 }, { "SBR", 1, 6 }, { "SHK", 2, 10 } };
+	int part = -1, value = 0;
+	for (const auto &x : commands) if (c == x.name) { part = x.part; value = x.value; }
+	const bool digit = c[1] >= '0' && c[1] <= '9';
+	if (part < 0 && digit && c[0] == 'M' && c[2] == 'D') { part = 0; value = 10 + c[1] - '0'; }
+	if (part < 0 && digit && c[0] == 'W' && c[2] == 'W') { part = 2; value = c[1] - '0'; }
+	if (part >= 0) g_topper.part[part] = value;
+	if (++g_topper.part[3] <= k_topper_logged)
+		logf("the topper: %s%s%s", c.c_str(), part < 0 ? ", a command VPMU does not know" : "", g_topper.part[3] == k_topper_logged ? "; no more of its commands logged this run" : "");
+}
+
+void topper_pump()
+{
+	std::string bytes;
+	g_topper.there = g_link.topper_take(bytes);
+	for (const char ch : bytes) {
+		if (ch < '!' || ch > '~') continue;
+		g_topper.in += ch;
+		if (g_topper.in.size() < 3) continue;
+		topper_command(g_topper.in);
+		g_topper.in.clear();
+	}
+}
+
 void copy(const std::string &s, char *buffer, int size)
 {
 	if (!buffer || size <= 0) return;
@@ -90,9 +127,9 @@ extern "C" {
 
 void proc_pinmame_set_log(proc_log_fn log) { g_log = log; }
 
-int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
+static void stop_game(void);
+static int start_game(const proc_start_info *info, char *error, int error_size)
 {
-	proc_pinmame_stop();
 	const bool p_roc = info && info->p_roc;
 	const int fpga = info && info->fpga ? info->fpga : 0x20006;
 	g_board.reset(new vpmu_proc::board(p_roc ? vpmu_proc::k_p_roc_chip_id : vpmu_proc::k_p3_roc_chip_id, uint16_t(fpga >> 16),
@@ -146,11 +183,12 @@ int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
 		s.unity = info->unity ? info->unity : "";
 		s.python = info->python ? info->python : "";
 		s.display_version = info->display_version ? info->display_version : "";
+		s.display_program = info->display_program ? info->display_program : "";
 		s.link = g_link.address();
 		g_game.reset(new vpmu_proc::game([](const std::string &line) { logf("%s", line.c_str()); }));
 		if (!g_game->start(s, why)) {
 			copy(why, error, error_size);
-			proc_pinmame_stop();
+			stop_game();
 			return 0;
 		}
 	}
@@ -158,12 +196,41 @@ int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
 	return 1;
 }
 
+int proc_pinmame_start(const proc_start_info *info, char *error, int error_size)
+{
+	proc_pinmame_stop();
+	if (info && info->set && *info->set) {
+		// apart from this computer; when that cannot be, or the game does not start so, as it did before
+		vpmu_proc::game_setup s;
+		s.set = info->set;
+		s.zip = info->zip ? info->zip : "";
+		s.state = info->state ? info->state : "";
+		s.start = info->start ? info->start : "";
+		s.display = info->display ? info->display : "";
+		s.python = info->python ? info->python : "";
+		const std::string how = vpmu_proc::enter_container(s);
+		if (!how.empty()) logf("%s", how.c_str());
+		if (start_game(info, error, error_size)) return 1;
+		stop_game();
+		if (!vpmu_proc::leave_container()) return 0;
+		logf("the game does not start apart from this computer (%s): once more, as it did before", error);
+	}
+	return start_game(info, error, error_size);
+}
+
 void proc_pinmame_stop(void)
+{
+	stop_game();
+	vpmu_proc::leave_container();
+}
+
+static void stop_game(void)
 {
 	g_game.reset();   // the game first: its link then closes on a board that is still there
 	g_link.close();
 	g_board.reset();
 	g_out.clear();
+	g_topper = topper_state();
 	if (g_i2c_trace) fclose(g_i2c_trace);
 	g_i2c_trace = nullptr;
 	lock_front(false);
@@ -199,6 +266,8 @@ int proc_pinmame_sound(short *left, short *right, int frames)
 	return g_game && g_game->sound(reinterpret_cast<int16_t *>(left), reinterpret_cast<int16_t *>(right), frames) ? 1 : 0;
 }
 
+int proc_pinmame_topper(int part) { return g_topper.there && part >= 0 && part < k_topper_parts ? g_topper.part[part] : 0; }
+
 int proc_pinmame_original_take(char *what, int what_size)
 {
 	std::string ask;
@@ -229,6 +298,7 @@ int proc_pinmame_link(char *buffer, int size)
 
 void proc_pinmame_pump(double now_ms)
 {
+	topper_pump();
 	if (!g_board) return;
 	if (g_game) g_game->pump();
 	std::vector<uint8_t> in;

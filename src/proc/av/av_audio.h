@@ -4,7 +4,7 @@
 // ChannelGroups, with a channel's base volume, looping, the queue rule and ducking. The definitions' rules:
 //  * pathname: "a.wav" | ["a.wav", "b.wav"] (in turn, a play each) | [["a", "b", "c"]] (one at random)
 //  * a style gives channelGroup, loop, duckingRules, and channels their baseVolume; a sound's volume may be above 1.
-//    "atten" / "baseAttenuation" steps and "pan": newer display programs' only (1.7.1's)
+//    "atten" / "baseAttenuation" steps and "pan": newer display programs' only (1.6B's and 1.7.1's)
 //  * queue, the rule when no channel of the group is free: none: the sound is not played (what plays goes on);
 //    "first" / "last": it waits for a channel, before / after the others that wait; "force": it takes the group's
 //    first channel
@@ -30,7 +30,7 @@ namespace vpmu_proc {
 
 class av_files;
 class av_scene;
-using json = nlohmann::json;
+using json = nlohmann::ordered_json;
 
 class av_audio {
 public:
@@ -38,9 +38,9 @@ public:
 	using log_fn = std::function<void(const std::string &)>;
 
 	// the channels and groups from the scene's definitions; sounds are read from files' "sounds/". sound_log: a file
-	// for a line per sound asked for: played, waiting, not played and why (empty: none). v171: as the display program
-	// 1.7.1 plays them; false: as 1.1.3
-	av_audio(av_files &files, av_scene &scene, log_fn log, const std::string &sound_log, bool v171);
+	// for a line per sound asked for: played, waiting, not played and why (empty: none). version: as the maker's display
+	// program of that version plays them (av_scene.h's k_version_...): 1.6B and 1.7.1 as each other, 1.1.3 its own way
+	av_audio(av_files &files, av_scene &scene, log_fn log, const std::string &sound_log, int version);
 	~av_audio();
 	av_audio(const av_audio &) = delete;
 	av_audio &operator=(const av_audio &) = delete;

@@ -70,6 +70,7 @@ set(_PINMAME_PROC_FFMPEG
 )
 
 set(_PINMAME_PROC_LIST_DIR ${CMAKE_CURRENT_LIST_DIR})
+include(${_PINMAME_PROC_LIST_DIR}/vpmu_common.cmake)   # vpmu_common_attach()
 # the ELF host's calls between the Linux program and Windows (src/proc/elf/elf_abi.asm); a language is enabled at
 # file scope
 if(PINMAME_PROC AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -107,10 +108,12 @@ function(_pinmame_proc_add_libraries reference_target)
 
    # the USB chip's library, as libpinproc on Windows loads it: our own, beside the PinMAME library
    if(WIN32)
-      # with the video decoder a game that shows its videos itself gets their frames from (host_video.cpp)
+      # with the video decoder a game that shows its videos itself gets their frames from (host_video.cpp), and the
+      # volume of one that plays its sounds itself (host_volume.cpp)
       add_library(proc_ftd2xx SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/ftd2xx/ftd2xx_vpmu.cpp
          ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_video.cpp
          ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_sound.cpp
+         ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_volume.cpp
          ${_PINMAME_PROC_LIST_DIR}/../src/proc/av/av_video.cpp)
       set_target_properties(proc_ftd2xx PROPERTIES
          OUTPUT_NAME ftd2xx
@@ -153,7 +156,10 @@ function(_pinmame_proc_add_libraries reference_target)
             ${_elf}/elf_stdio.cpp ${_elf}/elf_ftdi.cpp ${_elf}/elf_sdl.cpp ${_elf}/elf_dsp.cpp
             ${_elf}/elf_libc_more.cpp ${_elf}/elf_libc_newer.cpp ${_elf}/elf_pthsem.cpp ${_elf}/elf_pth_time.asm ${_elf}/elf_profile.cpp
             ${_elf}/elf_sdl_blit.cpp
-            ${_elf}/elf_sdl_pictures.cpp)
+            ${_elf}/elf_sdl_pictures.cpp
+            # for a program whose set has no SDL2, GStreamer or libgcc_s: American Pinball's display program
+            ${_elf}/elf_av_sdl.cpp ${_elf}/elf_av_video.cpp ${_elf}/elf_epoll.cpp ${_elf}/elf_unwind.cpp
+            ${_PINMAME_PROC_LIST_DIR}/../src/proc/av/av_video.cpp ${_PINMAME_PROC_LIST_DIR}/../src/vpmu_common/vpmu_image.cpp)
          set_target_properties(proc_elf_host PROPERTIES
             OUTPUT_NAME elf_host
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
@@ -165,7 +171,7 @@ function(_pinmame_proc_add_libraries reference_target)
          target_compile_definitions(proc_elf_host PRIVATE _CRT_SECURE_NO_WARNINGS)
          # its own thread is small: the program runs on one with a Linux-sized stack
          target_link_options(proc_elf_host PRIVATE /STACK:1048576,1048576)
-         target_link_libraries(proc_elf_host PRIVATE ws2_32 bcrypt synchronization winmm)
+         target_link_libraries(proc_elf_host PRIVATE ws2_32 bcrypt synchronization winmm ole32)
       endif()
    elseif(UNIX AND NOT APPLE)
       # the USB chip's library, as libpinproc on Linux calls it (libftdi1): our own, built into pinproc.so
@@ -188,10 +194,12 @@ function(_pinmame_proc_add_libraries reference_target)
       set_property(TARGET proc_native APPEND PROPERTY LINK_DEPENDS ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/proc_native_linux.map)
       target_link_libraries(proc_native PRIVATE ${CMAKE_DL_LIBS} rt pthread)
       # the video decoder (FFmpeg's), and the library that holds it for a game that shows its videos itself
-      # (host_video.cpp; proc_host.py loads it), beside the PinMAME library
+      # (host_video.cpp; proc_host.py loads it), beside the PinMAME library; and the volume of one that plays its
+      # sounds itself (host_volume.cpp)
       find_package(Threads REQUIRED)
       set(_av ${_PINMAME_PROC_LIST_DIR}/../src/proc/av)
-      add_library(proc_video SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_video.cpp ${_av}/av_video.cpp ${_av}/av_video_ffmpeg.cpp)
+      add_library(proc_video SHARED ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_video.cpp
+         ${_PINMAME_PROC_LIST_DIR}/../src/proc/host/host_volume.cpp ${_av}/av_video.cpp ${_av}/av_video_ffmpeg.cpp)
       set_target_properties(proc_video PROPERTIES
          OUTPUT_NAME vpmu_video
          CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
@@ -599,6 +607,7 @@ function(pinmame_enable_proc target)
       $<TARGET_OBJECTS:proc>
    )
    _pinmame_proc_ffmpeg_objects(${target})
+   vpmu_common_attach(${target})   # the display's pictures (src/proc/av/av_draw.cpp)
    # the game's Python host, beside the library that starts it: when the library is built, and again whenever
    # the host changes (an edit to it alone relinks nothing)
    add_custom_command(TARGET ${target} POST_BUILD

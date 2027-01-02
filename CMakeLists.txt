@@ -755,6 +755,8 @@ set(PINMAME_SOURCES
    src/libpinmame/fileio.c
    src/libpinmame/misc.c
    src/libpinmame/misc.h
+   src/libpinmame/customs.cpp
+   src/libpinmame/customs.h
    src/libpinmame/libpinmame.cpp
    src/libpinmame/libpinmame.h
 
@@ -922,6 +924,14 @@ if(BUILD_SHARED)
       target_link_libraries(pinmame_shared PUBLIC winmm)
    endif()
 
+   # MSVC's C and C++ runtime compiled in, as the plugin's and VPX's own is: nothing to install on the PC, and no other
+   # version of it can be in the way. The library runs in VPX's process, which may have loaded an older msvcp140.dll
+   # than this compiler's: a std::mutex made by MSVC 14.40 or later crashes there when it is locked. The subsystems
+   # (cmake/*.cmake) take this for all they link in, dynarmic too
+   if(MSVC)
+      set_target_properties(pinmame_shared PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+   endif()
+
    if((PLATFORM STREQUAL "win" OR PLATFORM STREQUAL "win-mingw") AND ARCH STREQUAL "x64")
       set(PINMAME_OUTPUT_NAME "pinmame64")
    else()
@@ -973,6 +983,16 @@ if(BUILD_SHARED)
          src/libpinmame/test_paths.cpp
       )
       target_link_libraries(pinmame_test_paths PUBLIC pinmame_shared)
+
+      if(PINMAME_SPIKE2)   # its sets are versions of Spike 2's
+         add_executable(pinmame_test_customs
+            src/libpinmame/test_customs.cpp
+         )
+         target_link_libraries(pinmame_test_customs PUBLIC pinmame_shared)
+         add_executable(pinmame_test_saves
+            src/spike2/spike2_saves_test.cpp
+         )
+      endif()
    endif()
 endif()
 

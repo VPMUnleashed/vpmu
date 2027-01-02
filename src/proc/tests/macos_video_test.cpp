@@ -18,7 +18,7 @@ static void check(bool result, const std::string &message)
 
 static void exercise(const av_blob &blob, bool yuv, bool alpha)
 {
-    auto video = av_video::open(blob, "webm", false, yuv ? 8 : 0, yuv ? 8 : 0);
+    auto video = av_video::open(blob, "webm", false, yuv ? 8 : 0, yuv ? 8 : 0, alpha && !yuv);
     check(bool(video), "create decoder");
     std::shared_ptr<const av_bitmap> frame;
     std::string error;

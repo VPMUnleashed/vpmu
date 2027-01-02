@@ -6,6 +6,7 @@
 #include "pb_board.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace vpmu_pb {
@@ -56,6 +57,8 @@ void board::reset()
 	// off. The switches are the machine's and stay as they are, and so does where a stepper's mechanism is
 	for (unsigned c = 0; c < k_coils; c++) m_coil[c] = coil();
 	for (auto &l : m_led) l = rgb_led();
+	for (auto &l : m_blink) l = blink();
+	std::fill(std::begin(m_led_groups), std::end(m_led_groups), 0u);
 	std::fill(std::begin(m_gpio), std::end(m_gpio), false);
 	std::fill(std::begin(m_gpio_until), std::end(m_gpio_until), 0.0);
 	for (auto &p : m_program) p = programmed();
@@ -149,9 +152,18 @@ void board::frame(const uint8_t *f, size_t n, double now_ms, std::vector<uint8_t
 		break;
 	case 0x16: break;                                           // measure_signal: its readings are not modelled
 	case 0x34:                                                  // write_led_color <led, 16 bits> <r> <g> <b>
-		if (na >= 5 && le16(a) < k_leds) { rgb_led &l = m_led[le16(a)]; l.r = a[2]; l.g = a[3]; l.b = a[4]; l.used = true; }
+		if (na >= 5 && le16(a) < k_leds) { rgb_led &l = m_led[le16(a)]; l.r = a[2]; l.g = a[3]; l.b = a[4]; l.used = true; m_blink[le16(a)] = blink(); }
 		break;
-	case 0x36: case 0x37: case 0x38: break;                     // LED blink, blink palette, groups: kept for later
+	case 0x36:                                                  // set_led_blink <led, 16 bits> <pattern> <r g b> <r g b>
+		if (na < 9) break;
+		if (!(a[2] & 0x80)) { if (le16(a) < k_leds) blink_led(le16(a), a); }
+		else if (le16(a) < 32)                                  // to a group: every LED in it
+			for (unsigned i = 0; i < k_leds; i++) if (m_led_groups[i] >> le16(a) & 1) blink_led(i, a);
+		break;
+	case 0x37: break;                                           // set_led_blink_palette: no game sends it
+	case 0x38:                                                  // set_led_groups <led, 16 bits> <groups, 32 bits>
+		if (na >= 6 && le16(a) < k_leds) m_led_groups[le16(a)] = uint32_t(le16(a + 2)) | uint32_t(le16(a + 4)) << 16;
+		break;
 	case 0x41: if (na >= 2 && a[0] < k_coils) { m_coil[a[0]].config.pull_percent = a[1]; m_coil[a[0]].used = true; } break;
 	case 0x42: if (na >= 3 && a[0] < k_coils) { m_coil[a[0]].config.pull_ms = le16(a + 1); m_coil[a[0]].used = true; } break;
 	case 0x43: if (na >= 2 && a[0] < k_coils) { m_coil[a[0]].config.hold_percent = a[1]; m_coil[a[0]].used = true; } break;
@@ -206,6 +218,45 @@ void board::frame(const uint8_t *f, size_t n, double now_ms, std::vector<uint8_t
 		if (!m_told[op]) { m_told[op] = true; if (on_unknown) on_unknown(f, n); }
 		break;
 	}
+}
+
+void board::blink_led(unsigned i, const uint8_t *a)
+{
+	m_led[i].r = a[3]; m_led[i].g = a[4]; m_led[i].b = a[5]; m_led[i].used = true;
+	m_blink[i].pattern = a[2] & 0x0F;
+	m_blink[i].r = a[6]; m_blink[i].g = a[7]; m_blink[i].b = a[8];
+}
+
+double led_pattern(unsigned pattern, double now_ms)
+{
+	auto hard = [&](double ms) { return std::fmod(now_ms, 2 * ms) < ms ? 1.0 : 0.0; };
+	auto fade = [&](double ms) { const double t = std::fmod(now_ms, 2 * ms) / ms; return t < 1 ? 1 - t : t - 1; };
+	const double t = std::fmod(now_ms, 480.0);
+	switch (pattern & 0x0F) {
+	case 4: return fade(480);
+	case 5: return fade(240);
+	case 6: return fade(120);
+	case 12: return hard(240);
+	case 13: return hard(120);
+	case 14: return hard(60);
+	case 15: return hard(30);
+	case 7: return 1;                                           // no name: steady
+	default: break;
+	}
+	const double at = t - 120.0 * (pattern & 3);                // 0-3 and 8-11: one quarter each of 480 ms
+	if (at < 0 || at >= 120) return 0;
+	return pattern & 8 ? 1 : 1 - std::fabs(at - 60) / 60;
+}
+
+rgb_led board::led(unsigned index) const
+{
+	rgb_led l = m_led[index % k_leds];
+	const blink &k = m_blink[index % k_leds];
+	if (k.pattern < 0) return l;
+	const double f = led_pattern(unsigned(k.pattern), m_led_ms);
+	auto mix = [f](uint8_t first, uint8_t second) { return uint8_t(second + (first - second) * f + 0.5); };
+	l.r = mix(l.r, k.r); l.g = mix(l.g, k.g); l.b = mix(l.b, k.b);
+	return l;
 }
 
 // the button a flipper's coil is held from while the game has play on: the closed one, if any is (-1: not a flipper's)
@@ -352,6 +403,7 @@ bool board::gpio_on(unsigned o, double now_ms) const
 
 void board::tick(double now_ms)
 {
+	m_led_ms = now_ms;
 	run_programs(now_ms);
 	for (unsigned o = 0; o < k_gpio; o++)
 		if (m_gpio_until[o] != 0 && now_ms >= m_gpio_until[o]) gpio(o, false, 0);

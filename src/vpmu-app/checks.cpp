@@ -214,15 +214,23 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
    // the VPMU copy VPX loads first
    const std::string want = VPMU_VERSION;
    if (x.plugins.empty())
-      add_repair(out, x, "plugin", Level::Problem, "VPMU plugin", "VPMU is not installed for this Visual Pinball X (no plugins folder holds it)");
+   {
+      std::string t = "VPMU is not installed for this Visual Pinball X (no plugins folder holds it)";
+      for (const fs::path& d : x.other_ids)
+         if (const std::string lib = cfg_value(d / "plugin.cfg", "libraries", library_key()); path_u8(lib).is_absolute())
+            t = P(d / "plugin.cfg") + " says VPMU is in " + P(path_u8(lib).parent_path()) + ", and it is not there (is its drive connected?)";
+      add_repair(out, x, "plugin", Level::Problem, "VPMU plugin", t);
+   }
    else
    {
       const std::string v = plugin_version(x.plugin());
+      // in a folder of the user's own: VPX finds it by the plugin.cfg in its plugins folder
+      const std::string by = same_path(x.plugin(), x.plugin_entry()) ? std::string() : " (Visual Pinball X finds it by " + P(x.plugin_entry() / "plugin.cfg") + ")";
       if (v == want)
-         add(out, "plugin", Level::Ok, "VPMU plugin", "VPMU " + v + " in " + P(x.plugin()));
+         add(out, "plugin", Level::Ok, "VPMU plugin", "VPMU " + v + " in " + P(x.plugin()) + by);
       else
          add_repair(out, x, "plugin", Level::Problem, "VPMU plugin",
-            "VPX loads VPMU " + (v.empty() ? std::string("(no version)") : v) + " from " + P(x.plugin()) + ": this app is VPMU " + want);
+            "VPX loads VPMU " + (v.empty() ? std::string("(no version)") : v) + " from " + P(x.plugin()) + by + ": this app is VPMU " + want);
    }
 
    // the files the installer put in, by its hash list: when it installed them for this VPX (the user may have chosen
@@ -297,10 +305,22 @@ std::vector<Check> run_checks(const Vpx& x, const LibraryState& lib)
          add(out, "pinmame", Level::Problem, "PinMAME folder", "VPMU has none: choose your roms folder, or install Visual PinMAME", "choose-roms", "Choose roms folder...");
    }
    else if (!x.vpx_pinmame.empty() && !same_path(path_u8(x.vpx_pinmame), x.pinmame.vpm))
+   {
       add(out, "pinmame", Level::Warn, "PinMAME folder",
          "VPMU uses " + P(x.pinmame.vpm) + " (" + x.pinmame.from + "), VPX's PinMAME plugin " + x.vpx_pinmame, "pinmame", "Use PinMAME's for VPMU too");
+      out.back().other_fix = "choose-roms";
+      out.back().other_label = "Choose...";
+   }
+   else if (const fs::path near = x.vpmu_pinmame.empty() ? pinmame_in(x.app) : fs::path(); !near.empty() && !same_path(near, x.pinmame.vpm))
+   {
+      // two Visual Pinball X on this computer, each with its PinMAME: Windows knows one of them
+      add(out, "pinmame", Level::Info, "PinMAME folder",
+         P(x.pinmame.vpm) + " (" + x.pinmame.from + "). This Visual Pinball X has one of its own, which VPMU can use: " + P(near), "pinmame-near", "Use that one");
+      out.back().other_fix = "choose-roms";
+      out.back().other_label = "Choose...";
+   }
    else
-      add(out, "pinmame", Level::Ok, "PinMAME folder", P(x.pinmame.vpm) + " (" + x.pinmame.from + ")");
+      add(out, "pinmame", Level::Ok, "PinMAME folder", P(x.pinmame.vpm) + " (" + x.pinmame.from + ")", "choose-roms", "Change...");
    // settings files that give VPMU different PinMAME folders: the games VPMU finds depend on how VPX is started
    std::vector<std::string> folders;
    bool differ = false;
@@ -429,6 +449,41 @@ int problems(const std::vector<Check>& checks)
 fs::path repair_log()
 {
    return plat::temp_dir() / "vpmu-repair.log";
+}
+
+bool can_move_plugin(const Vpx& x)
+{
+   if (plat::os != plat::Os::Windows || !has_kept_copy(x) || x.app.empty() || !x.app_problem.empty() || x.user.empty() || x.plugins.empty())
+      return false;
+   // the one VPX loads, which the setup installed, for this VPX
+   const std::string setup_vpx = x.setup.get("vpx"), setup_plugin = x.setup.get("plugin");
+   return same_path(x.plugin().parent_path(), x.user / "plugins") && !same_path(x.app_plugins, x.user / "plugins")
+      && !setup_plugin.empty() && same_path(path_u8(setup_plugin), x.plugin()) && (setup_vpx.empty() || same_path(path_u8(setup_vpx), x.app));
+}
+
+std::string move_problem(const Vpx& x)
+{
+   if (!can_move_plugin(x))
+      return "VPMU's setup has nothing to move for this Visual Pinball X";
+   std::string running;
+   if (vpx_running(running))
+      return "close Visual Pinball X first: " + running;
+   std::error_code ec;
+   const fs::path dir = is_dir(x.app_plugins) ? x.app_plugins : x.app;
+   const fs::path probe = dir / "vpmu-write-check.tmp";
+   const bool ok = write_file(probe, "x");
+   fs::remove(probe, ec);
+   if (!ok)
+      return "VPMU cannot write in " + u8(dir) + ": Windows lets only an administrator change that folder. VPMU can stay where it is";
+   return {};
+}
+
+std::vector<std::string> move_command(const Vpx& x)
+{
+   std::vector<std::string> cmd = repair_command(x, false);
+   if (!cmd.empty())
+      cmd.push_back("/VPMUIN=vpx");
+   return cmd;
 }
 
 std::vector<std::string> repair_command(const Vpx& x, bool from_window)
@@ -569,6 +624,14 @@ bool apply_fix(const std::string& fix, const Vpx& x, std::string& message)
 {
    if (fix == "enable" || fix == "pinmame")
       return change_vpx_settings(x, fix == "enable" ? turn_on_vpmu : copy_pinmame_path, message);
+   if (fix == "pinmame-near")
+   {
+      const fs::path near = pinmame_in(x.app);
+      if (!near.empty())
+         return use_pinmame_folder(near, x, message);
+      message = "this Visual Pinball X has no PinMAME folder of its own";
+      return false;
+   }
    if (fix == "roms")
    {
       std::error_code ec;
@@ -654,7 +717,8 @@ std::string make_report(const Vpx& x, const std::vector<Check>& checks, const st
    for (size_t i = 0; i < x.settings.size(); i++)
       r += (i ? "; " : "") + P(x.settings[i].file) + " (" + x.settings[i].from + (x.settings[i].exists ? "" : "; not there") + ")";
    r += "\n";
-   r += "VPMU plugin: " + (x.plugins.empty() ? std::string("(none)") : P(x.plugin()) + " (" + plugin_version(x.plugin()) + ")") + "\n";
+   r += "VPMU plugin: " + (x.plugins.empty() ? std::string("(none)") : P(x.plugin()) + " (" + plugin_version(x.plugin()) + ")"
+      + (same_path(x.plugin(), x.plugin_entry()) ? std::string() : "; VPX finds it by " + P(x.plugin_entry() / "plugin.cfg"))) + "\n";
    r += "Installed by: " + (x.setup.file.empty() ? std::string("(not by its setup)") : P(x.setup.file) + " (VPMU " + x.setup.get("version") + ")") + "\n";
    r += "PinMAME folder: " + (x.pinmame.vpm.empty() ? std::string("(none)") : P(x.pinmame.vpm) + " (" + x.pinmame.from + ")") + "\n";
    if (!x.pinmame.roms.empty())
@@ -671,10 +735,10 @@ std::string make_report(const Vpx& x, const std::vector<Check>& checks, const st
          + " with ROMs wrong, " + std::to_string(missing) + " missing\n";
       for (const GameRow& g : *games)
          if (g.status == SetStatus::Ready)
-            r += "  " + g.name + ": ready (" + g.where() + ")\n";
+            r += "  " + g.name + ": ready (" + g.where() + ")" + (g.is_custom() ? ", " + g.custom_text() : std::string()) + "\n";
       for (const GameRow& g : *games)
          if (g.status == SetStatus::Wrong)
-            r += "  " + g.name + ": " + join(g.wrong, "; ") + " (" + g.where() + ")\n";
+            r += "  " + g.name + ": " + join(g.wrong, "; ") + " (" + g.where() + ")" + (g.is_custom() ? ", " + g.custom_text() : std::string()) + "\n";
    }
    return anonymize(r);
 }

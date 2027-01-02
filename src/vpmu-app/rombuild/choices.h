@@ -16,10 +16,11 @@ struct Choice
    std::string maker;    // "Spooky Pinball"
    std::string choose;   // the software to choose
    std::string games;    // "Evil Dead, Scooby-Doo"; "": every game of the system
-   bool windows_only;    // their sets are made and played on Windows only, for now
+   std::string only;     // the systems their sets are made and played on, where that is not all: "Windows only, for now"
 };
 
-// The page's rows. A maker some of whose games this system can not make sets for has a second row, of those
+// The page's rows. A maker some of whose games this system can not make sets for has further rows, of those: what runs on
+// a Linux PC too, and what runs on Windows only
 std::vector<Choice> add_game_choices();
 
 // The extensions of the software the builder reads, as a file dialog takes them: "zip;7z;iso"

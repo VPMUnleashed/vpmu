@@ -67,8 +67,8 @@ static void run(const std::string &assets, bool zip)
     display.maker_version("1.7.1");
     check(display.start(zip ? assets : "", zip ? "game/tank/assets/" : "", zip ? "" : assets, "",
         [&](const std::string &message) { return link.send(message); },
-        [&](const uint32_t *pixels, int width, int height) {
-            if (width != 16 || height != 16) return;
+        [&](int screen, const uint32_t *pixels, int width, int height) {
+            if (screen != 0 || width != 16 || height != 16) return;
             const uint32_t clear = pixels[8 * 16 + 1], half = pixels[8 * 16 + 7], solid = pixels[8 * 16 + 14];
             const auto red = [](uint32_t p) { return (p >> 16) & 255; };
             const auto green = [](uint32_t p) { return (p >> 8) & 255; };

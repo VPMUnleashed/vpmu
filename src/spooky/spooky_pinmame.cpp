@@ -16,12 +16,15 @@
 // cabinet's Linux would: the board's serial device, /game, an inert shell. The game is a process group of its
 // own; a pipe it holds open ends it when this library's process goes. macOS: not yet.
 
+#include "spooky_kit.h"
 #include "spooky_public.h"
 #include "spooky_pinheck.h"
 #include "spooky_warden.h"
 #include "spooky_frames.h"
 #include "spooky_unpack.h"
 #include "../wpc/core_rgb_cxx.h"
+#include "godot_screen_mode.h"
+#include "program_env.h"
 #include "spooky_sandbox.h"
 
 #include <algorithm>
@@ -47,6 +50,7 @@
 #include <windows.h>
 #include <share.h>
 #include "../proc/proc_sound_in.h"
+#include "../vpmu_common/vpmu_container.h"
 #pragma comment(lib, "ws2_32.lib")
 #include "zlib.h"
 #else
@@ -96,12 +100,15 @@ struct screen_state {
 vpmu_proc_sound::input g_sounds[2];
 #endif
 
+// the machine's light kit, when it has one: its own board, on a line of its own
+spooky_kit g_kit;
+
 // the set's zip, unpacked once into its folder (spooky_unpack.h)
 spooky_unpack::set_unpack g_unpack;
 
 // what start() was given, kept for a start after the unpack
 struct start_copy {
-	std::string set, zip, state, player, folders, unity_args, unity, shell, second, second_line, loaded, seed;
+	std::string set, zip, state, player, folders, unity_args, unity, shell, second, second_line, loaded, seed, first, kit, kit_chains, speech;
 	std::string device = "/dev/WARDEN";   // the board's serial device, as the game opens it
 	std::string godot;       // a game on Godot: the engine's version (empty: Unity)
 	bool one_file = false;   // Windows: the game runs from the zip as it is (spooky_unpack::one_file)
@@ -152,18 +159,24 @@ std::string narrow(const std::wstring &w)
 
 // --- the link
 // What the games' hosts connect their serial devices to. The board's is read and answered here; the two ends of the
-// line between the game and its second program are joined: what one sends goes to the other, kept until it is there
-enum { k_board, k_line_game, k_line_second, k_ends };
+// line between the game and its second program are joined: what one sends goes to the other, kept until it is there. The
+// light kit's is its model's (g_kit). The game and what listens to its player for it (its line to the cabinet's speech
+// program) are joined in the same way
+enum { k_board, k_line_game, k_line_second, k_kit, k_speech_game, k_speech_ear, k_ends };
 constexpr size_t k_line_keep = 65536;   // bytes kept for an end that is not there: then dropped, as a full UART would
 struct link_state {
 	SOCKET listener = INVALID_SOCKET;
-	SOCKET client[k_ends] = { INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET };   // each once it gave its token
+	SOCKET ear_listener = INVALID_SOCKET;   // for VPMU's own microphone program when the game runs apart: it does not
+	int ear_port = 0;
+	SOCKET client[k_ends] = { INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET };   // each once it gave its token
 	int port = 0;
-	std::string token;                // the board's; the line's ends have it with -1 and -2 after it
+	std::string token;                // the board's; the others have it with their number after it
 	std::mutex mu;                    // client, incoming, notes
 	std::vector<uint8_t> incoming;
 	std::vector<uint8_t> line[k_ends];   // what waits to go to each end of the line (the link's thread's)
 	uint64_t line_bytes[k_ends] = {};    // what each end sent
+	bool ball = false;                   // what listens to the player was told that a ball is in play
+	std::string said;                    // what the one that listens to the player sent, up to a line's end
 	std::vector<std::string> notes;   // log lines from the link's thread, logged by the machine's
 	bool fresh = false;               // a new connection since the last pump
 	std::atomic<bool> run { false };
@@ -175,6 +188,7 @@ struct link_state {
 #ifdef _WIN32
 struct process_state {
 	HANDLE job = nullptr, process = nullptr, second = nullptr;   // second: the game's second program
+	HANDLE ear = nullptr;                                        // what listens to the player for it
 	DWORD pid = 0, second_pid = 0;
 	bool wsa = false;
 } g_proc;
@@ -223,7 +237,9 @@ bool game_suspend(bool on)
 	const nt_process_fn fn = on ? suspend : resume;
 	if (!fn || fn(g_proc.process) < 0) return false;
 	if (g_proc.second) fn(g_proc.second);
+	if (g_proc.ear) fn(g_proc.ear);
 	g_pause.suspended = on;
+	g_kit.pause(on);
 	if (on) g_pause.pauses++;
 	return true;
 }
@@ -234,13 +250,14 @@ bool game_suspend(bool on)
 	if (on == g_pause.suspended || (on && !g_pause.watch) || !g_proc.pid || g_proc.ended) return false;
 	if (kill(-g_proc.pid, on ? SIGSTOP : SIGCONT) != 0) return false;
 	g_pause.suspended = on;
+	g_kit.pause(on);
 	if (on) g_pause.pauses++;
 	return true;
 }
 #endif
 
 // an end's token
-std::string end_token(int end) { return end == k_board ? g_link.token : g_link.token + (end == k_line_game ? "-1" : "-2"); }
+std::string end_token(int end) { return end == k_board ? g_link.token : g_link.token + "-" + std::to_string(end); }
 
 // from the link's thread
 void pause_watch()
@@ -272,6 +289,27 @@ int check_token(SOCKET s)
 	return -1;
 }
 
+// the other end of a line that joins two programs
+int joined_to(int end)
+{
+	return end == k_line_game ? k_line_second : end == k_line_second ? k_line_game : end == k_speech_game ? k_speech_ear : k_speech_game;
+}
+
+// what listens to the player speaks in whole lines: its own to VPMU ("VPMU:...") are for the log, the others the game's.
+// The start of one that is not whole yet stays in g_link.said
+void from_ear(const char *data, size_t n)
+{
+	g_link.said.append(data, n);
+	for (size_t end; (end = g_link.said.find('\n')) != std::string::npos; g_link.said.erase(0, end + 1)) {
+		if (g_link.said.compare(0, 5, "VPMU:") == 0) {
+			std::string line = g_link.said.substr(5, end - 5);
+			while (!line.empty() && line.back() == '\r') line.pop_back();
+			g_link.notes.push_back(line);
+		} else g_link.line[k_speech_game].insert(g_link.line[k_speech_game].end(), g_link.said.begin(), g_link.said.begin() + ptrdiff_t(end + 1));
+	}
+	if (g_link.said.size() > k_line_keep) g_link.said.clear();
+}
+
 // what waits for an end of the line, as far as its socket takes it now (it does not block)
 void line_send(int end)
 {
@@ -293,6 +331,10 @@ void link_thread()
 		FD_SET(g_link.listener, &rd);
 		SOCKET clients[k_ends];
 		SOCKET top = g_link.listener;
+		if (g_link.ear_listener != INVALID_SOCKET) {
+			FD_SET(g_link.ear_listener, &rd);
+			if (g_link.ear_listener > top) top = g_link.ear_listener;
+		}
 		{
 			std::lock_guard<std::mutex> lk(g_link.mu);
 			for (int end = 0; end < k_ends; end++) clients[end] = g_link.client[end];
@@ -307,9 +349,14 @@ void link_thread()
 		pause_watch();
 		line_send(k_line_game);
 		line_send(k_line_second);
+		line_send(k_speech_game);
+		line_send(k_speech_ear);
+		g_kit.take_sent(g_link.line[k_kit]);
+		line_send(k_kit);
 		if (ready <= 0) continue;
-		if (FD_ISSET(g_link.listener, &rd)) {
-			SOCKET s = accept(g_link.listener, nullptr, nullptr);
+		for (const SOCKET door : { g_link.listener, g_link.ear_listener }) {
+			if (door == INVALID_SOCKET || !FD_ISSET(door, &rd)) continue;
+			SOCKET s = accept(door, nullptr, nullptr);
 			if (s != INVALID_SOCKET) {
 				const int end = check_token(s);
 				if (end >= 0) {
@@ -338,8 +385,12 @@ void link_thread()
 						}
 					}
 					if (old != INVALID_SOCKET) closesocket(old);
-					if (end == k_line_game) note("the game opened its line to the second program");
+					if (end == k_kit) g_link.line[k_kit].clear();   // what it said to nobody
+					if (end == k_kit) note(old != INVALID_SOCKET ? "the game opened its light kit again" : "the game opened its light kit");
+					else if (end == k_line_game) note("the game opened its line to the second program");
 					else if (end == k_line_second) note("the second program opened its line to the game");
+					else if (end == k_speech_game) note("the game opened its line to what listens to the player");
+					else if (end == k_speech_ear) note("what listens to the player is there");
 					else note(old != INVALID_SOCKET ? "the game opened its board again (the old link is closed)" : "the game opened its board");
 					clients[end] = INVALID_SOCKET; // read the new one on the next round
 				} else {
@@ -363,14 +414,20 @@ void link_thread()
 			if (n > 0 && end == k_board) {
 				g_link.incoming.insert(g_link.incoming.end(), buf.begin(), buf.begin() + n);
 				g_link.bytes_in += unsigned(n);
+			} else if (n > 0 && end == k_kit) {
+				g_kit.receive(buf.data(), size_t(n));
+			} else if (n > 0 && end == k_speech_ear) {
+				from_ear(reinterpret_cast<const char *>(buf.data()), size_t(n));
+				line_send(k_speech_game);
 			} else if (n > 0) {
-				const int to = end == k_line_game ? k_line_second : k_line_game;
+				const int to = joined_to(end);
 				g_link.line[to].insert(g_link.line[to].end(), buf.begin(), buf.begin() + n);
 				g_link.line_bytes[end] += unsigned(n);
 				line_send(to);
 			} else {
 				static const char *const closed[k_ends] = { "the game closed its board", "the game closed its line to the second program",
-					"the second program closed its line to the game" };
+					"the second program closed its line to the game", "the game closed its light kit",
+					"the game closed its line to what listens to the player", "nothing listens to the player any more" };
 				closesocket(client);
 				g_link.client[end] = INVALID_SOCKET;
 				g_link.notes.push_back(closed[end]);
@@ -388,6 +445,9 @@ bool link_open(std::string &error)
 		g_proc.wsa = true;
 	}
 #endif
+#ifdef _WIN32
+	const vpmu_container::as_game as;   // a game that runs apart reaches only ports made as its own
+#endif
 	g_link.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	if (g_link.listener == INVALID_SOCKET) { error = "no socket for the board's link"; return false; }
 	sockaddr_in a {};
@@ -404,6 +464,19 @@ bool link_open(std::string &error)
 		return false;
 	}
 	g_link.port = ntohs(a.sin_port);
+#ifdef _WIN32
+	g_link.ear_port = g_link.port;
+	if (vpmu_container::game().is_open() && !g_start.speech.empty()) {
+		SetThreadToken(nullptr, nullptr);   // as this user: VPMU's own program comes to it
+		const SOCKET l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		a.sin_port = 0;
+		if (l != INVALID_SOCKET && bind(l, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0 && listen(l, 1) == 0
+		 && getsockname(l, reinterpret_cast<sockaddr *>(&a), &len) == 0) {
+			g_link.ear_listener = l;
+			g_link.ear_port = ntohs(a.sin_port);
+		} else if (l != INVALID_SOCKET) closesocket(l);
+	}
+#endif
 	std::random_device rd;
 	char token[40];
 	snprintf(token, sizeof token, "%08x%08x%08x%08x", rd(), rd(), rd(), rd());
@@ -418,6 +491,7 @@ void link_close()
 {
 	g_link.run = false;
 	if (g_link.thread.joinable()) g_link.thread.join();
+	g_kit.stop();
 	std::lock_guard<std::mutex> lk(g_link.mu);
 	for (int end = 0; end < k_ends; end++) {
 		if (g_link.client[end] != INVALID_SOCKET) closesocket(g_link.client[end]);
@@ -426,14 +500,21 @@ void link_close()
 	}
 	if (g_link.listener != INVALID_SOCKET) closesocket(g_link.listener);
 	g_link.listener = INVALID_SOCKET;
+	if (g_link.ear_listener != INVALID_SOCKET) closesocket(g_link.ear_listener);
+	g_link.ear_listener = INVALID_SOCKET;
 	g_link.incoming.clear();
 	g_link.notes.clear();
+	g_link.said.clear();
+	g_link.ball = false;
 }
 
-// the game's own folders in /game/code, which are the state folder's: "config" of "code/config logs", ;-separated
-std::string code_writes(const std::string &folders)
+// the game's own folders in /game/code, which are the state folder's: "config" of "code/config logs", ;-separated. The
+// light kit's firmware is one of them, so that the game does not find it: the cabinet's game puts it on the board and
+// then takes it for done (Evil Dead, Halloween), and VPMU's board has it from the start
+std::string code_writes(const std::string &folders, const std::string &kit)
 {
-	std::string out;
+	const size_t eq = kit.find('=');
+	std::string out = g_kit.running() && kit.compare(eq + 1, 5, "code/") == 0 ? kit.substr(eq + 6) : std::string();
 	for (size_t at = 0; at < folders.size();) {
 		size_t end = folders.find(' ', at);
 		if (end == std::string::npos) end = folders.size();
@@ -456,7 +537,8 @@ struct program {
 
 std::string link_of(const std::string &device, int end)
 {
-	return device.empty() ? std::string() : device + "=tcp:127.0.0.1:" + std::to_string(g_link.port) + (end == k_board && g_unpaced ? "" : "@11520") +
+	return device.empty() ? std::string() : device + "=tcp:127.0.0.1:" + std::to_string(g_link.port) +
+		((end == k_board && g_unpaced) || end == k_kit || end == k_speech_game ? "" : "@11520") +
 		"#" + end_token(end);
 }
 
@@ -465,6 +547,10 @@ program main_program(const start_copy &info)
 	std::string links = link_of(info.device, k_board);
 	const size_t eq = info.second_line.find('=');
 	if (!info.second.empty() && eq != std::string::npos) links += ";" + link_of(info.second_line.substr(0, eq), k_line_game);
+	if (g_kit.running()) links += ";" + link_of(info.kit.substr(0, info.kit.find('=')), k_kit);
+#ifdef _WIN32
+	if (!info.speech.empty()) links += ";" + link_of("tcp:" + info.speech.substr(0, info.speech.find('=')), k_speech_game);
+#endif
 	return { 0, info.player.empty() ? "code/uptest" : info.player, "main", links, "", info.unity_args, info.shell,
 		info.width > 0 ? info.width : 1280, info.height > 0 ? info.height : 720, info.fullscreen, info.loaded };
 }
@@ -478,7 +564,8 @@ program second_program(const start_copy &info)
 		info.second_width > 0 ? info.second_width : 960, info.second_height > 0 ? info.second_height : 540, 0 };
 }
 
-// the files the game needs in its state folder (root) before its first boot, from the set (spooky_public.h's seed)
+// the files the game needs in its state folder (root) before its first boot, from the set (spooky_public.h's seed), and the
+// settings file it starts with (first)
 bool seed_state(const start_copy &info, const std::string &root, std::string &error)
 {
 #ifdef _WIN32
@@ -500,7 +587,35 @@ bool seed_state(const start_copy &info, const std::string &root, std::string &er
 		if (!spooky_unpack::seed_file(info.one_file ? info.zip : info.set, info.one_file, pair.substr(eq + 1), target, made, error)) return false;
 		if (made) logf("the game's %s made from the set's %s, as the cabinet has it before its first boot", pair.substr(0, eq).c_str(), pair.substr(eq + 1).c_str());
 	}
+	const size_t eq = info.first.find('=');
+	if (eq != std::string::npos && eq) {
+		std::string target = root + sep + info.first.substr(0, eq);
+		for (char &c : target) if (c == '/') c = sep;
+		bool made = false;
+		std::string why;   // the game plays without it: that part is off, as the game's own settings start
+		if (!spooky_unpack::seed_text(info.first.substr(eq + 1), target, made, why)) logf("%s", why.c_str());
+		if (made) logf("the game starts with a %s of VPMU's: what it names is on, all else as the game has it", info.first.substr(0, eq).c_str());
+	}
 	return true;
+}
+
+// the light kit's board, powered with its firmware out of the set. Without it the game plays as one that has no kit
+void kit_start(const start_copy &info)
+{
+	const size_t eq = info.kit.find('=');
+	if (eq == std::string::npos) return;
+	std::string hex, why;
+	if (eq + 1 == info.kit.size()) {   // no firmware in the set
+		if (g_kit.start_commands(info.kit_chains, why)) logf("the light kit: %d lights, by the game's commands (its firmware is not in the set)", g_kit.leds());
+		else logf("the game plays without its light kit: %s", why.c_str());
+		return;
+	}
+	if (spooky_unpack::read_file(info.one_file ? info.zip : info.set, info.one_file, info.kit.substr(eq + 1), hex, why) &&
+		g_kit.start(hex, info.kit_chains, why)) {
+		logf("the light kit: %d LEDs, on its own firmware (the set's %s)", g_kit.leds(), info.kit.substr(eq + 1).c_str());
+		return;
+	}
+	logf("the game plays without its light kit: %s", why.c_str());
 }
 
 // the block for a program's frames, with room for its window or 1080p, whichever is bigger; its name, empty when none
@@ -508,15 +623,20 @@ std::string make_block(const program &p)
 {
 	static unsigned made = 0;
 #ifdef _WIN32
-	const long self = long(GetCurrentProcessId());
+	const std::string self = std::to_string(GetCurrentProcessId());
 #else
-	const long self = long(getpid());
+	const std::string self = shm_leftovers::mine();
 #endif
-	const std::string name = "spooky_frames_" + std::to_string(self) + "_" + std::to_string(++made);
+	const std::string name = "spooky_frames_" + self + "_" + std::to_string(++made);
 	screen_state &s = g_screens[p.screen];
 	s.seen = 0;
 	s.taken = 0;
-	if (s.block.create(name, uint32_t(std::max(p.width, 1920)) * uint32_t(std::max(p.height, 1080)) * 4)) return name;
+#ifdef _WIN32
+	void *const access = vpmu_container::game().objects();
+#else
+	void *const access = nullptr;
+#endif
+	if (s.block.create(name, uint32_t(std::max(p.width, 1920)) * uint32_t(std::max(p.height, 1080)) * 4, access)) return name;
 	logf("no block for the frames of %s: its screen stays black", p.name.c_str());
 	return std::string();
 }
@@ -744,8 +864,9 @@ bool launch(const program &p, const places &at, PROCESS_INFORMATION &pi, std::st
 	std::wstring cmd(args);
 	STARTUPINFOW si {};
 	si.cb = sizeof si;
-	if (!CreateProcessW(at.host.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
-			env.data(), at.one_file ? at.work.c_str() : game.c_str(), &si, &pi)) {
+	vpmu_container::game().keep_local(env, at.work + L"\\local");
+	if (!vpmu_container::game().start(at.host.c_str(), &cmd[0], CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+			env.data(), at.one_file ? at.work.c_str() : game.c_str(), si, {}, &pi)) {
 		char e[64];
 		snprintf(e, sizeof e, "the game does not start (error %lu)", GetLastError());
 		error = e;
@@ -798,14 +919,16 @@ bool process_start(const start_copy &info, std::string &error)
 		at = end + 1;
 	}
 	if (!seed_state(info, narrow(root), error)) return false;
+	kit_start(info);
 
 	g_proc.job = CreateJobObjectW(nullptr, nullptr);
 	if (g_proc.job) {
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li {};
 		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 		SetInformationJobObject(g_proc.job, JobObjectExtendedLimitInformation, &li, sizeof li);
+		vpmu_container::game().limit(g_proc.job);
 	}
-	g_places = { set, root, work, host, player, one_file, apart, apart ? code_writes(info.folders) : std::string() };
+	g_places = { set, root, work, host, player, one_file, apart, apart ? code_writes(info.folders, info.kit) : std::string() };
 	PROCESS_INFORMATION pi {};
 	if (!launch(main_program(info), g_places, pi, error)) {
 		if (g_proc.job) CloseHandle(g_proc.job);
@@ -899,6 +1022,7 @@ bool godot_start(const start_copy &info, std::string &error)
 		logf("vpmu_fast_gd.dll in the game's folder is in use: the one there is used");
 	}
 
+	kit_start(info);
 	const program p = main_program(info);
 	const std::string block = make_block(p);
 	const std::wstring size = std::to_wstring(p.width) + L"x" + std::to_wstring(p.height);
@@ -925,6 +1049,7 @@ bool godot_start(const start_copy &info, std::string &error)
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li {};
 		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 		SetInformationJobObject(g_proc.job, JobObjectExtendedLimitInformation, &li, sizeof li);
+		vpmu_container::game().limit(g_proc.job);
 	}
 	std::wstring cmd = L"\"" + engine + L"\" --path \"" + game + L"\" --main-pack \"" + zip + L"\"";
 	STARTUPINFOW si {};
@@ -935,8 +1060,8 @@ bool godot_start(const start_copy &info, std::string &error)
 		si.hStdOutput = si.hStdError = out;
 	}
 	PROCESS_INFORMATION pi {};
-	const BOOL started = CreateProcessW(engine.c_str(), &cmd[0], nullptr, nullptr, out != INVALID_HANDLE_VALUE,
-		CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW, env.data(), game.c_str(), &si, &pi);
+	const BOOL started = vpmu_container::game().start(engine.c_str(), &cmd[0], CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
+		env.data(), game.c_str(), si, out != INVALID_HANDLE_VALUE ? std::vector<HANDLE> { out } : std::vector<HANDLE>(), &pi, true);
 	if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
 	if (!started) {
 		char e[64];
@@ -980,6 +1105,45 @@ bool second_start(const start_copy &info, std::string &error)
 	return true;
 }
 
+// what listens to the player for the game (host/spooky_listen.h), once the game wants it: the host once more, in the job
+bool ear_start(const start_copy &info, std::string &error)
+{
+	const size_t file = info.speech.find('=') + 1, more = std::min(info.speech.find('=', file), info.speech.size());
+	std::wstring phrases = g_places.root + L"\\" + widen(info.speech.substr(file, more - file));
+	for (wchar_t &c : phrases) if (c == L'/') c = L'\\';
+	std::vector<wchar_t> env = environment({
+		{ L"SPOOKY_HOST_LISTEN", widen(std::to_string(g_link.ear_port) + "#" + end_token(k_speech_ear)) },
+		{ L"SPOOKY_HOST_PHRASES", phrases },
+		{ L"SPOOKY_HOST_PHRASES_MORE", widen(more < info.speech.size() ? info.speech.substr(more + 1) : std::string()) },
+		{ L"SPOOKY_HOST_LOG", g_places.work + L"\\listen.log" },
+	});
+	std::wstring cmd = L"\"" + g_places.host + L"\" --listen";
+	STARTUPINFOW si {};
+	si.cb = sizeof si;
+	PROCESS_INFORMATION pi {};
+	if (!CreateProcessW(g_places.host.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+			env.data(), g_places.work.c_str(), &si, &pi)) {
+		error = "error " + std::to_string(GetLastError());
+		return false;
+	}
+	// it must not outlive the game with the microphone open: without the job it does not run
+	if (!g_proc.job || !AssignProcessToJobObject(g_proc.job, pi.hProcess)) {
+		error = "it cannot be stopped with the game (error " + std::to_string(GetLastError()) + ")";
+		TerminateProcess(pi.hProcess, 1);
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+		return false;
+	}
+	{
+		std::lock_guard<std::mutex> lk(g_pause.mu);
+		g_proc.ear = pi.hProcess;
+	}
+	ResumeThread(pi.hThread);
+	CloseHandle(pi.hThread);
+	logf("this computer's microphone listens for the game when it asks: process %lu", pi.dwProcessId);
+	return true;
+}
+
 void process_stop()
 {
 	// a paused game is let go first, so it can close
@@ -987,6 +1151,11 @@ void process_stop()
 	{
 		std::lock_guard<std::mutex> lk(g_pause.mu);
 		g_pause.watch = false;
+		if (g_proc.ear) {   // the microphone first
+			TerminateProcess(g_proc.ear, 0);
+			CloseHandle(g_proc.ear);
+			g_proc.ear = nullptr;
+		}
 	}
 	g_pause.last_pump = 0;
 	if (g_proc.process) {
@@ -1078,6 +1247,7 @@ std::vector<std::string> environment(const std::vector<std::pair<std::string, st
 	}
 	for (const auto &kv : set)
 		if (!kv.second.empty()) out.push_back(kv.first + "=" + kv.second);
+	program_env::drop_static_tls(out);
 	return out;
 }
 
@@ -1115,22 +1285,8 @@ struct places {
 // sandboxed, the file the game's error output goes in, bwrap's first; "" when the game runs raw
 std::string g_errors_log;
 
-// the first line of a file that starts with `start`, without it and its line end; "" when there is none
-std::string line_starting(const std::string &file, const char *start)
-{
-	FILE *f = fopen(file.c_str(), "r");
-	if (!f) return std::string();
-	const size_t n = strlen(start);
-	char b[512];
-	std::string hit;
-	while (hit.empty() && fgets(b, sizeof b, f))
-		if (strncmp(b, start, n) == 0) {
-			hit = b + n;
-			while (!hit.empty() && (hit.back() == '\n' || hit.back() == '\r')) hit.pop_back();
-		}
-	fclose(f);
-	return hit;
-}
+// where the game draws (godot_screen_mode.h). It is started again when it came to nothing without a window, in one
+godot_screen::choice g_game_screen;
 
 // one program started on its own Linux player with the host's library in it; its process, 0 with why in error
 pid_t launch(const program &p, const places &at, std::string &error)
@@ -1152,7 +1308,8 @@ pid_t launch(const program &p, const places &at, std::string &error)
 		if (bwrap.empty()) { error = "install bubblewrap: the game runs only inside it, and its program (bwrap) is not on the PATH"; return 0; }
 		if (!make_dirs(at.work + "/home")) { error = "the game's home cannot be made: " + at.work + "/home"; return 0; }
 	}
-	const std::vector<std::string> env = environment({
+	const std::string block = make_block(p);
+	std::vector<std::pair<std::string, std::string>> set = {
 		{ "LD_PRELOAD", sandboxed ? std::string() : preload },
 		{ "SPOOKY_HOST_GAME", game },
 		{ "SPOOKY_HOST_CODE", at.apart ? at.set + "/game/code" : std::string() },
@@ -1161,17 +1318,24 @@ pid_t launch(const program &p, const places &at, std::string &error)
 		{ "SPOOKY_HOST_GAME_ROOT", at.root },
 		{ "SPOOKY_HOST_LINKS", p.links },
 		{ "SPOOKY_HOST_LOG", tag + "host.log" },
-		{ "SPOOKY_HOST_FRAMES", make_block(p) },
+		{ "SPOOKY_HOST_FRAMES", block },
 		{ "SPOOKY_HOST_LIFELINE", std::to_string(at.life) },
 		{ "SPOOKY_HOST_LOADED", p.loaded },
 		{ "TMPDIR", tag + "temp" },
-	});
+	};
+	// without a block for its pictures the window is the only place they are seen
+	spooky_sandbox::paths sp;
+	if (!block.empty()) {
+		godot_screen::apply_unity(g_game_screen, p.width, p.height, set, sp);
+		logf("%s draws %s, %dx%d (%s)", p.screen ? "the game's second program" : "the game",
+			g_game_screen.window ? "in a window out of sight" : "without a window", p.width, p.height, g_game_screen.why.c_str());
+	}
+	const std::vector<std::string> env = environment(set);
 	// Unity's own command line, as on Windows
 	std::vector<std::string> args = { exe, "-force-glcore", "-screen-fullscreen", p.fullscreen ? "1" : "0",
 		"-screen-width", std::to_string(p.width), "-screen-height", std::to_string(p.height), "-logFile", tag + "player.log" };
 	for (const std::string &a : split_args(p.args)) args.push_back(a);
 	if (sandboxed) {
-		spooky_sandbox::paths sp;
 		sp.ro = { at.set, at.shim };
 		sp.rw = { at.root };
 		sp.home = at.work + "/home";
@@ -1217,10 +1381,11 @@ pid_t launch(const program &p, const places &at, std::string &error)
 }
 #endif
 
-bool process_start(const start_copy &info, std::string &error)
+bool process_start(const start_copy &info, std::string &error, bool again = false)
 {
 #ifdef __APPLE__
 	(void)info;
+	(void)again;
 	error = "Spooky's games do not run on macOS yet (Unity's Mac player is still to come)";
 	return false;
 #else
@@ -1228,6 +1393,7 @@ bool process_start(const start_copy &info, std::string &error)
 	const std::string set = info.set;
 	const std::string shim = library_folder() + "/libspooky_host.so";
 	if (!is_file(shim)) { error = "libspooky_host.so is not beside the library"; return false; }
+	if (!again && !godot_screen::choose(g_game_screen, error)) return false;
 	// what the game writes - its /game but code/ - goes in the state folder; without one, in the set's game/ (as
 	// the cabinet has it). The host's and Unity's logs and the game's temporary files go in vpmu/ there
 	const bool apart = !info.state.empty();
@@ -1241,6 +1407,7 @@ bool process_start(const start_copy &info, std::string &error)
 		at = end + 1;
 	}
 	if (!seed_state(info, root, error)) return false;
+	if (!again) kit_start(info);
 
 	// the lifeline: the game holds the read end; when ours closes, the host ends the game's process group
 	int life[2];
@@ -1252,7 +1419,7 @@ bool process_start(const start_copy &info, std::string &error)
 	g_places.root = root;
 	g_places.work = work;
 	g_places.shim = shim;
-	g_places.code_writes = apart ? code_writes(info.folders) : std::string();
+	g_places.code_writes = apart ? code_writes(info.folders, info.kit) : std::string();
 	g_places.apart = apart;
 	g_places.life = life[0];
 	g_places.group = 0;
@@ -1273,6 +1440,7 @@ bool process_start(const start_copy &info, std::string &error)
 		g_pause.suspended = false;
 		g_pause.watch = true;
 	}
+	if (again) return true;   // its files are being read already
 	std::vector<ahead_piece> pieces;
 	std::error_code ec;
 	for (std::filesystem::recursive_directory_iterator i(set + "/game/" + main_program(info).folder, ec), end; !ec && i != end; i.increment(ec)) {
@@ -1291,10 +1459,9 @@ bool process_start(const start_copy &info, std::string &error)
 // its main pack, started in a folder of ours (vpmu/game in the state folder) whose extension list names
 // vpmu_fast_gd.so. The game looks for its board on Linux by name (a port that begins /dev/WARDEN, as Spooky's Linux
 // image names it), so that is the name the extension gives the Warden's link. It runs inside bubblewrap under
-// libspooky_host.so, for the lifeline (the game's process group ends with ours) and its window, parked and kept
-// the LCD's size, never full screen (SPOOKY_HOST_PARK, SPOOKY_HOST_SIZE): the extension takes its pictures. X11, also
-// on a Wayland desktop (XWayland), as FAST's games: a window out of sight gets about one frame a second from vsync, so
-// the engine keeps the time itself, at 60 a second. What it writes (user://) goes below the state folder (XDG_DATA_HOME).
+// libspooky_host.so, for the lifeline (the game's process group ends with ours) and its picture, the LCD's size: drawn
+// without a window, or in one parked out of sight (godot_screen_mode.h). The extension takes the pictures. What the game
+// writes (user://) goes below the state folder (XDG_DATA_HOME).
 #ifndef __APPLE__
 // a file that says text; one that says it already is left as it is (the engine may have it open)
 bool write_text(const std::string &path, const std::string &text)
@@ -1311,16 +1478,7 @@ bool write_text(const std::string &path, const std::string &text)
 	return fclose(f) == 0 && ok;
 }
 
-// the official engine of the version: its release build, else its editor (which runs a game's pack the same)
-std::string godot_engine(const std::string &lib, const std::string &version)
-{
-	const std::string dir = lib + "/godot/" + version + "/";
-	for (const std::string &name : { std::string("linux_release.x86_64"), "Godot_v" + version + "-stable_linux.x86_64" })
-		if (is_file(dir + name) && access((dir + name).c_str(), X_OK) == 0) return dir + name;
-	return std::string();
-}
-
-bool godot_start(const start_copy &info, std::string &error)
+bool godot_start(const start_copy &info, std::string &error, bool again = false)
 {
 	if (info.state.empty()) { error = "the game has no folder for what it writes (PinMAME's NVRAM folder)"; return false; }
 	if (info.zip.empty() || !is_file(info.zip)) { error = "a game on Godot runs from its set's zip as VPMU's ROM builder writes it: there is none"; return false; }
@@ -1328,14 +1486,15 @@ bool godot_start(const start_copy &info, std::string &error)
 	std::error_code ec;
 	const std::filesystem::path whole = std::filesystem::canonical(library_folder(), ec);
 	const std::string lib = ec ? library_folder() : whole.string();
-	const std::string engine = godot_engine(lib, info.godot);
-	if (engine.empty()) { error = "Godot " + info.godot + " is not beside VPMU (godot/" + info.godot + "/): VPMU's ROM builder puts it there"; return false; }
+	const std::string engine = godot_screen::engine(lib, info.godot, error);
+	if (engine.empty()) return false;
 	const std::string extension = lib + "/vpmu_fast_gd.so", shim = lib + "/libspooky_host.so";
 	for (const std::string &needed : { extension, shim })
 		if (!is_file(needed)) { error = needed.substr(lib.size() + 1) + " is not beside the library"; return false; }
 	const bool sandboxed = spooky_sandbox::wanted();
 	const std::string bwrap = sandboxed ? spooky_sandbox::find_on_path("bwrap") : std::string();
 	if (sandboxed && bwrap.empty()) { error = "install bubblewrap: the game runs only inside it, and its program (bwrap) is not on the PATH"; return false; }
+	if (!again && !godot_screen::choose(g_game_screen, error)) return false;
 	// Godot reads an override.cfg beside the pack it opens and beside itself over the game's own settings
 	for (const std::string &beside : { info.zip, engine }) {
 		const std::string dir = beside.substr(0, beside.find_last_of('/') + 1);
@@ -1354,9 +1513,11 @@ bool godot_start(const start_copy &info, std::string &error)
 		return false;
 	}
 
-	// the board by the name the game looks for on Linux (info.device is its Windows one, COM3)
+	// the board and the light kit by the names the game looks for on Linux (info has its Windows ones, COM3 and COM4)
 	start_copy linux_info = info;
 	linux_info.device = "/dev/WARDEN";
+	if (linux_info.kit.find('=') != std::string::npos) linux_info.kit = "/dev/spookynano" + linux_info.kit.substr(linux_info.kit.find('='));
+	if (!again) kit_start(linux_info);
 	const program p = main_program(linux_info);
 	const std::string block = make_block(p);
 	unlink((work + "/gd.log").c_str());
@@ -1373,10 +1534,11 @@ bool godot_start(const start_copy &info, std::string &error)
 		{ "SPOOKY_HOST_LOG", work + "/host.log" },
 		{ "SPOOKY_HOST_LIFELINE", std::to_string(life[0]) },
 	};
-	// out of sight and the LCD's size: the game's project opens full screen, which would cover the table
+	// the LCD's size, whatever the game's project asks (full screen, which would cover the table)
+	spooky_sandbox::paths box;
 	if (!block.empty()) {
-		for_engine.push_back({ "SPOOKY_HOST_PARK", "1" });
-		for_engine.push_back({ "SPOOKY_HOST_SIZE", std::to_string(p.width) + "x" + std::to_string(p.height) });
+		godot_screen::apply(g_game_screen, p.width, p.height, for_engine, box);
+		logf("the game draws %s, %dx%d (%s)", g_game_screen.window ? "in a window out of sight" : "without a window", p.width, p.height, g_game_screen.why.c_str());
 	}
 	std::vector<std::pair<std::string, std::string>> set = {
 		{ "LD_PRELOAD", std::string() },
@@ -1391,9 +1553,9 @@ bool godot_start(const start_copy &info, std::string &error)
 		{ "XDG_CACHE_HOME", work + "/temp" },
 		{ "TMPDIR", work + "/temp" },
 	};
+	if (!block.empty()) godot_screen::hide_displays(g_game_screen, set);
 	std::vector<std::string> args;
 	if (sandboxed) {
-		spooky_sandbox::paths box;
 		box.ro = { info.zip, lib };
 		box.rw = { root };
 		box.home = home;
@@ -1406,8 +1568,9 @@ bool godot_start(const start_copy &info, std::string &error)
 		set.insert(set.end(), for_engine.begin(), for_engine.end());
 	}
 	const size_t engine_at = args.size();
-	args.insert(args.end(), { engine, "--display-driver", "x11", "--disable-vsync", "--max-fps", "60",
-		"--resolution", std::to_string(p.width) + "x" + std::to_string(p.height), "--path", game, "--main-pack", info.zip });
+	args.push_back(engine);
+	for (const std::string &a : godot_screen::arguments(p.width, p.height)) args.push_back(a);
+	args.insert(args.end(), { "--path", game, "--main-pack", info.zip });
 	const std::vector<std::string> env = environment(set);
 	std::vector<char *> argv, envp;
 	for (const std::string &a : args) argv.push_back(const_cast<char *>(a.c_str()));
@@ -1420,7 +1583,7 @@ bool godot_start(const start_copy &info, std::string &error)
 	const std::string output = work + "/godot.log";
 	const int nothing = open("/dev/null", O_RDWR | O_CLOEXEC), file = open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 	const int out = file >= 0 ? file : nothing;
-	g_errors_log = sandboxed && file >= 0 ? output : std::string();
+	g_errors_log = file >= 0 ? output : std::string();
 
 	// the child does only system calls between fork and exec: everything it needs is made above
 	const pid_t pid = fork();
@@ -1457,7 +1620,7 @@ bool godot_start(const start_copy &info, std::string &error)
 	logf("the game runs on Godot %s%s: process %ld, %s", info.godot.c_str(), sandboxed ? " in bubblewrap" : "", long(pid), cmd.c_str());
 	// its pack read ahead, as a Unity set's files are
 	std::vector<spooky_unpack::place> places;
-	if (spooky_unpack::zip_places(info.zip, places)) {
+	if (!again && spooky_unpack::zip_places(info.zip, places)) {
 		std::vector<ahead_piece> pieces;
 		for (const spooky_unpack::place &pl : places) pieces.push_back({ std::filesystem::path(info.zip), pl.at, pl.size, ahead_turn(pl.name) });
 		read_ahead(std::move(pieces));
@@ -1545,10 +1708,18 @@ int process_alive(std::string &reason)
 	else snprintf(r, sizeof r, "the game's process ended (exit code %d)", WEXITSTATUS(g_proc.status));
 	reason = r;
 #ifndef __APPLE__
-	// sandboxed, an error end with bwrap's own line ("bwrap: ...") is bwrap's: that line, short enough for the display
+	// an error end that bwrap or the shim explains is told as they do, short enough for the display
 	if (!WIFSIGNALED(g_proc.status) && WEXITSTATUS(g_proc.status) != 0 && !g_errors_log.empty()) {
-		const std::string line = line_starting(g_errors_log, "bwrap: ");
-		if (!line.empty()) reason = "bubblewrap did not start the game: " + line.substr(0, 80);
+		const std::string why = godot_screen::why_ended(g_errors_log);
+		if (!why.empty()) reason = why;
+	}
+	// a game that came to nothing without a window: once more, in one
+	const spooky_frames::Header *h = g_screens[0].block.header();
+	if (h && !h->frames.load()
+		&& godot_screen::in_window_now(g_game_screen, WIFSIGNALED(g_proc.status) || WEXITSTATUS(g_proc.status) != 0, reason)) {
+		logf("%s: it starts once more, in a window", reason.c_str());
+		process_stop();
+		return (g_start.godot.empty() ? process_start(g_start, reason, true) : godot_start(g_start, reason, true)) ? 1 : 0;
 	}
 #endif
 	return 0;
@@ -1562,7 +1733,7 @@ extern "C" {
 
 void spooky_pinmame_set_log(spooky_log_fn log) { g_log = log; }
 
-int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_size)
+static int start_game(const spooky_start_info *info, char *error, int error_size)
 {
 	std::string why;
 	const bool pinheck = info->board && std::strcmp(info->board, "pinheck") == 0;
@@ -1571,6 +1742,7 @@ int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_s
 		return 0;
 	}
 	g_board = pinheck ? info->board_title == 1 ? static_cast<spooky_board *>(&g_pinheck_ultraman) : &g_pinheck_halloween : &g_warden;
+	g_warden.fit_snake(info->snake != 0);
 	g_unpaced = pinheck;
 	g_board->reset();
 	g_start = start_copy();
@@ -1578,6 +1750,10 @@ int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_s
 	if (info->port && *info->port) g_start.device = info->port;
 	g_start.godot = info->godot ? info->godot : "";
 	g_start.seed = info->seed ? info->seed : "";
+	g_start.first = info->first ? info->first : "";
+	g_start.kit = info->kit ? info->kit : "";
+	g_start.kit_chains = info->kit_chains ? info->kit_chains : "";
+	g_start.speech = info->speech ? info->speech : "";
 	g_start.set = info->set ? info->set : "";
 	g_start.zip = info->zip ? info->zip : "";
 	g_start.unity = info->unity ? info->unity : "";
@@ -1644,12 +1820,29 @@ int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_s
 	return 0;
 }
 
+int spooky_pinmame_start(const spooky_start_info *info, char *error, int error_size)
+{
+#ifdef _WIN32
+	// apart from this computer (vpmu_container.h); when that cannot be, or the game does not start so, as it did before
+	const auto w = [](const char *s) { return widen(s ? s : ""); };
+	logf("%s", vpmu_container::enter(w(info->set), w(info->zip), w(info->state), library_folder(), { L"spooky_host.exe", L"unity", L"godot" }).c_str());
+	if (start_game(info, error, error_size)) return 1;
+	if (!vpmu_container::game().is_open()) return 0;
+	logf("the game does not start apart from this computer (%s): once more, as it did before", error);
+	spooky_pinmame_stop();
+#endif
+	return start_game(info, error, error_size);
+}
+
 void spooky_pinmame_stop(void)
 {
 	g_unpack.stop();
 	read_ahead_stop();
 	process_stop();
 	link_close();
+#ifdef _WIN32
+	vpmu_container::game().close();
+#endif
 	g_board->reset();
 	g_start = start_copy();
 }
@@ -1716,10 +1909,11 @@ void spooky_pinmame_pump(double now_ms)
 	}
 	std::vector<uint8_t> in;
 	std::vector<std::string> notes;
-	bool fresh, line_up;
+	bool fresh, line_up, speech_up;
 	{
 		std::lock_guard<std::mutex> lk(g_link.mu);
 		line_up = g_link.client[k_line_game] != INVALID_SOCKET;
+		speech_up = g_link.client[k_speech_game] != INVALID_SOCKET;
 		in.swap(g_link.incoming);
 		notes.swap(g_link.notes);
 		fresh = g_link.fresh;
@@ -1732,9 +1926,27 @@ void spooky_pinmame_pump(double now_ms)
 		if (!second_start(g_start, why)) logf("the game plays without its second program: %s", why.c_str());
 		g_start.second.clear();
 	}
+#ifdef _WIN32
+	// what listens to the player, once the game opened its line to it
+	if (!g_start.speech.empty() && speech_up) {
+		std::string why;
+		if (!ear_start(g_start, why)) logf("the game does not hear its player: %s", why.c_str());
+		g_start.speech.clear();
+	}
+#else
+	(void)speech_up;
+#endif
 	if (fresh) g_board->restart_link();
 	if (!in.empty()) g_board->receive(in.data(), in.size(), now_ms);
 	else g_board->tick(now_ms);
+	// the game asks to listen and never to stop, though it takes no words with a ball in play: what listens is told of the
+	// ball and closes the microphone itself (spooky_listen.h's k_ball and k_no_ball)
+	if (speech_up && g_board->flippers_enabled() != g_link.ball) {
+		std::lock_guard<std::mutex> lk(g_link.mu);
+		g_link.ball = !g_link.ball;
+		const std::string word = g_link.ball ? "VPMU:BALL" : "VPMU:NONE";
+		g_link.line[k_speech_ear].insert(g_link.line[k_speech_ear].end(), word.begin(), word.end());
+	}
 	const int unknown = g_board->take_unknown_opcode();
 	if (unknown) logf("the board took a command it does not know: %s %02X", g_unpaced ? "3C" : "3E", unknown & 0xFF);
 	std::vector<uint8_t> out;
@@ -1763,6 +1975,9 @@ int spooky_pinmame_number_sign(void) { return g_board->number_sign(); }
 int spooky_pinmame_led_count(void) { return g_board->led_count(); }
 void spooky_pinmame_led(int index, unsigned char rgb[3], double now_ms) { g_board->led(index, rgb, now_ms); }
 int spooky_pinmame_cabinet_lights(void) { return g_board->cabinet_lights(); }
+int spooky_pinmame_topper_line(int k) { return g_board->topper_line(k) ? 1 : 0; }
+void spooky_pinmame_kit_led(int index, unsigned char rgb[3]) { g_kit.led(index, rgb); }
+int spooky_pinmame_kit_show(void) { return g_kit.show(); }
 int spooky_pinmame_flippers_enabled(void) { return g_board->flippers_enabled() ? 1 : 0; }
 int spooky_pinmame_autocoils_on(void) { return g_board->autoactions_on() ? 1 : 0; }
 int spooky_pinmame_flipper_rule(int k, int *button, int *high, int *low, int *eos) { return g_board->flipper_rule(k, button, high, low, eos); }
@@ -1827,14 +2042,15 @@ void spooky_pinmame_counters(char *buffer, int size)
 		up = g_link.client[k_board] != INVALID_SOCKET;
 	}
 	const spooky_frames::Header *fh = g_screens[0].block.header(), *sh = g_screens[1].block.header();
-	const int n = snprintf(buffer, size_t(size), "link %s (%llu connects, %llu refused), %llu bytes in, %llu out; %llu commands, %llu unknown bytes, %llu messages (%llu switch changes), %llu pulses, %llu LED commands, stepper %d mm status %02X; LCD %u frames from the game, %llu shown",
+	int n = snprintf(buffer, size_t(size), "link %s (%llu connects, %llu refused), %llu bytes in, %llu out; %llu commands, %llu unknown bytes, %llu messages (%llu switch changes), %llu pulses, %llu LED commands, stepper %d mm status %02X; LCD %u frames from the game, %llu shown",
 		up ? "up" : "down", (unsigned long long)conn, (unsigned long long)refused, (unsigned long long)bin, (unsigned long long)bout,
 		(unsigned long long)c.commands, (unsigned long long)c.unknown, (unsigned long long)c.replies, (unsigned long long)c.switch_events,
 		(unsigned long long)c.pulses, (unsigned long long)c.led_commands, spooky_pinmame_stepper_mm(), g_board->stepper_status(),
 		fh ? fh->frames.load() : 0u, (unsigned long long)g_screens[0].taken);
 	if (sh && n > 0 && n < size)
-		snprintf(buffer + n, size_t(size - n), "; second screen %u frames, %llu shown; its line %llu bytes to it, %llu back", sh->frames.load(),
+		n += snprintf(buffer + n, size_t(size - n), "; second screen %u frames, %llu shown; its line %llu bytes to it, %llu back", sh->frames.load(),
 			(unsigned long long)g_screens[1].taken, (unsigned long long)g_link.line_bytes[k_line_game], (unsigned long long)g_link.line_bytes[k_line_second]);
+	if (g_kit.running() && n > 0 && n < size) snprintf(buffer + n, size_t(size - n), "; %s", g_kit.counters().c_str());
 }
 
 } // extern "C"

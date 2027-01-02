@@ -34,8 +34,15 @@
 // The firmware the boards report (0x00) decides what the game asks of them, from its own code (Alien's pinprog,
 // the same checks in Queen's): 0x46 and later, the programmed motor and its flipper-mode coil settings; 0x48 and
 // later, every LED it has (0-375; below, only 0-209: no topper) and every GPIO lamp (its ids 376-407, among them
-// the flashers and the beacon; below, only the first 9); above 0xFF, the boards blink the LEDs themselves (0x36,
-// 0x37: not modelled). So the model reports 0.72 (0x0048): everything the game has, its blinking its own.
+// the flashers and the beacon; below, only the first 9); above 0xFF, the boards blink the LEDs themselves (0x36)
+// and keep groups of them that blink as one (0x38). The model reports 0.72 (0x0048) unless the machine sets another:
+// everything Alien has, its blinking its own. Queen takes no boards below 1.00, and its settings are for 5 and later
+// ("PRE-V5 FIRMWARE" off, "USE F.W. LED BLINK" and "GROUP" on): its boards report 5.00.
+//
+// The LED patterns are Queen's own names for them (led_pattern): HARD_240MS is 240 ms of one colour, then 240 ms of the
+// other; HARD_120_OF_480MS_A-D the first colour for one quarter of 480 ms, each its own quarter, so the boards run them
+// all off one clock; FADE_240MS 240 ms from one to the other and 240 ms back (the periods agree with what the game
+// draws itself for the same lamp mode, pinio_gradual_value). The fades' curve is the firmware's: taken as a straight line.
 //
 // The length is the wire's only framing: no sync word, no checksum. A byte that cannot start a frame is counted
 // and dropped, never read as one; and the frame after such a byte is answered but, if it is a coil's, not obeyed
@@ -95,6 +102,9 @@ struct rgb_led {
 	uint8_t r = 0, g = 0, b = 0;
 	bool used = false;
 };
+
+// how far an LED of a pattern (0x36, its low four bits) is from its second colour to its first at now_ms: 0-1
+double led_pattern(unsigned pattern, double now_ms);
 
 struct board_counts {
 	uint64_t frames = 0, bytes_dropped = 0, acks = 0, data_answers = 0, notices = 0;
@@ -157,7 +167,7 @@ public:
 	unsigned coil_percent(unsigned coil, double now_ms) const override;
 	bool coil_used(unsigned coil) const override { return coil < k_coils && m_coil[coil].used; }
 	const envelope &coil_config(unsigned coil) const { return m_coil[coil % k_coils].config; }
-	rgb_led led(unsigned index) const override { return m_led[index % k_leds]; }
+	rgb_led led(unsigned index) const override;   // as it is at the last tick, blinking
 	bool gpio_on(unsigned output, double now_ms) const override;
 	int servo_position(unsigned servo) const override { return servo < k_servos ? m_servo[servo] : -1; }   // -1: never set
 	// a stepper's position, steps from its in stop (-1: no such stepper), and the steps it lost at its stops
@@ -195,6 +205,7 @@ private:
 	void reset();
 	void gpio(unsigned o, bool on, double until_ms);
 	void program(const uint8_t *a, double now_ms);
+	void blink_led(unsigned led, const uint8_t *a);
 	void run_programs(double now_ms);
 	void stepper_switch(size_t i);
 	bool answer(uint8_t op, const uint8_t *a, size_t na, std::vector<uint8_t> &out) const;   // a request's; false: not one
@@ -207,6 +218,11 @@ private:
 	std::atomic<uint64_t> m_requests{ 0 };
 	coil m_coil[k_coils];
 	rgb_led m_led[k_leds];
+	// an LED the boards blink (0x36): its second colour and the pattern, -1 none; and the groups it is in (0x38), a bit each
+	struct blink { int pattern = -1; uint8_t r = 0, g = 0, b = 0; };
+	blink m_blink[k_leds];
+	uint32_t m_led_groups[k_leds] = {};
+	double m_led_ms = 0;                // the last tick's time, which the patterns go by
 	bool m_gpio[k_gpio] = {};
 	double m_gpio_until[k_gpio] = {};   // a pulse's end; 0 none
 	// an output the boards pulse themselves (0x64): so many pulses, each pulse_ms on and pulse_ms off; with a

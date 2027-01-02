@@ -15,6 +15,8 @@
 #include <thread>
 #include <vector>
 
+#include "../../vpmu_common/vpmu_sleep.h"   // the frames' pacing
+
 namespace vpmu_proc {
 
 namespace {
@@ -36,7 +38,9 @@ struct av_display::impl {
 	std::mutex audio_mu;              // the sound, which PinMAME's sound thread mixes
 	std::unique_ptr<av_audio> audio;
 	std::string sound_log;
-	bool v171 = false;   // the maker's display program is 1.7.1 or later
+	int version = k_version_113;   // the maker's display program
+	std::vector<std::vector<uint32_t>> canvas;   // a screen each, and what to draw into it
+	std::vector<av_out> outs;
 	std::thread thread;
 	std::atomic<bool> quit { false };
 	mutable std::mutex mu;   // the inbox, the counts
@@ -64,7 +68,7 @@ struct av_display::impl {
 	{
 		drop_audio();
 		draw.reset();
-		scene.reset(new av_scene(files, [this](const std::string &s) { note(s); }));
+		scene.reset(new av_scene(files, [this](const std::string &s) { note(s); }, version));
 		scene->audio = [this](const std::string &id, const json &cmd) {
 			if (audio) audio->command(id, cmd);
 		};
@@ -75,18 +79,29 @@ struct av_display::impl {
 			}
 			if (send) send(j.dump());
 		};
-		draw.reset(new av_draw(*scene, files, v171));
+		draw.reset(new av_draw(*scene, files, version));
 		scene->on_show = [this](av_obj *o) { draw->shown(o); };
 		scene->on_hide = [this](av_obj *o) { draw->hidden(o); };
-		scene->on_video = [this](av_obj *o) { draw->video(o); };
-		scene->uncover = [this](av_scene::kids_t &kids, double w, double h) { draw->uncover(kids, w, h); };
-		scene->size = [this](av_obj *o, double &w, double &h) { draw->size(o, w, h); };
+		scene->on_frame = [this](av_obj *o) { draw->frame(o); };
+		scene->uncover = [this](av_scene::kids_t &kids, const av_rect &in) { draw->uncover(kids, in); };
 		const double t = now_s();
 		if (!scene->load_root(error)) return false;
 		char b[64];
 		snprintf(b, sizeof b, "display: definitions read in %.2f s", now_s() - t);
 		note(b);
-		std::unique_ptr<av_audio> a(new av_audio(files, *scene, [this](const std::string &s) { note(s); }, sound_log, v171));
+		outs.clear();
+		canvas.resize(scene->screens().size());
+		for (const av_screen &s : scene->screens()) {
+			std::vector<uint32_t> &px = canvas[outs.size()];
+			px.assign(size_t(s.width) * size_t(s.height), 0);
+			av_out o;
+			o.root = s.root;
+			o.dst = px.data();
+			o.width = s.width;
+			o.height = s.height;
+			outs.push_back(o);
+		}
+		std::unique_ptr<av_audio> a(new av_audio(files, *scene, [this](const std::string &s) { note(s); }, sound_log, version));
 		std::lock_guard<std::mutex> lk(audio_mu);
 		audio = std::move(a);
 		return true;
@@ -99,8 +114,6 @@ struct av_display::impl {
 			note("display: " + error + "; the screen stays black");
 			return;
 		}
-		const int W = scene->width(), H = scene->height();
-		std::vector<uint32_t> canvas(size_t(W) * size_t(H));
 		// a frame, as the display program makes one: what the game sent, the ticks, the drawing. A drawing between two
 		// frames only takes videos on (faster ones than its frames stay smooth)
 		const double dt = av_scene::tick_ms / 1000.0;
@@ -156,9 +169,10 @@ struct av_display::impl {
 			const double d0 = now_s();
 			const bool watch = told_slow < 12;
 			const std::string before = watch ? draw->describe() : std::string();
-			const bool fresh = draw->draw(canvas.data(), W, H);
+			draw->draw(outs);
 			const double d1 = now_s();
-			if (frame && fresh) frame(canvas.data(), W, H);   // the same picture again is not handed over: hosts skip it
+			for (size_t i = 0; frame && i < outs.size(); i++)   // the same picture again is not handed over: hosts skip it
+				if (outs[i].fresh) frame(int(i), outs[i].dst, outs[i].width, outs[i].height);
 			if (!told_gpu) {
 				const std::string g = av_video::gpu();
 				if (!g.empty()) {
@@ -190,7 +204,7 @@ struct av_display::impl {
 				}
 			}
 			const double e = now_s(), until = std::min(next, l0 + dt / 2);
-			if (e < until) std::this_thread::sleep_for(std::chrono::duration<double>(until - e));
+			if (e < until) vpmu_sleep::sleep_s(until - e);   // to half a millisecond, as Windows' Sleep is not
 		}
 	}
 };
@@ -222,11 +236,10 @@ bool av_display::start(const std::string &zip, const std::string &inside, const 
 
 void av_display::maker_version(const std::string &version)
 {
-	// 1.7.1 (Galactic Tank Force's) aligns a text's lines with SDL_ttf as the text is justified, 1.1.3 (Hot Wheels')
-	// starts each at the left; an empty container hides nothing in 1.7.1. Versions between them are not known
+	// "1.6B" is 1.6.0 here. A version between those known (av_scene.h) goes as the one before it
 	int major = 0, minor = 0, patch = 0;
 	sscanf(version.c_str(), "%d.%d.%d", &major, &minor, &patch);
-	m->v171 = major > 1 || (major == 1 && (minor > 7 || (minor == 7 && patch >= 1)));
+	m->version = major * 100 + std::min(minor, 9) * 10 + std::min(patch, 9);
 }
 
 void av_display::stop()

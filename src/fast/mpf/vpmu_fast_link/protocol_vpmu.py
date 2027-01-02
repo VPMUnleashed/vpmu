@@ -10,7 +10,6 @@ the serial port; settings (baud rate and the rest) mean nothing on a link.
 """
 
 import os
-import socket
 
 from serial.serialutil import SerialException
 from serial.urlhandler import protocol_socket

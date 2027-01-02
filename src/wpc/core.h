@@ -631,6 +631,9 @@ extern void (*core_swChangedHook)(int swMatrixNo);
    own memory). Called from any thread; returns the bytes copied from address on, 0 when the range
    cannot be read. NULL: CPU 0's memory */
 extern int (*core_readMemoryHook)(UINT32 address, UINT8 *buffer, int size);
+/* The byte order of the numbers in that memory (PinmameReadMainCPUValue): high byte first below this
+   address (a big-endian processor's: the 6809's 64 KB in the WPC remakes), low byte first from it on */
+extern UINT32 core_readMemoryBigEndianEnd;
 extern int core_getSw(int swNo);
 /*-- atomically set the mask bits of switch matrix column col to bits; returns the previous column. The host writes the
      matrix from its own thread, so emulation code must not read-modify-write a column otherwise --*/

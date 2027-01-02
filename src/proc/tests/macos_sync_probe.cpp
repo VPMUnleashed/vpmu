@@ -29,8 +29,8 @@ static void measure(const std::string &assets, int trial)
     display.maker_version("1.7.1");
     std::string error;
     check(display.start("", "", assets, "", [](const std::string &) { return true; },
-        [&](const uint32_t *pixels, int width, int height) {
-            if (width != 1920 || height != 1080) return;
+        [&](int screen, const uint32_t *pixels, int width, int height) {
+            if (screen != 0 || width != 1920 || height != 1080) return;
             const uint32_t p = pixels[size_t(height / 2) * size_t(width) + size_t(width / 2)];
             const unsigned red = (p >> 16) & 255, blue = p & 255;
             std::lock_guard<std::mutex> lock(mutex);

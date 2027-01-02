@@ -311,7 +311,31 @@ if __name__ == '__mp_main__' and sys.platform == 'win32' and os.environ.get('VPM
     sys.meta_path.insert(0, _AfterImport('kivy', _sound))
 
 
+def _refused_at_once():
+    """MPF connects to MPF-MC, which takes seconds to listen, and tries again each time it is refused. In Windows' container
+    (VPMU_CONTAINER, src/vpmu_common/vpmu_container.h) a try that began before MPF-MC listens is not taken when it does, but
+    ends after 20 s. So a try is refused at once here, not after Windows' own 2 s of trying, and MPF's next one gets through.
+    """
+    import ctypes
+    import socket
+
+    ioctl, made = ctypes.WinDLL('ws2_32').WSAIoctl, socket.socket.__init__
+    ioctl.argtypes = [ctypes.c_size_t, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,
+                      ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    # SIO_TCP_INITIAL_RTO with TCP_INITIAL_RTO_PARAMETERS: 300 ms (unused), TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS
+    once = ctypes.create_string_buffer(b'\x2c\x01\xfe\x00', 4)
+
+    def init(self, family=-1, type=-1, proto=-1, fileno=None):  # pylint: disable=redefined-builtin
+        made(self, family, type, proto, fileno)
+        if fileno is None and self.type == socket.SOCK_STREAM and self.family in (socket.AF_INET, socket.AF_INET6):
+            ioctl(self.fileno(), 0x98000011, once, 4, None, 0, ctypes.byref(ctypes.c_uint32()), None, None)
+
+    socket.socket.__init__ = init
+
+
 if __name__ == '__main__':
+    if sys.platform == 'win32' and os.environ.get('VPMU_CONTAINER') == '1':
+        _refused_at_once()
     from mpf.commands import run_from_command_line  # noqa: E402
 
     sys.argv[0] = 'mpf'

@@ -139,6 +139,7 @@ typedef struct {
   const char *start;     /* a program game: its programs as the cabinet starts them (fast_public.h); NULL for the others */
   const char *windows;   /* and its windows, a screen each */
   int bundle;            /* an MPF game whose maker ships its config as MPF's production bundles (fast_public.h) */
+  const char *first;     /* a Godot game: the settings it starts with, "file=text" (fast_public.h); NULL: the game's own */
 } fast_tGameData;
 
 static const fast_tGameData *fast_game(void) { return (const fast_tGameData *)core_gameData; }
@@ -716,6 +717,7 @@ static MACHINE_INIT(fast)
   info.godot = fast_game()->godot;
   info.mpf = fast_game()->mpf;
   info.bundle = fast_game()->bundle;
+  info.first = fast_game()->first;
   info.width = fast_game()->width;
   info.height = fast_game()->height;
   info.screens = fast_game()->screens;
@@ -829,8 +831,9 @@ MACHINE_DRIVER_END
 / The game is a Godot 4.4.1 project on a FAST Neuron (firmware 02.25, which the game checks) with four
 / I/O boards in its loop (FP-I/O-0024, 0804, 3208, 1616: 80 switches, 36 drivers), the Neuron's own LEDs (56)
 / and a board of 128 playfield LEDs and six servos (b4); the topper's board (b5: 27 LEDs, on 0, 32, 64 and 96-119,
-/ lamps 577 on; the game's servos 4 and 5, FROGGY and SNARF) answers too, as on a machine with the topper. One 1280x1110 window: its 1280x720
-/ score screen on top (display 0), the playfield's 1280x390 screen below it (display 1).
+/ lamps 577 on; the game's servos 4 and 5, FROGGY and SNARF) answers too, as on a machine with the topper. The game's
+/ own setting for it (TOPPER ENABLED) starts off, so a new player's settings start with it on. One 1280x1110 window: its
+/ 1280x720 score screen on top (display 0), the playfield's 1280x390 screen below it (display 1).
 / Switches (the game's): coins 0-2 and 21 (the bill validator), the service buttons 4-7 (enter, exit, down, up),
 / 12 the coin door's interlock (active while closed), 13 tilt, 14 start, 20 launch, 19 a placebo button; the
 / flipper buttons 15 (lower left), 22 (lower right), 23 (upper right), their EOS 59, 60 and 43. The trough's
@@ -849,7 +852,8 @@ static fast_tGameData labyrinthGameData = {
   { { 14, 15 }, { 12, 13 }, { 25, 26 }, { -1, -1 } },
   "12 32 33 34 35 36",
   { "GDCraze_linux_20260130.x86_64", 0xfe961108, 0x99ecb91c },  /* SHA-1 58e98b75805c3a3dbefd86369d18f6e7662ed752 */
-  { 64, 128, 128, 0 }
+  { 64, 128, 128, 0 }, { { 0, 0 } }, NULL, NULL, 0,
+  "GDCraze/user_settings.cfg=[topper]\n\nenabled={\n\"current\": true\n}\n"   /* the game takes the rest from its own */
 };
 static void init_labyrinth(void) { core_gameData = &labyrinthGameData.core; }
 ROM_START(labyrinth_260130)
@@ -1115,7 +1119,7 @@ static fast_tGameData predatorGameData = {
   { NULL, 0, 0 },
   { 128, 128, 128, 0 },
   { { 'D', 2 * 8 + 1 }, { 'R', 2 * 8 + 1 }, { 'D', 3 * 8 + 0 } },
-  "SDL_AUDIODRIVER=dsp /opt/game/pinprog ; VPMU_ELF_SCREENS=1920x1080 GST_REGISTRY_FORK=no GST_PLUGIN_PATH=/lib/gstreamer-1.0 "
+  "SDL_AUDIODRIVER=dsp VPMU_ELF_READ_AHEAD=/opt/game/audio /opt/game/pinprog ; VPMU_ELF_SCREENS=1920x1080 GST_REGISTRY_FORK=no GST_PLUGIN_PATH=/lib/gstreamer-1.0 "
     "/opt/game/vidprog",
   "1920x1080"
 };

@@ -6,8 +6,15 @@
 #include "spike2_set.h"
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <exception>
 #include <functional>
+#include <mutex>
+#include <system_error>
+#include <thread>
 
 namespace {
 
@@ -45,8 +52,120 @@ const box *find(const std::vector<box> &list, uint32_t type)
 
 } // anonymous namespace
 
+struct spike2_clip::ahead_thread
+{
+	struct picture { std::vector<uint8_t> i420; uint64_t pts_ns = 0; };
+
+	std::thread thread;
+	std::atomic<bool> ended{ false };       // it has let go of the decoder and is about to return
+	std::mutex lock;                        // for the rest
+	std::condition_variable work, ready;    // something to do, for the thread; a picture or the end, for the machine
+	std::deque<picture> pictures;           // decoded and not asked for yet, in presentation order
+	std::vector<std::vector<uint8_t>> spare; // their buffers, for the next ones
+	size_t most = 0;                        // pictures to decode ahead
+	bool go = false;                        // the clip plays
+	bool at_end = false;                    // no more pictures
+	bool seek = false;                      // go on at seek_ns
+	uint64_t seek_ns = 0;
+	bool end = false;                       // the game is done with the clip
+};
+
 spike2_clip::spike2_clip() = default;
-spike2_clip::~spike2_clip() = default;
+
+spike2_clip::~spike2_clip()
+{
+	if (!m_ahead) return;
+	if (spike2_h264::process_ending()) {
+		// the thread is gone, and may have held the lock: what it used is left to the system
+		m_ahead->thread.detach();
+		(void)m_ahead.release();
+		return;
+	}
+	end_ahead();
+	m_ahead->thread.join();
+}
+
+void spike2_clip::start_ahead()
+{
+	if (m_ahead) {
+		{
+			const std::lock_guard<std::mutex> lock(m_ahead->lock);
+			if (m_ahead->go) return;
+			m_ahead->go = true;
+		}
+		m_ahead->work.notify_one();
+		return;
+	}
+	if (!m_pictures_ahead || m_decoder || m_no_decoder) return; // no thread, or the pictures are decoded on this one already
+	m_ahead = std::make_unique<ahead_thread>();
+	m_ahead->most = m_pictures_ahead;
+	m_ahead->go = true;
+	try {
+		m_ahead->thread = std::thread(&spike2_clip::decode_ahead, this);
+	} catch (const std::system_error &) { // the system gives no thread: without one
+		m_ahead.reset();
+		m_pictures_ahead = 0;
+	}
+}
+
+void spike2_clip::end_ahead()
+{
+	if (!m_ahead) return;
+	{
+		const std::lock_guard<std::mutex> lock(m_ahead->lock);
+		m_ahead->end = true;
+	}
+	m_ahead->work.notify_one();
+}
+
+bool spike2_clip::has_ended() const
+{
+	return !m_ahead || m_ahead->ended.load(std::memory_order_acquire);
+}
+
+// The thread that decodes ahead
+void spike2_clip::decode_ahead()
+{
+	ahead_thread &a = *m_ahead;
+	{
+		const spike2_h264::on_thread system;
+		std::unique_lock<std::mutex> lock(a.lock);
+		while (!a.end) {
+			if (!a.go || (!a.seek && (a.at_end || a.pictures.size() >= a.most))) { a.work.wait(lock); continue; }
+			if (a.seek) {
+				const uint64_t ns = a.seek_ns;
+				a.seek = false;
+				lock.unlock();
+				seek_to(ns);
+				lock.lock();
+				continue; // another seek may have come
+			}
+			ahead_thread::picture p;
+			if (!a.spare.empty()) { p.i420 = std::move(a.spare.back()); a.spare.pop_back(); }
+			lock.unlock();
+			bool ok = false;
+			try {
+				ok = decode_picture(p.pts_ns);
+				if (ok && m_picture.width == m_width && m_picture.height == m_height && m_picture.i420.size() == picture_bytes())
+					p.i420.swap(m_picture.i420); // the decoder's next picture goes into the spare one
+				else if (ok) {
+					p.i420.resize(picture_bytes());
+					take(m_picture, p.i420.data());
+				}
+			} catch (const std::exception &) { // no memory: the clip ends here
+				ok = false;
+			}
+			lock.lock();
+			if (a.seek) { a.spare.push_back(std::move(p.i420)); continue; } // a picture from before the seek
+			if (ok) a.pictures.push_back(std::move(p));
+			else a.at_end = true;
+			a.ready.notify_one();
+		}
+		lock.unlock();
+		m_decoder.reset();
+	}
+	a.ended.store(true, std::memory_order_release);
+}
 
 uint64_t spike2_clip::frame_pts_ns(size_t i) const
 {
@@ -210,6 +329,17 @@ void spike2_clip::ahead(uint64_t offset)
 
 void spike2_clip::seek(uint64_t ns)
 {
+	if (!m_ahead) { seek_to(ns); return; }
+	const std::lock_guard<std::mutex> lock(m_ahead->lock);
+	for (auto &p : m_ahead->pictures) m_ahead->spare.push_back(std::move(p.i420));
+	m_ahead->pictures.clear();
+	m_ahead->at_end = m_ahead->go = false;
+	m_ahead->seek = true;
+	m_ahead->seek_ns = ns;
+}
+
+void spike2_clip::seek_to(uint64_t ns)
+{
 	size_t key = 0;
 	for (size_t i = 0; i < m_samples.size(); i++)
 		if (m_samples[i].key && frame_pts_ns(i) <= ns) key = i;
@@ -245,7 +375,7 @@ void spike2_clip::feed(size_t index)
 	m_decoder->send(m_annexb.data(), m_annexb.size(), int64_t(frame_pts_ns(index))); // refused: a bad picture, skipped
 }
 
-void spike2_clip::take(const spike2_h264::picture &picture, uint8_t *out, uint64_t &pts_ns)
+void spike2_clip::take(const spike2_h264::picture &picture, uint8_t *out) const
 {
 	const size_t bytes = picture_bytes();
 	if (picture.width == m_width && picture.height == m_height && picture.i420.size() == bytes) {
@@ -263,17 +393,41 @@ void spike2_clip::take(const spike2_h264::picture &picture, uint8_t *out, uint64
 			std::memcpy(v + size_t(r) * cw, pv + size_t(r) * pcw, wc);
 		}
 	}
-	// the tag is the picture's time; a decoder that lost it: the sample fed last
-	pts_ns = picture.tag >= 0 ? uint64_t(picture.tag) : frame_pts_ns(m_next ? m_next - 1 : 0);
 }
 
+bool spike2_clip::decode_next(uint8_t *out, uint64_t &pts_ns)
+{
+	start_ahead();
+	if (!m_ahead) {
+		if (!decode_picture(pts_ns)) return false;
+		take(m_picture, out);
+		return true;
+	}
+	ahead_thread &a = *m_ahead;
+	ahead_thread::picture p;
+	{
+		std::unique_lock<std::mutex> lock(a.lock);
+		a.ready.wait(lock, [&a] { return !a.seek && (a.at_end || !a.pictures.empty()); });
+		if (a.pictures.empty()) return false;
+		p = std::move(a.pictures.front());
+		a.pictures.pop_front();
+	}
+	a.work.notify_one();
+	std::memcpy(out, p.i420.data(), picture_bytes());
+	pts_ns = p.pts_ns;
+	const std::lock_guard<std::mutex> lock(a.lock);
+	a.spare.push_back(std::move(p.i420));
+	return true;
+}
+
+// The next picture in presentation order, into m_picture; false at the end.
 // After the last sample the decoder is told the stream ended: a Main or High-profile clip's decoder
 // holds pictures back to put them in presentation order (B pictures) and gives them up only then -
 // without it a clip lost its last pictures, and Batman 66's one-picture stills showed nothing at all
 // (its clips are High profile with CABAC, as are some of Godzilla's, Jurassic Park's and Deadpool's,
 // Main or High; Constrained Baseline ones, most clips, are decoded with low delay and hold nothing
 // back)
-bool spike2_clip::decode_next(uint8_t *out, uint64_t &pts_ns)
+bool spike2_clip::decode_picture(uint64_t &pts_ns)
 {
 	if (!m_decoder && !m_no_decoder) {
 		m_decoder = spike2_h264::create(m_profile == 66);
@@ -288,7 +442,8 @@ bool spike2_clip::decode_next(uint8_t *out, uint64_t &pts_ns)
 	for (;;) {
 		while (m_decoder->receive(m_picture)) {
 			fed = 0;
-			take(m_picture, out, pts_ns);
+			// the tag is the picture's time; a decoder that lost it: the sample fed last
+			pts_ns = m_picture.tag >= 0 ? uint64_t(m_picture.tag) : frame_pts_ns(m_next ? m_next - 1 : 0);
 			if (pts_ns + 1000000 >= m_skip_before_ns) return true; // within a ms of the seek target
 		}
 		if (m_next < m_samples.size()) {

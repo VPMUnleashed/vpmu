@@ -34,16 +34,36 @@ runs: `%LOCALAPPDATA%\VPMU\runs`, `~/.local/share/VPMU/runs`, `~/Library/Applica
 1 sets are played by PinMAME (Visual PinMAME, or VPX's PinMAME plugin), not by VPMU; the app builds them and says so.
 Decoders: zlib (`ext/zlib`; Deflate, gzip), zlib's `contrib/infback9` (`ext/infback9`; Deflate64, on a thread of
 its own that feeds the reader) and the LZMA SDK's 7z reader (`ext/lzma`; LZMA, LZMA2).
+
+**Custom versions** (`rombuild/custom_set.h`, `customs.h`): a Stern Spike 2 card with other videos, sounds or rules than
+any set VPMU knows, for a machine VPMU runs, becomes a set of the user's own, `<game>_<name>`, with no change of VPMU.
+Add a game asks for its name when the card is no set's (or "It is a custom version" is ticked); the original's set stays
+as it is beside it. The builder finds the set it is a version of: the same game folder, and the same devices, which it
+reads out of the card's program (`rombuild/spike2_tables.cpp`: switches, coils, motors and lamps, each with its board and
+place) and compares with those of VPMU's sets (`rombuild/spike2_devices.txt`; made from the sets by `vpmu_rombuild_tests
+--spike2-devices <folder> <file>`, again when a set is added). Of those with the same devices it takes the same version,
+else the nearest. A card whose devices are others is refused, and the message names them. A card with an own set's sizes
+and other contents may be a damaged download, and the question says so. The set holds `vpmu/custom.txt`: its base, title,
+version, date and each ROM's size and CRC, which the library checks it by (`src/libpinmame/customs.h`). For a program of an
+older SDK, which has no coil numbers, it holds the original's too.
+An update is the newer card under the same name: the zip is replaced once the new one is complete, and the settings,
+scores and tables stay. One from an older day than the set there is asked about first. In the list a custom has
+**Open**: the tables' choice, Watch, Update, Remove (its zip; not its scores). The choice is a line for each of the
+machine's versions in `alias.txt` of the PinMAME folder a table uses, so a table with its own `pinmame` folder has its own
+choice and the table's script is not changed. They go before the lines the user wrote, which stay and count again without them. A name VPMU has a set for is never a custom: those keep their exact check.
+
 - **Check**: each check with its fix; the tab shows how many need a look. VPX found (64-bit, 10.9 or newer, and why
   that one; Change...), its settings, the VPMU copy VPX loads first (and others it does not), the files the installer
   put in (by its hash list, when it installed for this VPX), `[Plugin.VPMU] Enable = 1`, VPMU's and VPX's PinMAME
   folders, the tables' own roms folders and the shared one, the scripts VPX finds first, ANGLE (Windows, macOS), OpenGL ES (Linux), the H.264
-  decoder (Windows, Linux), the download mark (macOS), and the library loading. Fixes: Turn VPMU on (the installers'
+  decoder (Windows, Linux), the download mark (macOS), and the library loading. When VPX has a `VPinMAME` folder of its own and
+  VPMU goes by another one (Visual PinMAME registered for an older VPX, say), the PinMAME folder's row says so and offers it. Fixes: Turn VPMU on (the installers'
   byte-exact ini edit, a copy kept first), Use VPX's PinMAME folder, Make the roms folder, Choose... or Change... the
-  roms folder VPMU loads from (also on Games: a folder called `roms`, or the one that holds it, as `[Plugin.VPMU]
-  PinMAMEPath` in each settings file, after a question that says what moves with it: the nvram folder), Remove the mark, Repair
+  roms folder VPMU loads from (also on Games, and on the PinMAME folder's row: a folder called `roms`, or the one that holds it,
+  a PinMAME folder that has no `roms` yet too, as `[Plugin.VPMU] PinMAMEPath` in each settings file, after a question that says what moves with it: the nvram folder), Remove the mark, Repair
   VPMU (from the installer's kept copy), else Install VPMU (the latest release, newer or not: as About's Download and
-  install). **Copy report**: all of it as text, paths as
+  install). On the command line only, `--fix move` (Windows): VPMU's plugin from VPX's settings folder to its program
+  folder, with all that is in its folder (the kept setup does it, `installer/README.md`). **Copy report**: all of it as text, paths as
   `%APPDATA%`, `~` and the like, no user name; it lists the other VPX installs found too (`--report` always, the
   window's when VPX's folder was looked for), and where the search did not look.
 - **About**: the version, links, the licences, **Check for updates** and **Download and install** (below).
@@ -56,10 +76,17 @@ installed for; else the best one found. Found from: a running VPX, VPX's own rec
 (`VPinballX.ini`: `[Frontend] LastTable`, `TableFolders`, `[RecentDir] TableFileName0-9`, `LoadDir`; the VPX met
 going up from each), the shortcuts that start it (Windows: desktop and Start menu; Linux: `.desktop` entries),
 the `.vpx` file association, Visual PinMAME's folder, the usual folder names (`Visual Pinball`, `Virtual Pinball`,
-`VPinball`, ...) on every fixed drive and their subfolders, Program Files; Linux: `PATH`, home, `/opt`; macOS:
+`VPinball`, ..., and any folder at a drive's top with "pin" or "vp" in its name) on every fixed drive and their subfolders, a
+VPX in a folder at a drive's top whatever its name, Program Files; Linux: `PATH`, home, `/opt`; macOS:
 `/Applications`. Ranked: one VPMU runs in, then the newest (major.minor.revision), then the one used last (running,
 then the most recent table), then as found. The setup offers the same one: it runs this search (`VPMU --find-vpx`,
-`installer/windows/VPMU.iss`).
+`installer/windows/VPMU.iss`), which for the setup goes on past a chosen VPX that VPMU does not run in; when more than one is
+found, the setup asks which. Set up for another VPX than the one chosen here, VPMU goes by that one from then on.
+
+**Where VPX loads VPMU from** (`find_vpmu_plugins`): a folder in `plugins` of its program folder or its user folder; on Windows
+the `plugin.cfg` there may name the plugin in any other folder with its full path, as the setup writes it for a folder of the
+user's own (`installer/README.md`, "The plugin's place"). The checks, the library and the players are that folder's, and when it
+is not there (its drive is not connected) the Check page names it.
 
 This computer is searched only when VPX's folder is not known yet, for Change...'s list and for `--report`. Windows may
 take 20 seconds or more to say that a folder on a server that is off is not there, and a failing drive longer, and
@@ -68,8 +95,8 @@ that has not answered after 10 seconds is left out, and named in the report. Fol
 in for VPX at all (a VPX running from one is found); tables on them are. The window opens at once and looks beside
 itself, as it does for every check after.
 
-**Which settings file** (`vpx.cpp`, `settings_files`): VPX reads its settings from `VPinballX.ini` in its user folder
-(or beside it, in its older layout), unless it is started with `-ini <file>` (also `/ini`; a front-end or a shortcut
+**Which settings file** (`vpx.cpp`, `settings_files`, `own_ini`): VPX reads its settings from `VPinballX.ini` in its user folder,
+or on Windows, when that has none, from the one beside its program (a portable VPX: `installer/README.md`), unless it is started with `-ini <file>` (also `/ini`; a front-end or a shortcut
 gives it): then from that file, and it writes that file when it quits. VPMU goes by: the files `--vpx-ini` names;
 else the ones the user chose (the Check page's settings row, Change...: a list of files, kept as `vpx-ini-1=`,
 `vpx-ini-2=`, ... beside `vpx-app=`; "Let VPMU find them" forgets them); else the files VPX is started with that VPMU
@@ -103,10 +130,12 @@ releases page opens instead.
     VPMU <file|folder>...                                 the window, Add a game with them (dropped on the program)
     VPMU --report [--out <file>] [...]                    the Check page's report, with the games' sets
     VPMU --games [...]                                    the games and their sets' status, one a line
-    VPMU --fix <enable|pinmame|roms|unquarantine|repair> [...]
+    VPMU --fix <enable|pinmame|roms|unquarantine|repair|move> [...]
     VPMU --build <file|folder> [--build <file>...] [--out <folder>] [--continue] [...]
-    VPMU --find-vpx [--state <file>] [--out <file>]       the VPX the Windows setup offers, how it was found, its
-                                                          settings files (ini=<file> lines before vpx=<folder>)
+    VPMU --build <file> --custom <name> [--custom-title <title>] [--custom-version <version>] [--older] [...]
+    VPMU --find-vpx [--state <file>] [--out <file>]       the VPX the Windows setup offers, how it was found, each VPX
+                                                          found when it had to look (install=<folder>|<version>|<how>|<why
+                                                          not> lines), its settings files (ini=<file>), then vpx=<folder>
     VPMU --use-vpx <folder|auto>                          Change...: the VPX used from now on (auto: the one found)
     VPMU --use-ini <file|auto> [--use-ini <file>...]      the settings files VPX starts with, from now on (auto: found)
     VPMU --check-update                                   Check for updates
@@ -121,9 +150,12 @@ go in `--out`, else in the folder chosen in Add a game, else as its first choice
 shared roms folder; the log says where and why); `--continue` goes on with a folder's build that did not finish. `--key-file <file>` gives the
 key of an encrypted update (32 characters, or 64 hex digits; used for that build only, kept nowhere) or of WWE
 WrestleMania LE's LCD videos (32 hex digits; it goes in `wwe_135h.txt` beside the set), a line of a text file, or of
-standard input for `-`; the window asks for it. `--games` adds where each set
-is (the tables' names, "roms folder").
-Software of a version VPMU has no set for gives no zip, here and in the window: the build stops, says the game (a Stern
+standard input for `-`; the window asks for it. Dune's and Winchester Mystery House's updates take two: the update's
+passphrase, then the game's own key (64 hex digits). The window asks for one after the other; the text file has both, a
+line each. `--games` adds where each set is (the tables' names, "roms folder").
+`--custom <name>` makes the file a custom version (above), or with the name of one that is there an update of it;
+`--custom-title` and `--custom-version` are what lists show, `--older` takes a file older than the set there.
+Software of a version VPMU has no set for gives no zip without a custom's name: the build stops, says the game (a Stern
 card's game folder, and its version when the card's install index gives it), VPMU's sets of that game and how this one
 differs from the nearest, and that nothing was written; a folder's build passes it over.
 A Spike 2 card's set is the game folder on its games partition; a card that keeps another game's worth of files in its

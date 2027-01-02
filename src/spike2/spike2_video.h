@@ -49,6 +49,21 @@ public:
 	bool decode_next(uint8_t *out, uint64_t &pts_ns);
 	// Picks up decoding at the picture shown at ns (from the key frame before it)
 	void seek(uint64_t ns);
+
+	// Decoding ahead (after vpmu pull request 15): a thread of the clip's own decodes its next
+	// pictures, up to `pictures` before decode_next() asks for them, so the machine's thread does not
+	// stand still while the decoder works. What the machine gets is the same, picture for picture and at
+	// the same emulated time, on any PC: decode_next() waits for a picture that is not ready, as it waits
+	// for the decoder without the thread - the first one, after the start and each seek, and any other on a
+	// PC that decodes too slowly. Set before the first picture; 0: no thread
+	void set_ahead(unsigned pictures) { m_pictures_ahead = pictures; }
+	// The clip plays: its next pictures can be decoded from now on (decode_next() does this too). A seek
+	// stops it: a game goes back to the start of a clip it is done with
+	void start_ahead();
+	// The game is done with the clip: its thread ends after the picture it is at. The clip can be let go
+	// of without a wait once has_ended(); its destructor waits for the thread
+	void end_ahead();
+	bool has_ended() const;
 	// The bytes of the file the clip holds itself (none when it reads the file where it lies)
 	size_t file_bytes() const { return m_file.size(); }
 	// Whether its pictures can be decoded: the system has an H.264 decoder (spike2_h264::available())
@@ -86,7 +101,16 @@ private:
 	spike2_h264::picture m_picture;
 	std::vector<uint8_t> m_annexb;
 
+	// the thread that decodes ahead, once it runs: the decoder and where it is in the file (m_next to
+	// m_annexb, m_ahead_to) are its own from then on
+	struct ahead_thread;
+	std::unique_ptr<ahead_thread> m_ahead;
+	unsigned m_pictures_ahead = 0;
+	void decode_ahead();
+
 	bool parse(std::string &error);
 	void feed(size_t index);
-	void take(const spike2_h264::picture &picture, uint8_t *out, uint64_t &pts_ns);
+	void seek_to(uint64_t ns);
+	bool decode_picture(uint64_t &pts_ns);
+	void take(const spike2_h264::picture &picture, uint8_t *out) const;
 };

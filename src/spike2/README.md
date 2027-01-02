@@ -51,7 +51,9 @@ emulated at the system-call level.
   (`rt_sigtimedwait`, siginfo per pending signal), thread names (`/proc/self/task/<tid>/comm`).
   A `sched_yield` with no other thread ready sleeps to the next wake-up instead of spinning.
   `SPIKE2_FILES=1` (with `SPIKE2_LOG=1` under PinMAME) logs each of the machine's files the game
-  opens or maps, with how much it has read of them so far.
+  opens or maps, with how much it has read of them so far. When the game stops, the log has what it
+  wrote on its console in its last second ("the program's last words"), with or without
+  `SPIKE2_LOG`: the dynamic linker (exit status 127) and the C library (an abort) say there why.
 - `spike2_hle.*` - the libraries the host provides in place of the board's hardware libraries:
   libEGL, libGLESv2, gstreamer (+app, +video), ALSA, glib, gobject. For each, the host builds a
   small ARM shared library at start-up exporting exactly what the program imports (with symbol
@@ -97,6 +99,10 @@ emulated at the system-call level.
   own, one per colour (green in attract, orange in a game), with a symbiote drawn over them. Which
   part of the machine shows it is not in the program or Stern's readmes. The same 28 LCD pictures a
   second.
+  **The screen in The Mandalorian's topper** (the Premium/LE's and the Pro's) is on that output as
+  well, 1280x800, the largest (`SPIKE2_INIT_TOPPER`, machine driver `spike2_topper`). The player sees
+  it in a pane of glass, so the game draws it mirrored; display 1 is turned back, as the player sees
+  it. The LCD gets 30 pictures a second with the topper and without it.
   `SPIKE2_GLCHECK=1` logs the first GL error of each kind after uploads and draws. Without ANGLE,
   `spike2_hle_libs.cpp` is a null renderer.
 - `spike2_hle_gst.cpp`, `spike2_video.*` - gstreamer 0.10 as the game uses it (filesrc ! qtdemux
@@ -110,6 +116,16 @@ emulated at the system-call level.
   machine's thread does not wait on the disk. Before 2026-11-27 a clip was copied whole when it
   opened, on the machine's thread: a Led Zeppelin song's clip (80-400 MB) stopped the machine at the
   song's start - 6.5 s from the USB disk, 18 s while it was busy - flippers, slings and pops with it.
+  Each clip decodes its next pictures ahead, up to two, on a thread of its own
+  (`spike2_clip::set_ahead()`, after vpmu pull request 15), so the machine's thread does not
+  stand still while the system's decoder works: of Metallica's time on that thread this was the largest
+  part, too much for an older CPU (AMD FX-8300, vpmu issue 35). The game sees no difference: it gets the
+  same pictures at the same emulated time on any PC, as `decode_next()` waits for a picture that is not
+  ready - the first after a start or a seek always, as before. The thread starts when the clip plays, and
+  ends when the game drops the clip; the machine does not wait for that (`gst_state::ending`), only its
+  stop does, before the set's files go. `VPMU_VIDEO_AHEAD=<0-8>` sets how many pictures, 0 for no
+  thread; a run that is recorded or played back has none. The log says once a minute how fast the game
+  ran, how much of the time the machine's thread was at work and how much of it went to the clips.
 - `spike2_h264.*` - the clips' H.264 pictures come from the operating system's own decoder, found
   when the first clip plays; none is compiled in or linked (OpenH264 was, until 2026-12-04). Windows:
   Media Foundation's H.264 decoder (msmpeg2vdec.dll, made with CoCreateInstance and fed by hand, in
@@ -288,7 +304,8 @@ emulated at the system-call level.
     equipment is marked optional in its board table and does not answer unless the driver names it
     (`SPIKE2_BOARD(n)` in `spike2.c`; the harness: `--board n`, or `--optional-boards` for all).
     Dungeons & Dragons LE fits node 10, the stepper board that turns and nods its dragon, and node
-    12, its topper (a treasure chest: lights and a lid motor, below).
+    12, its topper (a treasure chest: lights and a lid motor, below). Black Knight: Sword of Rage
+    fits its topper too (both models, below).
   - **Backbox speaker lights.** Node 7 on sixteen titles (both models where there are two): a
     ws2812node with 69 channels, 23 RGB lights, each channel 3n green, 3n+1 red, 3n+2 blue, all
     marked optional. They are fitted, so the game drives them (a sweep at boot, then its own
@@ -309,6 +326,92 @@ emulated at the system-call level.
     Fighters' Pro does not. The games' EXPRESSION LIGHTS MODE and its adjustments set what they show;
     King Kong turns its own off as a ball starts, and in play lights them for shots and modes. The
     other titles' board tables name a node 2 as well, but no LED is on it.
+  - **Toppers: the numbers a table uses.** Each title's program looks for its topper's board, which its
+    table marks optional, and uses it when it answers: there is nothing to switch on. Fitted for
+    every title (lamps and switches by the game's own numbers, a solenoid's level 0-1; Stern's universal
+    topper, node 14, which most of the programs list too, does not answer):
+    - Dungeons & Dragons LE, the treasure chest: lamps 300-312 the chest, 314-326 gold, warrior, eyes
+      and torches, 328-333 its sides, 335-343 its lid (RGB); the lid is mech 2 (0 open on the teeth, 500
+      shut, 1000 open on the gold), which the library moves, closing 232 Teeth, 233 Closed (1.10 on)
+      and 231 Gold itself.
+    - Black Knight: Sword of Rage, both models, the knight's head: lamp 200 Flame Panel, 201-203 Face
+      (R, G, B), 207 and 208 Left and Right Eye, 210-212 Left Side, 213-215 Right Side; solenoid 54 its
+      place up (45/255) - centre (85) - down (114), 55 left (74) - centre (93) - right (112). 0 (the
+      coin door open) means "stay". No switches.
+    - Batman 66, every model, the LE/SLE Topper: lamps 176 Bat Signal, 177 Logo, 178 and 179 beacons,
+      180-191 Mars Lights, 192-197 Robin GI, 199-204 Batman GI, 208-212 and 215-218 speaker lights.
+      Nothing moves.
+    - Lights only, nothing in play depends on them (every model and version of the title): Aerosmith 165-179
+      Wing Left 1-5, 180-194 Wing Right 1-5, 195-209 Logo 1-5; The Beatles 170-183 Lamps 1-14 and
+      186-196 the letters of BEATLEMANIA (single lights); Guardians of the Galaxy 300 Front, 301-315
+      Center 1-5, 316-324 Right 1-3 and 325-331 Right LED 1-7 (single), 332-340 Left 1-3 and 341-347 Left
+      LED 1-7 (single); Iron Maiden and its Beastie Boys MOD, the Spitfire (single): 220-224 Back Left,
+      225-229 Back Right, 230 Pilot, 231 Plane, 232 and 233 Left and Right Wing (its other topper, node 13,
+      240-253, is not fitted: the game picks by the board that answers); Stranger Things 180-395,
+      Topper 1-72; James Bond 007 200-514 and Bond 60th 180-494, Topper 1-105. RGB lights are three
+      lamps each, red, green, blue.
+    - Lights only, and the game offers more with the board there (every model and version): Avengers:
+      Infinity Quest (single) 220 and 221 Dr Strange's Hands, 227-234 Back, 242 and 243 GI Strips, 244-249
+      the Infinity Stones (collect topper gems, Gem Mania); Jurassic Park and the Home model (single) 200-202
+      strips, 203-206 torches, 207-214 Back, 215-226 the letters of JURASSIC PARK (topper letters, GOAT
+      Mania; the Home model a collection over its shots, with an award); Metallica Remastered (RGB)
+      600-701 the logo, 702-725 Front (And Justice For All Multiball); Godzilla 200-217 Tanks, 218-223
+      Panel Left, 224-286 Heat Ray, 287-292 Godzilla, 293-298 Panel Right (RGB), 306-308 Flame Panels,
+      309 Godzilla Flasher (a topper rule and a challenge); JAWS (RGB) 300-389 Back, 390-407 and 480-497
+      Front Left and Right, 408-479 the Billboard (Exclusive Topper Mode); Venom (RGB) 271-282 Left
+      Bottom, 283-294 Lasher, Riot, Phage, Agony, 295-300 Left Spotlights, 301-312 Right Bottom, 313-327 Ghost
+      Rider and the bike, 328-333 Right Spotlights, 334-336 Flash, 337-357 Gwen, Peter, Eddie, Hulk,
+      Wolverine, Captain, Ghost Rider's portrait (Ghost Rider as a character).
+    - Hobby servos (every model and version; a servo is a solenoid whose level is its place, n/255 below;
+      0, a board just started or the coin door open, means "stay"):
+      Led Zeppelin 180-182 Left GI and 183-185 Right GI (RGB), 186-189 Front, 190-193 Back, 195 Spotlights;
+      29 Left and 30 Right Servo (42-148).
+      Teenage Mutant Ninja Turtles 200 Back Left, 201 and 202 Building Left, 203 Michelangelo, 204 Technodrome
+      Left, 205 Leonardo, 206 and 207 Back Right, 208 and 209 Building Right, 210 Raphael, 211 Technodrome
+      Right, 212 Donatello; 30 the eyeball (125-248).
+      Elvira's House of Horrors 200-204 Gargoyle Left, 205 Skull Left Eyes, 206-208 Center, 209-213 Gargoyle
+      Right, 214 Skull Right Eyes, 215 Lid GI; 54 the lid, a coil and no servo: with a scream it opens, 1 for
+      0.1 s, then 0.25 for 2.5 s, and falls shut (one time in five, by two adjustments: read in the program,
+      not seen in the harness).
+      Foo Fighters (RGB) 530-715 the band, their risers, the UFOs, the Foobots and the stage lights (623-658),
+      720-722 Glasses, 723-725 Mouth; 54 the head, 150 - 200 (centre) - 250; its switches 241 and 242
+      only serve the service menu's centring.
+      King Kong (RGB) 300-371 the marquee's GI 1-24, 372-443 its Top 1-24, 444-479 left corner, top and
+      back, 480-491 Kong left and right, 492-527 right corner, top and back; 54 the body (81-111), 55 the
+      left arm (58-95), 56 the right arm (75-134). With it the game has a mode of its own.
+      Star Wars LE and Pro, C-3PO (RGB; nodes 13 and 15): 300-374 Front Panel 1-25, 375-392 Lower Left,
+      393-401 and 402-410 Left and Right Eye, 411-428 Lower Right, 429-479, 480-530 and 531-581 Left, Center
+      and Right Panel 1-17, 582-584 Right Screen; 54 the head up/down (75-95), 55 left/right (80-106).
+      The game's other topper, R2-D2, runs beside him: with the motors, below.
+    - With a screen: The Mandalorian, both models: 200-295 Topper 1-32 (three lamps each, green, red,
+      blue: not red first), and the picture is display 1, 1280x800, dark around what it shows, to be
+      read from left to right (a hologram in glass on the machine): logos, scores and high scores
+      in attract; in a game the Beskar meter, a hologram (the Mythosaur, the Child ...) and six
+      weapons. With it the game has modes of its own (Mandalorian Madness, Beskar Bonanza, a Topper
+      Challenge: read in the program, not played in the harness). Nothing moves, no switches.
+    - Dungeons & Dragons Pro: the LE's treasure chest and its numbers, but the lid is mech 0 (the Pro
+      has no dragon steppers).
+    - With a motor the library moves (every model and version; it closes the topper's switches itself, so a
+      table only draws the place it reads from the mech, below):
+      Deadpool (single lights): lamps 180-191 Back Left and Right 1-6, 192 Hand Spotlight, 194 the LED
+      strip; mech 0 (0-359 degrees), Motor Up 220 at 0, Mid 221 at 120, Down 222 at 240: that order
+      round is chosen, no text of the game's tells it.
+      Rush: 500-529; the drum of four awards, the LE's mech 2, the Pro's 0 (0-359): Extra Ball, front
+      left, 220 at 0, Advance Time Machine, back left, 221 at 90, Millions, back right, 223 at 180,
+      Frenzy, front right, 222 at 270 (which way it turns is chosen). 224, the Topper Frenzy Switch, is
+      the player's to
+      press: a table closes it.
+      The Munsters: 200-214 (single), solenoid 30 the raven; the clock, mech 0 (0-359, 12 o'clock at 0),
+      Topper Hour 227 at every 30, Topper Home 226 at 0. Its motor's line has lamp number 1 as the Coin
+      Enable has: 1 stays the Coin Enable.
+      Uncanny X-Men (its MOD too): 400-404; the LE's mech 1, the Pro's 0, 0-1000: Opto 1 (120) at 0,
+      Opto 2 (121) at 500, Opto 3 (122) at 1000.
+      John Wick (RGB): 600-866; the hourglass, the LE's mech 1, the Pro's 0, in steps within its turn of
+      200: its opto 241 at 0, upright at 196, turned over at 96.
+      Star Wars LE and Pro, R2-D2 (node 12): 201-207; his head, the LE's mech 1 (0 stays the fork ramp),
+      the Pro's 0, 0-1000: Away 180, Mid 179, Home 178 (0, 500, 1000).
+      Star Wars Home Edition, R2-D2: 194-196; his head, mech 0, 0-1000: Away 180, Mid 179, Home 178 (0,
+      500, 1000).
   - **Spike 2's stepper board**, tmc5041node (D&D's dragon, Bond's score reels): six motors (three
     TMC5041 chips of two), as the spike2docs notes (below) read its firmware. 0x32 sets a motor up
     (19 bytes): [motor][keep position][home distance, u16][limit A][limit B][run, hold current]
@@ -580,6 +683,11 @@ libpinmame build expects.)
   Deadpool 77 s, King Kong 82 s, Aerosmith 108 s, D&D 130 s. A new set goes into the script's
   `KnownSet` table too (the ROM block's names, sizes and CRCs; the kernel's); a code version it
   does not know still gives a zip, named after its folder.
+- **Custom versions**: a changed game the library has no set of (other videos, sounds or rules on the same machine) is
+  `<game>_<name>.zip` with a `vpmu/custom.txt` in it, which the VPMU app writes (`src/vpmu-app/README.md`). The library
+  (`src/libpinmame/customs.cpp`) gives it a driver after its own: its base's machine, the custom's name and its own ROM
+  list, so its NVRAM is its own. One of an older SDK, whose program has no coil numbers, brings its base's in that file,
+  by the program's names for the coils. `PinmameGetCustoms` lists those found, with the reason for any that can not run.
 - **Start-up**: PinMAME loads the ROMs in under half a second. From a set already in the host's
   file cache the game is in attract mode in about 10 s; cold, from a USB hard disk, the reads at
   start-up (some 240 MB for Deadpool, page by page) hold it back to about 30 s. Loading every file
@@ -667,7 +775,7 @@ libpinmame build expects.)
   numbers: no coin switches (free play), START 66, Tilt Pendulum 68, no slam, interlock 124, flipper buttons 8/10
   (EOS 9/11, coils 3/4), no upper flipper; 9 coils (trough 1, auto plunger 2, control gate 5, T-Rex 7 - a coil, no
   mechs -, pops 8 and slings 10 one coil each, 3-bank reset 9), 79 switches (trough 6-1 = 16-21, shooter lane opto
-  1), lights 1-98 and the optional topper's 200-221. Bond 60th's kernel (0x5c2e70), not the others'. spike2.vbs's
+  1), lights 1-98 and the topper's 200-226 (fitted). Bond 60th's kernel (0x5c2e70), not the others'. spike2.vbs's
   `jpark` case gives a set ending in `e` these numbers. A fresh NVRAM opens GAME SETUP (volume, a QR code): hold
   START 3 s (`--press 25:66:3000`). Then START 66 -> GAME ON (33), the trough (1; lptest `--react 1:21:0 --react
   1:1:1`: Trough 1 opens, not Trough 6 - with 16 opened the game fires the trough again and again); no Action
@@ -706,8 +814,8 @@ libpinmame build expects.)
   driver `spike2_800`, `spike2_pinmame_set_lcd()`) in 32-bit colour: read back from the GPU as b,g,r,x bytes (with
   `GL_EXT_read_format_bgra`, else red and blue swapped while the rows are flipped), the screen's own words, which
   libpinmame hands to a VPX that says it shows 32-bit frames as they are, and to any other as r,g,b bytes. Star Wars' 480x272 playfield LCD is display 1, below the LCD (`spike2_lcd_mini`, machine driver
-  `spike2_mini`, `spike2_pinmame_mini_lcd()`), as is Stranger Things LE's 848x480 projector
-  (`spike2_lcd_projector`). ANGLE (`libEGL.dll`, `libGLESv2.dll`) is loaded
+  `spike2_mini`, `spike2_pinmame_mini_lcd()`), as are Stranger Things LE's 848x480 projector
+  (`spike2_lcd_projector`) and the 1280x800 screen in The Mandalorian's topper (`spike2_lcd_topper`). ANGLE (`libEGL.dll`, `libGLESv2.dll`) is loaded
   from beside the PinMAME library, or from the directory `SPIKE2_ANGLE` names; on Linux
   `libEGL.so` and `libGLESv2.so` from beside it, else the system's (Mesa's). With the system's, the
   default display can be Mesa's software renderer (llvmpipe) on a PC with a GPU; so the EGL devices
@@ -739,24 +847,28 @@ libpinmame build expects.)
   the library at the axis' end, 8250 and up - is made). **Motor toys the library moves** (2026-12-09): on a board's motor channel,
   Iron Maiden's lock ramp and diverter, Batman 66's crane and turntable, Elvira's crypt, house
   diverter, house ramp and turret, JAWS' shark fin, Jurassic Park's T-Rex head, D&D's topper chest,
-  John Wick's car, The Mandalorian's mini playfield and Star Wars' fork ramp (a channel set up with
-  no ends: its toy is found by the input its first run goes to); on a coil that turns them one way
+  John Wick's car, The Mandalorian's mini playfield, X-Men's topper, and Star Wars' fork ramp and
+  R2-D2 and Deadpool's topper (these three on a channel set up with
+  no ends: the toy is found by the input its first run goes to); on a coil that turns them one way
   while it is on, JAWS' shark (Shark Motor Up/Down), Godzilla's shield (Shield Motor), Led
   Zeppelin's Electric Magic, Avengers' disc scoop (Motor-Disc Up/Down), X-Men's Sentinel head
-  (Sentinel Motor), Jurassic Park's raptor bank (Motor-Raptor Pit), Metallica's grave marker and
-  Venom's 180 scoop; on LED lines as an H-bridge (an enable, if any, and a line each way; both off is
-  the brake), Guardians' Orb and Groot's jaw, Aerosmith's toy box (one way round) and Stranger
-  Things' screen ramp. The library moves each while its channel drives (not while the board
+  (Sentinel Motor), Jurassic Park's raptor bank (Motor-Raptor Pit), Metallica's grave marker,
+  Venom's 180 scoop and Rush's topper drum; on LED lines as an H-bridge (an enable, if any, and a line
+  each way; both off is
+  the brake), Guardians' Orb and Groot's jaw, Aerosmith's toy box (one way round), Stranger
+  Things' screen ramp and The Munsters' topper clock (one line, one way). The library moves each while
+  its channel drives (not while the board
   settles: a cam's or Geneva drive's dwell), its coil is on or its lines drive, sets its switches as
   it passes them - the game's own order and senses, from its tables - and its mech is its place: 0
   at A (the first place) to 1000 at B, or a one-way toy's 0-359 degrees, its places evenly round
   (`toy_rules` in `spike2_devices.cpp`: times chosen, inside each game's limits). Mechs: the board's
-  motors and steppers first, then the coil and LED-line toys in that order (JAWS: 0 the fin, 1 the
+  motors and steppers first, then the coil and LED-line toys in that order, and a topper's (nodes 12 and
+  up) after all of these, so that fitting one moves no number in use (JAWS: 0 the fin, 1 the
   shark; Godzilla: 0 the building, 1 the shield; Jurassic Park: 2 the raptor bank; Guardians: 0 the
   Orb, 1 Groot's jaw) - a mech number a toy takes is no longer a motor LED's level (below); a set's device list (above) has
   each toy's mech, switches and places. Not moved:
-  Rush's topper (four places, their order round not known), X-Men's topper (its places by three optos,
-  not read), TMNT's pizza disc and the Mandalorian's Razor Crest (no switches). A table only animates these and closes none of their switches; `SPIKE2_TOYS=0`
+  TMNT's pizza disc and the Mandalorian's Razor Crest (no switches). A table only animates these and
+  closes none of their switches; `SPIKE2_TOYS=0`
   leaves them to the table as before (mech: the drive), `SPIKE2_TOYS_AT=<0-1>` starts every toy
   there (tests). Without that: Iron Maiden's mech 0 the lock ramp's drive (-1 toward CPU Unload, +1 toward
   Load) and 1 the diverter's (-1 toward Down, +1 toward Up); Batman 66's mech 0 the crane's (node 9's
@@ -853,8 +965,8 @@ libpinmame build expects.)
   numbers, upper right flipper (14; EOS 24; coil 9) and QR scanner board, without the dragon's lock
   (Dragon Hold 1-4 and Stack, 44-48; the Diverter, 13), the Dragon VUK (12), the Dungeon (coil 16,
   optos 56, 57) and the dragon's steppers (node 10); a Dragon Up Down coil (19) instead. Its program
-  has the treasure chest topper (node 12) as the LE's does, as an optional board: not fitted (lamps to
-  288; `SPIKE2_BOARD(12)` would give a Pro the chest). spike2.vbs's `dnd` case fits it as is. With no
+  has the treasure chest topper (node 12) as the LE's does, and it is fitted: lamps to 343, its lid
+  mech 0. spike2.vbs's `dnd` case fits it as is. With no
   dragon hold, six balls in the trough are all of them: START starts a game. lptest: Guided Setup takes
   Minus, Select (`--press 16:1011:200 --press 19:1009:200`); four coins on 96 = a credit, START 93 =
   GAME ON (33) and the trough (1), the next ball ~6 s after a drain; flippers 3, 4, 9, slings 5, 6 and
@@ -865,8 +977,8 @@ libpinmame build expects.)
   boards 1, 8, 9 and 10: no Back Panel (node 11), so no accelerator (magnets 26-29, optos 64-67); no
   Fork Ramp (61-63, its motor 191-193: no mech), Outlane Gate (18), Diverter (20) or Death Star (coil
   11 is a Double Post; lights 167-169). It adds Left Loop Enter (37) and a flasher behind the Death
-  Star (182); Tatooine and Endor swap numbers (27-30, 32-35); the R2-D2 topper's head is 36, 37 (the
-  LE's 40, 41). Lamps to 190. spike2.vbs's `swars` case fits it as is. lptest: Guided Setup ~24 s in,
+  Star (182); Tatooine and Endor swap numbers (27-30, 32-35); the C-3PO topper's head is 36, 37 (the
+  LE's 40, 41; solenoids 54 and 55 on both). Lamps to 190, the topper's to 584. spike2.vbs's `swars` case fits it as is. lptest: Guided Setup ~24 s in,
   Minus, Select (`--press 30:111:200 --press 33:109:200`); four coins on 76 = a credit, START 73 =
   GAME ON (33) and the trough (1); flippers, slings, the top sling and pops fire in play, 33 goes off
   at each drain and nothing fires after the game; ~40 fps. A busy I: (set builds) can stall the boot
@@ -875,7 +987,7 @@ libpinmame build expects.)
   a model of its own, so its own `CORE_GAMEDEFNV` (no file but the root files is the LE's; the kernel is
   James Bond 60th's). One node board (node 8, Core) runs the playfield and the cabinet: free play, no coin
   switches, slam or Action Button; START 56, tilt 58, flipper buttons 8 and 10 (EOS 9, 11); 9 coils, 72
-  switches, Light References 1-98; the R2-D2 topper (node 12) optional, not fitted; one 800x480 LCD
+  switches, Light References 1-98; the R2-D2 topper (node 12) optional, fitted; one 800x480 LCD
   (`spike2_lcd800`, `spike2_800`). spike2.vbs's `swars` case takes these for a set ending in e. lptest:
   Game Setup at boot (`--press 20:56:4000`: hold START to skip it); START 56 = GAME ON (33) and the trough
   (1, Trough 1 = 21; shooter lane opto 1, auto plunger 2); flippers 3, 4, slings 5, pops 7, 8 and the
@@ -1002,8 +1114,8 @@ libpinmame build expects.)
   off at each drain and nothing fires after the game; 57-58 fps. No Pro table yet.
   The Munsters (`munsters_128`, the Pro's 1.28.0: it calls itself MUNSTERS PRO). What the game wants
   of a table (harness, 2026-11-19): six balls,
-  boards 1, 8 and 9 (the QR scanner, 4, and the Raven topper, 12 - its motor, coil 30 and lights 200-214
-  - are optional), no motor channels or steppers, so no mechs. Spot's Trap Door (15) is a held coil:
+  boards 1, 8 and 9 (the QR scanner, 4, is optional, as is the Raven topper, 12, which is fitted), no
+  motor channels or steppers, so no mechs but the topper's clock. Spot's Trap Door (15) is a held coil:
   Spot pops up (the door open, the ball can go up his ramp to the Spot Opto, 68) at a game's start and
   while a ball is plunged. The Up Post (13) is held ~3 s as a ball leaves the shooter lane. The Herman
   Opto (45) sees the lane in front of Herman: after Herman shots the game turns his Magnet (16) on, and
@@ -1051,13 +1163,24 @@ libpinmame build expects.)
   22 is on it lets it go once, the other way round it lowers it twice more - so a table closes 58
   while 22 is on (a guess to check in play). core.vbs has a `SolMagnet(m, e)` of its own, so a table's
   callback for the magnet needs another name.
+  **Its topper** (both models; node 12, a coil4node, fitted since 2026-12-30) is a knight's head on two
+  hobby servos without position switches. The game sets the board's PWM up for them once (0x42: 50 Hz,
+  1280 steps a period) and then sends each place as an ordinary coil fire whose power is the place, again
+  every 10 s or so: Head Up/Down (36, solenoid 54) 45 up, 85 centre, 114 down, Head Left/Right (37,
+  solenoid 55) 74 left, 93 centre, 112 right, of 255 - so the solenoids' levels are the head's place, not
+  a coil's strength, and 0 with the coin door open means "stay". Its lights: Flame Panel 200, Face 201-203
+  (R, G, B), Left and Right Eye 207, 208, Left Side 210-212, Right Side 213-215. The head nods and the
+  face glows with the Black Knight's speech, and it looks to the side of the shot made (Left Orbit left;
+  Right Orbit, Shield Target right; Center Target up). There is no "topper installed" setting: the game
+  finds the board, and then has four topper adjustments, the BK TOPPER MOTOR TEST (Diagnostics > B.K. >
+  B.K.) and a few more spoken lines; no rule asks for it.
   The Pro is `bksor_119` (1.19.0, 2026-11-26; Stern's `sword_of_rage_pro` card: its own program,
   conagent, image.bin and 14 LCD scenes; it calls itself BLACK KNIGHT SWORD OF RAGE PRO and stops on a
   Premium or LE). The LE's cabinet numbers, boards and flail (mech 0: 75 at power-on, home and back at a
   game's start), without the upper playfield (no upper flipper - button 14, EOS 24, coil 9 - and no U/P
   lock, 17 and 80-85), the left 1-bank drop (41, coil 16) and the inline drop reset switch (42); a Castle
-  Spinner (44) instead. Lamps to 172. lptest: the LE's Guided Setup recipe; four coins on 106 = CREDITS 1,
-  START 103 = GAME ON (33), the trough (1) and the shield's four pulses (22). spike2.vbs leaves the
+  Spinner (44) instead. Lamps to 172, the topper's to 215. lptest: the LE's Guided Setup recipe; four coins on
+  106 = CREDITS 1, START 103 = GAME ON (33), the trough (1) and the shield's four pulses (22). spike2.vbs leaves the
   Pro's swURFlip at 0.
   Elvira's House of Horrors (`ehoh_113h`, 1.13.0) has no table yet. One program serves every model
   (folder elvira3: the Premium and the LE, the Blood Red Kiss LE with its own attract and splash
@@ -1073,7 +1196,7 @@ libpinmame build expects.)
   `mando_145`, below), numbered as
   Deadpool: coins 86-89, START 83, tournament 84, the Lockdown Button 80 (it fires the Auto Plunger,
   2), tilt 91, slam 94, the CPU board's 101-124. Six balls; boards 1, 8 and 9 (node firmware 1.33),
-  the QR scanner (4) and the topper (12) optional. The LE's mini playfield has two flippers on the
+  the QR scanner (4) and the topper (12, fitted) optional. The LE's mini playfield has two flippers on the
   buttons' second leaves (13 and 14, coils 8 and 9, no EOS switches; `FLIP_UL | FLIP_UR`), six
   targets (70-75), an enter opto (66), a diverter (21) and a motor that moves it between Mini PF Up
   (68) and Down (69): MINI PF CW and CCW, LED lines numbered 173 and 174 as are the Razor Crest's
@@ -1086,16 +1209,15 @@ libpinmame build expects.)
   12 s in (door open, Minus, Select: `--press 15:-124:12000 --press 18:111:200 --press 21:109:200`);
   coins on 86 work the coin meter (coil 33, solenoid 51), START turns GAME ON (33) and the trough on,
   BALL 1 and the weapon pick on the LCD, 58 fps. The game also sets `/dev/fb2` to 1280x800 for the
-  optional HDMI topper (node 12, a mirrored hologram): it draws there only when that board answers
-  (spike2boot `--board 12`: the Stern and Lucasfilm logos, mirrored), so the driver has no second
-  display. The Pro is `mando_145` (1.45.0, 2026-11-26; Stern's `mando_pro` card: its own program and
+  topper's screen and draws there only when that board answers: display 1 (see the toppers, above;
+  lamps to 295). The Pro is `mando_145` (1.45.0, 2026-11-26; Stern's `mando_pro` card: its own program and
   conagent, the other 42 ROMs, root files and kernel the LE's). The LE's cabinet numbers and boards; its
   mini playfield (diverter 21, enter opto 66) has one flipper, the Upper Right Flipper (14, coil 9;
   `FLIP_L | FLIP_UR`), Encounter Targets 1-6 (70-75) and an Encounter Back Entrance (62); no mini
   playfield left flipper (13, coil 8), no motors (no Mini PF Up/Down 68-69, no LED lines 173-174, so
   no shared lamp numbers), no Right Scoop (coil 13, opto 55), Magnet (16) or Right Up Post (19). The
   LE's left scoop is its Left Eject (37, coil 14) and the LE's right scoop lights the U-turn's (93-98,
-  flash 170). 17 coils, 99 switches, 226 LED channels, lamps to 171. spike2.vbs' `mando` case gives
+  flash 170). 17 coils, 99 switches, 226 LED channels, lamps to 171, the same topper's to 295. spike2.vbs' `mando` case gives
   the Pro no upper left key (`swULFlip = 0` when the set has no h, as for Foo Fighters' Pro).
   lptest: boots MANDO PRO V1.45.0; Guided Setup with the LE's recipe; four coins on 86 work the coin
   meter (51), START 83 turns GAME ON (33) and the trough (1) on; flippers 9 -> 3, 10 -> 4, 14 -> 9 (13
@@ -1435,7 +1557,7 @@ libpinmame build expects.)
   CPU board's 101-124, interlock 124; an upper right flipper (14, EOS 24, coil 9). Six balls, boards
   1, 8 and 9, and the cabinet lights (2, 200-487) and backbox speaker lights (7, 500-568), optional
   but fitted; the QR scanner (4) and the topper (12: lights 180-195 and its two motors, Left and
-  Right Servo, coils 29 and 30) are optional and stay dark (`spike2boot --list`). No motor channels or steppers, so no mechs. What the
+  Right Servo, coils 29 and 30) are optional; the topper is fitted (`spike2boot --list`). No motor channels or steppers, so no mechs. What the
   game wants of a table (harness and lptest, 2026-11-26): Electric Magic (Premium/LE) is plain drivers
   and switches - its motor (24) runs one way until Electric Magic Motor Up (70) or Down (71) closes,
   half a turn apart, and the library turns it (mech 0, degrees: Down 0, Up 180; 1.5 s a move, the game
@@ -1559,8 +1681,8 @@ libpinmame build expects.)
   memory through `PinmameReadMainCPUMemory` as it changes.
 - **`vpmu_view`** (lptest `--window`; `src/spike2/spike2_lpview.cpp`) watches a game without VPX: the
   displays live in a window (display 0, a SPIKE 2 LCD or a DMD drawn large, and beside it display 1
-  where the title has one: Venom's 800x480 topper, Stranger Things' projector, Star Wars LE's mini LCD,
-  Batman 66's Villain Vision), the sound through the speakers (waveOut), and keys for the cabinet's
+  where the title has one: Venom's 800x480 topper, The Mandalorian's 1280x800 one, Stranger Things'
+  projector, Star Wars LE's mini LCD, Batman 66's Villain Vision), the sound through the speakers (waveOut), and keys for the cabinet's
   switches. Built from lptest's sources, so every lptest option still works in the window (`--set` for
   a switch closed at rest, `--press`, `--axis`, `--frames`, `--wav`): `g++ -std=c++20 -O2 -static
   [-DSPIKE2_LPTEST_VIEW -o vpmu_view.exe] spike2_lptest.cpp spike2_lpview.cpp -lgdi32 -lwinmm` (the
@@ -1654,6 +1776,12 @@ libpinmame build expects.)
   Player Count 1, the score up on each hit. TMNT: the harness only (its driver is on its own branch).
   Not measured: Aerosmith (older tables), Bond and The Beatles (the harness's balls get no further
   than ball 1 - Bond fires its trough again with a ball in the shooter lane).
+- **A table's script reads the same memory** with `Controller.ReadMemory32(address, otherwise)`,
+  `ReadMemory8(address, otherwise)` and `ReadMemory(address, size)` (an array of bytes): the plugin's own
+  commands, through libpinmame's `PinmameReadMainCPUValue` / `PinmameReadMainCPUMemory` and the hook
+  above. They only read. An address the game does not have, no game, a game still starting: `otherwise`,
+  or an empty array, and no script error. Numbers are low byte first, as the program's. The addresses are
+  one program's: they change with every version, so a script checks the set's name first.
 
 ## What Aerosmith LE 1.15.0 needs (from the image)
 

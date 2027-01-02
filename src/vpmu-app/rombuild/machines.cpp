@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -143,6 +144,7 @@ void Builder::video_key_file(const std::string& set, const fs::path& folder)
    }
    KeyRequest ask;
    ask.optional = true;
+   ask.title = "The videos' key";
    ask.question = "The set is made. The game's LCD videos also need their key, which is not in the set and which VPMU does not have: you obtain it "
       "yourself. VPMU puts it in " + name + " beside the set, where PinMAME reads it" + (there ? " (the " + name + " there holds no key: it is replaced)" : "")
       + ". Without it the game runs, but shows no videos.";
@@ -335,6 +337,186 @@ std::string Builder::build_spike1(const fs::path& path, const fs::path& out_dir)
 }
 
 // ---------- Stern Spike 2
+
+// A set of VPMU's that is a custom itself, by its title: no custom's base
+static bool is_mod(const Spike2Set& s) { return std::strstr(s.title, " MOD") != nullptr; }
+
+// The ROMs of a Spike 2 set, whose CRCs the library checks: the game folder's own files but the pictures and sounds
+// (image*.bin), and the root partition's but what the program that chooses the code brings
+static bool is_spike2_rom(const std::string& name)
+{
+   if (name.compare(0, 5, "root/") == 0)
+      return name.compare(0, 26, "root/usr/local/codeselect/") != 0 && name.find("ld-linux") == std::string::npos;
+   return name.find('/') == std::string::npos && !(name.compare(0, 5, "image") == 0 && ends_with(name, ".bin"));
+}
+
+// "2026-12-30", of seconds since 1970; empty: no time anyone made such a game at
+static std::string day_of(int64_t seconds)
+{
+   if (seconds < 1262304000 || seconds > static_cast<int64_t>(std::time(nullptr)) + 2 * 86400)   // 2010; a clock ahead
+      return {};
+   int64_t z = seconds / 86400 + 719468;
+   const int64_t era = z / 146097, doe = z - era * 146097, yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+   const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153, month = mp < 10 ? mp + 3 : mp - 9;
+   char t[40];
+   std::snprintf(t, sizeof(t), "%04d-%02d-%02d", static_cast<int>(yoe + era * 400 + (month <= 2)), static_cast<int>(month),
+      static_cast<int>(doy - (153 * mp + 2) / 5 + 1));
+   return t;
+}
+
+// a set's title with another code version: "Game LE 1.18.0" and "1.16.0" give "Game LE 1.16.0"
+static std::string with_version(const std::string& title, const std::string& version)
+{
+   const size_t at = title.rfind(' ');
+   if (version.empty() || at == std::string::npos || at + 1 >= title.size() || title[at + 1] < '0' || title[at + 1] > '9')
+      return title;
+   return title.substr(0, at + 1) + version;
+}
+
+Builder::Custom Builder::plan_custom(const std::string& folder, const std::string& version, const std::vector<std::shared_ptr<FoundFile>>& files,
+   const std::vector<std::pair<std::string, Bytes>>& programs, std::vector<std::string> differ, const fs::path& out_dir)
+{
+   // its programs' devices beside each set's from that folder
+   const auto known = read_spike2_devices(spike2_devices);
+   std::vector<std::vector<Spike2Device>> of_program;
+   for (const auto& p : programs)
+   {
+      of_program.push_back(spike2_devices_of(p.second));
+      if (of_program.back().empty())
+         throw BuildError("The switches, coils and lamps of " + p.first + " could not be read, so VPMU can not tell which machine it "
+            "runs on. Nothing was written.");
+   }
+   struct Near
+   {
+      const Spike2Set* set = nullptr;
+      std::vector<std::string> differ;
+      std::string program;   // whose
+      int rank = 0;
+   };
+   Near best;
+   for (const Spike2Set& k : spike2_rows)
+   {
+      const auto devices = known.find(k.set);
+      if (folder != k.folder || is_mod(k) || devices == known.end())
+         continue;
+      Near n;
+      n.set = &k;
+      for (size_t i = 0; i < programs.size() && n.differ.empty(); i++)
+      {
+         n.differ = spike2_devices_differ(devices->second, of_program[i]);
+         n.program = programs[i].first;
+      }
+      if (!version.empty() && ends_with(k.title, " " + version))
+         n.rank += 1000;
+      for (const KnownFile& kf : spike2_roms(k, spike2_root_rows))
+         if (const auto f = find_named(files, kf.name); f && f->size == kf.size)
+            n.rank++;
+      // the same devices first, then its version, then the most files alike; of two alike the later one
+      const auto worse = [](const Near& a, const Near& b) {
+         return a.differ.size() != b.differ.size() ? a.differ.size() > b.differ.size() : a.rank <= b.rank;
+      };
+      if (!best.set || worse(best, n))
+         best = n;
+   }
+   if (!best.set)
+      throw BuildError("VPMU has no set of the game in /" + folder + ", so it has no machine to run this version on. Nothing was written.");
+   if (!best.differ.empty())
+   {
+      std::string why = "This version is for another machine than VPMU's " + std::string(best.set->set) + " (" + best.set->title + "), the nearest it has. In "
+         + best.program + ": ";
+      const size_t shown = std::min<size_t>(best.differ.size(), 6);
+      for (size_t i = 0; i < shown; i++)
+         why += (i ? "; " : "") + best.differ[i];
+      if (best.differ.size() > shown)
+         why += "; and " + std::to_string(best.differ.size() - shown) + " more";
+      throw BuildError(why + ". A table could not play it. Nothing was written.");
+   }
+
+   // a program of an older kind has no numbers for its coils: each gets that of the base's coil at its place, by the
+   // name the program has for it
+   std::vector<std::pair<int, std::string>> coils;
+   for (const std::vector<Spike2Device>& program : of_program)
+   {
+      if (!coils.empty() || std::any_of(program.begin(), program.end(), [](const Spike2Device& d) { return d.kind == 'c' && d.number > 0; }))
+         continue;
+      for (const Spike2Device& d : program)
+         for (const Spike2Device& b : known.at(best.set->set))
+            if (d.kind == 'c' && b.kind == 'c' && b.number > 0 && b.board == d.board && b.position == d.position)
+            {
+               coils.push_back({ b.number, d.name });
+               break;
+            }
+   }
+
+   int64_t newest = 0;
+   for (const auto& f : files)
+      newest = std::max(newest, f->changed);
+   const std::string base = best.set->set;
+   CustomRequest ask;
+   ask.game = base.substr(0, base.find('_'));
+   ask.base = base;
+   ask.base_title = best.set->title;
+   ask.title = with_version(ask.base_title, version);
+   ask.version = version;
+   ask.date = day_of(newest);
+   ask.differ = std::move(differ);
+   while (true)
+   {
+      check();
+      const CustomAnswer answer = ask_custom ? ask_custom(ask) : CustomAnswer();
+      check();
+      if (trim(answer.name).empty())
+         throw BuildError("This is a custom version of " + ask.title + ", and it was given no name. Nothing was written.");
+      ask.older = false;
+      Custom c;
+      c.base = best.set;
+      c.name = custom_set_name(ask.game, answer.name, ask.wrong);
+      if (!ask.wrong.empty())
+         continue;
+      if (std::any_of(spike2_rows.begin(), spike2_rows.end(), [&c](const Spike2Set& k) { return c.name == k.set; }))
+      {
+         ask.wrong = c.name + " is the name of a set VPMU has.";
+         continue;
+      }
+      c.set.base = base;
+      c.set.coils = coils;
+      c.set.date = ask.date;
+      c.set.title = trim(answer.title);
+      c.set.version = trim(answer.version);
+      const fs::path there = set_folder(out_dir, c.name) / path_u8(c.name + ".zip");
+      std::error_code ec;
+      if (fs::exists(there, ec))
+      {
+         const CustomSet old = read_custom_set(there);
+         const auto old_base = std::find_if(spike2_rows.begin(), spike2_rows.end(), [&old](const Spike2Set& k) { return old.base == k.set; });
+         if (old.base.empty())
+         {
+            ask.wrong = "There is a " + c.name + ".zip already, and it is no custom made here. Take another name.";
+            continue;
+         }
+         if (old_base != spike2_rows.end() && folder != old_base->folder)
+         {
+            ask.wrong = c.name + " is a custom of " + old_base->title + ", another machine than this one's. Take another name.";
+            continue;
+         }
+         if (!old.date.empty() && !c.set.date.empty() && c.set.date < old.date && !answer.older_too)
+         {
+            ask.older = true;
+            ask.wrong = "The " + c.name + " you have is newer: it is from " + old.date + ", this one from " + c.set.date + ".";
+            continue;
+         }
+         if (c.set.title.empty())
+            c.set.title = old.title;
+         say("It takes the place of the " + c.name + " there" + (old.date.empty() ? "" : ", from " + old.date) + ". Its settings and scores stay.");
+      }
+      if (c.set.title.empty())
+         c.set.title = ask.title + ", " + c.name.substr(ask.game.size() + 1);
+      say("Custom set: " + c.name + " - " + c.set.title + (c.set.version.empty() ? "" : ", version " + c.set.version)
+         + (c.set.date.empty() ? "" : ", from " + c.set.date) + ". It runs on the machine of " + base + " (" + best.set->title
+         + "): its switches, coils and lamps are the same.");
+      return c;
+   }
+}
 
 // The set is the card's game folder - the directory that holds "game" and "image.bin", on the games partition (ext4) -
 // with its subfolders; then the root partition's (ext3) files the sets take, under root/ at their paths there, their
@@ -581,9 +763,8 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
          roms = k_roms;
       }
    }
-   if (!set)
+   std::string version;
    {
-      std::string version;
       const std::string prefix = game->name + "-";
       for (const std::string& n : *indexes)
          if (n.size() > prefix.size() + 5 && n.compare(0, prefix.size(), prefix) == 0)
@@ -592,15 +773,35 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
             std::replace(v.begin(), v.end(), '_', '.');
             version += (version.empty() ? "" : " or ") + v;
          }
-      const std::string why = no_set_for(game->name, version, of_folder, [&](const KnownFile& kf) {
+   }
+   // none: a custom of one of that folder's games, when the build can ask for its name
+   const Spike2Set* base = nullptr;
+   for (const Spike2Set& k : spike2_rows)
+      if (game->name == k.folder && !is_mod(k))
+         base = &k;
+   const bool may_be_custom = base && ask_custom && !known_sets_only;
+   bool custom = may_be_custom && (as_custom || !set);
+   m_may_be_custom = true;
+   if (!set && !custom)
+   {
+      std::string why = no_set_for(game->name, version, of_folder, [&](const KnownFile& kf) {
          return std::strncmp(kf.name, "root/", 5) == 0 ? root_file(kf.name) : find_named(game->files, kf.name);
       });
+      if (base)
+         why += " If it is a custom (a changed version of the game), VPMU can run it as one of its own: add this file by itself"
+                + std::string(ask_custom ? "." : ", with a name for it.");
       if (known_sets_only)
          throw SetSkipped(why);
       throw BuildError(why);
    }
-   const std::string set_name = set->set;
-   say(std::string("Set: ") + set->set + " - " + set->title);
+   if (custom)
+   {
+      say(set ? "To be a custom, though VPMU has a set of its own for it: " + std::string(set->set) + "."
+              : std::string("This is no version VPMU has a set for: a custom, or one newer than this VPMU."));
+      roms = spike2_roms(*base, spike2_root_rows);   // (the root partition's: every set of a game takes the same)
+   }
+   else
+      say(std::string("Set: ") + set->set + " - " + set->title);
    auto size_text = [](int64_t b) {
       char t[32];
       if (b >= (int64_t(1) << 30))
@@ -632,6 +833,10 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
 
    // The set: the game folder, the root partition's files, the kernel
    std::vector<std::shared_ptr<FoundFile>> files = game->files;
+   if (custom)
+      for (const KnownFile& k : roms)
+         if (std::strncmp(k.name, "root/", 5) == 0 && !root_file(k.name))
+            throw BuildError("The card's root partition has no /" + std::string(k.name + 5) + ", which the game needs. Nothing was written.");
    for (const std::string& name : root_files)
    {
       if (!known_rom(name))
@@ -658,13 +863,50 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
             throw BuildError("Two files have the same name, " + f->name);   // PinMAME matches names in a zip ignoring case
    }
 
+   // A custom's name, and whose machine it runs on: by the program of each code it holds
+   const auto is_program = [](const std::string& name) { return name == "game" || (name.compare(0, 4, "code") == 0 && ends_with(name, "/game")); };
+   const auto program_name = [&game](const std::string& name) {
+      return name == "game" ? "its program (/" + game->name + "/game)" : "the program of its code " + name.substr(4, name.size() - 9);
+   };
+   Custom planned;
+   if (custom)
+   {
+      std::vector<std::shared_ptr<FoundFile>> program_files;
+      for (const auto& f : files)
+         if (is_program(f->name))
+         {
+            if (f->size > (64 << 20))
+               throw BuildError(program_name(f->name) + " is too large for a Spike 2 game's. Nothing was written.");
+            program_files.push_back(f);
+         }
+      const auto data = want_files(program_files);
+      run_metadata_passes();
+      std::vector<std::pair<std::string, Bytes>> programs;
+      for (size_t i = 0; i < program_files.size(); i++)
+         programs.push_back({ program_name(program_files[i]->name), std::move(*data[i]) });
+      planned = plan_custom(game->name, version, files, programs, {}, out_dir);
+   }
+   const std::string set_name = custom ? planned.name : set->set;
+
    // The CRCs of what landed, the ROMs' checked against the set. A zip of this size is not left behind when it is
    // refused or the build is stopped
    std::string target;
    try
    {
-      target = write_zip(out_dir, set_name, files, [this, set, &files, &known_rom, zimage](OutFile&) -> std::string {
+      const auto late = [&]() -> LateFiles {
+         if (!custom)
+            return {};
+         for (const auto& f : files)
+            if (is_spike2_rom(f->name) && f->size > 0)
+               planned.set.roms.push_back({ f->size, f->crc, f->name });
+         const std::string text = custom_set_text(planned.set);
+         return { planned.name, { { custom_set_file, Bytes(text.begin(), text.end()) } } };
+      };
+      target = write_zip(out_dir, set_name, files, [&](OutFile& out) -> std::string {
+         if (custom)
+            return "";
          bool ok = true;
+         std::vector<std::string> differ;
          for (const auto& landed : files)
          {
             const KnownFile* known = landed == zimage ? &set->kernel : known_rom(landed->name);
@@ -676,19 +918,43 @@ std::string Builder::build_spike2(const fs::path& path, const fs::path& out_dir)
                continue;
             }
             ok = false;
+            differ.push_back(landed->name);
             say("CRC MISMATCH: " + landed->name + " is " + hex8(landed->crc) + ", the set needs " + hex8(known->crc));
          }
+         if (!ok && may_be_custom)
+         {
+            // the sizes of a set's files and other contents: a custom too, or a damaged file. The user says which
+            std::vector<std::pair<std::string, Bytes>> programs;
+            for (const auto& f : files)
+               if (is_program(f->name) && f->size <= (64 << 20))
+               {
+                  Bytes data(static_cast<size_t>(f->size));
+                  for (size_t at = 0; at < data.size();)
+                  {
+                     const size_t n = out.read_at(f->data_offset + static_cast<int64_t>(at), data.data() + at, data.size() - at);
+                     if (n == 0)
+                        throw EndOfStream("The zip ends early");
+                     at += n;
+                  }
+                  programs.push_back({ program_name(f->name), std::move(data) });
+               }
+            planned = plan_custom(game->name, version, files, programs, differ, out_dir);
+            custom = ok = true;
+         }
          return ok ? "" : "The files do not match the set. Is the file complete?";
-      });
+      }, {}, late);
    }
    catch (...)
    {
       std::error_code ec;
-      fs::remove(out_dir / path_u8(set_name + ".zip.partial"), ec);   // the build's own error is the one to show
+      if (!m_partial.empty())
+         fs::remove(path_u8(m_partial), ec);   // the build's own error is the one to show
+      m_partial.clear();
       throw;
    }
-   say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files, all ROM CRCs match)");
-   if (set->also)
+   say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files"
+      + (custom ? ")" : ", all ROM CRCs match)"));
+   if (!custom && set->also)
       say(std::string("The same card plays ") + set->also + " too: that set runs from this zip, no second file.");
    stage("Done", 1);
    return target;
@@ -1212,14 +1478,6 @@ std::string Builder::build_cgc(std::span<const CgcGame* const> codes, const fs::
 
 namespace
 {
-
-// A Pedretti kit's game package is a gzipped tar. Its regular files: the path, the size, and where the data starts in
-// the unpacked stream
-struct TarEntry
-{
-   std::string name;
-   int64_t size, at;
-};
 
 // A package that is a gzipped tar: as it is, or signed (Beetlejuice's, package.h)
 std::unique_ptr<ForwardReader> open_gzip(const fs::path& path)
@@ -1836,10 +2094,32 @@ std::string Builder::build_spooky(const std::vector<fs::path>& inputs, const fs:
    return target;
 }
 
+void Builder::EarlyKeys::wipe()
+{
+   for (std::string& key : typed)
+      std::fill(key.begin(), key.end(), '\0');
+   typed.clear();
+}
+
+// Whether what was typed has the shape of a locked pack's key
+static bool is_pack_key(const std::string& typed)
+{
+   try
+   {
+      godot_pack_key(typed).fill(0);
+      return true;
+   }
+   catch (const WrongKey&)
+   {
+      return false;
+   }
+}
+
 // A gzipped tar encrypted with a passphrase (OpenPGP, package.h: the PinHeck games' .pkg, Barrels of Fun's updates): the
-// passphrase asked for, again when it does not open the file, then what reads the tar with it, front to back. The
-// passphrase is kept in what this returns, for the build's passes, and nowhere else
-std::function<std::unique_ptr<ForwardReader>()> Builder::open_with_passphrase(const fs::path& package, const std::string& whose)
+// passphrase asked for, again when it does not open the file, then what reads the tar with it, front to back. It is tried
+// as it was typed, then without what a copy brings along around it. The passphrase is kept in what this returns, for the
+// build's passes, and nowhere else
+std::function<std::unique_ptr<ForwardReader>()> Builder::open_with_passphrase(const fs::path& package, const std::string& whose, EarlyKeys* early)
 {
    const std::string file = name_of(package);
    if (const std::string why = openpgp_unreadable(package); !why.empty())
@@ -1848,8 +2128,12 @@ std::function<std::unique_ptr<ForwardReader>()> Builder::open_with_passphrase(co
       throw BuildError(file + " is encrypted with a passphrase VPMU does not have: build the set in VPMU's window, which asks for it, or "
          "with VPMU --build, which reads it.");
    KeyRequest ask;
-   ask.question = file + " is encrypted. Type or paste its passphrase: the one the cabinet's update program uses for " + whose
-      + " update. VPMU does not have it: you obtain it yourself. It is used for this build only and kept nowhere.";
+   ask.more = early && early->locked;
+   ask.title = ask.more ? "Step 1 of 2: the update's passphrase" : "The update's passphrase";
+   ask.field = "Passphrase";
+   ask.question = file + " is encrypted. Type or paste its passphrase: the one the cabinet's update program uses"
+      + (ask.more ? std::string(". The game's key (64 hex digits) is asked for next. You obtain both yourself; VPMU keeps neither.")
+                  : " for " + whose + " update. VPMU does not have it: you obtain it yourself. It is used for this build only and kept nowhere.");
    ask.format = openpgp_passphrase_format;
    std::function<std::unique_ptr<ForwardReader>()> opened;
    while (!opened)
@@ -1860,30 +2144,66 @@ std::function<std::unique_ptr<ForwardReader>()> Builder::open_with_passphrase(co
          typed.pop_back();
       if (typed.empty())
          throw BuildError(ask.wrong.empty() ? std::string("No passphrase was given: the set is not built.") : ask.wrong);
-      try
+      std::string bare = bare_key(typed);
+      for (const std::string* const passphrase : { &typed, &bare })
       {
-         open_openpgp(package, typed);   // throws WrongKey when the passphrase does not open it
-         opened = [package, typed] { return std::make_unique<ForwardReader>(open_inflate(open_openpgp(package, typed), true)); };
+         if (opened || passphrase->empty() || (passphrase == &bare && bare == typed))
+            continue;
+         try
+         {
+            open_openpgp(package, *passphrase);   // throws WrongKey when the passphrase does not open it
+            opened = [package, passphrase = *passphrase] { return std::make_unique<ForwardReader>(open_inflate(open_openpgp(package, passphrase), true)); };
+         }
+         catch (const WrongKey& x)
+         {
+            ask.wrong = x.what();
+         }
       }
-      catch (const WrongKey& x)
+      if (!opened)
       {
-         ask.wrong = x.what();
+         if (early && is_pack_key(typed))
+         {
+            early->typed.push_back(typed);
+            ask.wrong = early->locked ? "That looks like the game's key: VPMU uses it in the next step. This step needs the update's passphrase."
+                                      : "That looks like a game's key. Here the update's passphrase is needed.";
+         }
          say(ask.wrong);
       }
       std::fill(typed.begin(), typed.end(), '\0');
+      std::fill(bare.begin(), bare.end(), '\0');
    }
    return opened;
 }
 
-// The key of a game's locked pack: asked for as the passphrase is, checked against the pack's own directory
-GodotUnlocked Builder::unlock_pack(const Bytes& header, const Bytes& directory, const std::string& game)
+// The key of a game's locked pack: asked for as the passphrase is, checked against the pack's own directory. One typed
+// already, where the passphrase was asked for, is tried first: when it opens the pack, nothing is asked
+GodotUnlocked Builder::unlock_pack(const Bytes& header, const Bytes& directory, const std::string& game, const EarlyKeys& early)
 {
+   KeyRequest ask;
+   for (const std::string& typed : early.typed)
+   {
+      std::array<uint8_t, 32> key = godot_pack_key(typed);
+      try
+      {
+         GodotUnlocked u = godot_unlock(header, directory, key);
+         key.fill(0);
+         say("The key given before the passphrase opens " + game + ".");
+         return u;
+      }
+      catch (const WrongKey&)
+      {
+         ask.wrong = "The key given before the passphrase does not open the game. Check it and type it again.";
+      }
+      key.fill(0);
+   }
+   if (!ask.wrong.empty())
+      say(ask.wrong);
    if (!ask_key)
       throw BuildError(game + " is locked with a key VPMU does not have: build the set in VPMU's window, which asks for it, or with VPMU --build, "
          "which reads it.");
-   KeyRequest ask;
-   ask.question = game + " is locked with a second key. Type or paste it: the one the cabinet's own program opens the game with. VPMU does not have "
-      "it: you obtain it yourself. It is used for this build only and kept nowhere.";
+   ask.title = "Step 2 of 2: the game's key";
+   ask.question = "The passphrase is right. " + game + " also has a key of its own. Type or paste it: the one the cabinet opens the game with. "
+      "You obtain it yourself; VPMU does not keep it.";
    ask.format = godot_pack_key_format;
    while (true)
    {
@@ -1954,20 +2274,23 @@ std::string Builder::build_fast(const std::vector<fs::path>& inputs, const fs::p
    // the game, by the update's name: a folder's build keeps a set that is there - no passphrase to ask for - when
    // Godot's release build is there too
    std::string games;
+   EarlyKeys early;
    for (const FastGame& g : fast_rows)
    {
       if (!begins_with_i(file, g.package))
          continue;
       games = std::string(g.name) + "'s";
+      early.locked = g.lock.pack_at >= 0;
       const fs::path dir = keep_existing ? set_folder(out_dir, g.set) : fs::path();
       if (keep_existing && fs::exists(dir / path_u8(std::string(g.set) + ".zip"), ec) && (godot_dir.empty() || has_godot(g)))
          throw SetSkipped(std::string(g.set) + ".zip is in " + (dir == out_dir ? std::string("the output folder") : u8(dir)) + " already.");
    }
-   if (games.empty())
+   const bool named = !games.empty();
+   if (!named)
       for (const FastGame& g : fast_rows)
          games += std::string(games.empty() ? "" : " or ") + g.name + "'s";
    say("Update: " + file + " (" + mb_of(u8(update)) + " MB, encrypted)");
-   const auto open_update = open_with_passphrase(update, games);
+   const auto open_update = open_with_passphrase(update, games, named && !early.locked ? nullptr : &early);
    Bytes pack_header, pack_directory;   // a locked pack's
    const std::vector<TarEntry> members = list_tar_of(open_update, file, [this] { check(); }, [this](const std::string& s) { stage(s, -1); },
       "a Barrels of Fun game's update (a gzipped tar)", [this, &pack_header, &pack_directory](const TarEntry& m, ForwardReader& r) {
@@ -2020,7 +2343,8 @@ std::string Builder::build_fast(const std::vector<fs::path>& inputs, const fs::p
    const bool locked = game->lock.pack_at >= 0;
    GodotUnlocked unlocked;
    if (locked)
-      unlocked = unlock_pack(pack_header, pack_directory, game->name);
+      unlocked = unlock_pack(pack_header, pack_directory, game->name, early);
+   early.wipe();
 
    // What it runs on, beside VPMU
    install_godot(*game, templates, update);
@@ -2869,12 +3193,22 @@ bool GodotEngine::here() const
 {
 #if defined(_WIN32)
    return !on_linux;
-#elif defined(__linux__)
+#elif defined(__linux__) && VPMU_SPOOKY_PROC
    return on_linux;
 #else
-   return false;
+   return false;   // Godot's builds here are a PC's
 #endif
 }
+
+#ifndef _WIN32
+// The systems a game on this version of Godot runs on, where this is none of them: the end of a sentence
+static std::string only_where_godot(const char* version)
+{
+   const bool linux_too = std::any_of(godot_engines, godot_engines + godot_engine_count,
+      [version](const GodotEngine& e) { return e.on_linux && std::strcmp(e.version, version) == 0; });
+   return linux_too ? " runs on Windows and Linux PCs only for now." : " runs on Windows only for now.";
+}
+#endif
 
 // Godot's release build for this system of the game's Godot version, installed once in godot_dir/<version>/ for every
 // game made with that version and in no set (the library looks for it there). Its record, vpmu-godot.txt, lists the
@@ -2971,7 +3305,7 @@ std::string Builder::not_on_this_system(const std::vector<fs::path>& inputs)
       for (size_t i = 0; i < fast_game_count; i++)
          if (begins_with_i(n, fast_games[i].package) && std::none_of(godot_engines, godot_engines + godot_engine_count,
                 [i](const GodotEngine& e) { return e.here() && std::strcmp(e.version, fast_games[i].godot) == 0; }))
-            return std::string(fast_games[i].name) + " runs on Windows only for now.";
+            return fast_games[i].name + only_where_godot(fast_games[i].godot);
    }
    // MPF's games (Haggis Pinball's, HEXA Pinball's): the library runs them on Windows only (a Pinball Brothers game's
    // restore image is a Clonezilla Live ISO image too)
@@ -3001,11 +3335,13 @@ std::string Builder::not_on_this_system(const std::vector<fs::path>& inputs)
          continue;
 #ifdef __APPLE__
       return "Spooky Pinball's games on Godot (Looney Tunes) do not run on macOS yet.";
+#elif !VPMU_SPOOKY_PROC
+      return "Spooky Pinball's games on Godot (Looney Tunes) run on Windows and Linux PCs only for now.";
 #else
       for (const FastGame& g : spooky_godot_games)
          if (begins_with_i(n, g.package) && std::none_of(godot_engines, godot_engines + godot_engine_count,
                 [&g](const GodotEngine& e) { return e.here() && std::strcmp(e.version, g.godot) == 0; }))
-            return std::string(g.name) + " (" + g.code + ") runs on Windows only for now.";
+            return std::string(g.name) + " (" + g.code + ")" + only_where_godot(g.godot);
 #endif
    }
 #if !VPMU_SPOOKY_PROC || defined(__APPLE__)
@@ -3035,9 +3371,9 @@ std::string Builder::not_on_this_system(const std::vector<fs::path>& inputs)
             if (iequals(n, pb_games[i].image) || (pb_games[i].update && iequals(n, pb_games[i].update)))
                pb = &pb_games[i];
       if (pb)
-         return std::string(pb->name) + " runs on Windows only for now.";
+         return std::string(pb->name) + " runs on Windows and Linux PCs only for now.";
       if (pb_is_update(in))
-         return "The game this updates runs on Windows only for now.";
+         return "The game this updates runs on Windows and Linux PCs only for now.";
    }
 #endif
 #endif
@@ -3060,7 +3396,7 @@ std::string Builder::not_on_this_system(const std::vector<fs::path>& inputs)
 #if VPMU_SPOOKY_PROC
    (void)inputs;
 #else
-   const char* const only = " on Windows only for now.";
+   const char* const only = " on Windows and Linux PCs only for now.";
    for (const auto& in : inputs)
    {
       const std::string n = name_of(in);
@@ -4911,7 +5247,7 @@ std::string Builder::build_made_set(const std::vector<fs::path>& inputs, const f
       (void)here;
 #else
       if (!here)
-         throw BuildError(name + " runs on Windows only for now.");
+         throw BuildError(name + only_where_godot(game->godot));
 #endif
       const fs::path engine = godot_dir.empty() ? fs::path() : godot_dir / path_u8(game->godot);
       if (!has_godot(*game) && put_otherwise(engine, "vpmu-godot.txt",
@@ -5695,6 +6031,61 @@ size_t read_up_to(Stream& s, uint8_t* b, size_t want)
 
 uint32_t le32(const uint8_t* b) { return b[0] | b[1] << 8 | b[2] << 16 | static_cast<uint32_t>(b[3]) << 24; }
 
+// Files that lie apart on an image, read as one, in their order: a backup's pieces
+class PiecesStream : public Stream
+{
+public:
+   PiecesStream(const fs::path& image, std::vector<IsoExtent> pieces) : m_file(image), m_pieces(std::move(pieces)) {}
+   size_t read(uint8_t* b, size_t n) override
+   {
+      while (m_left == 0)
+      {
+         if (m_next == m_pieces.size())
+            return 0;
+         m_file.seek(m_pieces[m_next].at);
+         m_left = m_pieces[m_next++].length;
+      }
+      const size_t got = m_file.read(b, static_cast<size_t>(std::min<int64_t>(m_left, static_cast<int64_t>(n))));
+      if (got == 0)
+      {
+         // the image ends inside a piece
+         m_next = m_pieces.size();
+         m_left = 0;
+         return 0;
+      }
+      m_left -= static_cast<int64_t>(got);
+      return got;
+   }
+
+private:
+   File m_file;
+   std::vector<IsoExtent> m_pieces;
+   size_t m_next = 0;
+   int64_t m_left = 0;
+};
+
+const PbGame* pb_game_named(const char* set)
+{
+   for (size_t i = 0; set && i < pb_game_count; i++)
+      if (std::string(pb_games[i].set) == set)
+         return &pb_games[i];
+   return nullptr;
+}
+
+// What a version's set is made from, by the maker's names: "x.iso", "x.iso and a.upd", "x.iso, a.upd and b.upd"
+std::string pb_software(const PbGame& game)
+{
+   std::vector<std::string> names;
+   for (const PbGame* g = &game; g; g = pb_game_named(g->over))
+      if (g->update)
+         names.insert(names.begin(), g->update);
+   names.insert(names.begin(), game.image);
+   std::string all = names[0];
+   for (size_t i = 1; i < names.size(); i++)
+      all += (i + 1 == names.size() ? " and " : ", ") + names[i];
+   return all;
+}
+
 } // namespace
 
 const PbGame* pb_game_of_image(const fs::path& path)
@@ -5750,6 +6141,32 @@ const PbGame* pb_game_of_set(const fs::path& p)
    {
    }
    return nullptr;
+}
+
+bool pb_set_lacks_update(const PbGame& game, const fs::path& set_file)
+{
+   if (!game.between.name || !*game.between.name)
+      return false;
+   try
+   {
+      std::unique_ptr<Stream> zip = open_file_stream(set_file);
+      const std::vector<ZipMember> members = list_zip(*zip, static_cast<int64_t>(fs::file_size(set_file)), name_of(set_file));
+      return std::none_of(members.begin(), members.end(), [&game](const ZipMember& m) {
+         return m.name == game.between.name && m.size == game.between.size && m.crc == game.between.crc;
+      });
+   }
+   catch (const std::exception&)
+   {
+      return false;
+   }
+}
+
+// What to do with such a set
+static std::string pb_lacks_update_text(const PbGame& game, const std::string& file)
+{
+   const PbGame* before = pb_game_named(game.over);
+   return file + " was made without " + before->update + ", which " + game.name + " " + game.version + " needs first: it plays, but some of its "
+      "videos and sounds are older ones. Make it again from " + pb_software(game) + ".";
 }
 
 // The set (PbGame, sets.h), out of the maker's restore image
@@ -5817,19 +6234,22 @@ Builder::RootFiles Builder::pb_image_files(const PbGame& game, const fs::path& i
    if (backup.at < 0)
       throw BuildError(name_of(image) + " holds no " + std::string(game.backup).substr(1) + ": it is not " + game.name + "'s restore image, "
          + game.image + ".");
-   // Clonezilla splits a backup into pieces (.aa, .ab, ...) past its size limit: this one is in one piece
+   // Clonezilla splits a backup into pieces (.aa, .ab, ...) past its size limit: one gzip stream across them
+   std::vector<IsoExtent> pieces { backup };
+   int64_t packed = backup.length;
+   for (std::string next = game.backup; next.back() < 'z';)
    {
-      std::string next = game.backup;
-      next.back() = 'b';
-      if (iso_find(image, next).at >= 0)
-         throw BuildError(name_of(image) + "'s backup is in pieces: it is not the image the set is made from, " + game.image + ".");
+      next.back()++;
+      const IsoExtent piece = iso_find(image, next);
+      if (piece.at < 0)
+         break;
+      pieces.push_back(piece);
+      packed += piece.length;
    }
    say("Restore image: " + name_of(image) + ", " + std::to_string(File(image).length() >> 20) + " MB");
    const std::string what = name_of(image) + "'s " + file_name_of(game.backup);
-   auto open_backup = [image, backup]() -> std::unique_ptr<Stream> {
-      auto f = std::make_unique<File>(image);
-      f->seek(backup.at);
-      return open_inflate(std::move(f), true);   // to the end of the gzip stream, which is the backup's end
+   auto open_backup = [image, pieces]() -> std::unique_ptr<Stream> {
+      return open_inflate(std::make_unique<PiecesStream>(image, pieces), true);   // to the end of the gzip stream, which is the backup's end
    };
    int64_t device = 0;
    {
@@ -5847,7 +6267,9 @@ Builder::RootFiles Builder::pb_image_files(const PbGame& game, const fs::path& i
       device = ext_length(b, got);
       if (device <= 0)
          throw BuildError(what + " is not a backup of an ext file system: the set needs the machine's root file system, ext4.");
-      say("The root file system's backup: " + file_name_of(game.backup) + ", " + std::to_string(backup.length >> 20) + " MB packed, of a "
+      say("The root file system's backup: " + file_name_of(game.backup)
+         + (pieces.size() > 1 ? " and the " + std::to_string(pieces.size() - 1) + " after it" : std::string()) + ", "
+         + std::to_string(packed >> 20) + " MB packed, of a "
          + std::to_string(device >> 20) + " MB partition");
    }
    RootFiles root = take_root(what, device, open_backup, game.trees, game.files, base, whose, version);
@@ -6001,7 +6423,7 @@ std::string Builder::build_pb_whole(const PbGame& game, fs::path whole, fs::path
          return what + " runs on a Debian Linux in the machine, and its updates do not hold the libraries it uses of it (SDL, GStreamer and "
             "what they need). VPMU does not ship them: it fetches " + std::to_string(missing.size()) + " packages, "
             + std::to_string((bytes + 524288) / 1048576) + " MB in all, from Debian's archive (snapshot.debian.org), checks each and puts those "
-            "libraries in the set. They are free software under their makers' licences, some the GNU LGPL or GPL; their source is in the same archive. "
+            "libraries in the game's set only: nothing is installed on this PC. They are free software under their makers' licences, some the GNU LGPL or GPL; their source is in the same archive. "
             "Fetch them from Debian now?";
       },
       what + " needs libraries of Debian's, which VPMU does not ship. Agree to fetch them when the builder asks, or download these packages yourself and put "
@@ -6020,9 +6442,122 @@ std::string Builder::build_pb_whole(const PbGame& game, fs::path whole, fs::path
    return write_pb(game, by_name, out_dir, version);
 }
 
+// An update's files (a gzipped tar the machine unpacks over its root), by their paths in the set. Not its /etc: the
+// machine's start scripts, which neither program reads (sets.h); nor its /tmp, the maker's leftovers
+std::map<std::string, TarEntry> Builder::pb_update_files(const fs::path& update)
+{
+   const std::string file = name_of(update);
+   const std::vector<TarEntry> members = list_tar_of([&update] { return open_gzip(update); }, file, [this] { check(); },
+      [this](const std::string& s) { stage(s, -1); }, "a Pinball Brothers game's update (a gzipped tar)");
+   std::map<std::string, TarEntry> held;
+   for (const TarEntry& m : members)
+   {
+      const std::string path = package_path(m.name);
+      if (path.empty())
+         throw BuildError(file + " holds " + m.name + ", a file outside the machine's folders: it is not an update VPMU takes.");
+      if (path.rfind("etc/", 0) != 0 && path.rfind("tmp/", 0) != 0)
+         held["game/root/" + path] = m;
+   }
+   return held;
+}
+
+// The version an update makes: the one whose programs it holds at their sizes (their CRCs are checked as the set is
+// written); nullptr: none PinMAME has a set for
+static const PbGame* pb_game_of_update(const std::map<std::string, TarEntry>& held)
+{
+   const PbGame* game = nullptr;
+   for (size_t i = 0; i < pb_game_count; i++)
+      if (pb_games[i].over && std::all_of(pb_games[i].roms.begin(), pb_games[i].roms.end(), [&held](const KnownFile& rom) {
+             const auto it = held.find(rom.name);
+             return it != held.end() && it->second.size == rom.size;
+          }))
+         game = &pb_games[i];
+   return game;
+}
+
+// A version's files from what there is: its set or its image (`base`), or an older version's with the updates since
+struct Builder::PbUnder
+{
+   fs::path base;
+   const PbGame* game = nullptr;       // the version `base` is
+   bool from_set = false;
+   std::vector<std::pair<const PbGame*, fs::path>> updates;   // over it, oldest first
+};
+
+// Where `row`'s files come from: what was given, when it is that version; else its set, beside the update or where a build
+// put it; else its update (given, or beside) over the version before; else its image, beside. No base: not there
+Builder::PbUnder Builder::pb_find_under(const PbGame& row, const fs::path& given, const PbGame* its, const std::map<const PbGame*, fs::path>& updates,
+   const fs::path& beside, const std::vector<fs::path>& set_folders) const
+{
+   PbUnder found;
+   if (its == &row)
+   {
+      found.base = given;
+      found.game = &row;
+      found.from_set = pb_game_of_set(given) == &row;
+      return found;
+   }
+   std::error_code ec;
+   const std::string set_name = std::string(row.set) + ".zip";
+   if (given.empty())
+   {
+      std::vector<fs::path> places { find_ci(beside, set_name) };
+      for (const fs::path& folder : set_folders)
+         places.push_back(folder / path_u8(set_name));
+      for (const fs::path& p : places)
+         if (!p.empty() && fs::exists(p, ec) && pb_game_of_set(p) == &row)
+         {
+            found.base = p;
+            found.game = &row;
+            found.from_set = true;
+            return found;
+         }
+   }
+   if (const PbGame* before = pb_game_named(row.over))
+   {
+      const auto it = updates.find(&row);
+      const fs::path update = it != updates.end() ? it->second : find_ci(beside, row.update);
+      if (!update.empty() && pb_is_update(update))
+      {
+         found = pb_find_under(*before, given, its, updates, beside, set_folders);
+         found.updates.emplace_back(&row, update);
+      }
+   }
+   else if (given.empty())
+      if (const fs::path image = find_ci(beside, row.image); !image.empty() && pb_game_of_image(image) == &row)
+      {
+         found.base = image;
+         found.game = &row;
+      }
+   return found;
+}
+
+// An update's files over those of the version it goes over; how many took an older one's place
+size_t Builder::pb_lay_over(std::map<std::string, std::shared_ptr<FoundFile>>& by_name, const fs::path& update, const std::map<std::string, TarEntry>& held)
+{
+   const int input = static_cast<int>(m_inputs.size());
+   m_inputs.push_back([update] { return open_gzip(update); });
+   size_t replaced = 0;
+   for (const auto& [path, member] : held)
+   {
+      auto f = std::make_shared<FoundFile>();
+      f->name = path;
+      f->size = member.size;
+      f->source = member.at;
+      f->input = input;
+      replaced += by_name.count(path);
+      by_name[path] = f;
+   }
+   // a name that differs only in its letters' case from one the update brings is the older version's
+   drop_case_twins(by_name, "game/root", [input](const FoundFile& f) { return f.input == input; });
+   return replaced;
+}
+
 // The maker's update over the version it goes over, as the machine unpacks it over its root: that version's files from
 // its set (alien_40.zip) or off the restore image, whichever is given - or lies beside the update, or its set where a
-// build puts it - with the update's over them. The set of the older version stays as it is: each version is a set
+// build puts it - with the update's over them. A version that is an update's itself comes from that update, given too or
+// beside, when its set is not there (Queen 2.10 over 2.04 over 2.0). The set of the older version stays as it is: each
+// version is a set
 std::string Builder::build_pb_update(const std::vector<fs::path>& inputs, const fs::path& out_dir)
 {
    std::error_code ec;
@@ -6048,18 +6583,14 @@ std::string Builder::build_pb_update(const std::vector<fs::path>& inputs, const 
          throw BuildError(name_of(other) + " is not part of the game: choose " + g.name + "'s whole update (" + g.image + ") and the newest (" + g.update + ").");
       return build_pb_whole(g, whole, newer, packages, out_dir);
    }
-   fs::path update, under;
+   std::vector<fs::path> given_updates;
+   fs::path under;
    for (const auto& given : inputs)
    {
       if (!fs::exists(given, ec))
          throw BuildError(u8(given) + " is not there.");
       if (pb_is_update(given))
-      {
-         if (!update.empty())
-            throw BuildError("Choose one update: " + name_of(update) + " and " + name_of(given) + " are both updates. The newest one holds "
-               "what the earlier ones changed.");
-         update = given;
-      }
+         given_updates.push_back(given);
       else if (pb_game_of_image(given) || pb_game_of_set(given))
       {
          if (!under.empty())
@@ -6070,109 +6601,124 @@ std::string Builder::build_pb_update(const std::vector<fs::path>& inputs, const 
          throw BuildError(name_of(given) + " is not part of the game: choose its update (.upd), and the game's set or the "
             "image of the machine's disk (.iso, .img.gz).");
    }
-   const std::string file = name_of(update);
-   const std::vector<TarEntry> members = list_tar_of([&update] { return open_gzip(update); }, file, [this] { check(); },
-      [this](const std::string& s) { stage(s, -1); }, "a Pinball Brothers game's update (a gzipped tar)");
-   const std::string base = "game/root";
-   std::map<std::string, const TarEntry*> held;   // by their paths in the set
-   for (const TarEntry& m : members)
-   {
-      const std::string path = package_path(m.name);
-      if (path.empty())
-         throw BuildError(file + " holds " + m.name + ", a file outside the machine's folders: it is not an update VPMU takes.");
-      held[base + "/" + path] = &m;
-   }
 
-   // Which version: the one whose programs the update holds at their sizes (their CRCs are checked as the set is written)
+   // Which versions they make; of several, the one all the others lie under is the set's
+   std::map<const PbGame*, fs::path> updates;
+   std::map<const PbGame*, std::map<std::string, TarEntry>> contents;
+   for (const fs::path& u : given_updates)
+   {
+      std::map<std::string, TarEntry> held = pb_update_files(u);
+      const PbGame* g = pb_game_of_update(held);
+      const auto two = [&](const fs::path& other) {
+         return BuildError("Choose one update: " + name_of(other) + " and " + name_of(u) + " are both updates, and neither goes over the other.");
+      };
+      if (!g && given_updates.size() > 1)
+         throw two(given_updates[0] == u ? given_updates[1] : given_updates[0]);
+      if (!g)
+      {
+         std::string known;
+         for (size_t i = 0; i < pb_game_count; i++)
+            if (pb_games[i].update)
+               known += std::string(known.empty() ? "" : ", ") + pb_games[i].name + " " + pb_games[i].version + " (" + pb_games[i].update + ")";
+         const std::string why = name_of(u) + " is not an update PinMAME has a set for yet (it has: " + known + ").";
+         if (known_sets_only)
+            throw SetSkipped(why);
+         throw BuildError(why);
+      }
+      if (const auto it = updates.find(g); it != updates.end())
+         throw two(it->second);
+      updates[g] = u;
+      contents[g] = std::move(held);
+   }
+   const auto lies_under = [](const PbGame* lower, const PbGame* g) {
+      while (g && g != lower)
+         g = pb_game_named(g->over);
+      return g != nullptr;
+   };
    const PbGame* game = nullptr;
-   std::string known;
-   for (size_t i = 0; i < pb_game_count; i++)
-   {
-      const PbGame& g = pb_games[i];
-      if (!g.update)
-         continue;
-      known += std::string(known.empty() ? "" : ", ") + g.name + " " + g.version + " (" + g.update + ")";
-      if (std::all_of(g.roms.begin(), g.roms.end(), [&held](const KnownFile& rom) {
-             const auto it = held.find(rom.name);
-             return it != held.end() && it->second->size == rom.size;
-          }))
-         game = &g;
-   }
+   for (const auto& [g, path] : updates)
+      if (std::all_of(updates.begin(), updates.end(), [&, top = g](const auto& u) { return lies_under(u.first, top); }))
+         game = g;
    if (!game)
-   {
-      const std::string why = file + " is not an update PinMAME has a set for yet (it has: " + known + ").";
-      if (known_sets_only)
-         throw SetSkipped(why);
-      throw BuildError(why);
-   }
+      throw BuildError("Choose one update: " + name_of(given_updates[0]) + " and " + name_of(given_updates[1])
+         + " are both updates, and neither goes over the other.");
+   const fs::path update = updates[game];
+   const std::string file = name_of(update);
+   const std::map<std::string, TarEntry>& held = contents[game];
+   const PbGame* const older = pb_game_named(game->over);
    const std::string over = game->over;
-   const PbGame* const older = std::find_if(pb_games, pb_games + pb_game_count, [&over](const PbGame& g) { return over == g.set; });
    const std::string version = std::string("PinMAME's ") + game->set + " is " + game->name + " " + game->version + ", the maker's update "
       + game->update + " over " + older->version + ".";
    if (keep_existing)
    {
       const fs::path dir = set_folder(out_dir, game->set);
-      if (fs::exists(dir / path_u8(std::string(game->set) + ".zip"), ec))
-         throw SetSkipped(std::string(game->set) + ".zip is in " + (dir == out_dir ? std::string("the output folder") : u8(dir)) + " already.");
+      const fs::path there = dir / path_u8(std::string(game->set) + ".zip");
+      if (fs::exists(there, ec))
+      {
+         if (!pb_set_lacks_update(*game, there))
+            throw SetSkipped(std::string(game->set) + ".zip is in " + (dir == out_dir ? std::string("the output folder") : u8(dir)) + " already.");
+         say(pb_lacks_update_text(*game, name_of(there)));
+         keep_existing = false;   // the new one takes its place
+      }
    }
    say("Update: " + file + " (" + mb_of(u8(update)) + " MB), " + game->name + " " + game->version + ": " + std::to_string(held.size()) + " files");
 
-   // What it goes over: given, beside the update, or the set where a build put it
-   if (under.empty())
+   // What it goes over: given, beside the update, or the set where a build put it (with the table that holds the older one,
+   // when the sets are kept with their tables)
+   const PbGame* its = nullptr;
+   if (!under.empty())
    {
-      const fs::path beside = fs::absolute(update, ec).parent_path();
-      std::vector<fs::path> places { find_ci(beside, over + ".zip"), out_dir / path_u8(over + ".zip") };
-      // where the new set goes: with the table that holds the older one, when the sets are kept with their tables
-      places.push_back(set_folder(out_dir, game->set) / path_u8(over + ".zip"));
-      for (const fs::path& p : places)
-         if (under.empty() && !p.empty() && fs::exists(p, ec) && pb_game_of_set(p) == older)
-            under = p;
-      if (under.empty())
-         if (const fs::path image = find_ci(beside, older->image); !image.empty() && pb_game_of_image(image) == older)
-            under = image;
+      its = pb_game_of_set(under);
+      if (!its)
+         its = pb_game_of_image(under);
+      if (its == game || !its || !lies_under(its, game))
+         throw BuildError(name_of(under) + " is " + (its ? std::string(its->name) + " " + its->version : std::string("another game")) + ": the update "
+            "goes over " + older->name + " " + older->version + " (" + over + ".zip, or " + pb_software(*older) + ").");
    }
-   if (under.empty())
+   const PbUnder from = pb_find_under(*older, under, its, updates, fs::absolute(update, ec).parent_path(), { out_dir, set_folder(out_dir, game->set) });
+   if (from.base.empty())
+   {
+      // the game is there, an update between is not
+      if (!under.empty())
+         throw BuildError(file + " goes over " + older->name + " " + older->version + ", and " + name_of(under) + " is " + its->version
+            + ": choose the update between them too, " + older->update + ". It brings files that " + file + " does not hold.");
       throw BuildError(file + " holds only what changed: choose the game too, " + older->name + " " + older->version + "'s set (" + over
-         + ".zip) or its disk's image (" + older->image + ").");
-   const PbGame* its = pb_game_of_set(under);
-   const bool from_set = its != nullptr;
-   if (!from_set)
-      its = pb_game_of_image(under);
-   if (its != older)
-      throw BuildError(name_of(under) + " is " + (its ? std::string(its->name) + " " + its->version : std::string("another game")) + ": the update "
-         "goes over " + older->name + " " + older->version + " (" + over + ".zip, or " + older->image + ").");
+         + ".zip) or " + (older->update ? "what that is made from (" + pb_software(*older) + ")" : "its disk's image (" + std::string(older->image) + ")") + ".");
+   }
 
    std::map<std::string, std::shared_ptr<FoundFile>> by_name;
-   if (from_set)
+   if (from.from_set)
    {
-      by_name = pb_set_files(under);
-      say(std::string("Over: ") + older->name + " " + older->version + "'s set, " + name_of(under) + " (" + std::to_string(by_name.size())
+      by_name = pb_set_files(from.base);
+      say(std::string("Over: ") + from.game->name + " " + from.game->version + "'s set, " + name_of(from.base) + " (" + std::to_string(by_name.size())
          + " files)");
    }
    else
-      by_name = pb_image_files(*older, under, version).by_name;
-
-   const int update_input = static_cast<int>(m_inputs.size());
-   m_inputs.push_back([update] { return open_gzip(update); });
-   size_t replaced = 0;
-   for (const auto& [path, member] : held)
+      by_name = pb_image_files(*from.game, from.base, version).by_name;
+   for (const auto& [between, path] : from.updates)
    {
-      auto f = std::make_shared<FoundFile>();
-      f->name = path;
-      f->size = member->size;
-      f->source = member->at;
-      f->input = update_input;
-      replaced += by_name.count(path);
-      by_name[path] = f;
+      if (!contents.count(between))
+         contents[between] = pb_update_files(path);
+      const auto& its_files = contents[between];
+      for (const KnownFile& rom : between->roms)
+         if (const auto it = its_files.find(rom.name); it == its_files.end() || it->second.size != rom.size)
+            throw BuildError(name_of(path) + " is not " + between->name + " " + between->version + "'s update, which " + file + " goes over.");
+      const size_t replaced = pb_lay_over(by_name, path, its_files);
+      say("Then " + name_of(path) + ", " + between->name + " " + between->version + ": " + std::to_string(its_files.size()) + " files, "
+         + std::to_string(replaced) + " in place of older ones");
    }
-   // a name that differs only in its letters' case from one the update brings is the older version's
-   drop_case_twins(by_name, base, [update_input](const FoundFile& f) { return f.input == update_input; });
+   const size_t replaced = pb_lay_over(by_name, update, held);
    say("The update's " + std::to_string(held.size()) + " files: " + std::to_string(replaced) + " in place of older ones, "
       + std::to_string(held.size() - replaced) + " new");
    const std::string made = write_pb(*game, by_name, out_dir, version);
-   say(std::string("Its first start goes on with ") + older->name + " " + older->version + "'s scores and settings; " + over + " keeps its own.");
-   say("A table names the version it plays (cGameName in its script). One that asks for " + over + " plays " + game->version + " with the line \""
-      + over + "," + game->set + "\" in alias.txt in the PinMAME folder (the one that holds the roms folder).");
+   // what a table asks for is mostly the game's first set; scores come from the version before, else from that first one
+   const PbGame* lowest = older;
+   while (const PbGame* before = pb_game_named(lowest->over))
+      lowest = before;
+   say(std::string("Its first start goes on with ") + older->name + " " + older->version + "'s scores and settings"
+      + (lowest != older ? std::string(", or ") + lowest->version + "'s if that one was never played" : "") + "; the older version keeps its own.");
+   say(std::string("A table names the version it plays (cGameName in its script). One that asks for ") + lowest->set + " plays " + game->version
+      + " with the line \"" + lowest->set + "," + game->set + "\" in alias.txt in the PinMAME folder (the one that holds the roms folder).");
    return made;
 }
 
@@ -6219,13 +6765,18 @@ std::string Builder::build_pb_set(const PbGame& game, const fs::path& set_file, 
    if (fs::exists(target, ec) && fs::equivalent(set_file, target, ec) && !ec)
    {
       say(std::string("Set: ") + game.set + " - " + game.title + ". It is where the set goes already: " + u8(target));
+      if (pb_set_lacks_update(game, set_file))
+         say(pb_lacks_update_text(game, name_of(set_file)));
       stage("Done", 1);
       return u8(target);
    }
    std::map<std::string, std::shared_ptr<FoundFile>> by_name = pb_set_files(set_file);
    say(std::string(game.name) + " " + game.version + ": the set made already, " + name_of(set_file) + " (" + mb_of(u8(set_file)) + " MB, "
       + std::to_string(by_name.size()) + " files)");
-   return write_pb(game, by_name, out_dir, std::string("PinMAME's ") + game.set + " is " + game.name + " " + game.version + ".");
+   const std::string made = write_pb(game, by_name, out_dir, std::string("PinMAME's ") + game.set + " is " + game.name + " " + game.version + ".");
+   if (pb_set_lacks_update(game, set_file))
+      say(pb_lacks_update_text(game, name_of(set_file)));
+   return made;
 }
 
 std::string Builder::write_pb(const PbGame& game, std::map<std::string, std::shared_ptr<FoundFile>>& by_name, const fs::path& out_dir,
@@ -6245,13 +6796,27 @@ std::string Builder::write_pb(const PbGame& game, std::map<std::string, std::sha
          throw BuildError(why);
       }
    }
+   // one of two twins stays, under the name the game opens: on Linux the letters' case counts
+   for (const char* name : game.spelled)
+      for (const auto& entry : by_name)
+         if (entry.first != name && iequals(entry.first, name))
+         {
+            const std::shared_ptr<FoundFile> f = entry.second;
+            by_name.erase(entry.first);
+            say(f->name.substr(9) + " goes in as " + file_name_of(name) + ", the name the game opens.");
+            f->name = name;
+            by_name[name] = f;
+            break;
+         }
+   // the programs' threads library: Windows' ELF host has its own, so a set made before sets held it plays there without
+   const bool threads = std::any_of(by_name.begin(), by_name.end(), [](const auto& f) {
+      return ends_with_i(f.first, "/libpthsem.so.20") || ends_with_i(f.first, "/libpth.so.20");
+   });
+   const std::string lacks = std::string("This set of ") + game.name + " plays on Windows only: it lacks a library the game needs on Linux. ";
+   const std::string software = "from the maker's " + pb_software(game) + ".";
 #ifdef __linux__
-   // the programs' threads library: Windows' ELF host has its own, so a set made there, or before sets held it, may lack it
-   if (std::none_of(by_name.begin(), by_name.end(), [](const auto& f) {
-          return ends_with_i(f.first, "/libpthsem.so.20") || ends_with_i(f.first, "/libpth.so.20");
-       }))
-      throw BuildError(std::string("This set of ") + game.name + " plays on Windows only: it lacks a library the game needs on Linux. Make the set here "
-         "from the maker's " + game.image + (game.update ? std::string(" and ") + game.update : std::string()) + ".");
+   if (!threads)
+      throw BuildError(lacks + "Make the set here " + software);
 #endif
    std::vector<std::shared_ptr<FoundFile>> files;
    for (const auto& entry : by_name)   // the paths in ordinal order
@@ -6273,6 +6838,8 @@ std::string Builder::write_pb(const PbGame& game, std::map<std::string, std::sha
    });
    say("Done: " + target + " (" + mb_of(target) + " MB, " + std::to_string(files.size()) + " files; the files that tell the version match "
       "the set)");
+   if (!threads)
+      say(lacks + "To play it on Linux too, make it again " + software);
    stage("Done", 1);
    return target;
 }

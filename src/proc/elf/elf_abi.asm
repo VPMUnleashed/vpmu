@@ -169,4 +169,68 @@ elf_fpu_init PROC
 	ret
 elf_fpu_init ENDP
 
+; System V: _Unwind_RaiseException, _Unwind_Resume, _Unwind_Resume_or_Rethrow (exception). The caller's registers, by
+; their DWARF numbers (those a call keeps; the rest 0), to elf_unwind_enter(regs, exception, how): it comes back only when
+; the exception cannot go anywhere, and the caller then gets its answer.
+EXTERN elf_unwind_enter:PROC
+elf_unwind_raise PROC
+	xor r8d, r8d
+	jmp elf_unwind_common
+elf_unwind_raise ENDP
+elf_unwind_resume PROC
+	mov r8d, 1
+	jmp elf_unwind_common
+elf_unwind_resume ENDP
+elf_unwind_rethrow PROC
+	mov r8d, 2
+	jmp elf_unwind_common
+elf_unwind_rethrow ENDP
+elf_unwind_common PROC
+	lea rdx, [rsp+8]        ; the caller's rsp after its call
+	mov rcx, [rsp]
+	mov r9, rsp
+	sub rsp, 200
+	and rsp, -16
+	mov [rsp+184], r9
+	xor eax, eax
+	mov [rsp+32], rax       ; rax, rdx, rcx
+	mov [rsp+40], rax
+	mov [rsp+48], rax
+	mov [rsp+56], rbx
+	mov [rsp+64], rax       ; rsi, rdi
+	mov [rsp+72], rax
+	mov [rsp+80], rbp
+	mov [rsp+88], rdx
+	mov [rsp+96], rax       ; r8 to r11
+	mov [rsp+104], rax
+	mov [rsp+112], rax
+	mov [rsp+120], rax
+	mov [rsp+128], r12
+	mov [rsp+136], r13
+	mov [rsp+144], r14
+	mov [rsp+152], r15
+	mov [rsp+160], rcx
+	lea rcx, [rsp+32]
+	mov rdx, rdi
+	call elf_unwind_enter
+	mov rsp, [rsp+184]
+	ret
+elf_unwind_common ENDP
+
+; void elf_unwind_install(const uint64_t *regs): on with the program at regs' rip, with its registers
+elf_unwind_install PROC
+	mov rax, [rcx]
+	mov rdx, [rcx+8]
+	mov rbx, [rcx+24]
+	mov rbp, [rcx+48]
+	mov r12, [rcx+96]
+	mov r13, [rcx+104]
+	mov r14, [rcx+112]
+	mov r15, [rcx+120]
+	mov r9, [rcx+128]
+	mov rsp, [rcx+56]
+	cld
+	jmp r9
+elf_unwind_install ENDP
+
 END

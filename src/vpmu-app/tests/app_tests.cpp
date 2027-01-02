@@ -1,6 +1,7 @@
 // license:BSD-3-Clause
 
-// VPMU app: tests of finding Visual Pinball X, choosing it, its tables, where Add a game puts a set, VPMU's roms folder, the viewer
+// VPMU app: tests of finding Visual Pinball X, choosing it, its tables, where Add a game puts a set, custom sets (which version a
+// table plays, where one goes, removing one), VPMU's roms folder, the viewer
 // Watch starts, and the update's download and checks, on scratch folders.
 // Built with -DVPMU_APP_TESTS=ON (a test build: it reads a release from a folder). It changes nothing outside
 // VPMU_TEST_DIR, which it needs:
@@ -12,6 +13,7 @@
 //                        is installed)
 #include "checks.h"
 #include "common.h"
+#include "customs.h"
 #include "library.h"
 #include "looks.h"
 #include "platform.h"
@@ -190,6 +192,12 @@ void test_finding(const fs::path& root)
       CHECK(order(l) == "new1 new2 old tooold x32", "the newest is first even when an older one was used last: " + order(l));
 #endif
 
+   // a folder they are all in (a drive's root): each of them is found
+   c = {};
+   c.places = { { vpx, "a usual folder for it" } };
+   l = find_vpx_installs(c).found;
+   CHECK(contains(order(l), "new1") && contains(order(l), "new2") && contains(order(l), "old"), "the ones in a folder: " + order(l));
+
    // a folder found twice is listed once
    c = {};
    c.places = { { vpx / "new1", "a" }, { vpx / "NEW1", "b" }, { vpx / "new1" / ".", "c" } };
@@ -326,6 +334,19 @@ void test_for_setup(const fs::path& root)
    CHECK(choose_vpx({}, error), "nothing chosen");
    log.clear();
    CHECK(vpx_for_setup(state, log) == vpx / "new1" && log.size() == 1, "the one the setup installed for before: " + log_of(log));
+#ifdef _WIN32
+   // one VPMU does not run in, chosen or installed for: the setup looks for another
+   CHECK(choose_vpx(vpx / "tooold", error), "a VPX older than 10.9 chosen");
+   log.clear();
+   CHECK(vpx_for_setup(state, log) == vpx / "new1" && log.size() == 2 && contains(log[0], "is not one VPMU runs in"), "one VPMU does not run in is not offered: " + log_of(log));
+   write_file(root / "setup state" / "old.ini", "vpx=" + u8(vpx / "tooold") + "\r\n");
+   log.clear();
+   std::vector<VpxInstall> all;
+   const fs::path other = vpx_for_setup(root / "setup state" / "old.ini", log, &all);
+   CHECK(contains(log[0], "is not one VPMU runs in"), "nor the setup's: " + log_of(log));
+   CHECK(all.empty() || !all[0].problem.empty() ? other == vpx / "tooold" : other == all[0].dir, "the best one of this computer then, else that one: " + u8(other));
+   CHECK(choose_vpx({}, error), "nothing chosen again");
+#endif
    // neither: this computer's best one, the same as the app finds (its log says what it found, or not)
    log.clear();
    const fs::path found = vpx_for_setup(root / "no such state", log);
@@ -837,6 +858,108 @@ void test_tables(const fs::path& root)
    CHECK(machine_title("Cactus Canyon (Chicago Gaming remake, 1.15 Saloon)") == "Cactus Canyon (Chicago Gaming remake)", "a title without its version");
 }
 
+// Custom sets: alias.txt, which has a table play one (the user's own lines in it stay), where a custom goes, its removal
+void test_customs(const fs::path& root)
+{
+   const fs::path dir = root / "customs", shared = dir / "vpm", table = dir / "Tables" / "Jurassic Park" / "pinmame", other = dir / "Tables" / "Jurassic Park 2" / "pinmame";
+   for (const fs::path& p : { shared, table, other })
+      mkdir(p / "roms");
+   const std::vector<std::string> machine = sets_of_machine("jpark_116h");
+   CHECK(std::find(machine.begin(), machine.end(), "jpark_115hc") != machine.end() && std::find(machine.begin(), machine.end(), "jpark_116") == machine.end(),
+      "the sets a table for that machine may ask for: the LE's, not the Pro's");
+   std::string error, text;
+   CHECK(version_played(table, "jpark_116h").empty() && play_version(table, "jpark_116h", "", error) && list_dir(table, false).empty(), "no alias.txt: the table's own, and none is made");
+   // the user's own file: a comment, another machine's line, and one for this machine; one line's end is Linux's, the last has none
+   const std::string mine = "# mine\r\nafm_113,afm_113b\nJPARK_116H, jpark_115h ; note\r\njpark_115hc,jpark_116h";
+   write_file(table / "alias.txt", mine);
+   CHECK(read_aliases(table)["jpark_116h"] == "jpark_115h" && version_played(table, "jpark_116h").empty(), "a line the user wrote is no custom");
+   CHECK(play_version(table, "jpark_116h", "", error) && read_file(table / "alias.txt", text) && text == mine, "no custom to take out: the file stays as it is");
+   CHECK(play_version(table, "jpark_116h", "jpark_dino", error), "a custom chosen: " + error);
+   auto aliases = read_aliases(table);
+   CHECK(version_played(table, "jpark_116h") == "jpark_dino" && aliases["jpark_115hc"] == "jpark_dino" && !aliases.count("jpark_116") && aliases["afm_113"] == "afm_113b",
+      "every version of the machine plays it, before the user's own lines, and nothing else does");
+   CHECK(read_file(table / "alias.txt", text) && text.size() > mine.size() && text.compare(text.size() - mine.size(), mine.size(), mine) == 0
+         && text.compare(0, 6, "jpark_") == 0,
+      "the custom's lines are the first, the user's all follow as they were");
+   CHECK(play_version(table, "jpark_116h", "jpark_night", error) && version_played(table, "jpark_116h") == "jpark_night" && read_file(table / "alias.txt", text)
+         && !contains(text, "jpark_dino") && contains(text, mine),
+      "another custom takes its place");
+   CHECK(play_version(table, "jpark_116h", "", error) && read_file(table / "alias.txt", text) && text == mine && read_aliases(table)["jpark_116h"] == "jpark_115h",
+      "back to the table's own: the user's file as it was, and their line counts again");
+   // one that is there and can not be read (here: a folder of that name) is not taken for an empty one
+   mkdir(other / "alias.txt" / "kept");
+   error.clear();
+   CHECK(!play_version(other, "jpark_116h", "jpark_dino", error) && contains(error, "can not be read") && is_dir(other / "alias.txt" / "kept"),
+      "an alias.txt that can not be read stays: " + error);
+   GameRow unread;
+   unread.name = "jpark_dino";
+   unread.custom.base = "jpark_116h";
+   SetPlace there;
+   there.pinmame = other;
+   there.roms = other / "roms";
+   unread.places = { there };
+   write_file(other / "roms" / "jpark_dino.zip", "set");
+   error.clear();
+   CHECK(!remove_custom(unread, error) && contains(error, "can not be read") && is_file(other / "roms" / "jpark_dino.zip"), "nor is its custom removed: " + error);
+   std::error_code gone;
+   fs::remove_all(other / "alias.txt", gone);
+   fs::remove(other / "roms" / "jpark_dino.zip", gone);
+#ifdef _WIN32
+   // and one another program holds
+   write_file(other / "alias.txt", mine);
+   {
+      const HANDLE held = CreateFileW((other / "alias.txt").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+      error.clear();
+      CHECK(held != INVALID_HANDLE_VALUE && !play_version(other, "jpark_116h", "jpark_dino", error) && contains(error, "can not be read"), "one that is held: " + error);
+      CloseHandle(held);
+   }
+   CHECK(read_file(other / "alias.txt", text) && text == mine, "it is as it was");
+   fs::remove(other / "alias.txt", gone);
+#endif
+   CHECK(play_version(shared, "jpark_116h", "jpark_dino", error) && play_version(shared, "jpark_116h", "", error) && list_dir(shared, false).empty(),
+      "a file with nothing left in it goes");
+
+   // where a custom goes: with its base's table, else where it is now
+   auto found = [&](const fs::path& pinmame, std::vector<std::string> sets) {
+      TableFolder t;
+      t.dir = pinmame.parent_path();
+      t.roms = pinmame / "roms";
+      t.sets = std::move(sets);
+      return t;
+   };
+   Vpx x;
+   x.pinmame.vpm = shared;
+   x.tables = { found(other, { "jpark_116" }), found(table, { "jpark_116h" }) };
+   GameRow le, pro;
+   le.name = "jpark_116h";
+   le.title = "Jurassic Park (Limited Edition 1.16.0)";
+   pro.name = "jpark_116";
+   pro.clone_of = "jpark_116h";
+   pro.title = "Jurassic Park (Pro 1.16.0)";
+   std::string why;
+   fs::path p = place_set(x, { le, pro }, "jpark_dino", why, "jpark_116h");
+   CHECK(p == table / "roms", "a new custom goes with its base's table: " + why);
+   x.tables[0].sets.push_back("jpark_dino");
+   p = place_set(x, { le, pro }, "jpark_dino", why, "jpark_116h");
+   CHECK(p == other / "roms" && contains(why, "where it is now"), "an update goes where the custom is: " + why);
+   x.tables[0].sets.pop_back();
+   write_file(shared / "roms" / "jpark_dino.zip", "set");
+   p = place_set(x, { le, pro }, "jpark_dino", why, "jpark_116h");
+   CHECK(p == shared / "roms" && contains(why, "where it is now"), "also in the shared roms folder: " + why);
+
+   // removed: its zip and its aliases
+   GameRow g;
+   g.name = "jpark_dino";
+   g.custom.base = "jpark_116h";
+   SetPlace at;
+   at.pinmame = shared;
+   at.roms = shared / "roms";
+   g.places = { at };
+   CHECK(play_version(shared, "jpark_116h", "jpark_dino", error) && remove_custom(g, error) && list_dir(shared / "roms", false).empty()
+         && version_played(shared, "jpark_116h").empty(),
+      "a custom removed: " + error);
+}
+
 // The tables of a collection VPX has not opened (copied from another computer): a .vpx lying in the Tables folder itself
 // does not hide the table folders beside it, and the tables beside a recent table's folder are found, a level down
 void test_tables_not_opened(const fs::path& root)
@@ -977,6 +1100,107 @@ void test_folders(const fs::path& root)
    CHECK(copies == 2, "a copy of each is kept: " + std::to_string(copies));
 }
 
+// A VPX that goes by the VPinballX.ini beside its program (Windows), and the folders a settings file names relative to it
+void test_portable(const fs::path& root)
+{
+   const fs::path p = root / "portable", app = p / "vpx", user = p / "user" / "10.9";
+   set_env("VPMU_SETTINGS", u8(p / "settings.ini"));
+   mkdir(app);
+   const int older[4] = { 10, 9, 0, 7546 }, newer[4] = { 10, 9, 0, 7564 }, later[4] = { 10, 10, 0, 100 }, unknown[4] = { 0, 0, 0, 0 };
+   CHECK(own_ini(app, user, newer).empty(), "no VPinballX.ini anywhere: VPX was never started");
+   write_file(app / "VPinballX.ini", "");
+#ifdef _WIN32
+   // VPX's first start: an empty file beside the program says it keeps its settings there, to a VPX that knows that
+   CHECK(own_ini(app, user, newer) == app / "VPinballX.ini" && own_ini(app, user, later) == app / "VPinballX.ini" && own_ini(app, user, unknown) == app / "VPinballX.ini",
+      "an ini beside the program without a version, before the first start: a portable VPX");
+   CHECK(own_ini(app, user, older).empty(), "not for a VPX older than that: it copies the file into its user folder");
+   write_file(app / "VPinballX.ini", "[Version]\r\nVPinball = 10907564\r\n");
+   CHECK(own_ini(app, user, newer).empty(), "nor with a version in it: VPX brings its settings into its user folder");
+   mkdir(user);
+   CHECK(own_ini(app, user, older) == app / "VPinballX.ini" && own_ini(app, user, newer) == app / "VPinballX.ini", "VPX has its user folder, with no ini in it: the one beside the program");
+   write_file(user / "VPinballX.ini", "[Player]\r\n");
+   CHECK(own_ini(app, user, newer) == user / "VPinballX.ini", "the user folder's first, when there is one");
+   std::error_code ec;
+   fs::remove(user / "VPinballX.ini", ec);
+
+   copy_to(root / "vpx" / "new1" / "VPinballX_BGFX64.exe", app / "VPinballX_BGFX64.exe");
+   for (const fs::path& d : { app / "My PinMAME" / "roms", app / "VPinMAME" / "roms", app / "My tables" / "Venom" })
+      mkdir(d);
+   write_file(app / "My tables" / "Venom" / "Venom.vpx", "table");
+   write_file(app / "VPinballX.ini", "[Plugin.VPMU]\r\nEnable = 1\r\nPinMAMEPath = My PinMAME\r\n[Frontend]\r\nTableFolders = My tables\r\n");
+   Overrides o;
+   o.app = app;
+   o.user = user;
+   Vpx x = locate_vpx(o);
+   CHECK(x.portable() && x.ini == app / "VPinballX.ini" && contains(x.settings[0].from, "beside its program"), "a portable VPX: " + u8(x.ini));
+   CHECK(x.pinmame.vpm == app / "My PinMAME", "its PinMAME folder is relative to the program's: " + u8(x.pinmame.vpm));
+   CHECK(x.tables.size() == 1 && x.tables[0].dir == app / "My tables" / "Venom", "and its tables' too");
+   write_file(user / "VPinballX.ini", "[Player]\r\n");
+   CHECK(!locate_vpx(o).portable(), "not once its user folder has settings");
+
+   // VPMU uses another PinMAME than the one this VPX has: it is offered, not changed by itself
+   write_file(user / "VPinballX.ini", "[Plugin.VPMU]\r\nEnable = 1\r\n");
+   x = locate_vpx(o);
+   x.pinmame = {};
+   x.pinmame.vpm = p / "another PinMAME";
+   x.pinmame.from = "a test";
+   mkdir(x.pinmame.vpm / "roms");
+   std::vector<Check> checks = run_checks(x, {});
+   const Check* c = find_check(checks, "pinmame");
+   CHECK(c && c->level == Level::Info && c->fix == "pinmame-near" && c->other_fix == "choose-roms" && contains(c->text, u8(app / "VPinMAME")),
+      "this VPX's own PinMAME folder is offered: " + (c ? c->text : ""));
+   std::string text, running;
+   if (!vpx_running(running))
+   {
+      CHECK(apply_fix("pinmame-near", x, text), "and can be taken: " + text);
+      x = locate_vpx(o);
+      CHECK(x.pinmame.vpm == app / "VPinMAME", "VPMU loads from it then: " + u8(x.pinmame.vpm));
+      checks = run_checks(x, {});
+      c = find_check(checks, "pinmame");
+      CHECK(c && c->level == Level::Ok && c->fix == "choose-roms" && c->fix_label == "Change...", "the PinMAME folder can be changed: " + (c ? c->text : ""));
+   }
+#else
+   CHECK(own_ini(app, user, newer).empty(), "Linux, macOS: the user folder's only");
+#endif
+   // PinMAME's own folder, before its first set
+   fs::path pm;
+   std::string why;
+   mkdir(p / "new PinMAME");
+   CHECK(!pinmame_for_roms(p / "new PinMAME", pm, why), "an empty folder is no PinMAME folder: " + why);
+   write_file(p / "new PinMAME" / "VPinMAME64.dll", "x");
+   CHECK(pinmame_for_roms(p / "new PinMAME", pm, why) && pm == p / "new PinMAME", "PinMAME's folder without a roms folder yet is one: " + why);
+}
+
+// VPMU in a folder of the user's own: VPX finds it by a plugin.cfg in its plugins folder that names the library in full
+void test_own_folder(const fs::path& root)
+{
+   const fs::path p = root / "own folder", own = p / path_u8("My VPMU \xC3\xBC"), user = p / "user", entry = user / "plugins" / "vpmu";
+   mkdir(own);
+   mkdir(entry);
+   const std::string cfg = std::string("[configuration]\nid = \"VPMU\"\nversion = \"9.9.9\"\n[libraries]\n") + library_key() + " = \"";
+   write_file(own / "plugin.cfg", cfg + "plugin-x\"\n");
+   write_file(own / "plugin-x", "x");
+   write_file(entry / "plugin.cfg", cfg + u8(own / "plugin-x") + "\"\n");
+   write_file(user / "VPinballX.ini", "[Plugin.VPMU]\nEnable = 1\n");
+   CHECK(is_vpmu_plugin(entry) && vpmu_folder(entry) == own && vpmu_folder(own) == own, "a plugin.cfg that names VPMU in another folder: " + u8(vpmu_folder(entry)));
+   Overrides o;
+   o.app = root / "vpx" / "new1";
+   o.user = user;
+   Vpx x = locate_vpx(o);
+   CHECK(x.plugin() == own && x.plugin_entry() == entry && plugin_version(x.plugin()) == "9.9.9", "VPMU's folder is that one: " + u8(x.plugin()));
+   std::vector<Check> checks = run_checks(x, {});
+   const Check* c = find_check(checks, "plugin");
+   CHECK(c && contains(c->text, u8(own)) && contains(c->text, "finds it by " + u8(entry / "plugin.cfg")), "the plugin row says both: " + (c ? c->text : ""));
+   CHECK(contains(make_report(x, checks, nullptr), "; VPX finds it by "), "and the report");
+   std::error_code ec;
+   fs::remove(own / "plugin-x", ec);
+   x = locate_vpx(o);
+   checks = run_checks(x, {});
+   c = find_check(checks, "plugin");
+   CHECK(x.plugins.empty() && c && c->level == Level::Problem && contains(c->text, "says VPMU is in " + u8(own)) && contains(c->text, "is its drive connected"),
+      "the folder is not there: said, with where it was: " + (c ? c->text : ""));
+}
+
 // The viewer Watch starts: the one beside the app (the setup's and the package's place), else the plugin folder's
 // (VPMU 1.2.6 and older)
 void test_viewer(const fs::path& root)
@@ -993,6 +1217,52 @@ void test_viewer(const fs::path& root)
    CHECK(viewer_path(x, app) == app / "vpmu_view.exe", "the one beside the app first");
    x.plugins.clear();
    CHECK(viewer_path(x, app) == app / "vpmu_view.exe", "beside the app, with no plugin folder found");
+}
+
+// VPMU in VPX's settings folder is as it should be: the Check page has no word on it. --fix move (Windows): when VPMU's
+// setup can move it to VPX's own folder, and that setup's command
+void test_move(const fs::path& root)
+{
+   const fs::path m = root / "move", state = m / "VPMU" / "vpmu-setup.ini", user = m / "user" / "10.9", plugin = user / "plugins" / "vpmu";
+   mkdir(m / "VPMU" / "setup");
+   mkdir(plugin);
+   mkdir(m / "vpx" / "plugins");
+   Vpx x;
+   x.app = m / "vpx";
+   x.app_plugins = x.app / "plugins";
+   x.user = user;
+   x.ini = user / "VPinballX.ini";
+   x.plugins = { plugin };
+   x.setup.file = state;
+   x.setup.kept = m / "VPMU" / "setup" / "VPMU-setup.exe";
+   x.setup.keys = { { "plugin", u8(plugin) }, { "vpx", u8(x.app) } };
+   CHECK(!can_move_plugin(x), "no kept setup: nothing can move it");
+   write_file(x.setup.kept, "x");
+   std::string rows;
+   for (const Check& c : run_checks(x, {}))
+      if (c.id == "place" || c.fix == "move" || contains(c.text, "settings folder"))
+         rows += c.id + ": " + c.text + "; ";
+   CHECK(rows.empty(), "VPMU in the settings folder: no hint to move it: " + rows);
+#ifdef _WIN32
+   CHECK(can_move_plugin(x), "its setup can move it");
+   std::string all;
+   for (const std::string& part : move_command(x))
+      all += part + " ";
+   CHECK(contains(all, "/VPMUIN=vpx") && contains(all, "/VPXAPP=" + u8(x.app)) && contains(all, "/VERYSILENT"), "the setup's command for it: " + all);
+   all.clear();
+   for (const std::string& part : repair_command(x, true))
+      all += part + " ";
+   CHECK(!contains(all, "/VPMUIN"), "a repair leaves it where it is: " + all);
+   CHECK(move_problem(x).empty() || contains(move_problem(x), "close Visual Pinball X"), "nothing in its way: " + move_problem(x));
+   CHECK(list_dir(x.app_plugins, false).empty() && list_dir(x.app, false).empty(), "the look whether it can be written leaves nothing there");
+   x.setup.keys["vpx"] = u8(m / "another");
+   CHECK(!can_move_plugin(x), "not for a VPX the setup did not install for");
+   x.setup.keys["vpx"] = u8(x.app);
+   x.plugins = { x.app_plugins / "vpmu", plugin };
+   CHECK(!can_move_plugin(x) && !move_problem(x).empty(), "nor when VPX loads the one in its own folder");
+#else
+   CHECK(!can_move_plugin(x), "Linux, macOS: nothing moves it");
+#endif
 }
 
 int main(int argc, char** argv)
@@ -1023,9 +1293,13 @@ int main(int argc, char** argv)
    test_settings(root);
    test_for_setup(root);
    test_tables(root);
+   test_customs(root);
    test_tables_not_opened(root);
    test_folders(root);
+   test_portable(root);
+   test_own_folder(root);
    test_viewer(root);
+   test_move(root);
    test_update_text();
    test_update(root);
    if (plat::env("VPMU_TEST_NETWORK") == "1")

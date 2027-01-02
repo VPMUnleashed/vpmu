@@ -682,6 +682,35 @@ void Builder::add_file(const std::shared_ptr<Partition>& p, const std::string& n
    });
 }
 
+// Files of a few MB, whole, in memory: read in the next metadata passes
+std::vector<std::shared_ptr<Bytes>> Builder::want_files(const std::vector<std::shared_ptr<FoundFile>>& files)
+{
+   std::vector<std::shared_ptr<Bytes>> out;
+   for (const auto& f : files)
+   {
+      auto data = std::make_shared<Bytes>(static_cast<size_t>(f->size), static_cast<uint8_t>(0));   // a hole reads as zeros
+      out.push_back(data);
+      const int64_t bs = f->block_size, count = static_cast<int64_t>(f->blocks.size());
+      for (int64_t i = 0; i < count && i * bs < f->size;)
+      {
+         int64_t j = i + 1;
+         const uint32_t first = f->blocks[static_cast<size_t>(i)];
+         if (first == 0)
+         {
+            i = j;
+            continue;
+         }
+         while (j < count && (j - i) * bs < (1 << 20) && f->blocks[static_cast<size_t>(j)] == first + static_cast<uint32_t>(j - i))
+            j++;
+         const int64_t at = i * bs, length = std::min((j - i) * bs, f->size - at);
+         read(f->nest, f->part_start + static_cast<int64_t>(first) * bs, static_cast<int>(length),
+            [data, at](Bytes& d) { std::memcpy(data->data() + at, d.data(), d.size()); });
+         i = j;
+      }
+   }
+   return out;
+}
+
 // The entry so named in a directory, by its inode
 void Builder::lookup(const std::shared_ptr<Partition>& p, uint32_t dir, const std::string& name, OnInode found)
 {
@@ -1014,6 +1043,7 @@ void Builder::add_tree(const std::shared_ptr<Partition>& p, uint32_t dir, const 
                   found->size = size_of(ci);
                   found->part_start = p->start;
                   found->block_size = p->block_size;
+                  found->changed = U32(ci, 16);
                   tree->files.push_back(found);
                   map_blocks(p, ci, [found](std::vector<uint32_t>& blocks) {
                      found->blocks = std::move(blocks);
@@ -1347,6 +1377,8 @@ static Bytes local_header(const FoundFile& f)
 // The set's own folder, when the caller places each set (a table's roms folder); else the output folder
 fs::path Builder::set_folder(const fs::path& out_dir, const std::string& set_name)
 {
+   if (as_custom && !m_may_be_custom)
+      throw BuildError("Only a Stern Spike 2 game can be added as a custom version so far, and this is none. Nothing was written.");
    if (!place)
       return out_dir;
    if (m_placed != set_name)
@@ -1358,12 +1390,13 @@ fs::path Builder::set_folder(const fs::path& out_dir, const std::string& set_nam
 }
 
 std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_name, std::vector<std::shared_ptr<FoundFile>>& files,
-   const std::function<std::string(OutFile&)>& verify, const std::function<Bytes(OutFile&, int64_t comment_at)>& comment)
+   const std::function<std::string(OutFile&)>& verify, const std::function<Bytes(OutFile&, int64_t comment_at)>& comment,
+   const std::function<LateFiles()>& late)
 {
    std::error_code ec;
    const fs::path dir = set_folder(out_dir, set_name);
    fs::create_directories(dir, ec);
-   const fs::path target = dir / path_u8(set_name + ".zip");
+   fs::path target = dir / path_u8(set_name + ".zip");
    if (keep_existing && fs::exists(target, ec))
       throw SetSkipped(set_name + ".zip is in " + (dir == out_dir ? std::string("the output folder") : u8(dir)) + " already.");
    const fs::path partial = path_u8(u8(target) + ".partial");
@@ -1390,8 +1423,8 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
       pos = f->data_offset + f->size;
       sizes += f->size;
    }
-   const int64_t directory_at = pos;
-   const bool zip64 = directory_at >= 0xFFFFFFFFLL || files.size() >= 0xFFFF;
+   int64_t directory_at = pos;
+   bool zip64 = directory_at >= 0xFFFFFFFFLL || files.size() >= 0xFFFF;
    {
       const fs::space_info space = fs::space(dir, ec);
       if (!ec && space.available != static_cast<std::uintmax_t>(-1) && static_cast<int64_t>(space.available) < directory_at + (1 << 20))
@@ -1501,6 +1534,31 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
       }
       refused = verify(output);
 
+      // what the set gets once its files are known: after them, before the directory
+      if (refused.empty() && late)
+      {
+         const LateFiles more = late();
+         for (const auto& [name, bytes] : more.files)
+         {
+            auto f = std::make_shared<FoundFile>();
+            f->name = name;
+            f->size = static_cast<int64_t>(bytes.size());
+            f->source = 0;
+            f->crc = crc32_update(0, bytes.data(), bytes.size());
+            f->data_offset = directory_at + zip_header_size(*f);
+            output.write_at(f->data_offset, bytes.data(), bytes.size());
+            directory_at = f->data_offset + f->size;
+            files.push_back(f);
+         }
+         zip64 = directory_at >= 0xFFFFFFFFLL || files.size() >= 0xFFFF;
+         if (!more.set_name.empty() && more.set_name != set_name)
+         {
+            const fs::path its = set_folder(out_dir, more.set_name);
+            fs::create_directories(its, ec);
+            target = its / path_u8(more.set_name + ".zip");
+         }
+      }
+
       // Headers and the central directory
       Bytes central;
       for (const auto& f : files)
@@ -1576,12 +1634,31 @@ std::string Builder::write_zip(const fs::path& out_dir, const std::string& set_n
    else
 #endif
    {
-      if (fs::exists(target, ec))
-         fs::remove(target, ec);
-      fs::rename(partial, target, ec);
+   fs::path whole = partial;
+   if (target.parent_path() != partial.parent_path())
+   {
+      // named another way than it was begun, its folder may be on another drive. What is there stays until all of it is over
+      whole = path_u8(u8(target) + ".partial");
+      fs::rename(partial, whole, ec);
+      if (ec)
+      {
+         ec.clear();
+         stage("Moving the set to its folder", -1);
+         const bool copied = fs::copy_file(partial, whole, fs::copy_options::overwrite_existing, ec);
+         std::error_code gone;
+         fs::remove(copied ? partial : whole, gone);
+         if (!copied)
+            throw BuildError("The set can not be written in " + u8(target.parent_path()) + ": " + ec.message());
+      }
+      m_partial = u8(whole);
+   }
+   if (fs::exists(target, ec))
+      fs::remove(target, ec);
+   fs::rename(whole, target, ec);
    }
    if (ec)
-      throw BuildError("The zip can not be named " + u8(target.filename()) + ": " + ec.message());
+      throw BuildError("The zip can not be named " + u8(target.filename()) + ": " + ec.message()
+         + (fs::exists(target) ? ". The " + u8(target.filename()) + " there is in use: close the game, and build it again." : ""));
    m_partial.clear();
    return u8(target);
 }

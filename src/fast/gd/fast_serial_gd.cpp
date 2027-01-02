@@ -17,6 +17,7 @@
 //   VPMU_FAST_GD_LOG  a file for this library's own lines (optional)
 //   VPMU_FAST_FRAMES  the name of the library's frame block (spooky_frames.h): the game's picture goes there (optional)
 //   VPMU_FAST_FRAMES_HZ  at most this many pictures a second (optional; default: every frame the game draws)
+//   VPMU_FAST_READ    "wait" always reads the picture with the engine's get_image, the graphics card waited for (optional)
 //   VPMU_FAST_PARK    1: the game's window out of sight (left of every monitor), never on the taskbar or in front
 //
 // A Spooky game on Godot (Looney Tunes, Godot 4.1.2) opens its Warden board the same way, through a SerialPort class
@@ -32,8 +33,8 @@
 //
 // The game also starts Linux programs (sudo sync, mount, iwctl, ...). On Windows each would be looked for on the
 // PATH, so the engine's CreateProcessW is answered here: nothing starts, the game hears "not found", and the
-// command goes to the log. On Linux the library the engine is started under does that, and keeps the game's window out
-// of sight (src/spooky/host/spooky_host_linux.c).
+// command goes to the log. On Linux the library the engine is started under does that, and has the game draw without a
+// window, or keeps its window out of sight (src/spooky/host: spooky_host_linux.c, godot_screen.c).
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -64,11 +65,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
+#include <deque>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "gdextension_interface.h"
@@ -747,6 +751,101 @@ bool patch_import(const char *name, void *hook, void **real = nullptr)
 
 bool guard_processes() { return patch_import("CreateProcessW", reinterpret_cast<void *>(&no_process)); }
 
+// ---------------------------------------------------------------------------------------------------- the scripts not there
+// A game's scripts are in its pack, compiled. Whenever the engine compiles one that names another, it also looks for that
+// one's source (res://....gd) and its .import, which no pack has, in the folder it was started in: Labyrinth 2.2 million
+// times before its first picture, two thirds of its start. So what Windows once said is not there is remembered, and Windows
+// is not asked again. Only .gd and .gd.import, and only in this library's own folder, which VPMU makes for the start and puts
+// nothing else in. The first file the game itself writes there ends it: from then on Windows is asked each time.
+
+decltype(&GetFileAttributesW) real_GetFileAttributesW;
+FILE *(__cdecl *real_wfsopen)(const wchar_t *, const wchar_t *, int);
+int *(__cdecl *g_engine_errno)();   // of the C runtime the engine opens files with, which is not this library's
+std::wstring g_own_folder;          // with its last backslash
+std::mutex g_absent_mutex;
+std::unordered_set<std::wstring> *g_absent = nullptr;   // null: nothing is remembered
+std::atomic<uint64_t> g_absent_answers{0};
+
+bool in_own_folder(const wchar_t *path)
+{
+	if (!path) return false;
+	if (std::wcsncmp(path, L"\\\\?\\", 4) == 0) path += 4;
+	return _wcsnicmp(path, g_own_folder.c_str(), g_own_folder.size()) == 0;
+}
+
+bool own_script(const wchar_t *path)
+{
+	if (!in_own_folder(path)) return false;
+	const size_t n = std::wcslen(path);
+	return (n > 3 && _wcsicmp(path + n - 3, L".gd") == 0) || (n > 10 && _wcsicmp(path + n - 10, L".gd.import") == 0);
+}
+
+bool absent(const wchar_t *path)
+{
+	std::lock_guard<std::mutex> lock(g_absent_mutex);
+	if (!g_absent || !g_absent->count(path)) return false;
+	g_absent_answers++;
+	return true;
+}
+
+DWORD WINAPI h_GetFileAttributesW(LPCWSTR path)
+{
+	const bool script = own_script(path);
+	if (script && absent(path)) {
+		SetLastError(ERROR_FILE_NOT_FOUND);
+		return INVALID_FILE_ATTRIBUTES;
+	}
+	const DWORD attributes = real_GetFileAttributesW(path);
+	if (script && attributes == INVALID_FILE_ATTRIBUTES) {
+		const DWORD error = GetLastError();
+		if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+			std::lock_guard<std::mutex> lock(g_absent_mutex);
+			if (g_absent) g_absent->insert(path);
+		}
+		SetLastError(error);
+	}
+	return attributes;
+}
+
+FILE *__cdecl h_wfsopen(const wchar_t *path, const wchar_t *mode, int share)
+{
+	if (mode && mode[0] == L'r') {
+		if (own_script(path) && absent(path)) {
+			*g_engine_errno() = ENOENT;
+			return nullptr;
+		}
+	} else if (in_own_folder(path)) {
+		// before the file is there: what another thread was just told is not there is not remembered after this
+		std::lock_guard<std::mutex> lock(g_absent_mutex);
+		if (g_absent) logf("the game writes in its own folder: scripts are looked for each time from here on");
+		g_absent = nullptr;   // the set is left as it is: once in a process
+	}
+	return real_wfsopen(path, mode, share);
+}
+
+bool remember_absent_scripts()
+{
+	// pinned: the engine's calls come here until the process ends, after it is done with its extensions too
+	HMODULE self = nullptr, runtime = nullptr;
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&h_wfsopen), &self)) return false;
+	std::wstring file(32768, L'\0');
+	file.resize(GetModuleFileNameW(self, &file[0], DWORD(file.size())));
+	if (file.compare(0, 4, L"\\\\?\\") == 0) file.erase(0, 4);
+	const size_t slash = file.rfind(L'\\');
+	if (slash == std::wstring::npos) return false;
+	g_own_folder = file.substr(0, slash + 1);
+	if (!patch_import("_wfsopen", reinterpret_cast<void *>(&h_wfsopen), reinterpret_cast<void **>(&real_wfsopen))) return false;
+	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(real_wfsopen), &runtime))
+		g_engine_errno = reinterpret_cast<int *(__cdecl *)()>(GetProcAddress(runtime, "_errno"));
+	if (!g_engine_errno) return false;   // nothing is remembered, so every call goes on to Windows
+	{
+		std::lock_guard<std::mutex> lock(g_absent_mutex);
+		g_absent = new std::unordered_set<std::wstring>;   // for the process's life
+	}
+	real_GetFileAttributesW = GetFileAttributesW;
+	return patch_import("GetFileAttributesW", reinterpret_cast<void *>(&h_GetFileAttributesW));
+}
+
 // ---------------------------------------------------------------------------------------------------- the window, parked
 // In VPMU the game's screens go to PinMAME's displays, so its own window must not be seen or take the focus. With
 // VPMU_FAST_PARK set, the engine's window ("Engine", Godot's class) is made left of every monitor, kept off the
@@ -890,8 +989,8 @@ bool vcall(var &self, gd_sname *method, var &out)
 spooky_frames::Mapping g_frames;
 gd_sname *g_frames_class;
 GDExtensionObjectPtr g_engine_singleton = nullptr, g_frames_hook = nullptr;
-double g_frame_every_ms = 0, g_last_frame_ms = -1e18;
-uint64_t g_pictures = 0, g_picture_us = 0, g_stats_from_ms = 0;
+double g_frame_every_ms = 0;
+uint64_t g_pictures = 0, g_picture_us = 0, g_stats_from_ms = 0, g_drawn = 0;   // g_drawn: the frames the game drew
 bool g_picture_problem_logged = false;
 
 void picture_problem(const char *what)
@@ -901,13 +1000,233 @@ void picture_problem(const char *what)
 	logf("the picture: %s (said once)", what);
 }
 
+// n pixels, R G B or R G B A, to the block's B G R x. The four-byte one by whole words, which compilers make vectors of
+void to_bgrx(uint8_t *dst, const uint8_t *src, size_t n, int bpp)
+{
+	if (bpp == 4) for (size_t i = 0; i < n; i++) {
+		uint32_t v;
+		memcpy(&v, src + i * 4, 4);
+		v = (v & 0xffu) << 16 | (v & 0xff00u) | (v >> 16 & 0xffu);
+		memcpy(dst + i * 4, &v, 4);
+	}
+	else for (size_t i = 0; i < n; i++, src += 3, dst += 4) {
+		dst[0] = src[2];
+		dst[1] = src[1];
+		dst[2] = src[0];
+		dst[3] = 0;
+	}
+}
+
+// one more picture is in the block, after so many ms of the engine's thread
+void count_picture(double ms, int64_t width, int64_t height, const char *how)
+{
+	g_pictures++;
+	g_picture_us += uint64_t(ms * 1000.0);
+	if (g_pictures == 1) logf("the picture: %lldx%lld, %s, into the library's block", (long long)width, (long long)height, how);
+	if (g_pictures % 600 == 0) {
+		const double now = clock_ms();
+		logf("the picture: %llu so far, %.2f ms each to read and copy, %.1f a second", (unsigned long long)g_pictures,
+			double(g_picture_us) / 600.0 / 1000.0, 600.0 * 1000.0 / (now - double(g_stats_from_ms)));
+		logf("the picture: the game drew %.1f frames a second", double(g_drawn) * 1000.0 / (now - double(g_stats_from_ms)));
+		g_drawn = 0;
+		g_picture_us = 0;
+		g_stats_from_ms = uint64_t(now);
+	}
+}
+
+// Read without waiting (a game drawn with Vulkan, Godot 4.4 on): get_image stops the engine until the graphics
+// card has drawn the frame, then has it converted to RGB. RenderingDevice's texture_get_data_async instead has the card
+// copy the picture behind the frame, and calls back with its bytes as they are when the engine next comes to that frame's
+// turn (its queue is two frames long), the card long done. When it cannot be done, get_image is used and the log says why.
+// Windows also keeps get_image for a game that draws about as many frames as there are pictures: two frames late is 33 ms
+// for Winchester (60 a second), which has the time to wait (8 ms), and under 10 ms for Labyrinth and Dune (some 240).
+bool ocall(GDExtensionObjectPtr obj, gd_sname *method, std::initializer_list<GDExtensionConstVariantPtr> args, var &out);
+extern GDExtensionTypeFromVariantConstructorFunc to_object;
+bool since(uint32_t minor);
+GDExtensionInterfaceCallableCustomCreate2 callable_custom_create2;
+void picture_read(GDExtensionConstVariantPtr bytes);
+
+// What the engine calls with a picture's bytes: a function of this library, not a method of g_frames_hook. Pictures still on
+// their way when the game closes come after the extension is done, while the engine puts its renderer away: a release build
+// does not look whether a method's object is still there and crashes, but it asks this one whether it may be called
+void read_call(void *, const GDExtensionConstVariantPtr *args, GDExtensionInt count, GDExtensionVariantPtr, GDExtensionCallError *error)
+{
+	error->error = GDEXTENSION_CALL_OK;
+	if (count == 1) picture_read(args[0]);
+}
+GDExtensionBool read_valid(void *) { return g_frames_hook != nullptr; }
+struct asked { int64_t width, height; double at, ms; };
+std::deque<asked> g_asked;   // the pictures on their way, oldest first
+enum { READ_UNTRIED, READ_ASYNC, READ_WAITING } g_read = READ_UNTRIED;
+
+#ifndef __linux__
+int g_rate = 0;   // the frames a second the game draws: the most in one of its first five seconds; 0 until they are over
+
+void measure_rate(double now)
+{
+	static double from = 0;
+	static int frames = 0, most = 0, seconds = 0;
+	if (g_rate) return;
+	if (!from) { from = now; return; }
+	frames++;
+	if (now - from < 1000) return;
+	most = std::max(most, int(frames * 1000.0 / (now - from) + 0.5));
+	from = now;
+	frames = 0;
+	if (++seconds == 5) g_rate = std::max(most, 1);
+}
+#endif
+
+bool read_waiting(const char *why)
+{
+	g_read = READ_WAITING;
+	g_asked.clear();   // one that comes after all is older than what get_image gives
+	logf("the picture: read with the graphics card waited for: %s", why);
+	return false;
+}
+
+// the root window's picture asked for; false when get_image is to be used
+bool ask_picture(var &root, double start)
+{
+	static GDExtensionObjectPtr rs = nullptr, rd = nullptr;
+	static int64_t known = 0, width = 0, height = 0;
+	if (g_read == READ_WAITING) return false;
+	var out;
+	if (g_read == READ_UNTRIED && !rd) {
+		const char *how = std::getenv("VPMU_FAST_READ");
+		if (how && std::strcmp(how, "wait") == 0) return read_waiting("VPMU_FAST_READ=wait");
+		if (!since(4) || !callable_custom_create2) return read_waiting("this Godot has no other way (4.4 on)");
+		rs = global_singleton(sname("RenderingServer"));
+		if (!rs || !to_object || !ocall(rs, sname("get_rendering_device"), {}, out)
+			|| variant_get_type(out.ptr()) != GDEXTENSION_VARIANT_TYPE_OBJECT) return read_waiting("no RenderingDevice (the game draws with OpenGL)");
+		to_object(&rd, out.ptr());
+		if (!rd) return read_waiting("no RenderingDevice (the game draws with OpenGL)");
+	}
+	if (g_read == READ_UNTRIED) {
+#ifndef __linux__
+		if (!g_rate) return false;   // get_image until the game's rate is known, then one way for good
+		char why[128];
+		snprintf(why, sizeof why, "the game draws %d frames a second, a picture would else come two of them (%d ms) late", g_rate, 2000 / g_rate);
+		if (g_rate < 100) return read_waiting(why);   // 100: two frames are 20 ms
+		logf("the picture: from now on read without waiting for the graphics card: the game draws %d frames a second, two of them are %d ms", g_rate, 2000 / g_rate);
+#endif
+		g_read = READ_ASYNC;
+	}
+	if (g_asked.size() > 8) return read_waiting("the pictures asked for do not come");
+	static gd_sname *get_viewport_rid = sname("get_viewport_rid"), *viewport_get_texture = sname("viewport_get_texture"),
+		*texture_get_rd_texture = sname("texture_get_rd_texture"), *get_id = sname("get_id"),
+		*texture_get_format = sname("texture_get_format"), *get_format = sname("get_format"), *get_width = sname("get_width"),
+		*get_height = sname("get_height"), *texture_get_data_async = sname("texture_get_data_async");
+	var viewport, texture, picture, id;
+	if (!vcall(root, get_viewport_rid, viewport) || !ocall(rs, viewport_get_texture, { viewport.ptr() }, texture)
+		|| !ocall(rs, texture_get_rd_texture, { texture.ptr() }, picture) || !vcall(picture, get_id, id)) return read_waiting("the window has no texture");
+	const int64_t now = arg_int(id.ptr());
+	if (!now) return read_waiting("the window's texture is not on the card");
+	if (now != known) {   // the first, or the window made another size
+		var format, kind, w, h;
+		if (!ocall(rd, texture_get_format, { picture.ptr() }, format) || !vcall(format, get_format, kind) || !vcall(format, get_width, w)
+			|| !vcall(format, get_height, h)) return read_waiting("the window's texture does not say what it is");
+		if (arg_int(kind.ptr()) != 36) return read_waiting("the window's texture is not 8-bit RGBA");   // DATA_FORMAT_R8G8B8A8_UNORM
+		known = now;
+		width = arg_int(w.ptr());
+		height = arg_int(h.ptr());
+	}
+	gd_callable callable;
+	GDExtensionCallableCustomInfo2 info{};
+	info.token = g_library;
+	info.call_func = read_call;
+	info.is_valid_func = read_valid;
+	callable_custom_create2(&callable, &info);
+	var layer, cv, error;
+	ret_int(layer.ptr(), 0);
+	layer.made = true;
+	from_callable(cv.ptr(), &callable);
+	cv.made = true;
+	callable_dtor(&callable);
+	g_asked.push_back({ width, height, start, 0 });
+	if (!ocall(rd, texture_get_data_async, { picture.ptr(), layer.ptr(), cv.ptr() }, error) || arg_int(error.ptr()) != 0) {
+		g_asked.pop_back();
+		return read_waiting("the engine refused to copy it");
+	}
+	g_asked.back().ms = clock_ms() - start;
+	return true;
+}
+
+#ifdef __linux__
+// The cabinet's screen holds the game at its 60 frames a second. Here no screen does (no vsync: ../../spooky/
+// godot_screen_mode.h), and the rate on the engine's command line is gone once the game sets one of its own: Looney Tunes
+// then draws some 300 a second, on the card VPX draws with. So a rate above 60, or none, is made 60 again
+// (Windows: the screen holds it, and held at 60 as well Labyrinth spares the card 3 % but its pictures come 33 ms after
+// they were drawn, not 10: VPX's own frames are no better for it)
+void hold_rate()
+{
+	static gd_sname *get_max_fps = sname("get_max_fps"), *set_max_fps = sname("set_max_fps");
+	static bool said = false;
+	var rate, sixty, none;
+	if (!ocall(g_engine_singleton, get_max_fps, {}, rate)) return;
+	const int64_t now = arg_int(rate.ptr());
+	if (now > 0 && now <= 60) return;
+	ret_int(sixty.ptr(), 60);
+	sixty.made = true;
+	const bool held = ocall(g_engine_singleton, set_max_fps, { sixty.ptr() }, none);
+	if (!said) logf("the game's own frame rate (%lld, 0: as many as it can)%s", (long long)now, held ? ": held at 60, as the cabinet's screen does" : " stays");
+	said = true;
+}
+#endif
+
+// a picture asked for is here: R G B A rows, top first
+void picture_read(GDExtensionConstVariantPtr bytes)
+{
+	if (g_asked.empty()) return;
+	const asked a = g_asked.front();
+	g_asked.pop_front();
+	spooky_frames::Header *h = g_frames.header();
+	if (!h || variant_get_type(bytes) != GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY) return;
+	const double start = clock_ms();
+	static gd_sname *size = sname("size");
+	var n;
+	GDExtensionCallError err{};
+	variant_call(const_cast<GDExtensionVariantPtr>(bytes), size, nullptr, 0, n.ptr(), &err);
+	n.made = true;
+	if (err.error != GDEXTENSION_CALL_OK || arg_int(n.ptr()) != a.width * a.height * 4) { picture_problem("its bytes are not its size"); return; }
+	gd_pba pba;
+	to_pba(&pba, const_cast<GDExtensionVariantPtr>(bytes));
+	const uint8_t *src = pba_index_const(&pba, 0);
+	spooky_frames::Writer writer(h);
+	uint8_t *dst = src ? writer.begin(uint32_t(a.width), uint32_t(a.height), uint32_t(a.width) * 4, 0) : nullptr;
+	if (dst) {
+		to_bgrx(dst, src, size_t(a.width) * size_t(a.height), 4);
+		writer.commit();
+	} else picture_problem(src ? "it does not fit the library's block" : "its bytes are not readable");
+	pba_dtor(&pba);
+	if (!dst) return;
+	static double late = 0;
+	static int read = 0;
+	const double end = clock_ms();
+	late += end - a.at;
+	read++;
+	count_picture(a.ms + end - start, a.width, a.height, "read without waiting for the graphics card");
+	if (g_pictures % 600 == 0) { logf("the picture: in the block %.1f ms after it was asked for", late / read); late = read = 0; }
+}
+
 void take_picture()
 {
 	spooky_frames::Header *h = g_frames.header();
 	if (!h || !g_engine_singleton) return;
 	const double start = clock_ms();
-	if (start - g_last_frame_ms < g_frame_every_ms) return;
-	g_last_frame_ms = start;
+#ifdef __linux__
+	if (g_drawn % 60 == 0) hold_rate();
+#else
+	measure_rate(start);
+#endif
+	g_drawn++;
+	// paced by a schedule, not by the time since the last one: a game that draws a little faster than the pace would have
+	// every second frame of its left out, so half the pace
+	static double due = 0;
+	if (g_frame_every_ms > 0) {
+		if (start < due) return;
+		due = std::max(due + g_frame_every_ms + 0.5, start);   // + 0.5: the pace itself (start_pictures takes it off)
+	}
 	static gd_sname *get_main_loop = sname("get_main_loop"), *get_root = sname("get_root"), *get_texture = sname("get_texture"),
 		*get_image = sname("get_image"), *get_width = sname("get_width"), *get_height = sname("get_height"),
 		*get_format = sname("get_format"), *get_data = sname("get_data");
@@ -915,6 +1234,7 @@ void take_picture()
 	from_object(engine.ptr(), &g_engine_singleton);
 	engine.made = true;
 	if (!vcall(engine, get_main_loop, tree) || !vcall(tree, get_root, root)) return;   // not yet
+	if (ask_picture(root, start)) return;
 	if (!vcall(root, get_texture, texture) || !vcall(texture, get_image, image)) { picture_problem("the window gives no image"); return; }
 	if (!vcall(image, get_width, w) || !vcall(image, get_height, hgt) || !vcall(image, get_format, fmt) || !vcall(image, get_data, data)) {
 		picture_problem("the image gives no size or bytes");
@@ -929,27 +1249,12 @@ void take_picture()
 	spooky_frames::Writer writer(h);
 	uint8_t *dst = src ? writer.begin(uint32_t(width), uint32_t(height), uint32_t(width) * 4, 0) : nullptr;
 	if (dst) {
-		const size_t n = size_t(width) * size_t(height);
-		for (size_t i = 0; i < n; i++, src += bpp, dst += 4) {
-			dst[0] = src[2];
-			dst[1] = src[1];
-			dst[2] = src[0];
-			dst[3] = 0;
-		}
+		to_bgrx(dst, src, size_t(width) * size_t(height), bpp);
 		writer.commit();
 	} else picture_problem(src ? "it does not fit the library's block" : "its bytes are not readable");
 	pba_dtor(&pba);
 	if (!dst) return;
-	g_pictures++;
-	g_picture_us += uint64_t((clock_ms() - start) * 1000.0);
-	if (g_pictures == 1) logf("the picture: %lldx%lld, format %lld, into the library's block", (long long)width, (long long)height, (long long)format);
-	if (g_pictures % 600 == 0) {
-		const double now = clock_ms();
-		logf("the picture: %llu so far, %.2f ms each to read and copy, %.1f a second", (unsigned long long)g_pictures,
-			double(g_picture_us) / 600.0 / 1000.0, 600.0 * 1000.0 / (now - double(g_stats_from_ms)));
-		g_picture_us = 0;
-		g_stats_from_ms = uint64_t(now);
-	}
+	count_picture(clock_ms() - start, width, height, format == 5 ? "format 5" : "format 4");
 }
 
 // the object RenderingServer's frame_post_draw calls: a class of this library's, with one method
@@ -965,10 +1270,12 @@ GDExtensionObjectPtr frames_create1(void *userdata) { return frames_create(userd
 void frames_free(void *, GDExtensionClassInstancePtr) {}
 void hook_frames();
 // _vpmu_frame (userdata 0) after each frame; _vpmu_start (1) once, deferred to the engine's first loop
-void frames_call(void *userdata, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr *, GDExtensionInt, GDExtensionVariantPtr,
-	GDExtensionCallError *error)
+void frames_call(void *userdata, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr *args, GDExtensionInt count,
+	GDExtensionVariantPtr, GDExtensionCallError *error)
 {
 	error->error = GDEXTENSION_CALL_OK;
+	(void)args;
+	(void)count;
 	if (userdata) hook_frames();
 	else take_picture();
 }
@@ -1009,10 +1316,11 @@ void start_pictures()
 	register_class(g_frames_class, sname("Object"), frames_create, frames_create1, frames_free, false);
 	g_frame_method = sname("_vpmu_frame");
 	g_start_method = sname("_vpmu_start");
-	for (gd_sname *m : { g_frame_method, g_start_method }) {
+	const std::vector<gd_sname *> methods = { g_frame_method, g_start_method };
+	for (size_t i = 0; i < methods.size(); i++) {
 		GDExtensionClassMethodInfo mi{};
-		mi.name = m;
-		mi.method_userdata = reinterpret_cast<void *>(intptr_t(m == g_start_method));
+		mi.name = methods[i];
+		mi.method_userdata = reinterpret_cast<void *>(intptr_t(i));
 		mi.call_func = frames_call;
 		mi.ptrcall_func = ptrcall_unused;
 		mi.method_flags = GDEXTENSION_METHOD_FLAG_NORMAL | GDEXTENSION_METHOD_FLAG_VARARG;
@@ -1281,6 +1589,7 @@ void initialize(void *, GDExtensionInitializationLevel level)
 	WSADATA wsa;
 	WSAStartup(MAKEWORD(2, 2), &wsa);
 	logf("Linux commands %s", guard_processes() ? "answered here (none runs)" : "NOT guarded: the engine imports no CreateProcessW");
+	logf("scripts that are not in the game's folder are looked for %s", remember_absent_scripts() ? "once" : "each time: the engine opens files another way");
 #endif
 
 	g_class_name = sname("SerialPort");
@@ -1329,6 +1638,7 @@ void deinitialize(void *, GDExtensionInitializationLevel level)
 	if (g_pictures) logf("the picture: %llu in all", (unsigned long long)g_pictures);
 	if (g_deliveries) logf("data_received: %llu times, %llu bytes", (unsigned long long)g_deliveries, (unsigned long long)g_delivered_bytes);
 #ifdef _WIN32
+	if (g_absent_answers) logf("scripts not there: %llu looks answered here", (unsigned long long)g_absent_answers.load());
 	logf("done: %llu of the game's commands not run", (unsigned long long)g_commands.load());
 #else
 	logf("done");
@@ -1362,6 +1672,7 @@ extern "C" VPMU_GD_EXPORT GDExtensionBool vpmu_fast_gd_init(GDExtensionInterface
 	get(classdb_construct_object, since(4) ? "classdb_construct_object2" : "classdb_construct_object");
 	get(object_set_instance, "object_set_instance");
 	get(object_destroy, "object_destroy");
+	if (since(4)) get(callable_custom_create2, "callable_custom_create2");
 	if (since(2)) get(string_name_new, "string_name_new_with_latin1_chars");
 	else get(string_new_latin1_z, "string_new_with_latin1_chars");
 	get(string_new_utf8, "string_new_with_utf8_chars_and_len");
