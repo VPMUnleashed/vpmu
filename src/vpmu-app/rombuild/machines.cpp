@@ -4301,7 +4301,7 @@ void Builder::install_macos_tank_python()
 
    if (!may_download || !may_download("Galactic Tank Force needs Python 3.14 and its modules. Download the pinned macOS runtime "
          "from Astral and PyYAML/oscpy from PyPI (about 24 MB) and install it beside the VPMU plugin? "
-         "FFmpeg 9 with libvpx is still required separately."))
+         "VPX must include compatible FFmpeg 9 libraries."))
       throw BuildError("Python 3.14 was not installed; agree to the download to set it up beside VPMU.");
    check();
    stage("Installing Python 3.14 for macOS", -1);

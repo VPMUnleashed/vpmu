@@ -21,6 +21,11 @@ extern "C" {
 }
 
 #include <dlfcn.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <limits.h>
+#include <map>
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -63,6 +68,10 @@ struct ff_api {
 	VPMU_FF_FN(av_packet_alloc);
 	VPMU_FF_FN(av_packet_free);
 	VPMU_FF_FN(av_packet_unref);
+#ifdef __APPLE__
+	VPMU_FF_FN(av_packet_get_side_data);
+	VPMU_FF_FN(av_new_packet);
+#endif
 	VPMU_FF_FN(avformat_version);
 	VPMU_FF_FN(avformat_alloc_context);
 	VPMU_FF_FN(avformat_open_input);
@@ -97,11 +106,20 @@ private:
 		std::string names[4];
 #ifdef __APPLE__
 		const char *configured = std::getenv("VPMU_PROC_FFMPEG_LIBDIR");
-#if defined(__arm64__) || defined(__aarch64__)
-		const std::string dir = configured && *configured ? configured : "/opt/homebrew/opt/ffmpeg/lib";
-#else
-		const std::string dir = configured && *configured ? configured : "/usr/local/opt/ffmpeg/lib";
-#endif
+		std::string dir;
+		if (configured && *configured) dir = configured;
+		else {
+			char executable[PATH_MAX], resolved[PATH_MAX];
+			uint32_t size = sizeof executable;
+			if (_NSGetExecutablePath(executable, &size) != 0 || !realpath(executable, resolved)) {
+				error = "cannot locate the VPX executable and its FFmpeg libraries";
+				return;
+			}
+			dir = resolved;
+			const size_t slash = dir.rfind('/');
+			if (slash == std::string::npos) { error = "cannot locate the VPX Frameworks folder"; return; }
+			dir = dir.substr(0, slash) + "/../Frameworks";
+		}
 		if (dir.empty() || dir[0] != '/') {
 			error = "VPMU_PROC_FFMPEG_LIBDIR must be an absolute directory";
 			return;
@@ -131,6 +149,9 @@ private:
 			&& find(codec, "avcodec_receive_frame", avcodec_receive_frame) && find(codec, "avcodec_flush_buffers", avcodec_flush_buffers)
 			&& find(codec, "av_packet_alloc", av_packet_alloc) && find(codec, "av_packet_free", av_packet_free)
 			&& find(codec, "av_packet_unref", av_packet_unref)
+#ifdef __APPLE__
+			&& find(codec, "av_packet_get_side_data", av_packet_get_side_data) && find(codec, "av_new_packet", av_new_packet)
+#endif
 			&& find(format, "avformat_version", avformat_version) && find(format, "avformat_alloc_context", avformat_alloc_context)
 			&& find(format, "avformat_open_input", avformat_open_input) && find(format, "avformat_find_stream_info", avformat_find_stream_info)
 			&& find(format, "avformat_close_input", avformat_close_input) && find(format, "av_find_best_stream", av_find_best_stream)
@@ -215,9 +236,19 @@ struct ff_state {
 	AVPacket *pkt = nullptr;
 	AVFrame *fr = nullptr;
 	SwsContext *sws = nullptr;
+#ifdef __APPLE__
+	AVCodecContext *alpha_cc = nullptr;
+	AVPacket *alpha_pkt = nullptr;
+	AVFrame *alpha_fr = nullptr;
+#endif
 	explicit ff_state(const ff_api &a) : api(a) {}
 	~ff_state()
 	{
+#ifdef __APPLE__
+		if (alpha_fr) api.av_frame_free(&alpha_fr);
+		if (alpha_pkt) api.av_packet_free(&alpha_pkt);
+		if (alpha_cc) api.avcodec_free_context(&alpha_cc);
+#endif
 		if (sws) api.sws_freeContext(sws);
 		if (fr) api.av_frame_free(&fr);
 		if (pkt) api.av_packet_free(&pkt);
@@ -270,8 +301,24 @@ public:
 		// a game that asks for planes keeps up to 24 videos open ahead of their turn: one thread each, without the
 		// frames a decoder of several threads keeps (as on Windows, MF_LOW_LATENCY); the display's few, up to four
 		s.cc->thread_count = m_job.yw ? 1 : int(std::min(4u, std::max(1u, std::thread::hardware_concurrency())));
+#ifdef __APPLE__
+		if (m_separate_alpha) s.cc->thread_count = 1;
+#endif
 		r = api.avcodec_open2(s.cc, codec, nullptr);
 		if (r < 0) return ff_text(api, m_job.yw ? "the video does not decode to planes" : "the video does not decode to RGB", r);
+#ifdef __APPLE__
+		if (m_separate_alpha) {
+			s.alpha_cc = api.avcodec_alloc_context3(codec);
+			s.alpha_pkt = api.av_packet_alloc();
+			s.alpha_fr = api.av_frame_alloc();
+			if (!s.alpha_cc || !s.alpha_pkt || !s.alpha_fr) return "out of memory for the video's transparency";
+			r = api.avcodec_parameters_to_context(s.alpha_cc, st->codecpar);
+			if (r < 0) return ff_text(api, "no decoder for the video's transparency", r);
+			s.alpha_cc->thread_count = 1;
+			r = api.avcodec_open2(s.alpha_cc, codec, nullptr);
+			if (r < 0) return ff_text(api, "the video's transparency does not decode", r);
+		}
+#endif
 		AVRational rate = st->avg_frame_rate;
 		if (rate.num <= 0 || rate.den <= 0) rate = st->r_frame_rate;
 		const double fps = rate.num > 0 && rate.den > 0 ? av_q2d(rate) : 0;
@@ -297,6 +344,9 @@ public:
 				std::shared_ptr<av_bitmap> f = frame_of(s, s.fr);
 				api.av_frame_unref(s.fr);
 				if (!f) continue;
+#ifdef __APPLE__
+				if (m_separate_alpha && !apply_alpha(ts, *f, error)) break;
+#endif
 				f->at = ts != AV_NOPTS_VALUE ? std::max(0.0, double(ts - t0) * tb) : (in_pass > 0 && fps > 0 ? last + 1 / fps : 0.0);
 				if (in_pass > 0 && f->at <= last && fps > 0) f->at = last + 1 / fps;
 				last = f->at;
@@ -315,6 +365,12 @@ public:
 					continue;
 				}
 				if (s.pkt->stream_index == si) {
+#ifdef __APPLE__
+					if (m_separate_alpha && !decode_alpha(s, error)) {
+						api.av_packet_unref(s.pkt);
+						break;
+					}
+#endif
 					r = api.avcodec_send_packet(s.cc, s.pkt);
 					// a damaged packet is left out, as Media Foundation does
 					if (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_INVALIDDATA) {
@@ -334,6 +390,11 @@ public:
 				if (r < 0) r = api.av_seek_frame(s.fc, -1, 0, AVSEEK_FLAG_BYTE);
 				if (r < 0) break;
 				api.avcodec_flush_buffers(s.cc);
+#ifdef __APPLE__
+				if (s.alpha_cc) api.avcodec_flush_buffers(s.alpha_cc);
+				m_alphas.clear();
+				m_last_alpha = {};
+#endif
 				pass_start = true;
 				in_pass = 0;
 				continue;
@@ -355,9 +416,83 @@ private:
 		const AVDictionaryEntry *mode = api.av_dict_get(st->metadata, "alpha_mode", nullptr, 0);
 		if (!mode || !mode->value || strcmp(mode->value, "1") != 0) return chosen;
 		if (const AVCodec *vpx = api.avcodec_find_decoder_by_name(id == AV_CODEC_ID_VP9 ? "libvpx-vp9" : "libvpx")) return vpx;
+#ifdef __APPLE__
+		// VPX's FFmpeg has native VP8/VP9 but not libvpx. Decode the WebM
+		// alpha side stream with a second instance of its native decoder.
+		m_separate_alpha = !m_job.yw;
+#else
 		m_job.set_note("it is shown without its transparency, which this system's FFmpeg cannot decode (it was built without libvpx)");
+#endif
 		return chosen;
 	}
+
+#ifdef __APPLE__
+	struct alpha_plane {
+		int w = 0, h = 0;
+		std::vector<uint8_t> pixels;
+	};
+
+	bool decode_alpha(ff_state &s, std::string &error)
+	{
+		size_t size = 0;
+		const uint8_t *side = s.api.av_packet_get_side_data(s.pkt, AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL, &size);
+		if (!side || size <= 8) return true;
+		// Matroska's eight-byte big-endian BlockAddID 1 identifies WebM alpha.
+		static const uint8_t alpha_id[8] = { 0, 0, 0, 0, 0, 0, 0, 1 };
+		if (memcmp(side, alpha_id, sizeof alpha_id) != 0) return true;
+		if (size - 8 > INT_MAX) { error = "the video's transparency packet is too large"; return false; }
+		int r = s.api.av_new_packet(s.alpha_pkt, int(size - 8));
+		if (r < 0) { error = ff_text(s.api, "no packet for the video's transparency", r); return false; }
+		memcpy(s.alpha_pkt->data, side + 8, size - 8);
+		s.alpha_pkt->pts = s.pkt->pts;
+		s.alpha_pkt->dts = s.pkt->dts;
+		s.alpha_pkt->flags = s.pkt->flags;
+		r = s.api.avcodec_send_packet(s.alpha_cc, s.alpha_pkt);
+		s.api.av_packet_unref(s.alpha_pkt);
+		if (r < 0) { error = ff_text(s.api, "the video's transparency stops decoding", r); return false; }
+		while ((r = s.api.avcodec_receive_frame(s.alpha_cc, s.alpha_fr)) == 0) {
+			const AVFrame *f = s.alpha_fr;
+			const bool format = f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P
+				|| f->format == AV_PIX_FMT_YUV422P || f->format == AV_PIX_FMT_YUV444P || f->format == AV_PIX_FMT_GRAY8;
+			if (!format || !f->data[0] || f->width <= 0 || f->height <= 0 || f->linesize[0] < f->width
+				|| size_t(f->width) * size_t(f->height) > 67108864) {
+				error = "the video's transparency has unsupported dimensions or pixel format";
+				return false;
+			}
+			const int64_t ts = f->best_effort_timestamp != AV_NOPTS_VALUE ? f->best_effort_timestamp : s.pkt->pts;
+			if (ts == AV_NOPTS_VALUE || m_alphas.size() >= 128) {
+				error = "the video's transparency cannot be synchronized";
+				return false;
+			}
+			alpha_plane plane;
+			plane.w = f->width;
+			plane.h = f->height;
+			plane.pixels.resize(size_t(plane.w) * size_t(plane.h));
+			for (int y = 0; y < plane.h; y++)
+				memcpy(plane.pixels.data() + size_t(y) * size_t(plane.w), f->data[0] + size_t(y) * size_t(f->linesize[0]), size_t(plane.w));
+			m_alphas[ts] = std::move(plane);
+			s.api.av_frame_unref(s.alpha_fr);
+		}
+		if (r != AVERROR(EAGAIN) && r != AVERROR_EOF) { error = ff_text(s.api, "the video's transparency stops decoding", r); return false; }
+		return true;
+	}
+
+	bool apply_alpha(int64_t ts, av_bitmap &bm, std::string &error)
+	{
+		if (ts == AV_NOPTS_VALUE) { error = "the video's transparency cannot be synchronized"; return false; }
+		while (!m_alphas.empty() && m_alphas.begin()->first <= ts) {
+			m_last_alpha = std::move(m_alphas.begin()->second);
+			m_alphas.erase(m_alphas.begin());
+		}
+		if (m_last_alpha.pixels.empty()) return true;
+		if (m_last_alpha.w != bm.w || m_last_alpha.h != bm.h) {
+			error = "the video's transparency dimensions do not match its picture";
+			return false;
+		}
+		bm.opaque = vpmu_pixels::premultiply_by(bm.px.data(), m_last_alpha.pixels.data(), bm.px.size());
+		return true;
+	}
+#endif
 
 	// the frame as 0xFFRRGGBB at its own size, or as I420 planes at the size asked for: swscale converts (and
 	// scales, bilinear), with the matrix av_video.h says, whatever the frame says, and the range the frame says it has
@@ -441,6 +576,11 @@ private:
 	}
 
 	ff_job &m_job;
+#ifdef __APPLE__
+	bool m_separate_alpha = false;
+	std::map<int64_t, alpha_plane> m_alphas;
+	alpha_plane m_last_alpha;
+#endif
 	std::vector<uint8_t> m_rows;   // a frame's rows with room behind each (frame_of)
 	int m_sw = 0, m_sh = 0;   // the frames swscale's context is for, and the range it was told
 	AVPixelFormat m_sf = AV_PIX_FMT_NONE;

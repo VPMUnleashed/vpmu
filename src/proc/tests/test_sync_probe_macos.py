@@ -9,10 +9,11 @@ import subprocess
 import sys
 import tempfile
 import wave
+from macos_video_fixtures import video
 
-if len(sys.argv) != 3:
-    raise SystemExit("usage: test_sync_probe_macos.py <probe> <ffmpeg>")
-probe, ffmpeg = (str(Path(value).resolve()) for value in sys.argv[1:])
+if len(sys.argv) != 2:
+    raise SystemExit("usage: test_sync_probe_macos.py <probe>")
+probe = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory(prefix="vpmu-sync-probe-", dir=os.environ.get("VPMU_TEST_ROOT")) as scratch:
     assets = Path(scratch) / "assets"
     (assets / "screen").mkdir(parents=True)
@@ -32,8 +33,5 @@ with tempfile.TemporaryDirectory(prefix="vpmu-sync-probe-", dir=os.environ.get("
         audio.setsampwidth(2)
         audio.setframerate(44100)
         audio.writeframes(struct.pack("<hh", 10000, -10000) * 44100)
-    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
-                    "color=c=red:size=1920x1080:rate=30", "-frames:v", "60", "-c:v", "libx264",
-                    "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(assets / "screen/red.mp4")],
-                   check=True, timeout=60)
+    (assets / "screen/red.mp4").write_bytes(video("red.mp4"))
     subprocess.run([probe, str(assets)], check=True, timeout=90)

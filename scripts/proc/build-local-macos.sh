@@ -23,19 +23,17 @@ if [[ -e "$WORK" || -L "$WORK" ]]; then
   printf 'Refusing to overwrite an existing path: %s\n' "$WORK" >&2
   exit 1
 fi
-FFMPEG="${VPMU_PROC_FFMPEG_PREFIX:-/opt/homebrew/opt/ffmpeg}"
-if [[ "$FFMPEG" != /* || ! -x "$FFMPEG/bin/ffmpeg" || ! -f "$FFMPEG/include/libavcodec/avcodec.h" ]]; then
-  printf 'FFmpeg 9 executable and headers are required at an absolute prefix: %s\n' "$FFMPEG" >&2
+VPX_FRAMEWORKS="${VPMU_PROC_VPX_FRAMEWORKS:-/Applications/VPinballX_BGFX.app/Contents/Frameworks}"
+if [[ "$VPX_FRAMEWORKS" != /* || ! -d "$VPX_FRAMEWORKS" ]]; then
+  printf 'Set VPMU_PROC_VPX_FRAMEWORKS to the absolute path of VPX\047s Frameworks directory.\n' >&2
   exit 1
 fi
-if ! "$FFMPEG/bin/ffmpeg" -version | grep '^ffmpeg version 9\.' >/dev/null; then
-  printf 'FFmpeg major version 9 is required.\n' >&2
-  exit 1
-fi
-if ! "$FFMPEG/bin/ffmpeg" -hide_banner -decoders | grep 'libvpx-vp9' >/dev/null; then
-  printf 'FFmpeg must provide the libvpx-vp9 decoder.\n' >&2
-  exit 1
-fi
+for library in libavutil.61.dylib libswscale.10.dylib libavcodec.63.dylib libavformat.63.dylib; do
+  if [[ ! -f "$VPX_FRAMEWORKS/$library" ]]; then
+    printf 'VPX is missing FFmpeg 9 library: %s\n' "$VPX_FRAMEWORKS/$library" >&2
+    exit 1
+  fi
+done
 command -v git >/dev/null
 command -v cmake >/dev/null
 mkdir "$WORK"
@@ -59,13 +57,14 @@ cmake -S "$ROOT" -B "$WORK/plugin-build" -G 'Unix Makefiles' \
   -DSPIKE2_DYNARMIC_DIR="$WORK/dynarmic" -DCGC_DYNARMIC_DIR="$WORK/dynarmic" \
   -DPINMAME_PROC=ON -DPINMAME_SPOOKY=ON -DPINMAME_PROC_MACOS_PYTHON314=ON \
   -DPINMAME_PROC_MACOS_FFMPEG_EXPERIMENT=ON -DPINMAME_PROC_MACOS_GAME_EXPERIMENT=ON \
-  -DPINMAME_PROC_MACOS_FFMPEG_TEST_PREFIX="$FFMPEG" \
+  -DPINMAME_PROC_MACOS_VPX_FRAMEWORKS="$VPX_FRAMEWORKS" \
   -DPython3_EXECUTABLE="$PY" -DPINMAME_PROC_MACOS_TEST_PYTHON="$PY"
 cmake --build "$WORK/plugin-build" --parallel 4 --target vpmu_plugin
 cmake --build "$WORK/plugin-build" --parallel 4 --target \
   check_pinproc314_macos check_proc_host_macos check_proc_process_macos \
   check_proc_av_macos check_proc_game_macos check_proc_ffmpeg_path_macos \
   check_proc_runtime_missing_macos check_proc_sync_macos
+cmake --build "$WORK/plugin-build" --parallel 4 --target check_proc_vpx_ffmpeg_macos
 
 cmake -S "$ROOT/src/vpmu-app" -B "$WORK/app-build" -G 'Unix Makefiles' \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \

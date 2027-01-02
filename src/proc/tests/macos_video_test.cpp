@@ -83,6 +83,24 @@ static void check_invalid(const av_blob &blob)
     check(av_video::wait_all(10000), "invalid-input decoder thread did not stop");
 }
 
+static void check_changing_alpha(const av_blob &blob)
+{
+    auto video = av_video::open(blob, "webm", true, 0, 0, true);
+    check(bool(video), "create changing-alpha decoder");
+    const unsigned expected[] = { 32, 128, 224 };
+    for (int i = 0; i < 6; ++i) {
+        std::shared_ptr<const av_bitmap> frame;
+        std::string error;
+        bool pass_start = false;
+        check(video->next(frame, pass_start, error, 10000) == 1 && frame && !frame->px.empty(), "changing-alpha frame: " + error);
+        const unsigned alpha = frame->px[8 * 16 + 8] >> 24;
+        check(std::abs(int(alpha) - int(expected[i % 3])) < 20, "changing alpha follows the picture after a loop");
+        check(pass_start == (i == 3), "changing-alpha loop boundary");
+    }
+    video.reset();
+    check(av_video::wait_all(10000), "changing-alpha decoder thread did not stop");
+}
+
 int main(int argc, char **argv)
 {
     try {
@@ -99,6 +117,9 @@ int main(int argc, char **argv)
         exercise(alpha, false, true);
         exercise(alpha, true, true); // I420 is intentionally opaque and has no alpha plane.
         check_loop(alpha);
+        const av_blob changing = files.get("changing.webm");
+        check(bool(changing), "open changing-alpha video");
+        check_changing_alpha(changing);
         const av_blob invalid = files.get("invalid.webm");
         check(bool(invalid), "open invalid synthetic video");
         check_invalid(invalid);

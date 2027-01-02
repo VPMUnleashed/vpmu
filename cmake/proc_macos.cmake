@@ -1,7 +1,7 @@
 # Experimental macOS ARM64 Python 3.14 P-ROC module. This builds only the
 # native Python/board bridge; it does not enable game startup or ROM building.
 include(FetchContent)
-set(PINMAME_PROC_MACOS_FFMPEG_TEST_PREFIX "" CACHE PATH "Local FFmpeg prefix for the isolated macOS video experiment")
+set(PINMAME_PROC_MACOS_VPX_FRAMEWORKS "" CACHE PATH "VPX Frameworks folder for testing its FFmpeg runtime")
 option(PINMAME_PROC_MACOS_FFMPEG_EXPERIMENT "Enable the experimental FFmpeg decoder in the local macOS P-ROC build" OFF)
 option(PINMAME_PROC_MACOS_GAME_EXPERIMENT "Enable the local experimental Galactic Tank Force macOS starter" OFF)
 
@@ -128,25 +128,28 @@ function(pinmame_add_macos_pinproc314)
       COMMAND ${Python3_EXECUTABLE} ${_src}/proc/tests/test_av_macos.py $<TARGET_FILE:proc_av_macos_test>
       DEPENDS proc_av_macos_test USES_TERMINAL VERBATIM)
 
-   # Opt-in local experiment; it requires this machine's matching FFmpeg and is
-   # not a redistributable runtime or an installation into an existing VPX.
-   if(PINMAME_PROC_MACOS_FFMPEG_EXPERIMENT AND NOT PINMAME_PROC_MACOS_FFMPEG_TEST_PREFIX)
-      message(FATAL_ERROR "The experimental macOS decoder requires PINMAME_PROC_MACOS_FFMPEG_TEST_PREFIX")
-   endif()
+   # Opt-in decoder; VPX provides its FFmpeg libraries at runtime.
    if(PINMAME_PROC_MACOS_GAME_EXPERIMENT AND NOT PINMAME_PROC_MACOS_FFMPEG_EXPERIMENT)
       message(FATAL_ERROR "The experimental game starter needs the FFmpeg experiment")
    endif()
-   if(PINMAME_PROC_MACOS_FFMPEG_TEST_PREFIX)
-      set(_ff ${PINMAME_PROC_MACOS_FFMPEG_TEST_PREFIX})
-      if(NOT IS_ABSOLUTE "${_ff}" OR NOT EXISTS "${_ff}/include/libavcodec/avcodec.h" OR NOT EXISTS "${_ff}/bin/ffmpeg")
-         message(FATAL_ERROR "macOS video experiment: FFmpeg headers or executable missing at ${_ff}")
+   if(PINMAME_PROC_MACOS_FFMPEG_EXPERIMENT)
+      # Use the same verified release headers as the upstream Linux build.
+      foreach(_release ${_PINMAME_PROC_FFMPEG})
+         string(REPLACE " " ";" _release ${_release})
+         list(GET _release 0 _major)
+         if(_major STREQUAL "9")
+            list(GET _release 1 _version)
+            list(GET _release 2 _hash)
+            _pinmame_proc_ffmpeg_headers(${_version} ${_hash} _ffmpeg_headers)
+         endif()
+      endforeach()
+      if(NOT _ffmpeg_headers)
+         message(FATAL_ERROR "Cannot obtain FFmpeg 9 headers; see PINMAME_PROC_FFMPEG_TARBALL")
       endif()
-      # 1.4.7 separates the version-specific FFmpeg code from the video queue.
-      # This local experiment uses the installed FFmpeg 9 headers and dylibs.
       file(WRITE ${CMAKE_BINARY_DIR}/vpmu_ffmpeg_builds.h "VPMU_FF(9)\n")
       add_library(proc_ffmpeg9 OBJECT ${_src}/proc/av/av_ffmpeg.cpp)
       set_target_properties(proc_ffmpeg9 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
-      target_include_directories(proc_ffmpeg9 SYSTEM PRIVATE "${_ff}/include")
+      target_include_directories(proc_ffmpeg9 SYSTEM PRIVATE "${_ffmpeg_headers}")
       target_compile_definitions(proc_ffmpeg9 PRIVATE VPMU_FFMPEG=9)
       if(PINMAME_PROC_MACOS_FFMPEG_EXPERIMENT)
          target_include_directories(proc PRIVATE ${CMAKE_BINARY_DIR})
@@ -177,6 +180,11 @@ function(pinmame_add_macos_pinproc314)
                $<TARGET_FILE:proc_tank_macos_harness>
             DEPENDS proc_tank_macos_harness USES_TERMINAL VERBATIM)
       endif()
+      set(_ff "${PINMAME_PROC_MACOS_VPX_FRAMEWORKS}")
+      if(_ff)
+      if(NOT IS_ABSOLUTE "${_ff}" OR NOT IS_DIRECTORY "${_ff}")
+         message(FATAL_ERROR "macOS video tests need VPX's Frameworks directory: ${_ff}")
+      endif()
       add_executable(proc_video_macos_test ${_src}/proc/tests/macos_video_test.cpp
          ${_src}/proc/av/av_files.cpp ${_src}/proc/av/av_video.cpp ${_src}/proc/av/av_video_ffmpeg.cpp)
       target_include_directories(proc_video_macos_test PRIVATE ${CMAKE_BINARY_DIR})
@@ -184,14 +192,20 @@ function(pinmame_add_macos_pinproc314)
       target_compile_definitions(proc_video_macos_test PRIVATE VPMU_PROC_FFMPEG=1)
       set_target_properties(proc_video_macos_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
       add_custom_target(check_proc_video_macos
-         COMMAND ${CMAKE_COMMAND} -E env "VPMU_PROC_FFMPEG_LIBDIR=${_ff}/lib"
-            ${Python3_EXECUTABLE} ${_src}/proc/tests/test_video_macos.py
-            $<TARGET_FILE:proc_video_macos_test> "${_ff}/bin/ffmpeg"
+         COMMAND ${CMAKE_COMMAND} -E env "VPMU_PROC_FFMPEG_LIBDIR=${_ff}"
+             ${Python3_EXECUTABLE} ${_src}/proc/tests/test_video_macos.py
+             $<TARGET_FILE:proc_video_macos_test>
          DEPENDS proc_video_macos_test USES_TERMINAL VERBATIM)
       add_custom_target(check_proc_ffmpeg_path_macos
          COMMAND ${Python3_EXECUTABLE} ${_src}/proc/tests/test_ffmpeg_path_macos.py
-            $<TARGET_FILE:proc_video_macos_test> "${_ff}/bin/ffmpeg" "${_ff}/lib"
+             $<TARGET_FILE:proc_video_macos_test> "${_ff}"
          DEPENDS proc_video_macos_test USES_TERMINAL VERBATIM)
+      if(PINMAME_PROC_MACOS_VPX_FRAMEWORKS)
+         add_custom_target(check_proc_vpx_ffmpeg_macos
+            COMMAND ${Python3_EXECUTABLE} ${_src}/proc/tests/test_ffmpeg_vpx_macos.py
+                $<TARGET_FILE:proc_video_macos_test> "${PINMAME_PROC_MACOS_VPX_FRAMEWORKS}"
+            DEPENDS proc_video_macos_test USES_TERMINAL VERBATIM)
+      endif()
 
        add_executable(proc_display_macos_test ${_src}/proc/tests/macos_display_test.cpp
          ${_src}/proc/proc_av.cpp ${_src}/proc/av/av_decode.c ${_src}/proc/av/av_audio.cpp
@@ -203,9 +217,9 @@ function(pinmame_add_macos_pinproc314)
       target_compile_definitions(proc_display_macos_test PRIVATE VPMU_PROC_FFMPEG=1)
       set_target_properties(proc_display_macos_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
       add_custom_target(check_proc_display_macos
-         COMMAND ${CMAKE_COMMAND} -E env "VPMU_PROC_FFMPEG_LIBDIR=${_ff}/lib"
-            ${Python3_EXECUTABLE} ${_src}/proc/tests/test_video_macos.py
-            $<TARGET_FILE:proc_video_macos_test> "${_ff}/bin/ffmpeg" $<TARGET_FILE:proc_display_macos_test>
+         COMMAND ${CMAKE_COMMAND} -E env "VPMU_PROC_FFMPEG_LIBDIR=${_ff}"
+             ${Python3_EXECUTABLE} ${_src}/proc/tests/test_video_macos.py
+             $<TARGET_FILE:proc_video_macos_test> $<TARGET_FILE:proc_display_macos_test>
          DEPENDS proc_video_macos_test proc_display_macos_test USES_TERMINAL VERBATIM)
 
       # Diagnostic only: this measures VPMU's synthetic audio/video outputs,
@@ -220,13 +234,12 @@ function(pinmame_add_macos_pinproc314)
       target_compile_definitions(proc_sync_macos_probe PRIVATE VPMU_PROC_FFMPEG=1)
       set_target_properties(proc_sync_macos_probe PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
       add_custom_target(check_proc_sync_macos
-         COMMAND ${CMAKE_COMMAND} -E env "VPMU_PROC_FFMPEG_LIBDIR=${_ff}/lib"
-            ${Python3_EXECUTABLE} ${_src}/proc/tests/test_sync_probe_macos.py
-            $<TARGET_FILE:proc_sync_macos_probe> "${_ff}/bin/ffmpeg"
+         COMMAND ${CMAKE_COMMAND} -E env "VPMU_PROC_FFMPEG_LIBDIR=${_ff}"
+             ${Python3_EXECUTABLE} ${_src}/proc/tests/test_sync_probe_macos.py
+             $<TARGET_FILE:proc_sync_macos_probe>
          DEPENDS proc_sync_macos_probe USES_TERMINAL VERBATIM)
 
-      # This variant of game::start is compiled into this test executable ONLY.
-      # The actual macOS plugin keeps rejecting P-ROC game startup.
+      # This synthetic game::start variant is compiled into the test executable only.
        add_executable(proc_game_macos_test ${_src}/proc/tests/macos_game_test.cpp
          ${_src}/proc/macos_process.cpp ${_src}/proc/proc_game.cpp ${_src}/proc/proc_av.cpp
          ${_src}/proc/av/av_decode.c ${_src}/proc/av/av_audio.cpp ${_src}/proc/av/av_display.cpp
@@ -239,12 +252,16 @@ function(pinmame_add_macos_pinproc314)
          VPMU_PROC_FFMPEG=1)
       set_target_properties(proc_game_macos_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
       add_custom_target(check_proc_game_macos
-         COMMAND ${CMAKE_COMMAND} -E env "VPMU_PROC_FFMPEG_LIBDIR=${_ff}/lib"
-            ${Python3_EXECUTABLE} ${_src}/proc/tests/test_video_macos.py
-            $<TARGET_FILE:proc_video_macos_test> "${_ff}/bin/ffmpeg" $<TARGET_FILE:proc_display_macos_test>
+         COMMAND ${CMAKE_COMMAND} -E env "VPMU_PROC_FFMPEG_LIBDIR=${_ff}"
+             ${Python3_EXECUTABLE} ${_src}/proc/tests/test_video_macos.py
+             $<TARGET_FILE:proc_video_macos_test> $<TARGET_FILE:proc_display_macos_test>
             ${_src}/proc/tests/test_game_macos.py $<TARGET_FILE:proc_game_macos_test> $<TARGET_FILE:proc_board_macos_test>
             ${_test_python} ${_src}/proc/host/proc_host.py $<TARGET_FILE_DIR:proc_pinproc314_macos>
-         DEPENDS proc_video_macos_test proc_display_macos_test proc_game_macos_test proc_board_macos_test proc_pinproc314_macos
-         USES_TERMINAL VERBATIM)
+          DEPENDS proc_video_macos_test proc_display_macos_test proc_game_macos_test proc_board_macos_test proc_pinproc314_macos
+          USES_TERMINAL VERBATIM)
+      foreach(_test proc_video_macos_test proc_display_macos_test proc_sync_macos_probe proc_game_macos_test)
+         target_link_options(${_test} PRIVATE "LINKER:-rpath,${_ff}")
+      endforeach()
+      endif()
    endif()
 endfunction()
